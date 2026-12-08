@@ -1,0 +1,120 @@
+//! Wire types and security rules shared by `devicemesh-agent` and `devicemesh-bot`.
+//!
+//! Both applications must use this crate for signing and verification, so that
+//! the two sides can never disagree about what a valid message is.
+
+mod envelope;
+mod ids;
+mod msg;
+mod pairing;
+mod rules;
+
+pub use ed25519_dalek::{SigningKey, VerifyingKey};
+pub use envelope::{
+    ARMOR_BEGIN, ARMOR_END, Envelope, FromDevice, Kind, MAX_ENVELOPE_BYTES, SCHEMA_VERSION,
+};
+pub use ids::{CommandId, DeviceId, EventId, OwnerId, PairingId};
+pub use msg::{
+    Ack, Addresses, Command, Event, EventData, Hello, Op, OpResult, OpState, PairRequest, Reject,
+};
+pub use pairing::{PairingCode, pair_mac};
+pub use rules::{CLOCK_SKEW_MS, MAX_COMMAND_TTL_MS, check_command, next_seq};
+
+/// iroh ALPN of the bot-to-agent connection. A new wire format gets a new value.
+pub const ALPN: &[u8] = b"devicemesh/1";
+
+/// Errors from parsing or verifying a message. None of them carries secret data.
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum Error {
+    #[error("malformed message: {0}")]
+    Malformed(String),
+    #[error("message too large")]
+    TooLarge,
+    #[error("unsupported schema version {0}")]
+    UnsupportedVersion(u8),
+    #[error("unexpected message kind")]
+    WrongKind,
+    #[error("signer is not the expected key")]
+    SignerMismatch,
+    #[error("signature is not valid")]
+    BadSignature,
+    #[error("message names a different device than its signer")]
+    DeviceMismatch,
+    #[error("pairing MAC is not valid")]
+    BadMac,
+    #[error("pairing code expired")]
+    PairingExpired,
+    #[error("random number generator failed")]
+    Rng,
+}
+
+/// Create a new Ed25519 key from the operating system random number generator.
+pub fn generate_signing_key() -> Result<SigningKey, Error> {
+    let mut seed = [0u8; 32];
+    getrandom::fill(&mut seed).map_err(|_| Error::Rng)?;
+    Ok(SigningKey::from_bytes(&seed))
+}
+
+/// Short form of a public key for a person to compare: the first 8 bytes of
+/// its SHA-256 as hex in four groups, for example `a1b2-c3d4-e5f6-0718`.
+pub fn fingerprint(key: &VerifyingKey) -> String {
+    use sha2::Digest;
+    let hash = sha2::Sha256::digest(key.as_bytes());
+    hash[..8]
+        .chunks(2)
+        .map(|c| format!("{:02x}{:02x}", c[0], c[1]))
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
+/// Encode or decode a public key as base64url, the form used in messages and config.
+pub fn key_to_text(key: &VerifyingKey) -> String {
+    b64::encode(key.as_bytes())
+}
+
+pub fn key_from_text(text: &str) -> Result<VerifyingKey, Error> {
+    VerifyingKey::from_bytes(&b64::decode_array::<32>(text)?)
+        .map_err(|_| Error::Malformed("bad public key".into()))
+}
+
+/// Encode or decode a private key seed. Only for the secret file.
+pub fn secret_key_to_text(key: &SigningKey) -> String {
+    b64::encode(&key.to_bytes())
+}
+
+pub fn secret_key_from_text(text: &str) -> Result<SigningKey, Error> {
+    Ok(SigningKey::from_bytes(&b64::decode_array::<32>(text)?))
+}
+
+/// Encode random bytes, for example a session nonce, as base64url.
+pub fn bytes_to_text(bytes: &[u8]) -> String {
+    b64::encode(bytes)
+}
+
+/// Fill a buffer with random bytes from the operating system.
+pub fn random_bytes<const N: usize>() -> Result<[u8; N], Error> {
+    let mut out = [0u8; N];
+    getrandom::fill(&mut out).map_err(|_| Error::Rng)?;
+    Ok(out)
+}
+
+pub(crate) mod b64 {
+    use base64::Engine;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
+    pub fn encode(bytes: &[u8]) -> String {
+        URL_SAFE_NO_PAD.encode(bytes)
+    }
+
+    pub fn decode(text: &str) -> Result<Vec<u8>, crate::Error> {
+        URL_SAFE_NO_PAD
+            .decode(text)
+            .map_err(|_| crate::Error::Malformed("bad base64".into()))
+    }
+
+    pub fn decode_array<const N: usize>(text: &str) -> Result<[u8; N], crate::Error> {
+        decode(text)?
+            .try_into()
+            .map_err(|_| crate::Error::Malformed("wrong length".into()))
+    }
+}

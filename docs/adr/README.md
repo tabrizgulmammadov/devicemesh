@@ -1,0 +1,23 @@
+# Architecture Decision Records
+
+Use the `adr` skill to add a record. Only the owner changes a status to `Accepted`.
+
+| No. | Decision | Status |
+|-----|----------|--------|
+| [0001](0001-two-applications-owner-hosted-controller.md) | Two applications, and the owner hosts the bot as the controller | Accepted |
+| [0002](0002-rust-for-both-applications.md) | Rust for both applications | Accepted |
+| [0003](0003-iroh-p2p-relay-off-by-default.md) | iroh for P2P, relay off by default | Accepted |
+| [0004](0004-device-identity-and-pairing.md) | Device identity, owner identity and pairing | Accepted |
+| [0005](0005-email-event-channel.md) | Email is a signed event channel, IMAP and SMTP with an app password | Accepted |
+| [0006](0006-signed-commands-and-operation-journal.md) | Signed commands, a session nonce and an operation journal | Accepted |
+| [0007](0007-least-privilege-and-power-operations.md) | Least privilege, and one narrow privileged path for restart and shutdown | Accepted |
+| [0008](0008-local-files-not-sqlite.md) | Local persistence: TOML config, JSON state, JSON-lines journal | Accepted |
+| [0009](0009-telegram-long-polling-minimal-client.md) | Telegram: long polling and a minimal hand-written client | Accepted |
+| [0010](0010-supply-chain-and-release-integrity.md) | Supply chain and release integrity | Accepted |
+| [0011](0011-telegram-mini-app-static-ui.md) | Telegram Mini App as a static UI of the bot | Accepted |
+| [0012](0012-allow-cdla-permissive-for-webpki-roots.md) | Allow CDLA-Permissive-2.0 for webpki-roots only (iroh dependency) | Proposed |
+| [0013](0013-mini-app-first-with-chat-confirm.md) | Mini App first, with the confirm step in the chat | Proposed |
+| [0014](0014-telegram-serverless-not-a-live-link.md) | Telegram Serverless is not a live link to the bot (spike result) | Proposed |
+| [0015](0015-windows-power-via-shutdown-exe.md) | Windows restart and shutdown through shutdown.exe with fixed arguments | Proposed |
+| [0016](0016-agent-service-install-scripts.md) | Agent service install: OS tools in scripts, and windows-services for the SCM protocol | Proposed |
+| [0017](0017-agent-release-packages-per-os.md) | Agent release packages: one native installer per OS, pairing is one command after install | Accepted |

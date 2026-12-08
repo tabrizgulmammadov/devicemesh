@@ -1,0 +1,210 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use devicemesh_bot::registry::*;
+use devicemesh_protocol::*;
+
+const NOW: u64 = 1_800_000_000_000;
+
+struct Dev {
+    id: DeviceId,
+    key: SigningKey,
+}
+
+fn device(reg: &mut Registry, alias: &str, approve: bool) -> Dev {
+    let key = generate_signing_key().unwrap();
+    let id = DeviceId::new();
+    let req = PairRequest {
+        pairing_id: PairingId::new(),
+        owner_id: reg.owner_id.unwrap(),
+        device_id: id,
+        device_public_key: key_to_text(&key.verifying_key()),
+        alias: alias.into(),
+        os: "linux".into(),
+        os_version: "".into(),
+        agent_version: "0.1.0".into(),
+        addresses: Addresses::default(),
+        created_at: NOW,
+        mac: String::new(),
+    };
+    reg.add_pending(&req).unwrap();
+    if approve {
+        reg.approve(id, NOW).unwrap();
+    }
+    Dev { id, key }
+}
+
+fn ip_event(reg: &Registry, dev: &Dev, names: DeviceId, seq: u64, ip: &str) -> Envelope {
+    let ev = Event {
+        owner_id: reg.owner_id.unwrap(),
+        device_id: names,
+        event_id: EventId::new(),
+        seq,
+        boot_id: "b".into(),
+        created_at: seq,
+        agent_version: "0.1.0".into(),
+        data: EventData::IpChanged {
+            addresses: Addresses {
+                public_ipv4: Some(ip.parse().unwrap()),
+                ..Default::default()
+            },
+        },
+    };
+    Envelope::seal(Kind::Event, &ev, &dev.key).unwrap()
+}
+
+fn ip_of(reg: &Registry, id: DeviceId) -> Option<String> {
+    reg.get(id)?
+        .addresses
+        .as_ref()?
+        .value
+        .public_ipv4
+        .map(|ip| ip.to_string())
+}
+
+#[test]
+fn three_devices_each_get_only_their_own_events() {
+    let mut reg = Registry::new(OwnerId::new());
+    let devs: Vec<Dev> = ["OFFICE-PC", "HOME-PC", "LAPTOP"]
+        .iter()
+        .map(|a| device(&mut reg, a, true))
+        .collect();
+    for (i, d) in devs.iter().enumerate() {
+        let env = ip_event(&reg, d, d.id, NOW + 1, &format!("198.51.100.{}", i + 1));
+        assert_eq!(
+            reg.accept_event(&env),
+            Outcome::Applied {
+                device: d.id,
+                changed: true,
+                results: Vec::new()
+            }
+        );
+    }
+    for (i, d) in devs.iter().enumerate() {
+        assert_eq!(ip_of(&reg, d.id).unwrap(), format!("198.51.100.{}", i + 1));
+    }
+}
+
+#[test]
+fn duplicate_event_changes_nothing() {
+    let mut reg = Registry::new(OwnerId::new());
+    let d = device(&mut reg, "A", true);
+    let env = ip_event(&reg, &d, d.id, NOW + 1, "198.51.100.1");
+    assert!(matches!(reg.accept_event(&env), Outcome::Applied { .. }));
+    assert_eq!(reg.accept_event(&env), Outcome::Duplicate);
+}
+
+#[test]
+fn older_ip_event_arriving_late_does_not_overwrite_newer_ip() {
+    let mut reg = Registry::new(OwnerId::new());
+    let d = device(&mut reg, "A", true);
+    let newer = ip_event(&reg, &d, d.id, NOW + 20, "198.51.100.20");
+    let older = ip_event(&reg, &d, d.id, NOW + 10, "198.51.100.10");
+    reg.accept_event(&newer);
+    assert_eq!(
+        reg.accept_event(&older),
+        Outcome::Applied {
+            device: d.id,
+            changed: false,
+            results: Vec::new()
+        }
+    );
+    assert_eq!(ip_of(&reg, d.id).unwrap(), "198.51.100.20");
+}
+
+#[test]
+fn device_signing_an_event_for_another_device_is_a_security_event() {
+    let mut reg = Registry::new(OwnerId::new());
+    let a = device(&mut reg, "A", true);
+    let b = device(&mut reg, "B", true);
+    let forged = ip_event(&reg, &a, b.id, NOW + 1, "203.0.113.66");
+    assert!(
+        matches!(reg.accept_event(&forged), Outcome::Security { device, .. } if device == a.id)
+    );
+    assert_eq!(ip_of(&reg, b.id), None);
+}
+
+#[test]
+fn revoking_one_device_leaves_the_others_working() {
+    let mut reg = Registry::new(OwnerId::new());
+    let a = device(&mut reg, "A", true);
+    let b = device(&mut reg, "B", true);
+    reg.revoke(a.id).unwrap();
+    let ea = ip_event(&reg, &a, a.id, NOW + 1, "198.51.100.1");
+    let eb = ip_event(&reg, &b, b.id, NOW + 1, "198.51.100.2");
+    assert!(matches!(reg.accept_event(&ea), Outcome::Security { .. }));
+    assert_eq!(
+        reg.accept_event(&eb),
+        Outcome::Applied {
+            device: b.id,
+            changed: true,
+            results: Vec::new()
+        }
+    );
+    assert!(reg.resolve("A").is_empty());
+}
+
+#[test]
+fn events_of_a_pending_device_wait_for_approval_and_apply_in_seq_order() {
+    let mut reg = Registry::new(OwnerId::new());
+    let d = device(&mut reg, "A", false);
+    let newer = ip_event(&reg, &d, d.id, NOW + 20, "198.51.100.20");
+    let older = ip_event(&reg, &d, d.id, NOW + 10, "198.51.100.10");
+    assert_eq!(reg.accept_event(&newer), Outcome::Held);
+    assert_eq!(reg.accept_event(&older), Outcome::Held);
+    assert_eq!(ip_of(&reg, d.id), None);
+    let outcomes = reg.approve(d.id, NOW + 30).unwrap();
+    assert_eq!(outcomes.len(), 2);
+    assert_eq!(ip_of(&reg, d.id).unwrap(), "198.51.100.20");
+    assert_eq!(reg.get(d.id).unwrap().registered_at, Some(NOW + 30));
+}
+
+#[test]
+fn unknown_signer_and_other_owner_are_quarantined() {
+    let mut reg = Registry::new(OwnerId::new());
+    let stranger = Dev {
+        id: DeviceId::new(),
+        key: generate_signing_key().unwrap(),
+    };
+    let env = ip_event(&reg, &stranger, stranger.id, NOW, "203.0.113.1");
+    assert!(matches!(reg.accept_event(&env), Outcome::Quarantined(_)));
+
+    let mut other = Registry::new(OwnerId::new());
+    let d = device(&mut reg, "A", true);
+    let env = ip_event(&other, &d, d.id, NOW + 1, "203.0.113.2");
+    assert!(matches!(reg.accept_event(&env), Outcome::Quarantined(_)));
+    assert!(matches!(other.accept_event(&env), Outcome::Quarantined(_)));
+}
+
+#[test]
+fn duplicate_aliases_resolve_to_several_devices() {
+    let mut reg = Registry::new(OwnerId::new());
+    let a = device(&mut reg, "LAPTOP", true);
+    let b = device(&mut reg, "laptop", true);
+    let mut ids = reg.resolve("Laptop");
+    ids.sort();
+    let mut want = vec![a.id, b.id];
+    want.sort();
+    assert_eq!(ids, want);
+    let prefix = &a.id.to_string()[..8];
+    assert_eq!(reg.resolve(prefix), vec![a.id]);
+}
+
+#[test]
+fn second_pairing_with_the_same_key_is_refused() {
+    let mut reg = Registry::new(OwnerId::new());
+    let d = device(&mut reg, "A", true);
+    let req = PairRequest {
+        pairing_id: PairingId::new(),
+        owner_id: reg.owner_id.unwrap(),
+        device_id: DeviceId::new(),
+        device_public_key: key_to_text(&d.key.verifying_key()),
+        alias: "copy".into(),
+        os: "".into(),
+        os_version: "".into(),
+        agent_version: "".into(),
+        addresses: Addresses::default(),
+        created_at: NOW,
+        mac: String::new(),
+    };
+    assert!(reg.add_pending(&req).is_err());
+}

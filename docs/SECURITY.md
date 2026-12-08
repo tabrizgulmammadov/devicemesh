@@ -1,0 +1,56 @@
+# Security model
+
+Status: Phase 0 design. Nothing is implemented.
+Threats and residual risks are in `docs/THREAT_MODEL.md`. Decisions are in `docs/adr/`.
+
+## Principles
+
+1. Identity is a key, never a name, an address or a sender.
+2. Each device has its own key. The loss of one device key affects only that device.
+3. Commands go only from the controller key to one target device, over an authenticated connection, with a signature, a nonce and an expiry.
+4. Email and Telegram are untrusted transports.
+5. The agent runs with low privilege. Only restart and shutdown cross the privilege boundary, with fixed arguments.
+6. No OS password, administrator credential or private key ever leaves the machine that owns it.
+
+## Keys and secrets
+
+| Secret | Holder | Protection | Rotation |
+|--------|--------|------------|----------|
+| Device key (Ed25519) | Agent | ADR 0007 secret storage | Signed rotation, Phase 3 |
+| Controller key (Ed25519) | Bot | Same, on the controller host | Signed rotation, Phase 3 |
+| Mailbox app password | Each agent and the bot | Same | New app password, entered locally on each device |
+| Bot token | Bot | Same | BotFather `/token`, then update the bot secret |
+| Pairing secret | Bot memory only (never on disk), the owner's chat, the agent during `pair` | 10-minute expiry, single use | Closed on use, on expiry and on bot restart |
+
+## Authorization rules
+
+| Action | Allowed if |
+|--------|-----------|
+| Bot accepts a Telegram update | Sender user ID equals the bound owner ID, and the chat is the private chat |
+| Bot accepts an event or a result | Signature is valid, the key registered for the body `device_id` equals the signer, the device is `authorized`, header `X-DeviceMesh-Device-ID` equals the body `device_id` |
+| Bot accepts a pairing request | Open `pairing_id`, not expired, valid MAC, valid signature with the key in the body, new `DeviceId`. The device becomes `pending`, never `authorized`, until the owner approves. |
+| Bot changes a state field | Event `seq` is greater than the `seq` stored for that field |
+| Agent accepts a connection | Peer `EndpointId` equals the pinned controller key |
+| Agent runs a command | Signature by the controller key, `target` equals own `DeviceId`, not expired, nonce matches the session, `op` is in the allowed list, `command_id` is new |
+| Bot shows `Completed` | A signed result from the target device says `completed` |
+
+## Privilege boundary
+
+```mermaid
+flowchart TB
+    IN[Network, mail, config input] --> AG[devicemesh-agent<br/>NT SERVICE\DeviceMeshAgent / _devicemesh]
+    AG -- "op = restart | shutdown<br/>no arguments from input" --> GATE{OS mechanism}
+    GATE -- Windows --> W[SeShutdownPrivilege<br/>InitiateSystemShutdownExW]
+    GATE -- Linux --> L[polkit rule<br/>logind Reboot / PowerOff]
+    GATE -- macOS --> M[sudoers: two fixed command lines]
+```
+
+## Logging rules
+
+- Log event IDs, command IDs, Device IDs, states and error codes.
+- Never log keys, passwords, tokens, pairing codes, message bodies of email, or Telegram message text.
+- The audit journal on each side keeps every command and its result. It keeps the current file and two rotated files of 1 MiB each (ADR 0008). The retention time depends on the number of commands.
+
+## Reporting a vulnerability
+
+Send a report to `devicemesh.app@gmail.com`. Do not open a public issue for a vulnerability.

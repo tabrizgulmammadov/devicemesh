@@ -1,0 +1,5 @@
+# Files that run on Linux or macOS keep LF also in a Windows checkout.
+*.sh text eol=lf
+*.service text eol=lf
+*.rules text eol=lf
+*.plist text eol=lf

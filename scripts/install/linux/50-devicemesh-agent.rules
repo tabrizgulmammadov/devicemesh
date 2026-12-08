@@ -1,0 +1,11 @@
+// DeviceMesh agent (ADR 0007): the user _devicemesh may reboot and power off through logind, nothing else.
+// The -ignore-inhibit actions are not allowed.
+polkit.addRule(function (action, subject) {
+    if (subject.user == "_devicemesh" &&
+        (action.id == "org.freedesktop.login1.reboot" ||
+         action.id == "org.freedesktop.login1.reboot-multiple-sessions" ||
+         action.id == "org.freedesktop.login1.power-off" ||
+         action.id == "org.freedesktop.login1.power-off-multiple-sessions")) {
+        return polkit.Result.YES;
+    }
+});

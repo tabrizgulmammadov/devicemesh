@@ -1,0 +1,200 @@
+# Architecture
+
+Status: Phase 0 design, proposed. No code exists. Each section names the ADR that decides it.
+
+## System view
+
+```mermaid
+flowchart LR
+    OWNER((Owner)) -- Telegram app --> TG[Telegram cloud]
+    TG <-- getUpdates long polling --> BOT
+
+    subgraph CH[Controller host: one owner device]
+      BOT[devicemesh-bot<br/>controller key<br/>device registry]
+    end
+
+    subgraph D1[OFFICE-PC]
+      A1[devicemesh-agent<br/>device key]
+    end
+    subgraph D2[LAPTOP]
+      A2[devicemesh-agent<br/>device key]
+    end
+
+    BOT == "iroh QUIC: signed commands, signed results" ==> A1
+    BOT == "iroh QUIC" ==> A2
+    A1 -- "SMTP: signed events" --> MB[(Owner mailbox)]
+    A2 -- "SMTP: signed events" --> MB
+    MB -- "IMAP: read, label" --> BOT
+    RELAY[[Optional relay<br/>off by default]] -.-> BOT
+    RELAY -.-> A1
+```
+
+| Path | Carries | Latency | Required? |
+|------|---------|---------|-----------|
+| Telegram to bot | Owner requests, results for the owner | Seconds | Yes, for control |
+| Bot to agent (iroh) | Commands, results, live status | Sub-second | Yes, for commands |
+| Agent to mailbox to bot | Events: pairing, boot, IP change, results after reboot | Seconds to minutes | Yes, for discovery |
+| Relay | Encrypted QUIC packets | Adds a hop | No, opt-in (ADR 0003) |
+
+## Applications
+
+| | `apps/agent` | `apps/telegram-bot` |
+|---|---|---|
+| Binary | `devicemesh-agent` | `devicemesh-bot` |
+| Runs on | Each managed device | One owner-chosen device |
+| Service | Windows Service, systemd, LaunchDaemon | Same mechanisms, own service name and own account (ADR 0007) |
+| Holds | Device key, mailbox app password, pinned controller key | Controller key, bot token, mailbox app password, registry |
+| Talks to | Mailbox (send), bot (accept connection) | Telegram, mailbox (read), agents (dial) |
+| Never does | Talk to Telegram, read commands from email | Run device operations |
+
+A controller host can also run an agent. They are two separate services with separate keys.
+
+Planned workspace layout (Phase 1):
+
+```text
+DeviceMesh/
+├── Cargo.toml              workspace
+├── apps/agent/             devicemesh-agent
+├── apps/telegram-bot/      devicemesh-bot
+├── crates/protocol/        shared types, envelope, signatures (library only)
+└── crates/store/           atomic files and CRC journal, ADR 0008 (library only)
+```
+
+## Data model
+
+```mermaid
+erDiagram
+    OWNER ||--o{ DEVICE : owns
+    OWNER {
+      uuid owner_id
+      int telegram_user_id
+      bytes controller_public_key
+    }
+    DEVICE ||--o{ EVENT : emits
+    DEVICE ||--o{ OPERATION : receives
+    DEVICE {
+      uuid device_id "immutable"
+      bytes public_key "iroh EndpointId"
+      string alias "display only"
+      enum auth_state "pending, authorized, revoked"
+      string os
+      string agent_version
+      u64 registered_at
+    }
+    EVENT {
+      uuid event_id
+      uuid device_id
+      u64 seq
+      string event_type
+      u64 created_at
+    }
+    OPERATION {
+      uuid command_id
+      uuid device_id
+      string op
+      enum state
+      u64 issued_at
+    }
+```
+
+### Device registry (in the bot)
+
+The registry is a map `DeviceId -> DeviceRecord` in the bot `state.json`. It is rebuilt from verified events and from the bot journal. Each state field stores the `seq` of the event that set it.
+
+Every signed message from an agent carries `seq` from one counter on that agent: email events, `Hello` and live status results. The bot compares only agent `seq` values, never its own clock, so a live status and a delayed email are ordered correctly.
+
+| Field | Source | Rule |
+|-------|--------|------|
+| `alias`, `os`, `os_version`, `agent_version` | `PAIR_REQUEST`, `BOOT`, `AGENT_UPDATED`, `Hello` | Newer `seq` wins |
+| `registered_at` | Owner approval | Set once |
+| `public_ipv4`, `public_ipv6`, `local_addrs`, `vpn_addrs` | `PAIR_REQUEST`, `BOOT`, `IP_CHANGED`, `VPN_CHANGED`, live status | Newer `seq` wins |
+| `last_boot_at` | `BOOT`, `Hello` | Newer `seq` wins |
+| `last_discovery_at` | Agent network discovery time inside the message | Newer `seq` wins |
+| `last_seen_at` | Any verified event or connection | Maximum |
+| `last_heartbeat_at` | Last successful connection from the bot to the agent. There are no email heartbeats. | Maximum |
+| `connectivity` | Bot dial results | See below |
+| `auth_state` | Pairing, owner approval, `/revoke`, from the bot journal | Owner actions only |
+
+`connectivity` is one of:
+
+| Value | Meaning |
+|-------|---------|
+| `online` | A connection succeeded in the last 2 minutes |
+| `reachable_unverified` | Has addresses, no dial tried since they changed |
+| `unreachable` | Last dial failed. The reason is stored (timeout, no address, CGNAT suspected, UDP blocked suspected) |
+| `expected_offline` | A shutdown was confirmed as accepted |
+| `unknown` | No addresses and no events yet |
+
+An IP address shown to the owner has a label: `verified` (a connection to it succeeded), `last known` (from the newest event), or `stale` (older than 24 hours, or a dial to it failed).
+
+### Consistency limits
+
+- The registry is only as new as the newest delivered event. A deleted or delayed email makes it stale, not wrong.
+- Only the bot has the full registry. Agents know only themselves. If the controller host is lost, the registry can be rebuilt from the mailbox, if the mail is still there and the device keys are still known.
+- No component has a global order of events. Order exists per device (`seq`).
+
+## Agent life cycle
+
+```mermaid
+stateDiagram-v2
+    [*] --> LoadIdentity
+    LoadIdentity --> RecoverJournal: key and config ok
+    LoadIdentity --> Unpaired: no key
+    Unpaired --> [*]: wait for "devicemesh-agent pair"
+    RecoverJournal --> DetectBoot
+    DetectBoot --> WaitNetwork
+    WaitNetwork --> Discover: interface with a route
+    Discover --> Publish: addresses found
+    Publish --> Running: BOOT or RECOVERED queued in outbox
+    Running --> Discover: network change, resume, 30-minute timer
+    Running --> Executing: valid command
+    Executing --> Running: result written
+    Running --> [*]: service stop
+```
+
+Boot detection compares the stored boot marker with the current one (ADR 0007):
+
+| Stored vs current | Event |
+|-------------------|-------|
+| Different boot marker | `BOOT` |
+| Same boot marker, agent was stopped cleanly | No event |
+| Same boot marker, agent crashed or was killed | `RECOVERED` |
+| Network was down for more than 30 minutes | `RECOVERED` with the outage length |
+| Resume from sleep or hibernation, network reconnect | No boot event. Discovery runs again. `IP_CHANGED` only if addresses changed. |
+| Windows Fast Startup user shutdown and power on | Same as resume: the service was not restarted (ADR 0007). |
+
+## Operation states (bot)
+
+The mapping from agent journal records to these states is the table "One state table" in ADR 0006.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Requested
+    Requested --> Authorized: owner confirmed, target resolved to DeviceId
+    Authorized --> Pending: dialing agent
+    Pending --> Unreachable: no path
+    Pending --> Failed: agent rejected (expired, clock_skew, bad_nonce, wrong_target)
+    Pending --> Executing: agent accepted
+    Executing --> Completed: signed COMPLETED
+    Executing --> Failed: signed FAILED or INTERRUPTED
+    Executing --> Uncertain: signed UNCERTAIN
+    Executing --> TimedOut: no result before timeout
+    TimedOut --> Completed: signed COMPLETED arrives later
+    TimedOut --> Failed: signed FAILED or INTERRUPTED arrives later
+    TimedOut --> Uncertain: signed UNCERTAIN arrives later
+    Unreachable --> [*]
+    Completed --> [*]
+    Failed --> [*]
+    Uncertain --> [*]
+```
+
+For shutdown, `Executing` shows "device offline as expected" until the next boot.
+
+## Configuration
+
+| File | Agent keys | Bot keys |
+|------|-----------|----------|
+| `config.toml` | `owner_id`, `controller_key`, `alias`, mailbox host, port, user, `relay` (off), `listen_port`, `stun_servers`, `send_budget_per_day` | `owner_id`, mailbox host, port, user, mailbox folder, `relay` (off), `confirm_power_ops` (on) |
+| `secret` | `DeviceId`, device key, app password | Controller key, bot token, app password |
+
+The paths are in ADR 0008.

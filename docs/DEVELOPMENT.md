@@ -1,0 +1,63 @@
+# Development
+
+Status: Phase 0. No code exists. This file describes the planned setup for Phase 1.
+
+## Prerequisites
+
+| Tool | Why | Install |
+|------|-----|---------|
+| Rust stable (1.100.1 on 2026-12-04) | Build | rustup, from https://rustup.rs |
+| Git | Source control | Already installed on the current machine (2.54.0) |
+| A Telegram account and a test bot | Bot tests | BotFather |
+| The project mailbox with an app password | Email tests | `devicemesh.app@gmail.com`. The same mailbox serves all environments (ADR 0001 amendment) |
+
+Rust 1.100.1 is installed on the development machine with the `x86_64-pc-windows-gnu` toolchain (no Visual Studio needed). It uses the installed WinLibs `gcc` for C code.
+
+## Build targets
+
+| OS | Target triple | Built on |
+|----|---------------|----------|
+| Windows x64 | `x86_64-pc-windows-msvc` | Windows runner |
+| Linux x64 | `x86_64-unknown-linux-gnu` | Linux runner |
+| Linux ARM64 | `aarch64-unknown-linux-gnu` | Linux runner (cross) |
+| macOS ARM64 | `aarch64-apple-darwin` | macOS runner |
+| macOS x64 | `x86_64-apple-darwin` | macOS runner |
+
+Windows GNU (`x86_64-pc-windows-gnu`, local development only): iroh 1.6 also builds as a `cdylib`, and GNU ld fails with "export ordinal too large" (more than 65535 exports). `.cargo/config.toml` passes `-Wl,--exclude-all-symbols` for this target. No DeviceMesh binary uses that DLL. MSVC targets are not affected.
+
+Local check for all targets: `cargo check --target <triple>`. macOS targets need a macOS SDK when you build on another OS ([cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild)).
+
+## Planned commands
+
+```powershell
+cargo fmt --all --check
+```
+
+```powershell
+cargo clippy --workspace --all-targets -- -D warnings
+```
+
+```powershell
+cargo test --workspace
+```
+
+```powershell
+cargo deny check
+```
+
+## Local development without a service
+
+Both programs take `--config <dir>` and `--foreground`. In development, use `~/.config/devicemesh/` for the agent and `~/.config/devicemesh-bot/` for the bot. Use a separate test bot (its own BotFather token) and run `devicemesh-bot init` again for development, so that development has its own `OwnerId`. The mailbox is the shared project mailbox. Mail of other environments is skipped by `OwnerId`.
+
+Windows local test of both programs: `powershell -ExecutionPolicy Bypass -File scripts\dev-run.ps1`. It builds both, opens the dev bot (`~/.config/devicemesh-bot-dev`) and the agent (`~/.config/devicemesh-dev`) in their own windows, and on the first run asks for the `/pair` code and the mailbox app password (not stored in history). The dev bot must exist (`devicemesh-bot init`).
+
+## Secrets in development
+
+- Put test secrets only in the `secret` file of the development config directory.
+- `.gitignore` excludes `*.secret`, `*.key`, `.env` and state directories. Check `git status` before each commit.
+
+## Commits
+
+- One topic per commit.
+- No AI tool name and no AI co-author line in commits, PRs, code or docs.
+- Update `memory.md` and the related doc in the same commit as a decision.

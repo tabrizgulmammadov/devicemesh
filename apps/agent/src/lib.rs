@@ -1,0 +1,309 @@
+//! `devicemesh-agent`: the background program on each managed device.
+
+pub mod mail;
+pub mod node;
+pub mod ops;
+pub mod power;
+pub mod stun;
+
+use devicemesh_protocol::{
+    Addresses, DeviceId, Envelope, EventId, Kind, OwnerId, PairRequest, PairingCode, SigningKey,
+    fingerprint, generate_signing_key, key_from_text, key_to_text, pair_mac, secret_key_from_text,
+    secret_key_to_text,
+};
+use devicemesh_store::{Journal, Loaded, StoreError, load_json, save_json, write_atomic};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+pub const AGENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Secret file content (ADR 0008). Never logged, never sent.
+#[derive(Serialize, Deserialize)]
+pub struct Secret {
+    pub device_id: DeviceId,
+    device_key: String,
+    pub mail_password: String,
+}
+
+impl Secret {
+    pub fn signing_key(&self) -> Result<SigningKey, AgentError> {
+        Ok(secret_key_from_text(&self.device_key)?)
+    }
+}
+
+/// `config.toml`. No secrets in this file.
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Config {
+    pub owner_id: OwnerId,
+    /// Pinned controller public key, base64url.
+    pub controller_key: String,
+    pub alias: String,
+    /// Owner mailbox: agents send events to it and log in to it.
+    pub mail_address: String,
+    /// SMTP submission server, `host:port`.
+    pub smtp_server: String,
+    pub send_budget_per_day: u32,
+    /// UDP port of the iroh endpoint. 0 picks a free port at each start.
+    #[serde(default = "default_port")]
+    pub listen_port: u16,
+    /// STUN servers for `public_ip`, `host:port`. Third-party, best effort (docs/NETWORKING.md).
+    #[serde(default = "default_stun")]
+    pub stun_servers: Vec<String>,
+}
+
+fn default_port() -> u16 {
+    node::DEFAULT_PORT
+}
+
+fn default_stun() -> Vec<String> {
+    vec![
+        "stun.cloudflare.com:3478".into(),
+        "stun.l.google.com:19302".into(),
+    ]
+}
+
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// One email event waiting to be sent (docs/EMAIL_INTEGRATION.md).
+#[derive(Debug, Serialize, Deserialize)]
+pub struct OutboxItem {
+    /// The body `event_id` for events; a new ID for a pairing request.
+    pub id: EventId,
+    pub queued_at: u64,
+    pub event_type: String,
+    pub device_id: DeviceId,
+    pub envelope: Envelope,
+}
+
+/// One line of `outbox.jsonl`. An item leaves the outbox only through `Sent`.
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "rec", rename_all = "snake_case")]
+enum OutboxRecord {
+    Queued(OutboxItem),
+    Sent { id: EventId },
+}
+
+#[derive(Debug)]
+pub enum AgentError {
+    Protocol(devicemesh_protocol::Error),
+    Store(StoreError),
+    Usage(String),
+    Mail(String),
+    Net(String),
+}
+
+impl std::fmt::Display for AgentError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            AgentError::Protocol(e) => write!(f, "{e}"),
+            AgentError::Store(e) => write!(f, "{e}"),
+            AgentError::Usage(m) => write!(f, "{m}"),
+            AgentError::Mail(m) => write!(f, "mail: {m}"),
+            AgentError::Net(m) => write!(f, "network: {m}"),
+        }
+    }
+}
+
+impl std::error::Error for AgentError {}
+
+impl From<devicemesh_protocol::Error> for AgentError {
+    fn from(e: devicemesh_protocol::Error) -> Self {
+        AgentError::Protocol(e)
+    }
+}
+
+impl From<StoreError> for AgentError {
+    fn from(e: StoreError) -> Self {
+        AgentError::Store(e)
+    }
+}
+
+/// Files of one agent installation.
+pub struct Paths {
+    pub dir: PathBuf,
+}
+
+impl Paths {
+    pub fn new(dir: impl Into<PathBuf>) -> Self {
+        Self { dir: dir.into() }
+    }
+    pub fn secret(&self) -> PathBuf {
+        self.dir.join("secret")
+    }
+    pub fn config(&self) -> PathBuf {
+        self.dir.join("config.toml")
+    }
+    pub fn outbox(&self) -> PathBuf {
+        self.dir.join("outbox.jsonl")
+    }
+    pub fn state(&self) -> PathBuf {
+        self.dir.join("state.json")
+    }
+    pub fn ops(&self) -> PathBuf {
+        self.dir.join("ops.jsonl")
+    }
+}
+
+pub struct PairInput<'a> {
+    pub code: &'a str,
+    pub alias: &'a str,
+    pub mail_address: &'a str,
+    pub smtp_server: &'a str,
+    pub mail_password: String,
+    pub now_ms: u64,
+}
+
+pub struct PairOutput {
+    pub device_id: DeviceId,
+    pub fingerprint: String,
+}
+
+/// `devicemesh-agent pair`: create the device identity, pin the controller key,
+/// and queue a signed `PAIR_REQUEST` for the owner mailbox (ADR 0004).
+pub fn pair(paths: &Paths, input: PairInput<'_>) -> Result<PairOutput, AgentError> {
+    let code = PairingCode::decode(input.code).map_err(|_| {
+        AgentError::Usage(
+            "not a valid pairing code; copy the full dm1-... code from Telegram".into(),
+        )
+    })?;
+    if input.now_ms > code.expires_at {
+        return Err(AgentError::Usage(
+            "the pairing code expired; create a new one with /pair".into(),
+        ));
+    }
+    if input.alias.trim().is_empty() || input.mail_password.is_empty() {
+        return Err(AgentError::Usage(
+            "alias and mail password are required".into(),
+        ));
+    }
+    if !matches!(load_json::<Secret>(&paths.secret())?, Loaded::Missing) {
+        return Err(AgentError::Usage(format!(
+            "{} already holds a device identity. Pairing again needs a new identity: \
+             revoke the old device, then remove that directory.",
+            paths.dir.display()
+        )));
+    }
+    std::fs::create_dir_all(&paths.dir).map_err(StoreError::Io)?;
+
+    let key = generate_signing_key()?;
+    let device_id = DeviceId::new();
+    save_json(
+        &paths.secret(),
+        &Secret {
+            device_id,
+            device_key: secret_key_to_text(&key),
+            mail_password: input.mail_password,
+        },
+    )?;
+
+    let config = Config {
+        owner_id: code.owner_id,
+        controller_key: key_to_text(&code.controller_key),
+        alias: input.alias.trim().to_owned(),
+        mail_address: input.mail_address.to_owned(),
+        smtp_server: input.smtp_server.to_owned(),
+        send_budget_per_day: 20,
+        listen_port: default_port(),
+        stun_servers: default_stun(),
+    };
+    let toml = toml::to_string(&config).map_err(|e| AgentError::Usage(e.to_string()))?;
+    write_atomic(&paths.config(), toml.as_bytes())?;
+
+    let public = key.verifying_key();
+    let request = PairRequest {
+        pairing_id: code.pairing_id,
+        owner_id: code.owner_id,
+        device_id,
+        device_public_key: key_to_text(&public),
+        alias: config.alias.clone(),
+        os: std::env::consts::OS.to_owned(),
+        // shortcut: OS version and addresses are empty until network discovery exists (phase 1 step 7).
+        os_version: String::new(),
+        agent_version: AGENT_VERSION.to_owned(),
+        addresses: Addresses::default(),
+        created_at: input.now_ms,
+        mac: pair_mac(&code, device_id, &public),
+    };
+    queue(
+        paths,
+        OutboxItem {
+            id: EventId::new(),
+            queued_at: input.now_ms,
+            event_type: "PAIR_REQUEST".into(),
+            device_id,
+            envelope: Envelope::seal(Kind::Pair, &request, &key)?,
+        },
+    )?;
+
+    Ok(PairOutput {
+        device_id,
+        fingerprint: fingerprint(&public),
+    })
+}
+
+pub(crate) fn queue(paths: &Paths, item: OutboxItem) -> Result<(), AgentError> {
+    let (mut outbox, _) = Journal::open::<OutboxRecord>(&paths.outbox())?;
+    outbox.append(&OutboxRecord::Queued(item))?;
+    Ok(())
+}
+
+/// Items queued and not yet accepted by the SMTP server, oldest first.
+pub fn pending(paths: &Paths) -> Result<Vec<OutboxItem>, AgentError> {
+    let (_, records) = Journal::open::<OutboxRecord>(&paths.outbox())?;
+    let sent: std::collections::HashSet<EventId> = records
+        .iter()
+        .filter_map(|r| match r {
+            OutboxRecord::Sent { id } => Some(*id),
+            OutboxRecord::Queued(_) => None,
+        })
+        .collect();
+    Ok(records
+        .into_iter()
+        .filter_map(|r| match r {
+            OutboxRecord::Queued(item) if !sent.contains(&item.id) => Some(item),
+            _ => None,
+        })
+        .collect())
+}
+
+/// Record that the SMTP server accepted the item.
+pub fn mark_sent(paths: &Paths, id: EventId) -> Result<(), AgentError> {
+    let (mut outbox, _) = Journal::open::<OutboxRecord>(&paths.outbox())?;
+    outbox.append(&OutboxRecord::Sent { id })?;
+    Ok(())
+}
+
+/// Read the identity and config. Used by every command after `pair`.
+pub fn load(paths: &Paths) -> Result<(Secret, Config), AgentError> {
+    let secret = match load_json::<Secret>(&paths.secret())? {
+        Loaded::Primary(s) | Loaded::Backup(s) => s,
+        Loaded::Missing => {
+            return Err(AgentError::Usage(
+                "no device identity; run `devicemesh-agent pair` first".into(),
+            ));
+        }
+        // Never create a new identity silently (docs/TESTING.md).
+        Loaded::Corrupt => {
+            return Err(AgentError::Usage(format!(
+                "{} is damaged; the device must pair again",
+                paths.secret().display()
+            )));
+        }
+    };
+    let text = std::fs::read_to_string(paths.config()).map_err(StoreError::Io)?;
+    let config: Config = toml::from_str(&text).map_err(|e| AgentError::Usage(e.to_string()))?;
+    key_from_text(&config.controller_key)?;
+    Ok((secret, config))
+}
+
+pub fn default_dir() -> PathBuf {
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .unwrap_or_default();
+    Path::new(&home).join(".config").join("devicemesh")
+}

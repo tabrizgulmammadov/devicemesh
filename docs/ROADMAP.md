@@ -1,0 +1,61 @@
+# Roadmap
+
+Current phase: **Phase 1, in progress.** Phase 0 approved on 2026-12-04.
+A phase starts only after the owner approves it.
+
+## Phase 0: workspace, research, architecture (done, approved 2026-12-04)
+
+- [x] Cargo workspace and project rules.
+- [x] Research: P2P, Rust and Go, email, Telegram, OS security, persistence.
+- [x] ADRs 0001 to 0010 (status `Proposed`).
+- [x] Threat model and security model.
+- [x] Owner accepted the ADRs. Defaults recorded in `memory.md`.
+
+## Phase 1: minimal working system
+
+Scope: bot-to-agent connections over LAN and VPN paths only. No NAT traversal and no relay work. Public IP discovery (STUN, port mapping) is in scope because the events report it.
+
+1. Cargo workspace with `apps/agent`, `apps/telegram-bot`, `crates/protocol`. CI with fmt, clippy, test and `cargo deny` on three OSes.
+2. `crates/protocol`: envelope, signatures, event and command types, `seq` rules. With all tests from the `protocol-change` skill.
+3. Agent: identity, config, secret file, state, journal, outbox. Runs in the foreground.
+4. Bot: `init`, owner binding, Telegram client, registry.
+5. Email: SMTP send on the agent, IMAP read and labels on the bot. Run the open Gmail checks.
+6. Pairing and revocation.
+7. iroh connection with the relay off. Commands: `status`, `uptime`, `net_diag`, `public_ip`. Status: code and loopback tests done 2026-12-08 (Windows); live test on two machines not done.
+8. Restart and shutdown with the journal and boot detection. Status: code, unit and loopback tests done 2026-12-08 (Windows). Linux and macOS: not checked. A real restart and shutdown on each OS: not done. ADR 0015 (Windows `shutdown.exe`) is Proposed.
+9. Service install on Windows, Linux, macOS. Status 2026-12-08: agent scripts in `scripts/install/<os>/` and the Windows `service` subcommand (ADR 0016, Proposed). Linux: tested in WSL Ubuntu 26.04. Windows and macOS: not run. Bot service: not started.
+10. Resource measurement gate (ADR 0002).
+11. Telegram Mini App UI (owner request 2026-12-08, ADR 0011 accepted 2026-12-08): spike, bot side, page.
+
+Done when: all Phase 1 cases in `docs/TESTING.md` pass on all three OSes, or the gap is written down.
+
+## Phase 2: P2P connectivity
+
+- Public IPv6 and port-mapped IPv4 paths.
+- Opt-in relay (self-hosted `iroh-relay` or n0 public for tests), path type shown.
+- Connection recovery after network change and resume.
+- Network lab tests: CGNAT, symmetric NAT, UDP blocked.
+- `/connect`.
+
+## Phase 3: advanced management
+
+- Key rotation for devices and the controller.
+- Controller key backup and move to another host.
+- Event payload encryption, if not done in Phase 1.
+- More operations, each with its own ADR and threat review.
+- Better Telegram UX (the Mini App moved to Phase 1, item 11).
+
+## Phase 4: remote desktop (needs a separate approval)
+
+- Evaluate FreeRDP (Apache-2.0) and noVNC (MPL-2.0) first. RustDesk is AGPL-3.0 and TigerVNC is GPL-2.0, so their reuse needs a license decision.
+- Visible session indicator, explicit consent, no hidden capture, no bypass of OS privacy permissions.
+- Known limits: Windows secure desktop and Session 0, Wayland portal permissions, macOS Screen Recording permission that cannot be granted silently.
+- Transport over iroh, never through Telegram.
+
+## Phase 5: hardening
+
+- External security review.
+- Signed self-update with rollback.
+- Recovery tests, performance, resource use.
+- Release signing: decided 2026-12-08, free path on every OS (ADR 0017). Later: SignPath Foundation for Windows after the first public release.
+- Release packages per OS (ADR 0017, Accepted 2026-12-08): release workflow, NSIS setup `.exe`, nFPM `.deb` and `.rpm`, macOS `.pkg`, `devicemesh-pair` script. Status 2026-12-08: not started.

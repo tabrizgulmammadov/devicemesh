@@ -1,0 +1,123 @@
+# Telegram integration
+
+Status: Phase 1. Decision: ADR 0009. Implemented (Windows tests only): `init`, `rebind-owner`, `run` with long polling, owner binding by `/start` link, owner-only filter, `update_id` journal, `/help`, `/pair`, `/approve`, `/revoke`, a short `/devices` list (alias, Device ID prefix, OS, authorization state). Other device commands: planned.
+
+## Setup by the owner
+
+1. Create a bot with BotFather. Keep the token.
+2. On the controller host, set `DEVICEMESH_BOT_TOKEN` and `DEVICEMESH_MAIL_PASSWORD` in your terminal. Then run `devicemesh-bot init --bot <bot username> --mail <mailbox address>`.
+3. Run `devicemesh-bot run`.
+4. Open the printed link `https://t.me/<bot>?start=<token>` within 10 minutes. The bot binds your numeric Telegram user ID.
+
+If Gmail rejects the mail app password (for example after an account password change): set `DEVICEMESH_MAIL_PASSWORD` to a new app password, run `devicemesh-bot set-mail-password`, and restart `run`.
+
+If the owner loses the Telegram account: run `devicemesh-bot rebind-owner`, restart `run`, and open the new link from the new account.
+
+## Commands
+
+| Command | Does | Needs a connection to the agent |
+|---------|------|---------------------------------|
+| `/devices` | List all devices. Now: alias, Device ID prefix, OS, authorization state. Status: planned | No (uses the registry) |
+| `/device <name>` | Details of one device | No |
+| `/status <name>` | Live status: alias, OS, agent version, uptime, addresses. Status: implemented (step 7) | Yes |
+| `/uptime <name>` | Uptime and boot time. Status: implemented (step 7) | Yes |
+| `/publicip <name>` | Public IPv4 by STUN from the device, public IPv6 from its interfaces. Status: implemented (step 7) | Yes |
+| `/ip <name>` | Addresses with labels (verified, last known, stale) | No, plus live check if online |
+| `/netdiag <name>` | Network diagnostics: listen sockets and addresses. Status: implemented (step 7); VPN, mapped port and path type planned | Yes |
+| `/restart <name>` | Restart, with a confirm step | Yes |
+| `/shutdown <name>` | Shut down, with a confirm step | Yes |
+| `/pair` | Create a pairing code: 10 minutes, one use, closed by a bot restart | No |
+| `/approve <Device ID>` | Approve a pending device after the fingerprint comparison. Needs the full Device ID | No |
+| `/revoke <name>` | Revoke a device. A name or a prefix answers with the full Device ID to send; the full Device ID revokes | No |
+| `/connect <name>` | Phase 2: open and test a P2P path | Yes |
+| `/sessions <name>` | Phase 4: remote desktop sessions | Yes |
+
+Without `<name>`, the bot shows a keyboard with all authorized devices.
+
+## Mini App (ADR 0011, spike in progress)
+
+A static web page in `apps/telegram-bot/miniapp/`, hosted on a free HTTPS static host (`miniapp_url` in the bot config).
+
+Spike code (2026-12-08, Windows tests only): the bot sends the keyboard button with each reply if `miniapp_url` is set, builds the snapshot, and accepts three actions from the page: `devices`, `pair`, `ping` (more actions since ADR 0013, below). Parser tests: owner-only, strict JSON, 4096-byte limit, unknown actions refused. The page was checked in a desktop browser only: snapshot shown, CSP blocks nothing. Not yet tested inside Telegram.
+
+Setup for the spike:
+
+1. Create a public GitHub repository. Upload the files of `apps/telegram-bot/miniapp/` to its root, including `.nojekyll`.
+2. Open Settings, then Pages. Under "Build and deployment", set "Source" to "Deploy from a branch", branch `main`, folder `/` ([GitHub Docs](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site)).
+3. Add `miniapp_url = "https://<user>.github.io/<repo>/"` to the bot `config.toml`. Restart `devicemesh-bot run`.
+4. Send `/help`. Tap "Open DeviceMesh". Open "Spike checks" and tap "Send test data".
+
+Done for the dev bot on 2026-12-08: public repository `tabrizgulmammadov/devicemesh-miniapp` (page files only, one commit), Pages built, `https://tabrizgulmammadov.github.io/devicemesh-miniapp/` returns HTTP 200 for the page, `app.js` and `app.css`. The page files exist in two places: this repository is the source. If a page file changes, push it to the Pages repository too.
+
+App-first (ADR 0013, Proposed; code done 2026-12-08, Windows tests and a desktop browser only):
+
+| Page button | `sendData` | Bot answer |
+|-------------|------------|------------|
+| Refresh list | `{"v":1,"op":"devices"}` | One line with the device count |
+| Pair device | `{"v":1,"op":"pair"}` | The code, with an inline "Copy code" button |
+| Status, Uptime, Net diag, Public IP | `{"v":1,"op":"status","dev":ID}` | The result from the device (authorized devices only) |
+| Approve (pending) | `{"v":1,"op":"approve","dev":ID}` | Alias, Device ID, fingerprint, buttons `/approve ID` and `/revoke ID` |
+| Revoke or Reject | `{"v":1,"op":"revoke","dev":ID}` | Alias, Device ID, button `/revoke ID` |
+| Restart, Shut down | `{"v":1,"op":"restart","dev":ID}` | The confirm question with the button `/restart ID confirm` (authorized devices only) |
+
+The snapshot also has `p` (expiry of the open pairing code) and, per device, `l` (last operation, outcome, time). The code and the command output stay in the chat.
+
+- The bot opens it only from a reply keyboard button. The bot puts a display snapshot in the URL fragment `#s=...`.
+- The page sends one action with `sendData` (up to 4096 bytes) and closes. The bot gets it as `web_app_data` in a normal message.
+- The bot treats the page as untrusted input. Restart and shutdown still need the bot's confirm step in the chat.
+- Remote desktop never runs in the Mini App (browser iroh is relay-only).
+- Spike results inside Telegram (fragment kept, URL length, CSP, delivery with long polling): not yet tested. The URL is 7596 characters for 50 devices with 32-character aliases (test `mini_app_snapshot_is_in_the_fragment_with_plain_aliases`). If a send with the button fails, the bot sends the reply again without the button.
+
+## Name resolution
+
+```mermaid
+flowchart TD
+    N[Owner types a name] --> M{How many devices match the alias?}
+    M -- 0 --> E[Show "no device" and the list]
+    M -- 1 --> R[Resolve to DeviceId]
+    M -- more --> K[Keyboard: alias, DeviceId first 8 chars, OS, last seen]
+    K --> R
+    R --> C{Power operation?}
+    C -- yes --> Y[Confirm: alias, full DeviceId, operation]
+    C -- no --> X[Run]
+    Y --> X
+```
+
+The bot resolves the name to a `DeviceId` before it creates the command. The command contains only the `DeviceId`.
+
+Now (step 7): only approved devices match. A name is the alias (case ignored), a Device ID prefix of 8 or more characters, or the full Device ID. More than one match gives a text list of commands with the full Device ID, not a keyboard yet.
+
+## Device list format
+
+```text
+OFFICE-PC   3f9a1c2e   Windows 11   online      203.0.113.7 (verified)   VPN on    v0.1.0   seen 1 min ago
+LAPTOP      8d21b0f4   macOS 15     unreachable 198.51.100.4 (stale)     VPN off   v0.1.0   seen 2 d ago
+SERVER-01   c07e9a55   Ubuntu 24.04 unknown     -                        -         v0.1.0   never
+```
+
+## Operation messages
+
+The bot sends one message per operation and edits it when the state changes:
+`Requested`, `Authorized`, `Pending`, `Executing`, `Completed`, `Failed`, `Timed out`, `Unreachable`, `Result uncertain`.
+States and transitions are in `docs/ARCHITECTURE.md`.
+
+Restart and shutdown (step 8): `/restart NAME` or `/shutdown NAME` only asks. The question shows the alias and the full Device ID, and says that open apps close without saving. The owner taps `/restart <Device ID> confirm` within 2 minutes. The bot keeps only one question, in memory. The next `/restart` or `/shutdown` message, or a Restart or Shut down tap in the page, uses or replaces it. A bot restart clears it. The device answers `started`. The final result comes later: in `Hello` on the next dial, or in a `BOOT` or `OPERATION_RESULT` email. The bot shows it once and sends a signed `Ack` on the next dial to that device.
+
+Now (step 7): no `Requested` message and no edits. The bot journals `command_sent` (with the `update_id`) before the dial and `command_done` after it, then sends one reply: the device output, `failed`, `rejected` with the reason, or `unreachable` with the reason. Device text is shown with control, bidi and zero-width characters replaced by `?`, at most 2000 characters.
+
+## Rules
+
+- Only the bound user ID in the private chat. Other updates are ignored.
+- No keys, passwords, tokens or pairing secrets in messages, except the pairing code itself, in the owner's private chat. Planned: the bot deletes that message after the device pairs or the code expires. Now the message stays in the chat; the code is useless after use or expiry.
+- No screen frames or bulk data. Telegram carries text and small keyboards only.
+- Rate: at most about 1 message per second per chat ([FAQ](https://core.telegram.org/bots/faq)). The bot edits messages instead of sending new ones.
+- `callback_data` holds an opaque short key, at most 64 bytes ([Bot API](https://core.telegram.org/bots/api)).
+- Aliases are escaped before they are shown.
+
+## Outage behavior
+
+| Case | Behavior |
+|------|----------|
+| Telegram unreachable | Bot retries `getUpdates` with backoff. Results and notifications wait in the bot outbox. |
+| Bot off for more than 24 hours | Telegram drops old updates ([Bot API](https://core.telegram.org/bots/api)). The owner sends them again. |
+| Delayed result | The operation message is edited when the result arrives, also after a reboot. |

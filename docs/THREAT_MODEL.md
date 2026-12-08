@@ -1,0 +1,83 @@
+# Threat model
+
+Status: Phase 1. Mitigations describe the design in `docs/adr/`. `memory.md` lists what is implemented.
+
+## Assets
+
+| Asset | Where it is | Why it matters |
+|-------|-------------|----------------|
+| Controller key | Bot secret file, controller host | Signs commands to all devices |
+| Device keys | Agent secret file, one per device | Signs events and results of one device |
+| Mailbox app password | Each agent, and the bot | Full mailbox access (Gmail) |
+| Bot token | Bot secret file | Control of the Telegram bot |
+| Owner Telegram account | Owner's phone and clients | Sends commands through the bot |
+| Device addresses and status | Mailbox, bot registry | Location and reachability data |
+| Power to restart and shut down | Each agent | Availability of each device |
+
+## Trust boundaries
+
+```mermaid
+flowchart LR
+    subgraph Untrusted
+      TG[Telegram cloud]
+      MP[Mail provider]
+      NET[Internet, NAT, relay]
+    end
+    subgraph ControllerHost[Controller host]
+      BOT[devicemesh-bot]
+    end
+    subgraph Device[Each device]
+      AG[devicemesh-agent<br/>low privilege]
+      OS[OS power API<br/>polkit / SeShutdown / sudoers]
+    end
+    TG -- updates --> BOT
+    MP -- IMAP --> BOT
+    BOT -- iroh QUIC --> NET --> AG
+    AG -- SMTP --> MP
+    AG -- restart, shutdown only --> OS
+```
+
+## Threats
+
+Likelihood: L (needs a rare skill or rare access), M (plausible for a targeted attacker), H (expected to happen).
+
+| ID | Threat | Attack scenario | Impact | Likelihood | Mitigation | Residual risk |
+|----|--------|-----------------|--------|------------|------------|---------------|
+| T1 | Compromised Telegram account | Attacker takes the owner's Telegram session and sends `/restart` or `/shutdown` through the bot | Restart and shutdown of devices. Status data leak. Rogue device approval. | M | Bot accepts only the bound user ID. Confirm step for power operations: a chat button with the full `DeviceId`, valid 2 minutes, one use. Only fixed MVP operations exist. Pairing a rogue device also needs the mailbox app password (T11). Audit journal on the controller host. | High while the account is compromised. Owner must secure Telegram (2FA password) and can stop the bot locally. |
+| T2 | Compromised mailbox | Attacker gets the app password from a device or the provider | Reads device addresses. Deletes or delays events. Sends mail. | M | Events are signed per device. Bot ignores unsigned, unknown-key and revoked-key mail. Dedicated mailbox. Commands never use email. | Address data leaks (payload not encrypted in MVP, ADR 0005 open point). Events can be deleted, so the registry can be stale. Mailbox labels are a view only: the attacker can set or remove them. |
+| T3 | Compromised device | Malware with admin rights on one managed device | Device key and mailbox password stolen. | M | Keys are per device. Revoke that device. Other devices keep their keys. The controller key is not on agents. | The mailbox password must be rotated on all other devices. |
+| T4 | Stolen device identity | Copy of a device's secret file used on another machine | Forged events from that device. Commands to the copy only if the controller dials it. | L | Revoke. Windows DPAPI binds the secret to the machine account. File permissions on Linux and macOS. | On Linux and macOS, root or a disk image can copy the key. Disk encryption reduces this. |
+| T5 | Forged event | Attacker sends mail with DeviceMesh headers and subject | Wrong IP or status in the registry | H | Signature check with the key from the registry. Header and payload mismatch goes to quarantine. | None for forgery. Spam volume can cost IMAP bandwidth. |
+| T6 | Replayed command | Attacker records a command and sends it again | Second restart | L | Session nonce, 60-second expiry, command ID journal, iroh peer authentication. | Very low. |
+| T7 | Malicious or delayed email | Attacker or provider delays an old `IP_CHANGED` event | Old IP overwrites new IP | M | Per-field sequence numbers. Older `seq` never overwrites newer state. Event ID deduplication. | Delayed events make state stale, not wrong. |
+| T8 | Mail provider compromise | Provider reads or changes mail | Same as T2, at scale | L | Same as T2. | Provider sees addresses and event times. |
+| T9 | P2P interception | Man in the middle on the network or a relay | Read or change commands | L | QUIC with TLS 1.3, peer keys pinned on both sides. Relay forwards ciphertext only. | Traffic metadata (timing, size, IPs) visible. |
+| T10 | NAT traversal abuse | Attacker uses the open UDP port or port mapping to scan or flood the agent | Exposure of a listener, CPU use | M | Agent accepts only the pinned controller key: after the QUIC handshake it closes any other key before it sends anything (`node.rs` `session`). At most `MAX_CONNECTIONS` (8) connections in handshake or open at one time; more are refused (`serve`, tested). Port mapping can be turned off. | The UDP port is visible to scanners. A flood can fill the 8 slots and delay the owner's command. No per-address rate limit yet. |
+| T11 | Unauthorized pairing | Attacker sends `PAIR_REQUEST` mail | Rogue device in the registry | M | One-time secret from the owner's chat, MAC, 10-minute expiry, single use, owner approval with fingerprint comparison. The secret stays in bot memory only; a bot restart closes all open codes. | An attacker with the owner's Telegram (T1) and the mailbox app password (T2) can pair a machine of their own. It can report only about itself and receives only commands for its own `DeviceId`. |
+| T11a | Cross-device forgery by a paired device | A paired device signs an event or a result that names another `DeviceId` | Wrong state for another device | M | The bot requires `registry[body.device_id].key == signer` (SECURITY.md). | None if the check is implemented. Covered by a required test. |
+| T12 | Device name collision | Two devices named `LAPTOP`, owner targets the wrong one | Restart of the wrong device | H | Aliases are display text. Collision shows a selection list with `DeviceId` prefix, OS and last seen. Confirm step shows the resolved `DeviceId`. | Owner error is still possible. |
+| T13 | Local credential theft | A local user reads the agent secret or config | Mailbox and device key leak | M | Secret file readable only by the service account (ACL or 0600). No secrets in `config.toml` or logs. | Administrators and root can read it. |
+| T14 | Privilege escalation through the agent | Bug in email, Telegram or network parsing code | Attacker runs code as the agent | L | Agent has low privilege, systemd hardening, no shell calls, size limits, no `unwrap` on input. Remote input selects only a fixed operation. | Attacker gets the agent account and the power operations. |
+| T15 | Malicious update | Attacker replaces a release file or the GitHub release | Code execution on every device | L | minisign signatures, artifact attestations, no auto-update in MVP. | Owner can install an unsigned file by mistake. The minisign key is a GitHub Actions secret (ADR 0017): control of the repository or a workflow can sign a malicious file; the attestation names the workflow run. No OS code signing in the MVP, so SmartScreen and Gatekeeper warn on every release. |
+| T16 | Dependency compromise | A crate release with malicious code | Code execution on every device | L | `cargo deny`, `cargo audit`, committed `Cargo.lock`, small dependency list, review of updates. | Supply chain attacks that are not yet known. |
+| T17 | Denial of service | Flood of mail, Telegram spam, UDP flood, send budget used up by a boot loop | No events or commands | M | Ignore non-owner Telegram updates. Agent send budget. Outbox coalescing. Connection rate limits. | A flood of the mailbox can hide real events until it stops. |
+| T18 | Telegram or email outage | Provider is down | No control, or no events | M | Agents keep events in the outbox and retry with backoff. Commands work without email. Bot status shows the outage. | No remote control while Telegram is down. |
+| T19 | Controller host compromise | Malware on the controller host | Controller key and bot token stolen. Commands to all devices. | L | Run the bot on a trusted, updated host. Secret file protection. Controller key rotation (Phase 3). | Full control of all devices until the owner re-pairs them. This is the most valuable target. |
+| T21 | Bot token theft | Attacker reads the bot token from the controller host, a backup or a log | Attacker polls updates and gets the owner's requests and pairing codes. Can send messages as the bot. Cannot sign commands. | L | Token only in the bot secret file, never logged. Bot sees `409 Conflict` or missing updates when a second poller exists, and alerts the owner (behavior to verify). Owner revokes the token with BotFather `/token`. | A stolen pairing code plus the mailbox password allows a rogue pairing (T11). |
+| T22 | Leaked start link | Someone sees the `init` or `rebind-owner` link (terminal scrollback, screen share, Telegram servers see the `/start` payload) and opens it first | That account becomes the owner (T1) | L | Link works once and for 10 minutes. Only a SHA-256 of the token is stored. The bot prints the bound numeric user ID on the controller host. If the bot does not answer the owner's link, the owner runs `rebind-owner`. | Control by the attacker until the owner notices and rebinds. |
+| T23 | Spoofed approval message | A pairing request carries an alias with a line break or a right-to-left mark, so the message to the owner shows a fake `Fingerprint:` line or a reordered Device ID | Owner approves a rogue device (T11) | L | The bot shows alias and OS with letters, digits, space and `-_.()` only, at most 32 characters. `/approve` and `/revoke` need the full Device ID; an alias or a prefix does not act. | A look-alike alias (homoglyphs). The fingerprint comparison is still the check. |
+| T24 | Altered Mini App page (ADR 0011) | Attacker changes the static page at `miniapp_url` (host account, repository or DNS) | False device data shown. Operations requested in the owner's name | L | Page is untrusted input. Bot parses `web_app_data` into typed values and checks the registry. Restart and shutdown need the bot's own confirm step in the chat. Approve and revoke from the page only ask: the bot shows the fingerprint from its registry, and the owner taps a chat button (ADR 0013). The pairing code and command output never go into the page. CSP `connect-src 'none'`. Snapshot in the URL fragment, not sent to the host. | Owner can confirm a requested power operation, approve or revoke by mistake. An altered page can start read-only operations in the owner's name. False status display until the owner checks with a text command. |
+| T25 | Address steering by a paired device | A rogue or compromised paired device reports addresses of a third party in its signed events | When the owner sends a command to that device, the bot sends QUIC handshake packets to the third party | L | Only after an owner command. One dial per command, 30-second timeout. The handshake fails without that device's key. | A few packets per command to an address the device chose. |
+| T26 | Planted service data folder (ADR 0016) | A normal local user creates `%ProgramData%\DeviceMesh\agent` with a `secret` and a `config.toml` that pins their own controller key before the owner installs the service | The installer sees a paired device. The service runs with the attacker's identity and obeys their commands, restart and shutdown included | L | The Windows installer refuses a `DeviceMesh` or `agent` folder that is a link or is not owned by Administrators, SYSTEM or the installing user, then removes inherited access. On Linux and macOS the parent folders are writable by root only. | A folder made by an administrator account is trusted. |
+| T20 | Clock skew | Device clock is wrong | Valid commands rejected, or events ordered wrongly | M | Order events by `seq`, not time. Command skew limit with a clear `clock_skew` error. | Commands fail until the clock is fixed. |
+
+## What signatures do not solve
+
+- A signature proves which key signed. It does not prove that the owner wanted the action (T1, T19).
+- A signature does not stop deletion or delay of mail (T2, T7, T17).
+- A signature does not hide data (T2, T8).
+- A signature does not help if the private key is stolen (T3, T4, T19).
+
+## Review
+
+Update this file when a change adds a new input, a new secret, a new privilege or a new external service. Use the `threat-review` skill.

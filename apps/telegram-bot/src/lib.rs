@@ -1,0 +1,1289 @@
+//! `devicemesh-bot`: the owner's Telegram bot and controller.
+
+pub mod dial;
+pub mod mail;
+pub mod registry;
+pub mod telegram;
+
+use devicemesh_protocol::{
+    CommandId, DeviceId, Envelope, Op, OpResult, OpState, OwnerId, PairRequest, PairingCode,
+    PairingId, SigningKey, VerifyingKey, bytes_to_text, fingerprint, generate_signing_key,
+    key_from_text, key_to_text, random_bytes, secret_key_from_text, secret_key_to_text,
+};
+use devicemesh_store::{Journal, Loaded, StoreError, load_json, save_json, write_atomic};
+use registry::{AuthState, DeviceRecord};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use telegram::Update;
+
+/// The `/start` link works once and for this long (ADR 0004).
+pub const START_TOKEN_TTL_MS: u64 = 10 * 60 * 1000;
+
+/// A pairing code works once and for this long (ADR 0004).
+pub const PAIRING_TTL_MS: u64 = 10 * 60 * 1000;
+
+/// How long a restart or shutdown question waits for the owner's confirm tap.
+pub const CONFIRM_TTL_MS: u64 = 2 * 60 * 1000;
+
+pub const HELP: &str = "DeviceMesh bot. Tap Open DeviceMesh: every action is a button there.\n\
+Text commands also work:\n\
+/pair: create a code that pairs one new device\n\
+/approve DEVICE-ID: approve a paired device after you compare the fingerprint\n\
+/devices: list the devices\n\
+/status NAME, /uptime NAME, /netdiag NAME, /publicip NAME: ask the device directly\n\
+/restart NAME, /shutdown NAME: the bot asks first, then you tap the confirm button\n\
+/revoke NAME: revoke a device\n\
+/help: show this text";
+
+/// Bot profile (`devicemesh-bot profile`). Limits from the Bot API: name 64, short 120, description 512.
+pub const PROFILE_NAME: &str = "DeviceMesh";
+pub const PROFILE_SHORT: &str = "Manage your own Windows, Linux and macOS devices from Telegram. Private: answers only its owner.";
+pub const PROFILE_DESCRIPTION: &str = "DeviceMesh. Connect. Control. Anywhere.\n\n\
+This bot controls the devices of one owner: list, status, uptime, network diagnostics, \
+public IP, restart and shutdown. Each device runs devicemesh-agent. Commands are signed \
+and go directly to the device.\n\n\
+This is a private bot. It answers only the Telegram account that set it up and ignores everyone else.";
+
+/// Command menu, shown only in the owner's chat. Every entry is a command that `handle` knows.
+pub const COMMANDS: [(&str, &str); 11] = [
+    ("devices", "List your devices"),
+    ("status", "Status of a device: /status NAME"),
+    ("uptime", "Uptime of a device: /uptime NAME"),
+    ("netdiag", "Network diagnostics: /netdiag NAME"),
+    ("publicip", "Public IP of a device: /publicip NAME"),
+    ("restart", "Restart a device (asks to confirm)"),
+    ("shutdown", "Shut down a device (asks to confirm)"),
+    ("pair", "Create a code to pair one new device"),
+    ("approve", "Approve a paired device: /approve DEVICE-ID"),
+    ("revoke", "Revoke a device: /revoke NAME"),
+    ("help", "Show help"),
+];
+
+/// Secret file content (ADR 0008). Never logged, never sent.
+#[derive(Serialize, Deserialize)]
+pub struct Secret {
+    controller_key: String,
+    pub bot_token: String,
+    pub mail_password: String,
+}
+
+impl Secret {
+    pub fn controller_key(&self) -> Result<SigningKey, BotError> {
+        Ok(secret_key_from_text(&self.controller_key)?)
+    }
+}
+
+/// `config.toml`. No secrets in this file.
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Config {
+    pub owner_id: OwnerId,
+    /// Telegram username of the bot, without `@`. Only used to print the start link.
+    pub bot_username: String,
+    /// Owner mailbox that the bot reads.
+    pub mail_address: String,
+    /// IMAP server with implicit TLS, `host:port`.
+    #[serde(default = "gmail_imap")]
+    pub imap_server: String,
+    /// HTTPS address of the Mini App page (ADR 0011). None: no keyboard button.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub miniapp_url: Option<String>,
+}
+
+fn gmail_imap() -> String {
+    "imap.gmail.com:993".into()
+}
+
+/// Set the TLS crypto provider once for reqwest and IMAP. Err means one is set already.
+// shortcut: ring has no post-quantum key exchange (deprecated in rustls 0.23.48), same as the agent's lettre; move both to aws-lc-rs with an ADR.
+#[allow(deprecated)]
+pub fn install_crypto() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
+pub const STATE_SCHEMA_VERSION: u32 = 1;
+
+/// `state.json`: a cache that can be rebuilt from the mailbox (ADR 0008).
+/// The registry and the read position are saved together, so a crash never
+/// moves the position past an event that the registry does not hold.
+#[derive(Serialize, Deserialize)]
+pub struct State {
+    pub schema_version: u32,
+    pub mail: Option<mail::MailPos>,
+    pub registry: registry::Registry,
+}
+
+impl State {
+    /// Load the state. Both files damaged: start empty and read the whole mailbox
+    /// again; the second value is then true. [`Bot::open`] then replays the
+    /// device decisions from the journal into it.
+    pub fn load(paths: &Paths, owner_id: OwnerId) -> Result<(Self, bool), BotError> {
+        let fresh = || Self {
+            schema_version: STATE_SCHEMA_VERSION,
+            mail: None,
+            registry: registry::Registry::new(owner_id),
+        };
+        match load_json::<Self>(&paths.state())? {
+            Loaded::Primary(s) | Loaded::Backup(s) if s.schema_version > STATE_SCHEMA_VERSION => {
+                Err(BotError::Usage(format!(
+                    "{} has schema version {}; this bot knows {STATE_SCHEMA_VERSION}. Use a newer bot.",
+                    paths.state().display(),
+                    s.schema_version
+                )))
+            }
+            Loaded::Primary(s) | Loaded::Backup(s) if s.registry.owner_id == Some(owner_id) => {
+                Ok((s, false))
+            }
+            Loaded::Primary(_) | Loaded::Backup(_) => Err(BotError::Usage(format!(
+                "{} belongs to another owner ID",
+                paths.state().display()
+            ))),
+            Loaded::Missing => Ok((fresh(), false)),
+            Loaded::Corrupt => Ok((fresh(), true)),
+        }
+    }
+
+    pub fn save(&self, paths: &Paths) -> Result<(), BotError> {
+        Ok(save_json(&paths.state(), self)?)
+    }
+}
+
+/// One line of `journal.jsonl`. Security decisions are written here first (ADR 0008).
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "rec", rename_all = "snake_case")]
+enum Record {
+    Init {
+        owner_id: OwnerId,
+        controller_public_key: String,
+    },
+    /// SHA-256 of a one-time `/start` token. The token itself is never stored.
+    StartToken {
+        hash: String,
+        expires_at: u64,
+    },
+    OwnerBound {
+        telegram_user_id: i64,
+        at: u64,
+    },
+    /// Written before the next `getUpdates` offset confirms the update (ADR 0006).
+    Update {
+        update_id: i64,
+    },
+    /// A pairing request that matched an open code. The code itself is never stored.
+    DevicePending {
+        request: Box<PairRequest>,
+        at: u64,
+    },
+    DeviceApproved {
+        device_id: DeviceId,
+        at: u64,
+    },
+    DeviceRevoked {
+        device_id: DeviceId,
+        at: u64,
+    },
+    /// Written before the dial. Its update counts as handled, so a crash never sends it twice.
+    CommandSent {
+        update_id: i64,
+        command_id: CommandId,
+        device_id: DeviceId,
+        op: Op,
+        at: u64,
+    },
+    /// The device's signed answer, or why there was none.
+    CommandDone {
+        command_id: CommandId,
+        result: Result<Box<OpResult>, String>,
+        at: u64,
+    },
+}
+
+/// One command to send after [`Bot::handle`]: the dial is async and can take
+/// [`dial::TIMEOUT`], so the caller runs it and returns the outcome to [`Bot::finish_dial`].
+pub struct Dial {
+    pub chat_id: i64,
+    pub command_id: CommandId,
+    pub op: Op,
+    pub target: dial::Target,
+    /// Results from this device that the journal now holds; the device drops them from `Hello`.
+    pub ack: Vec<CommandId>,
+}
+
+/// Buttons under one reply (ADR 0013).
+#[derive(Debug, PartialEq, Eq)]
+pub enum Keys {
+    /// The Mini App button only.
+    App,
+    /// Reply keyboard buttons that send these exact commands, above the Mini App button.
+    /// The confirm step for what the page asks: the page itself cannot press them.
+    Commands(Vec<String>),
+    /// An inline button that copies the pairing code in Telegram, so the page never sees it.
+    Copy(String),
+}
+
+/// The outcome of the last command to one device, for the Mini App snapshot.
+/// The output stays in the chat: the page gets display fields only (ADR 0011).
+struct LastResult {
+    op: Op,
+    outcome: &'static str,
+    at: u64,
+}
+
+#[derive(Debug)]
+pub enum BotError {
+    Protocol(devicemesh_protocol::Error),
+    Store(StoreError),
+    Usage(String),
+}
+
+impl std::fmt::Display for BotError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            BotError::Protocol(e) => write!(f, "{e}"),
+            BotError::Store(e) => write!(f, "{e}"),
+            BotError::Usage(m) => write!(f, "{m}"),
+        }
+    }
+}
+
+impl std::error::Error for BotError {}
+
+impl From<devicemesh_protocol::Error> for BotError {
+    fn from(e: devicemesh_protocol::Error) -> Self {
+        BotError::Protocol(e)
+    }
+}
+
+impl From<StoreError> for BotError {
+    fn from(e: StoreError) -> Self {
+        BotError::Store(e)
+    }
+}
+
+/// Files of one bot installation.
+pub struct Paths {
+    pub dir: PathBuf,
+}
+
+impl Paths {
+    pub fn new(dir: impl Into<PathBuf>) -> Self {
+        Self { dir: dir.into() }
+    }
+    pub fn secret(&self) -> PathBuf {
+        self.dir.join("secret")
+    }
+    pub fn config(&self) -> PathBuf {
+        self.dir.join("config.toml")
+    }
+    pub fn journal(&self) -> PathBuf {
+        self.dir.join("journal.jsonl")
+    }
+    pub fn state(&self) -> PathBuf {
+        self.dir.join("state.json")
+    }
+}
+
+pub struct InitInput<'a> {
+    pub bot_username: &'a str,
+    pub mail_address: &'a str,
+    pub bot_token: String,
+    pub mail_password: String,
+    pub now_ms: u64,
+}
+
+pub struct InitOutput {
+    pub owner_id: OwnerId,
+    pub fingerprint: String,
+    pub start_link: String,
+}
+
+fn hash_token(token: &str) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(token.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// Bot usernames are 5 to 32 characters of `A-Za-z0-9_` and end in "bot".
+fn check_username(name: &str) -> Result<&str, BotError> {
+    let name = name.trim().trim_start_matches('@');
+    let ok = (5..=32).contains(&name.len())
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        && name.to_ascii_lowercase().ends_with("bot");
+    if ok {
+        Ok(name)
+    } else {
+        Err(BotError::Usage(format!(
+            "{name:?} is not a bot username; use the name BotFather gave, for example devicemesh_home_bot"
+        )))
+    }
+}
+
+fn new_start_link(journal: &mut Journal, username: &str, now_ms: u64) -> Result<String, BotError> {
+    let token = bytes_to_text(&random_bytes::<32>()?);
+    journal.append(&Record::StartToken {
+        hash: hash_token(&token),
+        expires_at: now_ms + START_TOKEN_TTL_MS,
+    })?;
+    Ok(format!("https://t.me/{username}?start={token}"))
+}
+
+/// `devicemesh-bot init`: create the owner identity and the controller key,
+/// and return a one-time link that binds the owner's Telegram account (ADR 0004).
+pub fn init(paths: &Paths, input: InitInput<'_>) -> Result<InitOutput, BotError> {
+    let username = check_username(input.bot_username)?;
+    if input.bot_token.is_empty() || input.mail_password.is_empty() {
+        return Err(BotError::Usage(
+            "bot token and mail password are required".into(),
+        ));
+    }
+    std::fs::create_dir_all(&paths.dir).map_err(StoreError::Io)?;
+    let (mut journal, records) = Journal::open::<Record>(&paths.journal())?;
+    if !records.is_empty() || !matches!(load_json::<Secret>(&paths.secret())?, Loaded::Missing) {
+        return Err(BotError::Usage(format!(
+            "{} already holds a bot installation. Use `rebind-owner` to bind another \
+             Telegram account, or remove that directory to start again.",
+            paths.dir.display()
+        )));
+    }
+
+    let key = generate_signing_key()?;
+    let owner_id = OwnerId::new();
+    save_json(
+        &paths.secret(),
+        &Secret {
+            controller_key: secret_key_to_text(&key),
+            bot_token: input.bot_token,
+            mail_password: input.mail_password,
+        },
+    )?;
+    let config = Config {
+        owner_id,
+        bot_username: username.to_owned(),
+        mail_address: input.mail_address.to_owned(),
+        imap_server: gmail_imap(),
+        miniapp_url: None,
+    };
+    let toml = toml::to_string(&config).map_err(|e| BotError::Usage(e.to_string()))?;
+    write_atomic(&paths.config(), toml.as_bytes())?;
+    journal.append(&Record::Init {
+        owner_id,
+        controller_public_key: key_to_text(&key.verifying_key()),
+    })?;
+    Ok(InitOutput {
+        owner_id,
+        fingerprint: fingerprint(&key.verifying_key()),
+        start_link: new_start_link(&mut journal, username, input.now_ms)?,
+    })
+}
+
+/// `devicemesh-bot rebind-owner`: a new one-time link. The account that opens it
+/// replaces the bound owner (ADR 0004, "Owner loses Telegram account").
+pub fn rebind_owner(paths: &Paths, now_ms: u64) -> Result<String, BotError> {
+    let (_, config) = load(paths)?;
+    let (mut journal, records) = Journal::open::<Record>(&paths.journal())?;
+    if !records.iter().any(|r| matches!(r, Record::Init { .. })) {
+        return Err(BotError::Usage(
+            "no bot identity; run `devicemesh-bot init` first".into(),
+        ));
+    }
+    new_start_link(&mut journal, &config.bot_username, now_ms)
+}
+
+/// `devicemesh-bot set-mail-password`: replace the mailbox app password, for
+/// example after a Google account password change revoked all app passwords.
+pub fn set_mail_password(paths: &Paths, password: String) -> Result<(), BotError> {
+    if password.is_empty() {
+        return Err(BotError::Usage("the mail password is empty".into()));
+    }
+    let (mut secret, _) = load(paths)?;
+    secret.mail_password = password;
+    Ok(save_json(&paths.secret(), &secret)?)
+}
+
+/// Read the secret and the config. Used by every command after `init`.
+pub fn load(paths: &Paths) -> Result<(Secret, Config), BotError> {
+    let secret = match load_json::<Secret>(&paths.secret())? {
+        Loaded::Primary(s) | Loaded::Backup(s) => s,
+        Loaded::Missing => {
+            return Err(BotError::Usage(
+                "no bot identity; run `devicemesh-bot init` first".into(),
+            ));
+        }
+        // Never create a new controller key silently: every paired agent pins the old one.
+        Loaded::Corrupt => {
+            return Err(BotError::Usage(format!(
+                "{} is damaged; restore it from a backup",
+                paths.secret().display()
+            )));
+        }
+    };
+    secret.controller_key()?;
+    let text = std::fs::read_to_string(paths.config()).map_err(StoreError::Io)?;
+    let config: Config = toml::from_str(&text).map_err(|e| BotError::Usage(e.to_string()))?;
+    if let Some(url) = &config.miniapp_url
+        && (!url.starts_with("https://") || url.contains('#') || url.len() > 512)
+    {
+        return Err(BotError::Usage(format!(
+            "miniapp_url in {} must be an https:// address without '#'",
+            paths.config().display()
+        )));
+    }
+    Ok((secret, config))
+}
+
+/// The bot's view of its journal (owner binding, Telegram read position,
+/// device decisions) and the device state.
+pub struct Bot {
+    journal: Journal,
+    paths: Paths,
+    controller_key: VerifyingKey,
+    pub owner_id: OwnerId,
+    pub owner_user: Option<i64>,
+    /// Hash and expiry of the open `/start` token.
+    start: Option<(String, u64)>,
+    last_update_id: Option<i64>,
+    /// Updates from anyone but the owner in a private chat. Logged as a number only.
+    pub ignored: u64,
+    pub state: State,
+    /// True if both state files were damaged and the state came from the journal only.
+    pub rebuilt: bool,
+    /// Open pairing codes. In memory only, so the secret never reaches the disk;
+    /// a restart closes them and the owner sends /pair again.
+    pairing: Vec<PairingCode>,
+    dials: Vec<Dial>,
+    keys: Keys,
+    last: HashMap<DeviceId, LastResult>,
+    /// Restart and shutdown without a final result: a later result from `Hello` or an email closes them.
+    open_power: HashMap<CommandId, (DeviceId, Op)>,
+    /// Results each device sent in `Hello` and the journal holds, for the next `Ack`.
+    to_ack: HashMap<DeviceId, Vec<CommandId>>,
+    /// The last restart or shutdown question and its expiry. In memory: a bot restart asks again.
+    confirm: Option<(DeviceId, Op, u64)>,
+}
+
+impl Bot {
+    /// Replay the journal. A damaged journal stops the bot (ADR 0008).
+    pub fn open(paths: &Paths) -> Result<Self, BotError> {
+        // shortcut: no journal rotation yet (ADR 0008: 1 MiB); one short line per update, rotate before release.
+        let (journal, records) = Journal::open::<Record>(&paths.journal())?;
+        let mut owner_id = None;
+        let mut controller = None;
+        let mut decisions = Vec::new();
+        let mut owner_user = None;
+        let mut start = None;
+        let mut last_update_id: Option<i64> = None;
+        let mut open_power = HashMap::new();
+        for r in records {
+            match r {
+                Record::Init {
+                    owner_id: o,
+                    controller_public_key,
+                } => {
+                    owner_id = Some(o);
+                    controller = Some(controller_public_key);
+                }
+                Record::StartToken { hash, expires_at } => start = Some((hash, expires_at)),
+                Record::OwnerBound {
+                    telegram_user_id, ..
+                } => {
+                    owner_user = Some(telegram_user_id);
+                    start = None;
+                }
+                // shortcut: a CommandSent without CommandDone (crash during the dial) is not reported after restart; report it with the bot outbox.
+                Record::Update { update_id } => {
+                    last_update_id = Some(last_update_id.map_or(update_id, |l| l.max(update_id)));
+                }
+                Record::CommandSent {
+                    update_id,
+                    command_id,
+                    device_id,
+                    op,
+                    ..
+                } => {
+                    last_update_id = Some(last_update_id.map_or(update_id, |l| l.max(update_id)));
+                    if op.is_power() {
+                        open_power.insert(command_id, (device_id, op));
+                    }
+                }
+                Record::CommandDone {
+                    command_id,
+                    result: Ok(r),
+                    ..
+                } if r.state.is_final() => {
+                    open_power.remove(&command_id);
+                }
+                r => decisions.push(r),
+            }
+        }
+        let (Some(owner_id), Some(controller)) = (owner_id, controller) else {
+            return Err(BotError::Usage(
+                "no bot identity; run `devicemesh-bot init` first".into(),
+            ));
+        };
+        let (mut state, rebuilt) = State::load(paths, owner_id)?;
+        // The journal wins over the state files, so an old state.json.bak cannot undo a /revoke (ADR 0008).
+        // An error here means the state already holds the decision.
+        for r in decisions {
+            let registry = &mut state.registry;
+            let _ = match r {
+                Record::DevicePending { request, .. } => registry.add_pending(&request),
+                Record::DeviceApproved { device_id, at } => {
+                    registry.approve(device_id, at).map(drop)
+                }
+                Record::DeviceRevoked { device_id, .. } => registry.revoke(device_id),
+                _ => Ok(()),
+            };
+        }
+        Ok(Self {
+            journal,
+            paths: Paths::new(paths.dir.clone()),
+            controller_key: key_from_text(&controller)?,
+            owner_id,
+            owner_user,
+            start,
+            last_update_id,
+            ignored: 0,
+            state,
+            rebuilt,
+            pairing: Vec::new(),
+            dials: Vec::new(),
+            keys: Keys::App,
+            last: HashMap::new(),
+            open_power,
+            to_ack: HashMap::new(),
+            confirm: None,
+        })
+    }
+
+    /// Commands that [`Bot::handle`] journaled and the caller must now send.
+    pub fn take_dials(&mut self) -> Vec<Dial> {
+        std::mem::take(&mut self.dials)
+    }
+
+    /// Buttons for the reply that [`Bot::handle`] or [`Bot::accept_pair`] just returned.
+    pub fn take_keys(&mut self) -> Keys {
+        std::mem::replace(&mut self.keys, Keys::App)
+    }
+
+    /// Journal the outcome of one dial and return the reply text. Results the device kept in
+    /// `Hello` are journaled too and added to the reply.
+    pub fn finish_dial(
+        &mut self,
+        dial: &Dial,
+        answer: Result<dial::Answer, dial::DialError>,
+        now_ms: u64,
+    ) -> Result<String, BotError> {
+        let device = dial.target.device_id;
+        let name = self.name(device);
+        let (result, mut lines) = match answer {
+            Err(e) => (Err(e.0), Vec::new()),
+            Ok(a) => {
+                let mut lines = Vec::new();
+                for r in &a.unacked {
+                    let ack = self.to_ack.entry(device).or_default();
+                    if !ack.contains(&r.command_id) {
+                        ack.push(r.command_id);
+                    }
+                    lines.extend(self.late_result(device, r, now_ms)?);
+                }
+                (Ok(a.result), lines)
+            }
+        };
+        let (outcome, text) = match &result {
+            Err(e) => ("unreachable", format!("{name} is unreachable: {e}")),
+            Ok(r) => describe(&name, r),
+        };
+        if let Ok(r) = &result
+            && r.state.is_final()
+        {
+            self.open_power.remove(&dial.command_id);
+        }
+        self.journal.append(&Record::CommandDone {
+            command_id: dial.command_id,
+            result: result.map(Box::new),
+            at: now_ms,
+        })?;
+        self.last.insert(
+            device,
+            LastResult {
+                op: dial.op,
+                outcome,
+                at: now_ms,
+            },
+        );
+        lines.insert(0, text);
+        Ok(lines.join("\n\n"))
+    }
+
+    /// Final results of earlier restarts and shutdowns, from an email event (ADR 0006).
+    /// Each text is a note for the owner. A result the journal already has gives nothing.
+    pub fn late_results(
+        &mut self,
+        device: DeviceId,
+        results: &[OpResult],
+        now_ms: u64,
+    ) -> Result<Vec<String>, BotError> {
+        let mut notes = Vec::new();
+        for r in results {
+            notes.extend(self.late_result(device, r, now_ms)?);
+        }
+        Ok(notes)
+    }
+
+    fn late_result(
+        &mut self,
+        device: DeviceId,
+        r: &OpResult,
+        now_ms: u64,
+    ) -> Result<Option<String>, BotError> {
+        if self.open_power.get(&r.command_id) != Some(&(device, r.op))
+            || r.device_id != device
+            || !r.state.is_final()
+        {
+            return Ok(None);
+        }
+        self.journal.append(&Record::CommandDone {
+            command_id: r.command_id,
+            result: Ok(Box::new(r.clone())),
+            at: now_ms,
+        })?;
+        self.open_power.remove(&r.command_id);
+        let (outcome, text) = describe(&self.name(device), r);
+        self.last.insert(
+            device,
+            LastResult {
+                op: r.op,
+                outcome,
+                at: now_ms,
+            },
+        );
+        Ok(Some(text))
+    }
+
+    /// The `getUpdates` offset: confirms every update already in the journal.
+    pub fn offset(&self) -> Option<i64> {
+        self.last_update_id.map(|id| id + 1)
+    }
+
+    /// Decide on one update and journal it. Returns a reply `(chat_id, text)`.
+    /// An update that is already in the journal is skipped, so a crash before
+    /// the offset reached Telegram never acts twice.
+    pub fn handle(
+        &mut self,
+        update: &Update,
+        now_ms: u64,
+    ) -> Result<Option<(i64, String)>, BotError> {
+        if self.last_update_id.is_some_and(|l| update.update_id <= l) {
+            return Ok(None);
+        }
+        let reply = self.decide(update, now_ms)?;
+        self.journal.append(&Record::Update {
+            update_id: update.update_id,
+        })?;
+        self.last_update_id = Some(update.update_id);
+        Ok(reply)
+    }
+
+    fn decide(&mut self, update: &Update, now_ms: u64) -> Result<Option<(i64, String)>, BotError> {
+        let Some(msg) = &update.message else {
+            return Ok(self.ignore());
+        };
+        let Some(from) = &msg.from else {
+            return Ok(self.ignore());
+        };
+        // Only the private chat with the sender (ADR 0009).
+        if msg.chat.kind != "private" || msg.chat.id != from.id {
+            return Ok(self.ignore());
+        }
+        if let Some(app) = &msg.web_app_data {
+            if self.owner_user != Some(from.id) {
+                return Ok(self.ignore());
+            }
+            let reply = match AppAction::parse(&app.data) {
+                Some(AppAction::Devices) => format!(
+                    "List updated: {} devices. Tap Open DeviceMesh.",
+                    self.state.registry.devices().count()
+                ),
+                Some(AppAction::Pair) => self.open_pairing(now_ms)?,
+                Some(AppAction::Approve(id)) => self.ask_approve(id),
+                Some(AppAction::Power(op, id)) => {
+                    self.ask_power(op, &format!("/{}", op_name(op)), &id.to_string(), now_ms)
+                }
+                Some(AppAction::Revoke(id)) => self.ask_revoke(id),
+                Some(AppAction::Run(op, id)) => {
+                    let cmd = format!("/{}", op_name(op));
+                    let reply = self.command(
+                        update.update_id,
+                        msg.chat.id,
+                        op,
+                        &cmd,
+                        &id.to_string(),
+                        now_ms,
+                    )?;
+                    return Ok(reply.map(|t| (msg.chat.id, t)));
+                }
+                Some(AppAction::Ping) => {
+                    format!("Mini App data received: {} bytes.", app.data.len())
+                }
+                None => "The Mini App sent an action that this bot does not know. \
+                         Update the page or use a text command."
+                    .into(),
+            };
+            return Ok(Some((msg.chat.id, reply)));
+        }
+        let Some(text) = &msg.text else {
+            return Ok(self.ignore());
+        };
+        if let Some(token) = text.strip_prefix("/start ")
+            && self.start_token_valid(token.trim(), now_ms)
+        {
+            self.journal.append(&Record::OwnerBound {
+                telegram_user_id: from.id,
+                at: now_ms,
+            })?;
+            self.owner_user = Some(from.id);
+            self.start = None;
+            return Ok(Some((
+                msg.chat.id,
+                "This Telegram account now controls this DeviceMesh bot. Send /help.".into(),
+            )));
+        }
+        if self.owner_user != Some(from.id) {
+            return Ok(self.ignore());
+        }
+        let text = text.trim();
+        let (cmd, arg) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
+        // Telegram may add the bot name: /pair@devicemesh_home_bot.
+        let cmd = cmd.split_once('@').map_or(cmd, |(c, _)| c);
+        let op = match cmd {
+            "/status" => Some(Op::Status),
+            "/uptime" => Some(Op::Uptime),
+            "/netdiag" => Some(Op::NetDiag),
+            "/publicip" => Some(Op::PublicIp),
+            _ => None,
+        };
+        if let Some(op) = op {
+            let reply = self.command(update.update_id, msg.chat.id, op, cmd, arg.trim(), now_ms)?;
+            return Ok(reply.map(|t| (msg.chat.id, t)));
+        }
+        let power = match cmd {
+            "/restart" => Some(Op::Restart),
+            "/shutdown" => Some(Op::Shutdown),
+            _ => None,
+        };
+        if let Some(op) = power {
+            let arg = arg.trim();
+            // "/restart <Device ID> confirm" acts only right after the bot asked about this device (T1, T12).
+            let asked = self.confirm.take();
+            if let Some(id) = arg.strip_suffix(" confirm").map(str::trim)
+                && let Some(id) = self.find(id, |a| a == AuthState::Authorized)
+                && asked.is_some_and(|(d, o, exp)| d == id && o == op && now_ms <= exp)
+            {
+                self.queue_dial(update.update_id, msg.chat.id, op, id, now_ms)?;
+                return Ok(None);
+            }
+            let arg = arg.strip_suffix(" confirm").unwrap_or(arg);
+            return Ok(Some((msg.chat.id, self.ask_power(op, cmd, arg, now_ms))));
+        }
+        let reply = match cmd {
+            "/pair" => self.open_pairing(now_ms)?,
+            "/approve" => self.approve(arg.trim(), now_ms)?,
+            "/revoke" => self.revoke(arg.trim(), now_ms)?,
+            "/devices" => self.device_list(),
+            _ => HELP.into(),
+        };
+        Ok(Some((msg.chat.id, reply)))
+    }
+
+    // shortcut: the code message stays in the chat (docs/TELEGRAM_INTEGRATION.md wants it deleted); it is useless after use or expiry; delete it with the bot outbox.
+    fn open_pairing(&mut self, now_ms: u64) -> Result<String, BotError> {
+        self.pairing.retain(|c| c.expires_at >= now_ms);
+        let code = PairingCode {
+            pairing_id: PairingId::new(),
+            secret: random_bytes()?,
+            owner_id: self.owner_id,
+            controller_key: self.controller_key,
+            expires_at: now_ms + PAIRING_TTL_MS,
+        };
+        let encoded = code.encode();
+        let text = format!(
+            "Pairing code for one new device. It works once, for 10 minutes:\n\n{encoded}\n\n\
+             Tap Copy code. On the new device, run:\n\
+             devicemesh-agent pair CODE --alias NAME --mail ADDRESS --smtp HOST:PORT\n\n\
+             The agent shows a fingerprint. Compare it with the one in my next message."
+        );
+        self.pairing.push(code);
+        self.keys = Keys::Copy(encoded);
+        Ok(text)
+    }
+
+    /// Pairing path (ADR 0004): a `PAIR_REQUEST` that matches an open code adds
+    /// the device as pending and closes the code. `Ok(Err(reason))` is a rejected
+    /// request; `Ok(Ok(text))` is the message that asks the owner to approve.
+    pub fn accept_pair(
+        &mut self,
+        env: &Envelope,
+        now_ms: u64,
+    ) -> Result<Result<String, String>, BotError> {
+        let Some((i, req)) = self
+            .pairing
+            .iter()
+            .enumerate()
+            .find_map(|(i, c)| Some((i, c.verify_request(env, now_ms).ok()?)))
+        else {
+            return Ok(Err(
+                "no open pairing code matches (wrong MAC, expired, used, or the bot restarted)"
+                    .into(),
+            ));
+        };
+        let print = match key_from_text(&req.device_public_key) {
+            Ok(k) => fingerprint(&k),
+            Err(e) => return Ok(Err(e.to_string())),
+        };
+        if let Err(e) = self.state.registry.add_pending(&req) {
+            return Ok(Err(e));
+        }
+        self.pairing.remove(i);
+        self.journal.append(&Record::DevicePending {
+            request: Box::new(req.clone()),
+            at: now_ms,
+        })?;
+        let id = req.device_id;
+        self.keys = Keys::Commands(vec![format!("/approve {id}"), format!("/revoke {id}")]);
+        Ok(Ok(format!(
+            "Pairing request\nDevice: {} ({})\nDevice ID: {id}\nFingerprint: {print}\n\n\
+             Compare the fingerprint with the one on the device screen.\n\
+             If they are the same, tap or send:\n/approve {id}\n\
+             If not, tap or send:\n/revoke {id}",
+            shown(&req.alias),
+            shown(&req.os),
+        )))
+    }
+
+    /// The page asks to approve: the bot shows the fingerprint from its registry and the
+    /// button that approves. An altered page cannot approve without the owner (T24).
+    fn ask_approve(&mut self, id: DeviceId) -> String {
+        let Some(rec) = self
+            .state
+            .registry
+            .get(id)
+            .filter(|d| d.auth == AuthState::Pending)
+        else {
+            return "No pending device has this Device ID. Tap Open DeviceMesh to see them.".into();
+        };
+        let print = key_from_text(&rec.public_key)
+            .map_or_else(|e| format!("unreadable key: {e}"), |k| fingerprint(&k));
+        let text = format!(
+            "Approve {}?\nDevice ID: {id}\nFingerprint: {print}\n\n\
+             Compare the fingerprint with the one on the device screen. \
+             If they are the same, tap /approve. If not, tap /revoke.",
+            alias(rec)
+        );
+        self.keys = Keys::Commands(vec![format!("/approve {id}"), format!("/revoke {id}")]);
+        text
+    }
+
+    fn ask_revoke(&mut self, id: DeviceId) -> String {
+        let Some(rec) = self
+            .state
+            .registry
+            .get(id)
+            .filter(|d| d.auth != AuthState::Revoked)
+        else {
+            return "No device to revoke has this Device ID. Tap Open DeviceMesh to see them."
+                .into();
+        };
+        let text = format!(
+            "Revoke {}?\nDevice ID: {id}\n\nIts events are then rejected, and it must pair again. \
+             Tap /revoke to confirm.",
+            alias(rec)
+        );
+        self.keys = Keys::Commands(vec![format!("/revoke {id}")]);
+        text
+    }
+
+    /// A device by its full Device ID, so a similar alias can never be approved or revoked by mistake.
+    fn find(&self, arg: &str, auth: impl Fn(AuthState) -> bool) -> Option<DeviceId> {
+        let arg = arg.to_ascii_lowercase();
+        self.state
+            .registry
+            .devices()
+            .find(|d| d.device_id.to_string() == arg && auth(d.auth))
+            .map(|d| d.device_id)
+    }
+
+    fn approve(&mut self, arg: &str, now_ms: u64) -> Result<String, BotError> {
+        let Some(id) = self.find(arg, |a| a == AuthState::Pending) else {
+            return Ok("No pending device has this Device ID. Send /devices to see them.".into());
+        };
+        self.journal.append(&Record::DeviceApproved {
+            device_id: id,
+            at: now_ms,
+        })?;
+        self.state
+            .registry
+            .approve(id, now_ms)
+            .map_err(BotError::Usage)?;
+        self.state.save(&self.paths)?;
+        Ok(format!("Approved {}.", self.name(id)))
+    }
+
+    /// Two steps: a name gives the full Device ID to send; the full Device ID revokes.
+    fn revoke(&mut self, arg: &str, now_ms: u64) -> Result<String, BotError> {
+        if let Some(id) = self.find(arg, |a| a != AuthState::Revoked) {
+            self.journal.append(&Record::DeviceRevoked {
+                device_id: id,
+                at: now_ms,
+            })?;
+            self.state.registry.revoke(id).map_err(BotError::Usage)?;
+            self.state.save(&self.paths)?;
+            return Ok(format!(
+                "Revoked {}. Its events are now rejected. If the device is lost, \
+                 also change the mailbox app password.",
+                self.name(id)
+            ));
+        }
+        let found = self.state.registry.resolve(arg);
+        if found.is_empty() {
+            return Ok("No device matches. Send /devices to see them.".into());
+        }
+        let mut text = String::from("To revoke, send the full Device ID:");
+        for id in found {
+            text.push_str(&format!("\n/revoke {id}   {}", self.name(id)));
+        }
+        Ok(text)
+    }
+
+    /// Resolve the name to one authorized device and queue the command. None: the
+    /// reply comes from [`Bot::finish_dial`].
+    fn command(
+        &mut self,
+        update_id: i64,
+        chat_id: i64,
+        op: Op,
+        cmd: &str,
+        arg: &str,
+        now_ms: u64,
+    ) -> Result<Option<String>, BotError> {
+        match self.resolve(cmd, arg) {
+            Ok(id) => self
+                .queue_dial(update_id, chat_id, op, id, now_ms)
+                .map(|()| None),
+            Err(text) => Ok(Some(text)),
+        }
+    }
+
+    /// One authorized device for a name or a full Device ID, or the reply that says why not.
+    fn resolve(&self, cmd: &str, arg: &str) -> Result<DeviceId, String> {
+        if let Some(id) = self.find(arg, |a| a == AuthState::Authorized) {
+            return Ok(id);
+        }
+        let found: Vec<&DeviceRecord> = self
+            .state
+            .registry
+            .resolve(arg)
+            .into_iter()
+            .filter_map(|id| self.state.registry.get(id))
+            .filter(|d| d.auth == AuthState::Authorized)
+            .collect();
+        match found.as_slice() {
+            [] => Err(format!(
+                "No approved device matches. Send {cmd} NAME; /devices lists the names."
+            )),
+            [rec] => Ok(rec.device_id),
+            many => {
+                let mut text = String::from("More than one device has this name. Send one of:");
+                for d in many {
+                    text.push_str(&format!("\n{cmd} {}   {}", d.device_id, alias(d)));
+                }
+                Err(text)
+            }
+        }
+    }
+
+    /// Ask before a restart or shutdown. The confirm button names the full Device ID and
+    /// works for [`CONFIRM_TTL_MS`]; a page or an old button only gets this question again.
+    fn ask_power(&mut self, op: Op, cmd: &str, arg: &str, now_ms: u64) -> String {
+        let id = match self.resolve(cmd, arg) {
+            Ok(id) => id,
+            Err(text) => return text,
+        };
+        self.confirm = Some((id, op, now_ms + CONFIRM_TTL_MS));
+        let confirm = format!("{cmd} {id} confirm");
+        self.keys = Keys::Commands(vec![confirm.clone()]);
+        let effect = match op {
+            Op::Shutdown => "It stays off until someone turns it on.",
+            _ => "I report the result after it starts again.",
+        };
+        format!(
+            "{} {}?\nDevice ID: {id}\n\nOpen apps on it close without saving. {effect}\n\
+             To confirm in the next 2 minutes, tap or send:\n{confirm}",
+            if op == Op::Shutdown {
+                "Shut down"
+            } else {
+                "Restart"
+            },
+            self.name(id),
+        )
+    }
+
+    /// Journal the command before the dial, so a crash never sends it twice (ADR 0006).
+    fn queue_dial(
+        &mut self,
+        update_id: i64,
+        chat_id: i64,
+        op: Op,
+        id: DeviceId,
+        now_ms: u64,
+    ) -> Result<(), BotError> {
+        let Some(rec) = self.state.registry.get(id) else {
+            return Err(BotError::Usage(format!("device {id} not in the registry")));
+        };
+        let target = dial::Target {
+            device_id: id,
+            key: key_from_text(&rec.public_key)?,
+            addrs: rec
+                .addresses
+                .as_ref()
+                .map_or_else(Vec::new, |f| dial::socket_addrs(&f.value)),
+        };
+        let command_id = CommandId::new();
+        self.journal.append(&Record::CommandSent {
+            update_id,
+            command_id,
+            device_id: id,
+            op,
+            at: now_ms,
+        })?;
+        if op.is_power() {
+            self.open_power.insert(command_id, (id, op));
+        }
+        self.dials.push(Dial {
+            chat_id,
+            command_id,
+            op,
+            target,
+            ack: self.to_ack.remove(&id).unwrap_or_default(),
+        });
+        Ok(())
+    }
+
+    fn device_list(&self) -> String {
+        let lines: Vec<String> = self
+            .state
+            .registry
+            .devices()
+            .map(|d| {
+                let id = d.device_id.to_string();
+                let os = d.os.as_ref().map_or("?".into(), |f| shown(&f.value));
+                let auth = format!("{:?}", d.auth).to_lowercase();
+                format!("{}  {}  {os}  {auth}", alias(d), &id[..8])
+            })
+            .collect();
+        if lines.is_empty() {
+            "No devices. Send /pair to add one.".into()
+        } else {
+            lines.join("\n")
+        }
+    }
+
+    /// The Mini App address with a display snapshot in the fragment (ADR 0011).
+    /// The fragment never reaches the static host.
+    pub fn app_url(&self, base: &str, now_ms: u64) -> String {
+        let devices: Vec<_> = self
+            .state
+            .registry
+            .devices()
+            .map(|d| {
+                serde_json::json!({
+                    "id": d.device_id,
+                    "a": alias(d),
+                    "o": d.os.as_ref().map_or("?".into(), |f| shown(&f.value)),
+                    "s": format!("{:?}", d.auth).to_lowercase(),
+                    "l": self.last.get(&d.device_id).map(|l| serde_json::json!({
+                        "op": op_name(l.op),
+                        "r": l.outcome,
+                        "t": l.at,
+                    })),
+                })
+            })
+            .collect();
+        // When the open pairing code expires; the code itself stays in the chat (ADR 0013).
+        let pairing = self
+            .pairing
+            .iter()
+            .map(|c| c.expires_at)
+            .filter(|&e| e >= now_ms)
+            .max();
+        let snap = serde_json::json!({ "v": 1, "t": now_ms, "d": devices, "p": pairing });
+        format!("{base}#s={}", bytes_to_text(snap.to_string().as_bytes()))
+    }
+
+    fn name(&self, id: DeviceId) -> String {
+        self.state
+            .registry
+            .get(id)
+            .map_or_else(|| id.to_string(), alias)
+    }
+
+    fn start_token_valid(&self, token: &str, now_ms: u64) -> bool {
+        self.start
+            .as_ref()
+            .is_some_and(|(hash, expires_at)| now_ms <= *expires_at && *hash == hash_token(token))
+    }
+
+    fn ignore<T>(&mut self) -> Option<T> {
+        self.ignored += 1;
+        None
+    }
+}
+
+/// One action from the Mini App. The page is untrusted (ADR 0011, T24): approve and
+/// revoke only ask; the owner confirms with a chat button (ADR 0013).
+#[derive(Debug, PartialEq, Eq)]
+pub enum AppAction {
+    Devices,
+    Pair,
+    Approve(DeviceId),
+    Revoke(DeviceId),
+    /// A read-only operation on an authorized device.
+    Run(Op, DeviceId),
+    /// Restart or shutdown: the bot only asks; the owner confirms in the chat.
+    Power(Op, DeviceId),
+    /// Spike check: the bot received `sendData`.
+    Ping,
+}
+
+impl AppAction {
+    /// `{"v":1,"op":"...","dev":"<Device ID>"}`, `dev` only where the action needs it.
+    /// Anything else, extra fields included, is None.
+    pub fn parse(data: &str) -> Option<Self> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            v: u32,
+            op: String,
+            dev: Option<DeviceId>,
+        }
+        // Telegram limits sendData to 4096 bytes; do not trust that here.
+        if data.len() > 4096 {
+            return None;
+        }
+        let w: Wire = serde_json::from_str(data).ok()?;
+        if w.v != 1 {
+            return None;
+        }
+        Some(match (w.op.as_str(), w.dev) {
+            ("devices", None) => Self::Devices,
+            ("pair", None) => Self::Pair,
+            ("ping", None) => Self::Ping,
+            ("approve", Some(id)) => Self::Approve(id),
+            ("revoke", Some(id)) => Self::Revoke(id),
+            ("status", Some(id)) => Self::Run(Op::Status, id),
+            ("uptime", Some(id)) => Self::Run(Op::Uptime, id),
+            ("netdiag", Some(id)) => Self::Run(Op::NetDiag, id),
+            ("publicip", Some(id)) => Self::Run(Op::PublicIp, id),
+            ("restart", Some(id)) => Self::Power(Op::Restart, id),
+            ("shutdown", Some(id)) => Self::Power(Op::Shutdown, id),
+            _ => return None,
+        })
+    }
+}
+
+/// Alias and OS come from the device: keep plain characters only, so they cannot
+/// add a line (a fake fingerprint) or reorder text in a Telegram message.
+fn shown(text: &str) -> String {
+    text.chars()
+        .take(32)
+        .map(|c| {
+            if c.is_alphanumeric() || " -_.()".contains(c) {
+                c
+            } else {
+                '?'
+            }
+        })
+        .collect()
+}
+
+/// Command output from the device: printable characters and line breaks only, at most 2000 characters.
+fn shown_text(text: &str) -> String {
+    text.chars()
+        .take(2000)
+        .map(|c| {
+            // Bidi and zero-width marks are not control characters but can reorder or hide text.
+            let hidden = matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}');
+            if c == '\n' || !(c.is_control() || hidden) {
+                c
+            } else {
+                '?'
+            }
+        })
+        .collect()
+}
+
+/// The outcome word for the Mini App and the reply text for one result (ADR 0006, "One state table").
+fn describe(name: &str, r: &OpResult) -> (&'static str, String) {
+    let op = op_name(r.op);
+    match &r.state {
+        OpState::Completed { output: Some(out) } => {
+            ("ok", format!("{name} {op}:\n{}", shown_text(out)))
+        }
+        OpState::Completed { output: None } => ("ok", format!("{name} {op}: completed.")),
+        OpState::Failed { reason } => (
+            "failed",
+            format!("{name} {op} failed: {}", shown_text(reason)),
+        ),
+        OpState::Rejected { reason } => (
+            "rejected",
+            format!("{name} rejected {op}: {reason:?}. Check the clock on both devices."),
+        ),
+        OpState::Executing if r.op == Op::Shutdown => (
+            "executing",
+            format!("{name} shutdown: started. The device goes offline, as expected."),
+        ),
+        OpState::Executing => (
+            "executing",
+            format!("{name} {op}: started. I report the result after the device starts again."),
+        ),
+        OpState::Accepted => ("executing", format!("{name} {op}: accepted.")),
+        OpState::Interrupted => (
+            "failed",
+            format!("{name} {op} failed: the agent restarted, the machine did not."),
+        ),
+        OpState::Uncertain if r.op.is_power() => (
+            "uncertain",
+            format!(
+                "{name} {op}: result uncertain. The device started again, \
+                 maybe not because of this command."
+            ),
+        ),
+        OpState::Uncertain => (
+            "uncertain",
+            format!("{name} {op}: result uncertain. The agent stopped while it ran the command."),
+        ),
+    }
+}
+
+fn op_name(op: Op) -> &'static str {
+    match op {
+        Op::Status => "status",
+        Op::Uptime => "uptime",
+        Op::NetDiag => "netdiag",
+        Op::PublicIp => "publicip",
+        Op::Restart => "restart",
+        Op::Shutdown => "shutdown",
+    }
+}
+
+fn alias(d: &DeviceRecord) -> String {
+    d.alias.as_ref().map_or("?".into(), |f| shown(&f.value))
+}
+
+pub fn default_dir() -> PathBuf {
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .unwrap_or_default();
+    Path::new(&home).join(".config").join("devicemesh-bot")
+}

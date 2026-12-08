@@ -1,0 +1,542 @@
+//! iroh listener of the agent (ADR 0003, ADR 0006). Relay off, no address lookup.
+//! Only the pinned controller key may connect. One signed message per QUIC stream.
+
+use crate::{AGENT_VERSION, AgentError, Config, OutboxItem, Paths, Secret, ops, power, queue};
+use devicemesh_protocol::{
+    ALPN, Ack, Addresses, Command, CommandId, DeviceId, Envelope, Event, EventData, EventId, Hello,
+    Kind, MAX_ENVELOPE_BYTES, Op, OpResult, OpState, OwnerId, SigningKey, VerifyingKey,
+    bytes_to_text, check_command, key_from_text, next_seq, random_bytes,
+};
+use devicemesh_store::{Journal, Loaded, load_json, save_json};
+use iroh::endpoint::{BindOpts, Connection, presets};
+use iroh::{Endpoint, RelayMode, SecretKey};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// Default UDP port of the agent endpoint. Fixed, so the address in an email stays valid.
+pub const DEFAULT_PORT: u16 = 47100;
+
+/// Connections in handshake or open at one time. The controller needs one.
+pub const MAX_CONNECTIONS: usize = 8;
+
+/// Unacknowledged results in one `Hello`, newest first, so the envelope stays small.
+const MAX_UNACKED: usize = 20;
+
+/// `state.json` of the agent (ADR 0008). Lost state is safe: `seq` follows the clock.
+#[derive(Default, Serialize, Deserialize)]
+pub struct State {
+    pub last_seq: u64,
+    /// Endpoint addresses in the last queued `BOOT` or `IP_CHANGED` event.
+    pub sent_addrs: Vec<SocketAddr>,
+    /// Boot marker at the last start: a different one means the device booted.
+    pub boot_id: Option<String>,
+}
+
+/// One line of `ops.jsonl`. `Accepted` is on disk before the operation runs.
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "rec", rename_all = "snake_case")]
+enum OpRecord {
+    Accepted {
+        command: Box<Command>,
+        at: u64,
+    },
+    /// On disk before a power operation goes to the OS (ADR 0006). `result` is the `executing` answer.
+    Executing {
+        result: Box<OpResult>,
+        boot_before: String,
+        deadline: u64,
+    },
+    Done {
+        result: Box<OpResult>,
+    },
+    /// The controller stored these results: they leave `Hello.unacked`.
+    Acked {
+        command_ids: Vec<CommandId>,
+    },
+}
+
+/// Bind the endpoint on `port` (IPv4 required, IPv6 if the host has it). Port 0 picks a free port.
+pub async fn bind(key: &SigningKey, port: u16) -> Result<Endpoint, AgentError> {
+    let net = |e: &dyn std::fmt::Display| AgentError::Net(e.to_string());
+    Endpoint::builder(presets::Minimal)
+        .relay_mode(RelayMode::Disabled)
+        .secret_key(SecretKey::from_bytes(&key.to_bytes()))
+        .alpns(vec![ALPN.to_vec()])
+        .bind_addr((Ipv4Addr::UNSPECIFIED, port))
+        .map_err(|e| net(&e))?
+        .bind_addr_with_opts(
+            (Ipv6Addr::UNSPECIFIED, port),
+            BindOpts::default().set_is_required(false),
+        )
+        .map_err(|e| net(&e))?
+        .bind()
+        .await
+        .map_err(|e| net(&e))
+}
+
+/// The address set for an event: endpoint addresses without loopback, and the port.
+pub fn addresses(endpoint: &Endpoint, now_ms: u64) -> (Addresses, Vec<SocketAddr>) {
+    let mut addrs: Vec<SocketAddr> = endpoint
+        .addr()
+        .ip_addrs()
+        .copied()
+        .filter(|a| !a.ip().is_loopback())
+        .collect();
+    addrs.sort_unstable();
+    addrs.dedup();
+    let port = endpoint
+        .bound_sockets()
+        .iter()
+        .find(|s| s.is_ipv4())
+        .map(SocketAddr::port);
+    let public_ipv6 = addrs.iter().find_map(|a| match a.ip() {
+        // Global unicast 2000::/3 (RFC 4291).
+        IpAddr::V6(ip) if ip.segments()[0] & 0xe000 == 0x2000 => Some(ip),
+        _ => None,
+    });
+    let found = Addresses {
+        public_ipv4: None,
+        public_ipv6,
+        local: addrs.iter().map(SocketAddr::ip).collect(),
+        // shortcut: VPN interfaces are not told apart (needs interface names); they are in `local`.
+        vpn: Vec::new(),
+        port,
+        discovered_at: now_ms,
+    };
+    (found, addrs)
+}
+
+/// Everything one agent process shares between connections.
+pub struct Agent {
+    paths: Paths,
+    device_id: DeviceId,
+    owner_id: OwnerId,
+    alias: String,
+    key: SigningKey,
+    controller: VerifyingKey,
+    stun_servers: Vec<String>,
+    /// The OS call for restart and shutdown. Tests replace it.
+    pub power: fn(Op) -> Result<(), String>,
+    /// Time the OS gets before the agent reports `not_executed`.
+    pub power_window_ms: u64,
+    inner: Mutex<Inner>,
+}
+
+struct Inner {
+    state: State,
+    ops: Journal,
+    /// Commands seen in the journal, with the result if one was written.
+    known: HashMap<CommandId, Option<OpResult>>,
+    /// Final results of power operations that the controller did not acknowledge (ADR 0006).
+    unacked: HashMap<CommandId, OpResult>,
+    /// Power results decided at this start. They go into the first start event.
+    recovered: Vec<OpResult>,
+}
+
+impl Agent {
+    pub fn open(paths: &Paths, secret: &Secret, config: &Config) -> Result<Self, AgentError> {
+        let state = match load_json::<State>(&paths.state())? {
+            Loaded::Primary(s) | Loaded::Backup(s) => s,
+            Loaded::Missing | Loaded::Corrupt => State::default(),
+        };
+        // shortcut: ops.jsonl has no rotation yet (ADR 0006 keeps 7 days); rotate with the bot journal.
+        let (ops, records) = Journal::open::<OpRecord>(&paths.ops())?;
+        let mut known = HashMap::new();
+        let mut unacked = HashMap::new();
+        let mut executing = HashMap::new();
+        for r in records {
+            match r {
+                OpRecord::Accepted { command, .. } => {
+                    known.entry(command.command_id).or_insert(None);
+                }
+                OpRecord::Executing {
+                    result,
+                    boot_before,
+                    deadline,
+                } => {
+                    known.insert(result.command_id, Some((*result).clone()));
+                    executing.insert(result.command_id, (*result, boot_before, deadline));
+                }
+                OpRecord::Done { result } => {
+                    if executing.remove(&result.command_id).is_some() {
+                        unacked.insert(result.command_id, (*result).clone());
+                    }
+                    known.insert(result.command_id, Some(*result));
+                }
+                OpRecord::Acked { command_ids } => {
+                    for id in command_ids {
+                        unacked.remove(&id);
+                    }
+                }
+            }
+        }
+        let agent = Self {
+            paths: Paths::new(paths.dir.clone()),
+            device_id: secret.device_id,
+            owner_id: config.owner_id,
+            alias: config.alias.clone(),
+            key: secret.signing_key()?,
+            controller: key_from_text(&config.controller_key)?,
+            stun_servers: config.stun_servers.clone(),
+            power: power::request,
+            power_window_ms: power::WINDOW_MS,
+            inner: Mutex::new(Inner {
+                state,
+                ops,
+                known,
+                unacked,
+                recovered: Vec::new(),
+            }),
+        };
+        // A power operation still `executing` was cut by a boot or by an agent restart (ADR 0006, step 6).
+        let (boot, boot_time) = (power::boot_id(), power::boot_time_ms());
+        {
+            let mut inner = agent.lock()?;
+            for (result, boot_before, deadline) in executing.into_values() {
+                let state = power::recover(&boot_before, result.at, deadline, &boot, boot_time);
+                let done = agent.finish_power(&mut inner, &result, state)?;
+                inner.recovered.push(done);
+            }
+        }
+        Ok(agent)
+    }
+
+    fn lock(&self) -> Result<std::sync::MutexGuard<'_, Inner>, AgentError> {
+        self.inner
+            .lock()
+            .map_err(|_| AgentError::Usage("agent state lock poisoned".into()))
+    }
+
+    /// Next `seq`, saved before it is used.
+    fn next_seq(&self, inner: &mut Inner, now_ms: u64) -> Result<u64, AgentError> {
+        let seq = next_seq(inner.state.last_seq, now_ms);
+        inner.state.last_seq = seq;
+        save_json(&self.paths.state(), &inner.state)?;
+        Ok(seq)
+    }
+
+    /// Queue the start events: `BOOT` after a boot, with the power results decided at this start;
+    /// else `OPERATION_RESULT` for those results; then `IP_CHANGED` if the addresses changed.
+    pub fn queue_start(
+        &self,
+        endpoint: &Endpoint,
+        now_ms: u64,
+    ) -> Result<Vec<&'static str>, AgentError> {
+        let boot = power::boot_id();
+        let (found, addrs) = addresses(endpoint, now_ms);
+        let mut inner = self.lock()?;
+        let recovered = std::mem::take(&mut inner.recovered);
+        let booted = inner
+            .state
+            .boot_id
+            .as_deref()
+            .is_none_or(|b| power::same_boot(b, &boot) == Some(false));
+        let mut queued = Vec::new();
+        if booted {
+            let data = EventData::Boot {
+                boot_time: power::boot_time_ms().unwrap_or(0),
+                addresses: found.clone(),
+                recovered,
+            };
+            queued.push(self.queue_event(&mut inner, data, now_ms)?);
+            inner.state.sent_addrs = addrs.clone();
+        } else if !recovered.is_empty() {
+            let data = EventData::OperationResult { results: recovered };
+            queued.push(self.queue_event(&mut inner, data, now_ms)?);
+        }
+        if !addrs.is_empty() && addrs != inner.state.sent_addrs {
+            let data = EventData::IpChanged { addresses: found };
+            queued.push(self.queue_event(&mut inner, data, now_ms)?);
+            inner.state.sent_addrs = addrs;
+        }
+        inner.state.boot_id = Some(boot);
+        save_json(&self.paths.state(), &inner.state)?;
+        Ok(queued)
+    }
+
+    fn queue_event(
+        &self,
+        inner: &mut Inner,
+        data: EventData,
+        now_ms: u64,
+    ) -> Result<&'static str, AgentError> {
+        let event = Event {
+            owner_id: self.owner_id,
+            device_id: self.device_id,
+            event_id: EventId::new(),
+            seq: self.next_seq(inner, now_ms)?,
+            boot_id: power::boot_id(),
+            created_at: now_ms,
+            agent_version: AGENT_VERSION.into(),
+            data,
+        };
+        queue(
+            &self.paths,
+            OutboxItem {
+                id: event.event_id,
+                queued_at: now_ms,
+                event_type: event.data.type_name().into(),
+                device_id: self.device_id,
+                envelope: Envelope::seal(Kind::Event, &event, &self.key)?,
+            },
+        )?;
+        Ok(event.data.type_name())
+    }
+
+    /// Serve one connection until the controller closes it.
+    pub async fn session(
+        self: &Arc<Self>,
+        conn: Connection,
+        endpoint: &Endpoint,
+    ) -> Result<(), AgentError> {
+        let net = |e: &dyn std::fmt::Display| AgentError::Net(e.to_string());
+        if conn.remote_id().as_bytes() != self.controller.as_bytes() {
+            conn.close(1u32.into(), b"not the controller");
+            return Err(AgentError::Net(
+                "connection from a key that is not the controller".into(),
+            ));
+        }
+        let nonce = bytes_to_text(&random_bytes::<16>()?);
+        let hello = {
+            let mut inner = self.lock()?;
+            Hello {
+                device_id: self.device_id,
+                seq: self.next_seq(&mut inner, crate::now_ms())?,
+                boot_id: power::boot_id(),
+                agent_version: AGENT_VERSION.into(),
+                session_nonce: nonce.clone(),
+                unacked: {
+                    let mut list: Vec<OpResult> = inner.unacked.values().cloned().collect();
+                    list.sort_unstable_by_key(|r| std::cmp::Reverse(r.at));
+                    list.truncate(MAX_UNACKED);
+                    list
+                },
+            }
+        };
+        let mut uni = conn.open_uni().await.map_err(|e| net(&e))?;
+        uni.write_all(&Envelope::seal(Kind::Hello, &hello, &self.key)?.to_bytes())
+            .await
+            .map_err(|e| net(&e))?;
+        uni.finish().map_err(|e| net(&e))?;
+        // The controller closes the connection when it is done; that ends the loop.
+        while let Ok((mut send, mut recv)) = conn.accept_bi().await {
+            let bytes = recv
+                .read_to_end(MAX_ENVELOPE_BYTES)
+                .await
+                .map_err(|e| net(&e))?;
+            let env = Envelope::from_bytes(&bytes)?;
+            if env.kind == Kind::Ack {
+                self.ack(&env)?;
+                send.finish().map_err(|e| net(&e))?;
+                continue;
+            }
+            let (result, power) = self.command(&env, &nonce, endpoint).await?;
+            send.write_all(&Envelope::seal(Kind::Result, &result, &self.key)?.to_bytes())
+                .await
+                .map_err(|e| net(&e))?;
+            send.finish().map_err(|e| net(&e))?;
+            if power {
+                // The `executing` answer must reach the controller before the OS stops the network.
+                let _ = tokio::time::timeout(Duration::from_secs(5), send.stopped()).await;
+                self.start_power(result);
+            }
+        }
+        Ok(())
+    }
+
+    /// Call the OS in the background. If the agent still runs at the deadline, the OS did not act.
+    fn start_power(self: &Arc<Self>, executing: OpResult) {
+        let agent = self.clone();
+        tokio::spawn(async move {
+            let (power, op) = (agent.power, executing.op);
+            let asked = tokio::task::spawn_blocking(move || power(op))
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()));
+            let state = match asked {
+                Err(reason) => OpState::Failed { reason },
+                Ok(()) => {
+                    tokio::time::sleep(Duration::from_millis(agent.power_window_ms)).await;
+                    OpState::Failed {
+                        reason: "not_executed: the OS did not act before the deadline".into(),
+                    }
+                }
+            };
+            let done = agent.lock().and_then(|mut inner| {
+                let open = matches!(
+                    inner.known.get(&executing.command_id),
+                    Some(Some(r)) if r.state == OpState::Executing
+                );
+                if open {
+                    agent.finish_power(&mut inner, &executing, state)?;
+                }
+                Ok(())
+            });
+            if let Err(e) = done {
+                eprintln!("power result not written: {e}");
+            }
+        });
+    }
+
+    /// Final result of a power operation. It waits in `Hello.unacked` until the controller acknowledges it.
+    fn finish_power(
+        &self,
+        inner: &mut Inner,
+        executing: &OpResult,
+        state: OpState,
+    ) -> Result<OpResult, AgentError> {
+        let result = self.result(inner, executing.command_id, executing.op, state)?;
+        inner.ops.append(&OpRecord::Done {
+            result: Box::new(result.clone()),
+        })?;
+        inner.known.insert(result.command_id, Some(result.clone()));
+        inner.unacked.insert(result.command_id, result.clone());
+        Ok(result)
+    }
+
+    /// The controller stored these results. A copied `Ack` only removes results it already has.
+    fn ack(&self, env: &Envelope) -> Result<(), AgentError> {
+        let ack: Ack = env.open(Kind::Ack, &self.controller)?;
+        if ack.target != self.device_id {
+            return Err(AgentError::Net("acknowledgement for another device".into()));
+        }
+        let mut inner = self.lock()?;
+        let ids: Vec<CommandId> = ack
+            .command_ids
+            .into_iter()
+            .filter(|id| inner.unacked.contains_key(id))
+            .collect();
+        if ids.is_empty() {
+            return Ok(());
+        }
+        inner.ops.append(&OpRecord::Acked {
+            command_ids: ids.clone(),
+        })?;
+        for id in ids {
+            inner.unacked.remove(&id);
+        }
+        Ok(())
+    }
+
+    /// Verify, journal, run and journal one command (ADR 0006, "Command flow").
+    /// A message that does not verify as a controller command has no command ID to answer: the connection ends.
+    /// `true`: a power operation is journaled as `executing` and goes to the OS after the answer.
+    async fn command(
+        &self,
+        env: &Envelope,
+        nonce: &str,
+        endpoint: &Endpoint,
+    ) -> Result<(OpResult, bool), AgentError> {
+        let cmd: Command = env.open(Kind::Command, &self.controller)?;
+        let now = crate::now_ms();
+        let checked = check_command(&cmd, self.device_id, self.owner_id, nonce, now);
+        {
+            let mut inner = self.lock()?;
+            if checked.is_ok()
+                && let Some(known) = inner.known.get(&cmd.command_id)
+            {
+                // A command accepted before but without a stored result was cut by a crash.
+                let state = known
+                    .as_ref()
+                    .map_or(OpState::Uncertain, |r| r.state.clone());
+                return Ok((
+                    self.result(&mut inner, cmd.command_id, cmd.op, state)?,
+                    false,
+                ));
+            }
+            if let Err(reason) = checked {
+                // Journaled for the audit, not marked known: the ID may still come with a valid nonce.
+                let state = OpState::Rejected { reason };
+                let result = self.result(&mut inner, cmd.command_id, cmd.op, state)?;
+                inner.ops.append(&OpRecord::Done {
+                    result: Box::new(result.clone()),
+                })?;
+                return Ok((result, false));
+            }
+            inner.ops.append(&OpRecord::Accepted {
+                command: Box::new(cmd.clone()),
+                at: now,
+            })?;
+            inner.known.insert(cmd.command_id, None);
+            if cmd.op.is_power() {
+                let result = self.result(&mut inner, cmd.command_id, cmd.op, OpState::Executing)?;
+                inner.ops.append(&OpRecord::Executing {
+                    result: Box::new(result.clone()),
+                    boot_before: power::boot_id(),
+                    deadline: result.at.saturating_add(self.power_window_ms),
+                })?;
+                inner.known.insert(cmd.command_id, Some(result.clone()));
+                return Ok((result, true));
+            }
+        }
+        let state = match cmd.op {
+            Op::Status => ops::status(&self.alias, endpoint),
+            Op::Uptime => ops::uptime(),
+            Op::NetDiag => ops::net_diag(endpoint),
+            Op::PublicIp => {
+                let servers = self.stun_servers.clone();
+                let ipv6 = addresses(endpoint, now).0.public_ipv6;
+                tokio::task::spawn_blocking(move || ops::public_ip(&servers, ipv6))
+                    .await
+                    .unwrap_or_else(|e| OpState::Failed {
+                        reason: e.to_string(),
+                    })
+            }
+            // Returned above as `executing`; never runs here.
+            Op::Restart | Op::Shutdown => OpState::Failed {
+                reason: "power operation outside the power path".into(),
+            },
+        };
+        let mut inner = self.lock()?;
+        let result = self.result(&mut inner, cmd.command_id, cmd.op, state)?;
+        inner.ops.append(&OpRecord::Done {
+            result: Box::new(result.clone()),
+        })?;
+        inner.known.insert(cmd.command_id, Some(result.clone()));
+        Ok((result, false))
+    }
+
+    fn result(
+        &self,
+        inner: &mut Inner,
+        command_id: CommandId,
+        op: Op,
+        state: OpState,
+    ) -> Result<OpResult, AgentError> {
+        let at = crate::now_ms();
+        Ok(OpResult {
+            command_id,
+            device_id: self.device_id,
+            op,
+            seq: self.next_seq(inner, at)?,
+            state,
+            at,
+        })
+    }
+}
+
+/// Accept connections until the endpoint closes. Each connection gets its own task.
+pub async fn serve(agent: Arc<Agent>, endpoint: Endpoint) {
+    // A flood of handshakes from any key costs CPU before the controller check; more are refused (T10, T17).
+    let slots = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
+    while let Some(incoming) = endpoint.accept().await {
+        let Ok(slot) = slots.clone().try_acquire_owned() else {
+            incoming.refuse();
+            continue;
+        };
+        let agent = agent.clone();
+        let endpoint = endpoint.clone();
+        tokio::spawn(async move {
+            let outcome = match incoming.await {
+                Ok(conn) => agent.session(conn, &endpoint).await,
+                Err(e) => Err(AgentError::Net(e.to_string())),
+            };
+            if let Err(e) = outcome {
+                eprintln!("connection: {e}");
+            }
+            drop(slot);
+        });
+    }
+}

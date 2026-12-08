@@ -1,0 +1,130 @@
+# Testing strategy
+
+Status: Phase 0 plan. No test exists yet.
+
+## Levels
+
+| Level | What | Where it runs |
+|-------|------|---------------|
+| Unit | Envelope sign and verify, `seq` rules, state merge, journal recovery, name resolution | `cargo test`, CI on Windows, Linux, macOS |
+| Component | Agent with a fake clock, fake OS power API, fake SMTP. Bot with a fake Telegram API and a fake IMAP store | `cargo test`, CI on all three |
+| Integration | Real bot and real agents on the same machine or LAN, real iroh, development mailbox, test bot | Manual, then a scripted run per release |
+| Network lab | NAT, CGNAT, UDP blocked, IPv6, VPN | Manual with VMs and router settings (Phase 2) |
+| Platform | Service install, boot, restart, shutdown, secret protection | Real or virtual machines of each OS |
+
+Rules:
+
+- Each test calls the code the way a user of the code does and checks a literal expected result.
+- Each failure case below needs a test, not only the success case.
+- A platform counts as supported only when its tests ran on it.
+
+## Required cases
+
+### Device ownership and isolation
+
+- [ ] One owner pairs three devices. Each has a different `DeviceId` and a different key.
+- [ ] All three send to the same mailbox. Each event goes to the correct device channel.
+- [ ] Revoke one device. The other two still work. Events of the revoked device are rejected.
+- [ ] Two devices with the same alias. The bot asks which one. The command contains the selected `DeviceId`.
+
+### Email
+
+- [ ] Gmail: label `DeviceMesh/Devices/<DeviceId>` is created and added.
+- [ ] Generic IMAP with folder creation: folder is created and mail is copied.
+- [ ] Provider without folder creation: routing still works.
+- [ ] Same email twice: one state change.
+- [ ] Old `IP_CHANGED` arrives after a newer one: current IP does not change.
+- [ ] Delayed and out-of-order events: history complete, state correct.
+- [ ] Forged email with valid headers and no valid signature: quarantined.
+- [ ] Paired device A signs an event that names device B: quarantined, `SECURITY` note.
+- [ ] `PAIR_REQUEST` with a wrong MAC, an expired or a used `pairing_id`: rejected.
+- [ ] Events from a `pending` device: not applied until approval, then applied in `seq` order.
+- [ ] Send budget used up with several `OPERATION_RESULT` events waiting: no result is dropped.
+- [ ] Header `Device-ID` differs from the payload: quarantined.
+- [ ] SMTP down for 2 hours: events stay in the outbox and are sent later, in order.
+- [ ] Send budget used up: newest event per type is kept and sent later.
+- [ ] `UIDVALIDITY` changes: full re-read without duplicate state changes.
+
+### Network
+
+- [ ] Direct IPv4 on LAN.
+- [ ] Direct IPv6 with an open firewall port.
+- [ ] Port-mapped IPv4 with UPnP or NAT-PMP.
+- [ ] CGNAT, no relay: bot shows `unreachable` with a reason.
+- [ ] Symmetric NAT, no relay: same.
+- [ ] Symmetric NAT with an opt-in relay: bot shows the path type.
+- [ ] Existing VPN (Tailscale or WireGuard): connects over the VPN address.
+- [ ] UDP blocked: `unreachable`, no crash, no busy loop.
+- [x] Connection flood: more than 8 connections at one time are refused; a closed one frees its slot. (`tests/connection.rs`, Windows)
+- [x] STUN: foreign packets do not extend the timeout. (`apps/agent/src/stun.rs`, Windows)
+- [ ] Multiple interfaces: all addresses reported.
+- [ ] Public IP changes: one `IP_CHANGED` after 60 seconds stable.
+- [ ] Sleep and resume: discovery runs again, no `BOOT` event.
+
+### Commands
+
+- [x] Duplicate command (same `command_id`): stored result, no second run. (`tests/connection.rs`, Windows)
+- [x] Expired command: rejected, state `expired`. (`tests/connection.rs`, Windows)
+- [ ] Command with the nonce of an old session: rejected.
+- [x] Command signed by a key that is not the controller key: rejected. The connection from another key ends before `Hello`. (`tests/connection.rs`, Windows)
+- [ ] Wrong target `DeviceId`: rejected.
+- [x] Revoked device: bot does not dial it. (`tests/pairing.rs`, Windows)
+- [x] Agent unavailable: `unreachable` in Telegram. (Unit level: `tests/pairing.rs`, wrong device key: `tests/connection.rs`, Windows)
+- [x] Mini App (ADR 0013): approve and revoke from the page only ask, with chat confirm buttons; a pending device gets no operation; the pairing code and command output never enter the snapshot; strict `sendData` parser with `dev`. (`tests/pairing.rs`, Windows)
+- [ ] Mini App inside Telegram: `sendData`, reply keyboard text buttons, `copy_text`. (Not checked)
+- [ ] Agent killed during `status`: bot shows `Result uncertain`.
+- [x] Restart and shutdown ask first. Only the chat confirm for the same device and operation, inside 2 minutes, dials. Another device, another operation, an expired question, a second tap and the Mini App only ask again. (`tests/pairing.rs`, Windows)
+- [ ] Restart: `Executing`, then `Completed` after the `BOOT` event. (Recovery table: unit tests in `apps/agent/src/power.rs`, Windows. A real reboot: not done.)
+- [ ] Shutdown: `Executing, device offline as expected`, then `Completed` after the next boot inside the 10-minute window. (Recovery table: unit tests, Windows. A real shutdown: not done.)
+- [x] Restart request fails at the OS: `Failed`, with the exit status and the error text. (`tests/connection.rs`, simulated OS refusal, Windows)
+- [x] Agent restarts but the machine does not: `INTERRUPTED`, not `Completed`. The next start queues `OPERATION_RESULT`. (`tests/connection.rs`, Windows)
+- [x] OS accepts the request but the machine stays up: `FAILED not_executed` after the deadline. The final result does not change after that. (`tests/connection.rs`, simulated with a 300 ms window, Windows. `shutdown /a` on a real machine: not done.)
+- [x] Late final result: the bot accepts it once, only from the same device, after a bot restart too. (`tests/pairing.rs`, Windows)
+- [ ] Bot crashes after it receives `/restart` and before it confirms the Telegram offset: after start, no second command is created.
+- [x] Result produced while the bot is offline: delivered in `Hello` on the next connection, shown once and acknowledged with a signed `Ack` on the next dial. (`tests/connection.rs`, `tests/pairing.rs`, Windows)
+- [ ] Live status with a lower `seq` than an already applied email event: does not overwrite newer fields.
+
+### Telegram
+
+- [ ] Update from a user who is not the owner: ignored, counter increases.
+- [ ] Owner in a group chat: ignored.
+- [ ] Telegram unreachable for 10 minutes: bot recovers, no lost results.
+- [ ] Result after a delay: the operation message is edited.
+- [ ] Alias with Telegram markup characters: shown as text.
+
+### Reliability
+
+- [ ] Agent crash: `RECOVERED` event, journal intact.
+- [ ] Torn last journal line: cut off, earlier records kept.
+- [ ] Agent `state.json` corrupt: `state.json.bak` and the journal are used. Both state files corrupt: empty state, same `DeviceId`, a `SECURITY` event.
+- [ ] Bot `state.json` and `.bak` corrupt: state rebuilt from the journal. A revoked device stays revoked.
+- [ ] Bot journal also corrupt: the bot stops with a clear error and does not start with an empty registry.
+- [ ] Secret file deleted: agent stops with a clear message and does not create a new identity silently.
+- [ ] Clock 5 minutes off: commands fail with `clock_skew`. Events still ordered by `seq`.
+- [ ] Network down for 1 hour: one `RECOVERED` event after it returns.
+
+### Platform
+
+| Case | Windows | Linux | macOS |
+|------|---------|-------|-------|
+| Service starts at boot before login | [ ] | [ ] | [ ] |
+| Service account has only the planned privileges | [ ] | [x] WSL Ubuntu 26.04, 2026-12-08: user `_devicemesh` (re-run after the rename), `CapEff` and `CapBnd` 0, `NoNewPrivs` 1, `/etc` read-only | [ ] |
+| Restart works through the privileged path only | [ ] | [ ] | [ ] |
+| Shutdown works through the privileged path only | [ ] | [ ] | [ ] |
+| Secret file not readable by a normal local user | [ ] | [x] WSL, 2026-12-08: directory 0700, files 0600, `nobody` gets "Permission denied" | [ ] |
+| Boot marker changes on reboot, not on agent restart | [ ] | [ ] | [ ] |
+| Windows Fast Startup shutdown and power on: treated as resume, no `BOOT` | [ ] | n/a | n/a |
+| Virtual account gets `SeShutdownPrivilege` through the installer | [ ] | n/a | n/a |
+| Install script: install, run again, uninstall (keeps data) | [ ] | [x] WSL, 2026-12-08 | [ ] |
+| polkit rule: `_devicemesh` gets `reboot`, `power-off` and their `-multiple-sessions` variants; `-ignore-inhibit` and `hibernate` denied | n/a | [x] WSL, 2026-12-08, `pkcheck`; logind `CanReboot` = `yes` (`challenge` for `nobody`). No real reboot. | n/a |
+| Another service account cannot read or re-ACL the secret file | [ ] | [ ] | [ ] |
+| Carrier-grade NAT interface in `100.64.0.0/10` is not labeled VPN | [ ] | [ ] | [ ] |
+
+### Resource use (Phase 1 gate, ADR 0002)
+
+| Measure | Windows | Linux | macOS |
+|---------|---------|-------|-------|
+| Stripped binary size | | | |
+| Idle RSS after 10 minutes | | | |
+| Idle CPU over 10 minutes | | | |
+| Network traffic per idle hour | | | |

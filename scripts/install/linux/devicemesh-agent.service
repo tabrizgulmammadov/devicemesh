@@ -1,0 +1,22 @@
+[Unit]
+Description=DeviceMesh agent
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=_devicemesh
+Group=_devicemesh
+ExecStart=/usr/local/bin/devicemesh-agent --config /var/lib/devicemesh run
+Restart=on-failure
+RestartSec=60
+UMask=0077
+StateDirectory=devicemesh
+StateDirectoryMode=0700
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

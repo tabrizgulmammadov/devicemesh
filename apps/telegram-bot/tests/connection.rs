@@ -1,0 +1,416 @@
+//! Bot dialer against a real agent node over localhost, relay off (Phase 1 step 7).
+//! The agent crate is a test-only dependency here; the two binaries stay separate.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use devicemesh_agent::node::{Agent, bind as agent_bind, serve};
+use devicemesh_agent::{PairInput, Paths, load, now_ms, pair};
+use devicemesh_bot::dial::{self, Target};
+use devicemesh_protocol::*;
+use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+fn temp_dir() -> std::path::PathBuf {
+    static N: AtomicU32 = AtomicU32::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "dm-conn-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::SeqCst)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
+struct Setup {
+    controller: SigningKey,
+    owner_id: OwnerId,
+    target: Target,
+    paths: Paths,
+}
+
+/// A paired agent listening on a free localhost port. Its OS call always fails.
+async fn start_agent() -> Setup {
+    start_agent_with(|_| Err("test: no OS call".into()), 60_000).await
+}
+
+async fn start_agent_with(power: fn(Op) -> Result<(), String>, window_ms: u64) -> Setup {
+    let controller = generate_signing_key().unwrap();
+    let owner_id = OwnerId::new();
+    let code = PairingCode {
+        pairing_id: PairingId::new(),
+        secret: random_bytes().unwrap(),
+        owner_id,
+        controller_key: controller.verifying_key(),
+        expires_at: now_ms() + 600_000,
+    };
+    let paths = Paths::new(temp_dir());
+    pair(
+        &paths,
+        PairInput {
+            code: &code.encode(),
+            alias: "TEST-PC",
+            mail_address: "owner@example.com",
+            smtp_server: "smtp.example.com:465",
+            mail_password: "unused".into(),
+            now_ms: now_ms(),
+        },
+    )
+    .unwrap();
+    let target = run_agent(&paths, power, window_ms).await;
+    Setup {
+        controller,
+        owner_id,
+        target,
+        paths,
+    }
+}
+
+/// Open an agent on `paths` and serve it on a free localhost port. A test never gets the real OS call.
+async fn run_agent(paths: &Paths, power: fn(Op) -> Result<(), String>, window_ms: u64) -> Target {
+    let (secret, config) = load(paths).unwrap();
+    let mut agent = Agent::open(paths, &secret, &config).unwrap();
+    agent.power = power;
+    agent.power_window_ms = window_ms;
+    let endpoint = agent_bind(&secret.signing_key().unwrap(), 0).await.unwrap();
+    agent.queue_start(&endpoint, now_ms()).unwrap();
+    let port = endpoint
+        .bound_sockets()
+        .into_iter()
+        .find(SocketAddr::is_ipv4)
+        .unwrap()
+        .port();
+    tokio::spawn(serve(Arc::new(agent), endpoint));
+    Target {
+        device_id: secret.device_id,
+        key: secret.signing_key().unwrap().verifying_key(),
+        addrs: vec![SocketAddr::from((Ipv4Addr::LOCALHOST, port))],
+    }
+}
+
+async fn ask(
+    s: &Setup,
+    target: &Target,
+    ep: &iroh::Endpoint,
+    op: Op,
+    id: CommandId,
+    ack: &[CommandId],
+) -> dial::Answer {
+    dial::run(ep, &s.controller, s.owner_id, target, op, id, ack, now_ms)
+        .await
+        .unwrap()
+}
+
+/// Ask with read-only commands until `Hello` carries the final result of `id`.
+async fn wait_unacked(s: &Setup, target: &Target, ep: &iroh::Endpoint, id: CommandId) -> OpResult {
+    for _ in 0..50 {
+        let a = ask(s, target, ep, Op::Uptime, CommandId::new(), &[]).await;
+        if let Some(r) = a.unacked.into_iter().find(|r| r.command_id == id) {
+            return r;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!("no final result for {id} in Hello");
+}
+
+static OS_CALLS: AtomicU32 = AtomicU32::new(0);
+
+#[tokio::test(flavor = "multi_thread")]
+async fn restart_answers_executing_and_the_final_result_waits_until_acked() {
+    let s = start_agent_with(
+        |op| {
+            assert_eq!(op, Op::Restart);
+            OS_CALLS.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        },
+        300,
+    )
+    .await;
+    let ep = dial::bind(&s.controller).await.unwrap();
+    let id = CommandId::new();
+    let first = ask(&s, &s.target, &ep, Op::Restart, id, &[]).await;
+    assert_eq!(first.result.state, OpState::Executing);
+    // A copy of the command returns the stored state and never calls the OS again.
+    ask(&s, &s.target, &ep, Op::Restart, id, &[]).await;
+
+    // The OS accepted but the agent still runs after the window: `not_executed`.
+    let r = wait_unacked(&s, &s.target, &ep, id).await;
+    assert!(
+        matches!(&r.state, OpState::Failed { reason } if reason.starts_with("not_executed")),
+        "{r:?}"
+    );
+    // This connection's Hello was sent before the ack; the next one is empty.
+    ask(&s, &s.target, &ep, Op::Uptime, CommandId::new(), &[id]).await;
+    let after = ask(&s, &s.target, &ep, Op::Uptime, CommandId::new(), &[]).await;
+    assert!(after.unacked.is_empty(), "{:?}", after.unacked);
+    assert_eq!(OS_CALLS.load(Ordering::SeqCst), 1);
+
+    let journal = std::fs::read_to_string(s.paths.ops()).unwrap();
+    let recs: Vec<&str> = journal
+        .lines()
+        .filter(|l| l.contains(&id.to_string()))
+        .collect();
+    let order = ["\"accepted\"", "\"executing\"", "\"done\"", "\"acked\""];
+    assert_eq!(recs.len(), order.len(), "{journal}");
+    for (rec, want) in recs.iter().zip(order) {
+        assert!(rec.contains(want), "{rec} should be {want}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_os_refusal_is_the_final_result() {
+    let s = start_agent_with(|_| Err("polkit: not authorized".into()), 60_000).await;
+    let ep = dial::bind(&s.controller).await.unwrap();
+    let id = CommandId::new();
+    let first = ask(&s, &s.target, &ep, Op::Shutdown, id, &[]).await;
+    assert_eq!(first.result.state, OpState::Executing);
+    let r = wait_unacked(&s, &s.target, &ep, id).await;
+    assert_eq!(
+        r.state,
+        OpState::Failed {
+            reason: "polkit: not authorized".into()
+        }
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_restart_during_a_restart_is_interrupted_not_completed() {
+    let s = start_agent_with(|_| Ok(()), 600_000).await;
+    let ep = dial::bind(&s.controller).await.unwrap();
+    let id = CommandId::new();
+    let first = ask(&s, &s.target, &ep, Op::Restart, id, &[]).await;
+    assert_eq!(first.result.state, OpState::Executing);
+
+    // A new agent process on the same files, in the same boot.
+    let target = run_agent(&s.paths, |_| Err("test: no OS call".into()), 60_000).await;
+    // A new controller endpoint: the old agent process still runs under the same key in this test.
+    let ep = dial::bind(&s.controller).await.unwrap();
+    let r = wait_unacked(&s, &target, &ep, id).await;
+    assert_eq!(r.state, OpState::Interrupted);
+    let events: Vec<String> = devicemesh_agent::pending(&s.paths)
+        .unwrap()
+        .into_iter()
+        .map(|i| i.event_type)
+        .collect();
+    assert_eq!(
+        events[..3],
+        ["PAIR_REQUEST", "BOOT", "OPERATION_RESULT"],
+        "{events:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn command_runs_once_and_is_journaled_before_it_runs() {
+    let s = start_agent().await;
+    let ep = dial::bind(&s.controller).await.unwrap();
+    let id = CommandId::new();
+    let first = dial::run(
+        &ep,
+        &s.controller,
+        s.owner_id,
+        &s.target,
+        Op::Uptime,
+        id,
+        &[],
+        now_ms,
+    )
+    .await
+    .unwrap()
+    .result;
+    assert!(
+        matches!(first.state, OpState::Completed { output: Some(_) }),
+        "{first:?}"
+    );
+    assert_eq!(first.device_id, s.target.device_id);
+
+    // The same command ID on a new connection returns the stored result, it does not run again.
+    let again = dial::run(
+        &ep,
+        &s.controller,
+        s.owner_id,
+        &s.target,
+        Op::Uptime,
+        id,
+        &[],
+        now_ms,
+    )
+    .await
+    .unwrap()
+    .result;
+    assert_eq!(again.state, first.state);
+    assert!(again.seq > first.seq);
+
+    let journal = std::fs::read_to_string(s.paths.ops()).unwrap();
+    let recs: Vec<&str> = journal
+        .lines()
+        .filter(|l| l.contains(&id.to_string()))
+        .collect();
+    assert_eq!(recs.len(), 2, "one accepted and one done record: {journal}");
+    assert!(recs[0].contains("\"accepted\"") && recs[1].contains("\"done\""));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn status_and_net_diag_answer() {
+    let s = start_agent().await;
+    let ep = dial::bind(&s.controller).await.unwrap();
+    for op in [Op::Status, Op::NetDiag] {
+        let r = dial::run(
+            &ep,
+            &s.controller,
+            s.owner_id,
+            &s.target,
+            op,
+            CommandId::new(),
+            &[],
+            now_ms,
+        )
+        .await
+        .unwrap()
+        .result;
+        assert!(
+            matches!(r.state, OpState::Completed { .. }),
+            "{op:?}: {r:?}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn another_key_cannot_get_a_result() {
+    let s = start_agent().await;
+    let stranger = generate_signing_key().unwrap();
+    let ep = dial::bind(&stranger).await.unwrap();
+    let r = dial::run(
+        &ep,
+        &stranger,
+        s.owner_id,
+        &s.target,
+        Op::Uptime,
+        CommandId::new(),
+        &[],
+        now_ms,
+    )
+    .await;
+    assert!(r.is_err(), "{r:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_clock_far_ahead_rejects_the_command() {
+    let s = start_agent().await;
+    let ep = dial::bind(&s.controller).await.unwrap();
+    // The bot clock is 10 minutes behind, so the command is expired for the agent.
+    let late = || now_ms() - 600_000;
+    let r = dial::run(
+        &ep,
+        &s.controller,
+        s.owner_id,
+        &s.target,
+        Op::Uptime,
+        CommandId::new(),
+        &[],
+        late,
+    )
+    .await
+    .unwrap()
+    .result;
+    assert_eq!(
+        r.state,
+        OpState::Rejected {
+            reason: Reject::Expired
+        }
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn wrong_device_key_is_unreachable() {
+    let s = start_agent().await;
+    let ep = dial::bind(&s.controller).await.unwrap();
+    let wrong = Target {
+        key: generate_signing_key().unwrap().verifying_key(),
+        ..s.target
+    };
+    let r = dial::run(
+        &ep,
+        &s.controller,
+        s.owner_id,
+        &wrong,
+        Op::Uptime,
+        CommandId::new(),
+        &[],
+        now_ms,
+    )
+    .await;
+    assert!(r.is_err(), "{r:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn connections_past_the_limit_are_refused() {
+    let s = start_agent().await;
+    let ep = dial::bind(&s.controller).await.unwrap();
+    let id = iroh::PublicKey::from_bytes(s.target.key.as_bytes()).unwrap();
+    let addr = iroh::EndpointAddr::new(id).with_ip_addr(s.target.addrs[0]);
+    let mut held = Vec::new();
+    for _ in 0..devicemesh_agent::node::MAX_CONNECTIONS {
+        held.push(ep.connect(addr.clone(), ALPN).await.unwrap());
+    }
+    let r = dial::run(
+        &ep,
+        &s.controller,
+        s.owner_id,
+        &s.target,
+        Op::Uptime,
+        CommandId::new(),
+        &[],
+        now_ms,
+    )
+    .await;
+    assert!(
+        r.as_ref().is_err_and(|e| e.0.starts_with("connect")),
+        "{r:?}"
+    );
+
+    // A closed connection frees its slot.
+    held.pop().unwrap().close(0u32.into(), b"done");
+    let mut ok = false;
+    for _ in 0..50 {
+        let r = dial::run(
+            &ep,
+            &s.controller,
+            s.owner_id,
+            &s.target,
+            Op::Uptime,
+            CommandId::new(),
+            &[],
+            now_ms,
+        )
+        .await;
+        if r.is_ok() {
+            ok = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(ok);
+}
+
+#[test]
+fn addresses_are_tried_vpn_first_and_need_a_port() {
+    let a = Addresses {
+        public_ipv4: Some("203.0.113.7".parse().unwrap()),
+        public_ipv6: None,
+        local: vec![
+            "192.168.1.5".parse().unwrap(),
+            "100.64.0.2".parse().unwrap(),
+        ],
+        vpn: vec!["100.64.0.2".parse().unwrap()],
+        port: Some(47100),
+        discovered_at: 0,
+    };
+    let got: Vec<String> = dial::socket_addrs(&a)
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(
+        got,
+        ["100.64.0.2:47100", "192.168.1.5:47100", "203.0.113.7:47100"]
+    );
+    assert!(dial::socket_addrs(&Addresses { port: None, ..a }).is_empty());
+}

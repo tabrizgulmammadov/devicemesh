@@ -1,0 +1,786 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use devicemesh_bot::registry::AuthState;
+use devicemesh_bot::telegram::Update;
+use devicemesh_bot::*;
+use devicemesh_protocol::*;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+const NOW: u64 = 1_800_000_000_000;
+const OWNER: i64 = 111;
+
+fn temp_dir() -> PathBuf {
+    static N: AtomicU32 = AtomicU32::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "dm-botpair-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::SeqCst)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
+fn msg(id: i64, text: &str) -> Update {
+    serde_json::from_value(serde_json::json!({
+        "update_id": id,
+        "message": {
+            "message_id": 1,
+            "from": { "id": OWNER },
+            "chat": { "id": OWNER, "type": "private" },
+            "text": text
+        }
+    }))
+    .unwrap()
+}
+
+/// An installed bot with a bound owner.
+fn setup() -> (Paths, Bot) {
+    let paths = Paths::new(temp_dir());
+    let out = init(
+        &paths,
+        InitInput {
+            bot_username: "devicemesh_test_bot",
+            mail_address: "owner@example.com",
+            bot_token: "123:token".into(),
+            mail_password: "app-password".into(),
+            now_ms: NOW,
+        },
+    )
+    .unwrap();
+    let token = out.start_link.rsplit_once("?start=").unwrap().1.to_owned();
+    let mut bot = Bot::open(&paths).unwrap();
+    bot.handle(&msg(1, &format!("/start {token}")), NOW)
+        .unwrap();
+    (paths, bot)
+}
+
+struct Next(i64);
+impl Next {
+    fn say(&mut self, bot: &mut Bot, text: &str) -> String {
+        self.0 += 1;
+        bot.handle(&msg(self.0, text), NOW).unwrap().unwrap().1
+    }
+
+    /// A command that dials: the reply comes later, from `finish_dial`.
+    fn dial(&mut self, bot: &mut Bot, text: &str) -> Dial {
+        self.0 += 1;
+        assert!(bot.handle(&msg(self.0, text), NOW).unwrap().is_none());
+        only_dial(bot)
+    }
+}
+
+fn code_in(reply: &str) -> PairingCode {
+    let word = reply.split_whitespace().find(|w| w.starts_with("dm1-"));
+    PairingCode::decode(word.unwrap()).unwrap()
+}
+
+/// What `devicemesh-agent pair` sends (apps/agent/src/lib.rs).
+fn request(code: &PairingCode, alias: &str) -> (Envelope, DeviceId, SigningKey) {
+    let key = generate_signing_key().unwrap();
+    let id = DeviceId::new();
+    let req = PairRequest {
+        pairing_id: code.pairing_id,
+        owner_id: code.owner_id,
+        device_id: id,
+        device_public_key: key_to_text(&key.verifying_key()),
+        alias: alias.into(),
+        os: "windows".into(),
+        os_version: String::new(),
+        agent_version: "0.1.0".into(),
+        addresses: Addresses {
+            local: vec![std::net::Ipv4Addr::LOCALHOST.into()],
+            port: Some(47100),
+            ..Addresses::default()
+        },
+        created_at: NOW,
+        mac: pair_mac(code, id, &key.verifying_key()),
+    };
+    (Envelope::seal(Kind::Pair, &req, &key).unwrap(), id, key)
+}
+
+fn auth(bot: &Bot, id: DeviceId) -> Option<AuthState> {
+    bot.state.registry.get(id).map(|d| d.auth)
+}
+
+#[test]
+fn pair_then_approve_and_it_survives_a_restart() {
+    let (paths, mut bot) = setup();
+    let mut n = Next(1);
+    let code = code_in(&n.say(&mut bot, "/pair"));
+    let (env, id, key) = request(&code, "OFFICE-PC");
+
+    let ask = bot.accept_pair(&env, NOW + 1).unwrap().unwrap();
+    assert!(ask.contains(&fingerprint(&key.verifying_key())), "{ask}");
+    assert!(ask.contains(&format!("/approve {id}")), "{ask}");
+    assert_eq!(auth(&bot, id), Some(AuthState::Pending));
+    // The code works once.
+    assert!(bot.accept_pair(&env, NOW + 2).unwrap().is_err());
+
+    // A prefix or an alias does not approve.
+    let short = id.to_string()[..8].to_owned();
+    for arg in [short.as_str(), "OFFICE-PC"] {
+        n.say(&mut bot, &format!("/approve {arg}"));
+        assert_eq!(auth(&bot, id), Some(AuthState::Pending));
+    }
+    let reply = n.say(&mut bot, &format!("/approve {id}"));
+    assert!(reply.starts_with("Approved OFFICE-PC"), "{reply}");
+    assert!(n.say(&mut bot, "/devices").contains(&short));
+    drop(bot);
+
+    let bot = Bot::open(&paths).unwrap();
+    assert_eq!(auth(&bot, id), Some(AuthState::Authorized));
+}
+
+#[test]
+fn bad_mac_expired_code_or_restart_rejects_the_request() {
+    let (paths, mut bot) = setup();
+    let mut n = Next(1);
+    let code = code_in(&n.say(&mut bot, "/pair"));
+
+    // Someone who did not see the code: a guessed secret gives a wrong MAC.
+    let guessed = PairingCode {
+        secret: [7; 32],
+        ..code.clone()
+    };
+    let (forged, id, _) = request(&guessed, "EVIL");
+    assert!(bot.accept_pair(&forged, NOW).unwrap().is_err());
+    assert_eq!(auth(&bot, id), None);
+
+    let (late, id, _) = request(&code, "LATE");
+    assert!(
+        bot.accept_pair(&late, NOW + PAIRING_TTL_MS + 1)
+            .unwrap()
+            .is_err()
+    );
+    assert_eq!(auth(&bot, id), None);
+
+    // Open codes live in memory only: a restart closes them.
+    drop(bot);
+    let mut bot = Bot::open(&paths).unwrap();
+    let (env, id, _) = request(&code, "AFTER-RESTART");
+    assert!(bot.accept_pair(&env, NOW).unwrap().is_err());
+    assert_eq!(auth(&bot, id), None);
+}
+
+#[test]
+fn revoke_needs_the_full_device_id() {
+    let (_, mut bot) = setup();
+    let mut n = Next(1);
+    let code = code_in(&n.say(&mut bot, "/pair"));
+    let (env, id, _) = request(&code, "OFFICE-PC");
+    bot.accept_pair(&env, NOW).unwrap().unwrap();
+    n.say(&mut bot, &format!("/approve {id}"));
+
+    let reply = n.say(&mut bot, "/revoke office-pc");
+    assert!(reply.contains(&format!("/revoke {id}")), "{reply}");
+    assert_eq!(auth(&bot, id), Some(AuthState::Authorized));
+
+    n.say(&mut bot, &format!("/revoke {id}"));
+    assert_eq!(auth(&bot, id), Some(AuthState::Revoked));
+}
+
+#[test]
+fn old_state_backup_cannot_undo_a_revoke_and_lost_state_keeps_decisions() {
+    let (paths, mut bot) = setup();
+    let mut n = Next(1);
+    let mut ids = Vec::new();
+    for alias in ["A", "B"] {
+        let code = code_in(&n.say(&mut bot, "/pair"));
+        let (env, id, _) = request(&code, alias);
+        bot.accept_pair(&env, NOW).unwrap().unwrap();
+        n.say(&mut bot, &format!("/approve {id}"));
+        ids.push(id);
+    }
+    let before_revoke = std::fs::read(paths.state()).unwrap();
+    n.say(&mut bot, &format!("/revoke {}", ids[0]));
+    drop(bot);
+
+    // A state file from before the revoke.
+    std::fs::write(paths.state(), &before_revoke).unwrap();
+    let bot = Bot::open(&paths).unwrap();
+    assert_eq!(auth(&bot, ids[0]), Some(AuthState::Revoked));
+    assert_eq!(auth(&bot, ids[1]), Some(AuthState::Authorized));
+    drop(bot);
+
+    // Both state files damaged: the journal restores every decision.
+    std::fs::write(paths.state(), "{").unwrap();
+    std::fs::write(paths.dir.join("state.json.bak"), "{").unwrap();
+    let bot = Bot::open(&paths).unwrap();
+    assert!(bot.rebuilt);
+    assert_eq!(auth(&bot, ids[0]), Some(AuthState::Revoked));
+    assert_eq!(auth(&bot, ids[1]), Some(AuthState::Authorized));
+}
+
+#[test]
+fn revoked_device_cannot_pair_again_with_the_same_id() {
+    let (_, mut bot) = setup();
+    let mut n = Next(1);
+    let code = code_in(&n.say(&mut bot, "/pair"));
+    let (env, id, key) = request(&code, "PC");
+    bot.accept_pair(&env, NOW).unwrap().unwrap();
+    n.say(&mut bot, &format!("/revoke {id}"));
+
+    let code = code_in(&n.say(&mut bot, "/pair"));
+    let again = PairRequest {
+        pairing_id: code.pairing_id,
+        owner_id: code.owner_id,
+        device_id: id,
+        device_public_key: key_to_text(&key.verifying_key()),
+        alias: "PC".into(),
+        os: "windows".into(),
+        os_version: String::new(),
+        agent_version: "0.1.0".into(),
+        addresses: Addresses::default(),
+        created_at: NOW,
+        mac: pair_mac(&code, id, &key.verifying_key()),
+    };
+    let env = Envelope::seal(Kind::Pair, &again, &key).unwrap();
+    assert!(bot.accept_pair(&env, NOW).unwrap().is_err());
+    assert_eq!(auth(&bot, id), Some(AuthState::Revoked));
+}
+
+#[test]
+fn alias_cannot_add_a_fake_line_to_the_approval_message() {
+    let (_, mut bot) = setup();
+    let mut n = Next(1);
+    let code = code_in(&n.say(&mut bot, "/pair"));
+    let (env, _, _) = request(&code, "PC\nFingerprint: 0000-0000\u{202e}");
+    let ask = bot.accept_pair(&env, NOW).unwrap().unwrap();
+    let lines = ask.lines().filter(|l| l.starts_with("Fingerprint")).count();
+    assert_eq!(lines, 1, "{ask}");
+    assert!(!ask.contains('\u{202e}'));
+}
+
+fn app(id: i64, from: i64, data: &str) -> Update {
+    serde_json::from_value(serde_json::json!({
+        "update_id": id,
+        "message": {
+            "message_id": 1,
+            "from": { "id": from },
+            "chat": { "id": from, "type": "private" },
+            "web_app_data": { "data": data, "button_text": "Open DeviceMesh" }
+        }
+    }))
+    .unwrap()
+}
+
+#[test]
+fn mini_app_data_is_parsed_strictly() {
+    assert_eq!(
+        AppAction::parse(r#"{"v":1,"op":"devices"}"#),
+        Some(AppAction::Devices)
+    );
+    assert_eq!(
+        AppAction::parse(r#"{"v":1,"op":"pair"}"#),
+        Some(AppAction::Pair)
+    );
+    assert_eq!(
+        AppAction::parse(r#"{"v":1,"op":"ping"}"#),
+        Some(AppAction::Ping)
+    );
+    let id = DeviceId::new();
+    for (op, want) in [
+        ("approve", AppAction::Approve(id)),
+        ("revoke", AppAction::Revoke(id)),
+        ("status", AppAction::Run(Op::Status, id)),
+        ("uptime", AppAction::Run(Op::Uptime, id)),
+        ("netdiag", AppAction::Run(Op::NetDiag, id)),
+        ("publicip", AppAction::Run(Op::PublicIp, id)),
+        ("restart", AppAction::Power(Op::Restart, id)),
+        ("shutdown", AppAction::Power(Op::Shutdown, id)),
+    ] {
+        let data = format!(r#"{{"v":1,"op":"{op}","dev":"{id}"}}"#);
+        assert_eq!(AppAction::parse(&data), Some(want), "{data}");
+    }
+    let long = format!(r#"{{"v":1,"op":"ping","x":"{}"}}"#, "a".repeat(5000));
+    let confirm = format!(r#"{{"v":1,"op":"restart confirm","dev":"{id}"}}"#);
+    let extra = format!(r#"{{"v":1,"op":"status","dev":"{id}","x":1}}"#);
+    let dev_on_list = format!(r#"{{"v":1,"op":"devices","dev":"{id}"}}"#);
+    for bad in [
+        r#"{"v":2,"op":"devices"}"#,
+        r#"{"v":1,"op":"restart"}"#,
+        confirm.as_str(),
+        extra.as_str(),
+        dev_on_list.as_str(),
+        r#"{"v":1,"op":"approve","dev":"x"}"#,
+        r#"{"v":1,"op":"status"}"#,
+        r#"{"v":1}"#,
+        "not json",
+        "",
+        long.as_str(),
+    ] {
+        assert_eq!(AppAction::parse(bad), None, "{bad:.40}");
+    }
+}
+
+#[test]
+fn mini_app_data_only_from_the_owner_and_never_approves() {
+    let (_, mut bot) = setup();
+    let mut n = Next(1);
+    let code = code_in(&n.say(&mut bot, "/pair"));
+    let (env, id, key) = request(&code, "OFFICE-PC");
+    bot.accept_pair(&env, NOW).unwrap().unwrap();
+    let both = Keys::Commands(vec![format!("/approve {id}"), format!("/revoke {id}")]);
+    assert_eq!(bot.take_keys(), both);
+
+    assert!(
+        bot.handle(&app(10, 999, r#"{"v":1,"op":"devices"}"#), NOW)
+            .unwrap()
+            .is_none()
+    );
+    let list = bot
+        .handle(&app(11, OWNER, r#"{"v":1,"op":"devices"}"#), NOW)
+        .unwrap()
+        .unwrap()
+        .1;
+    assert!(list.contains("1 devices"), "{list}");
+    assert_eq!(bot.take_keys(), Keys::App);
+
+    // The page asks; the bot shows its own fingerprint and the buttons, and nothing changes.
+    let data = format!(r#"{{"v":1,"op":"approve","dev":"{id}"}}"#);
+    let ask = bot.handle(&app(12, OWNER, &data), NOW).unwrap().unwrap().1;
+    assert!(ask.contains(&fingerprint(&key.verifying_key())), "{ask}");
+    assert_eq!(bot.take_keys(), both);
+    assert_eq!(auth(&bot, id), Some(AuthState::Pending));
+    let data = format!(r#"{{"v":1,"op":"revoke","dev":"{id}"}}"#);
+    bot.handle(&app(13, OWNER, &data), NOW).unwrap();
+    assert_eq!(
+        bot.take_keys(),
+        Keys::Commands(vec![format!("/revoke {id}")])
+    );
+    assert_eq!(auth(&bot, id), Some(AuthState::Pending));
+
+    // The confirm button sends the text command, which acts.
+    n.0 = 13;
+    assert!(
+        n.say(&mut bot, &format!("/approve {id}"))
+            .starts_with("Approved")
+    );
+    assert_eq!(bot.take_keys(), Keys::App);
+    let data = format!(r#"{{"v":1,"op":"approve","dev":"{id}"}}"#);
+    let again = bot.handle(&app(20, OWNER, &data), NOW).unwrap().unwrap().1;
+    assert!(again.starts_with("No pending device"), "{again}");
+    assert_eq!(bot.take_keys(), Keys::App);
+}
+
+#[test]
+fn mini_app_runs_an_operation_and_the_snapshot_shows_its_outcome() {
+    use base64::Engine;
+    let (_, mut bot) = setup();
+    let mut n = Next(1);
+    let id = approved(&mut bot, &mut n, "OFFICE-PC");
+    let data = format!(r#"{{"v":1,"op":"uptime","dev":"{id}"}}"#);
+    assert!(bot.handle(&app(30, OWNER, &data), NOW).unwrap().is_none());
+    let dials = bot.take_dials();
+    let [d] = dials.as_slice() else {
+        panic!("{}", dials.len())
+    };
+    assert_eq!((d.target.device_id, d.op), (id, Op::Uptime));
+    bot.finish_dial(
+        d,
+        Err(dial::DialError("connect: timed out".into())),
+        NOW + 5,
+    )
+    .unwrap();
+
+    // A pending device gets no operation from the page either.
+    n.0 = 30;
+    let code = code_in(&n.say(&mut bot, "/pair"));
+    // The code goes to a Copy button in the chat, never into the page snapshot.
+    assert_eq!(bot.take_keys(), Keys::Copy(code.encode()));
+    assert!(code.encode().len() <= 256, "copy_text limit");
+    let (env, pending, _) = request(&code, "NEW-PC");
+    bot.accept_pair(&env, NOW).unwrap().unwrap();
+    let data = format!(r#"{{"v":1,"op":"status","dev":"{pending}"}}"#);
+    let no = bot.handle(&app(40, OWNER, &data), NOW).unwrap().unwrap().1;
+    assert!(no.starts_with("No approved device"), "{no}");
+    assert!(bot.take_dials().is_empty());
+
+    n.0 = 40;
+    let code = code_in(&n.say(&mut bot, "/pair"));
+    let base = "https://owner.github.io/devicemesh/";
+    let url = bot.app_url(base, NOW + 10);
+    assert!(!url.contains(&code.encode()));
+    let frag = url.strip_prefix(&format!("{base}#s=")).unwrap();
+    let json = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(frag)
+        .unwrap();
+    let snap: serde_json::Value = serde_json::from_slice(&json).unwrap();
+    assert_eq!(snap["p"], code.expires_at);
+    let dev = snap["d"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["id"] == id.to_string())
+        .unwrap();
+    assert_eq!(
+        dev["l"],
+        serde_json::json!({ "op": "uptime", "r": "unreachable", "t": NOW + 5 })
+    );
+    // Device output stays out of the page.
+    assert!(!String::from_utf8(json).unwrap().contains("timed out"));
+}
+
+#[test]
+fn buttons_follow_the_reply() {
+    use devicemesh_bot::telegram::markup;
+    let base = "https://owner.github.io/devicemesh/#s=x";
+    let url = Some(base);
+    assert_eq!(markup(&Keys::App, None), None);
+    assert_eq!(
+        markup(&Keys::App, url).unwrap()["keyboard"][0][0]["web_app"]["url"],
+        base
+    );
+    let m = markup(
+        &Keys::Commands(vec!["/approve X".into(), "/revoke X".into()]),
+        url,
+    )
+    .unwrap();
+    let rows = m["keyboard"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0][0], serde_json::json!({ "text": "/approve X" }));
+    assert_eq!(rows[2][0]["text"], "Open DeviceMesh");
+    let m = markup(&Keys::Copy("dm1-abc".into()), url).unwrap();
+    assert_eq!(m["inline_keyboard"][0][0]["copy_text"]["text"], "dm1-abc");
+}
+
+#[test]
+fn mini_app_snapshot_is_in_the_fragment_with_plain_aliases() {
+    use base64::Engine;
+    let (_, mut bot) = setup();
+    let mut n = Next(1);
+    // 50 devices with the longest alias: the size the spike checks against the URL limit.
+    for i in 0..50 {
+        let code = code_in(&n.say(&mut bot, "/pair"));
+        let alias = if i == 0 {
+            "<b>x\nFingerprint: 0".to_owned()
+        } else {
+            format!("{i:0>32}")
+        };
+        bot.accept_pair(&request(&code, &alias).0, NOW)
+            .unwrap()
+            .unwrap();
+    }
+    let base = "https://owner.github.io/devicemesh/";
+    let url = bot.app_url(base, NOW);
+    let frag = url.strip_prefix(&format!("{base}#s=")).unwrap();
+    let json = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(frag)
+        .unwrap();
+    let snap: serde_json::Value = serde_json::from_slice(&json).unwrap();
+    assert_eq!(snap["v"], 1);
+    assert_eq!(snap["t"], NOW);
+    let devices = snap["d"].as_array().unwrap();
+    assert_eq!(devices.len(), 50);
+    assert!(devices.iter().all(|d| d["s"] == "pending"));
+    assert!(
+        devices.iter().any(|d| d["a"] == "?b?x?Fingerprint? 0"),
+        "{devices:?}"
+    );
+    eprintln!("Mini App URL length for 50 devices: {}", url.len());
+}
+
+#[test]
+fn miniapp_url_must_be_https_without_a_fragment() {
+    let (paths, _) = setup();
+    let config = std::fs::read_to_string(paths.config()).unwrap();
+    for (url, ok) in [
+        ("https://owner.github.io/devicemesh/", true),
+        ("http://owner.github.io/devicemesh/", false),
+        ("https://owner.github.io/devicemesh/#s=x", false),
+        ("javascript:alert(1)", false),
+    ] {
+        std::fs::write(paths.config(), format!("{config}miniapp_url = \"{url}\"\n")).unwrap();
+        assert_eq!(load(&paths).is_ok(), ok, "{url}");
+    }
+}
+
+fn approved(bot: &mut Bot, n: &mut Next, alias: &str) -> DeviceId {
+    let code = code_in(&n.say(bot, "/pair"));
+    let (env, id, _) = request(&code, alias);
+    bot.accept_pair(&env, NOW + 1).unwrap().unwrap();
+    n.say(bot, &format!("/approve {id}"));
+    id
+}
+
+#[test]
+fn device_command_is_journaled_then_dialed_with_the_registry_address() {
+    let (paths, mut bot) = setup();
+    let mut n = Next(1);
+    let code = code_in(&n.say(&mut bot, "/pair"));
+    let (env, pending, _) = request(&code, "NEW-PC");
+    bot.accept_pair(&env, NOW + 1).unwrap().unwrap();
+    // A pending device gets no command.
+    assert!(
+        n.say(&mut bot, "/status NEW-PC")
+            .starts_with("No approved device")
+    );
+    assert!(bot.take_dials().is_empty());
+
+    let id = approved(&mut bot, &mut n, "OFFICE-PC");
+    n.0 += 1;
+    assert!(
+        bot.handle(&msg(n.0, "/uptime office-pc"), NOW)
+            .unwrap()
+            .is_none()
+    );
+    let dials = bot.take_dials();
+    let [d] = dials.as_slice() else {
+        panic!("{}", dials.len())
+    };
+    assert_eq!(
+        (d.target.device_id, d.op, d.chat_id),
+        (id, Op::Uptime, OWNER)
+    );
+    assert_eq!(d.target.addrs, ["127.0.0.1:47100".parse().unwrap()]);
+    let journal = std::fs::read_to_string(paths.journal()).unwrap();
+    assert!(
+        journal.contains(&format!("\"command_sent\",\"update_id\":{}", n.0)),
+        "{journal}"
+    );
+
+    // Device text cannot reorder the reply; line breaks stay.
+    let result = OpResult {
+        command_id: d.command_id,
+        device_id: id,
+        op: Op::Uptime,
+        seq: 5,
+        state: OpState::Completed {
+            output: Some("up 1 h\n\u{202e}evil\u{7}".into()),
+        },
+        at: NOW,
+    };
+    let reply = bot
+        .finish_dial(
+            d,
+            Ok(dial::Answer {
+                result,
+                unacked: Vec::new(),
+            }),
+            NOW,
+        )
+        .unwrap();
+    assert_eq!(reply, "OFFICE-PC uptime:\nup 1 h\n?evil?");
+    let reply = bot
+        .finish_dial(d, Err(dial::DialError("connect: timed out".into())), NOW)
+        .unwrap();
+    assert_eq!(reply, "OFFICE-PC is unreachable: connect: timed out");
+    assert!(
+        std::fs::read_to_string(paths.journal())
+            .unwrap()
+            .contains("command_done")
+    );
+    drop(bot);
+    // The journal with the new records still opens.
+    let bot = Bot::open(&paths).unwrap();
+    assert_eq!(auth(&bot, pending), Some(AuthState::Pending));
+    assert_eq!(bot.offset(), Some(n.0 + 1));
+}
+
+#[test]
+fn same_alias_asks_for_the_device_id_and_revoked_gets_nothing() {
+    let (_, mut bot) = setup();
+    let mut n = Next(1);
+    let a = approved(&mut bot, &mut n, "PC");
+    let b = approved(&mut bot, &mut n, "PC");
+    let ask = n.say(&mut bot, "/netdiag PC");
+    assert!(
+        ask.contains(&format!("/netdiag {a}")) && ask.contains(&format!("/netdiag {b}")),
+        "{ask}"
+    );
+    assert!(bot.take_dials().is_empty());
+
+    n.0 += 1;
+    assert!(
+        bot.handle(&msg(n.0, &format!("/publicip {b}")), NOW)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(bot.take_dials()[0].target.device_id, b);
+
+    n.say(&mut bot, &format!("/revoke {b}"));
+    assert!(
+        n.say(&mut bot, &format!("/status {b}"))
+            .starts_with("No approved device")
+    );
+    assert!(bot.take_dials().is_empty());
+}
+
+fn only_dial(bot: &mut Bot) -> Dial {
+    let mut dials = bot.take_dials();
+    assert_eq!(dials.len(), 1);
+    dials.remove(0)
+}
+
+fn restart_result(d: &Dial, state: OpState) -> OpResult {
+    OpResult {
+        command_id: d.command_id,
+        device_id: d.target.device_id,
+        op: d.op,
+        seq: 1,
+        state,
+        at: NOW,
+    }
+}
+
+#[test]
+fn restart_asks_first_and_only_a_fresh_confirm_for_that_device_runs_it() {
+    let (_, mut bot) = setup();
+    let mut n = Next(1);
+    let a = approved(&mut bot, &mut n, "OFFICE-PC");
+    let b = approved(&mut bot, &mut n, "HOME-PC");
+    let confirm = format!("/restart {a} confirm");
+
+    let ask = n.say(&mut bot, "/restart office-pc");
+    assert!(ask.starts_with("Restart OFFICE-PC?"), "{ask}");
+    assert!(ask.ends_with(&confirm), "{ask}");
+    assert_eq!(bot.take_keys(), Keys::Commands(vec![confirm.clone()]));
+    assert!(bot.take_dials().is_empty());
+
+    // A confirm for another device, or for another operation, only asks again.
+    let other = n.say(&mut bot, &format!("/restart {b} confirm"));
+    assert!(other.starts_with("Restart HOME-PC?"), "{other}");
+    let old_button = n.say(&mut bot, &confirm);
+    assert!(old_button.starts_with("Restart OFFICE-PC?"), "{old_button}");
+    let other_op = n.say(&mut bot, &format!("/shutdown {a} confirm"));
+    assert!(other_op.starts_with("Shut down OFFICE-PC?"), "{other_op}");
+    assert!(bot.take_dials().is_empty());
+
+    // An expired question only asks again.
+    n.say(&mut bot, "/restart office-pc");
+    n.0 += 1;
+    let late = bot.handle(&msg(n.0, &confirm), NOW + CONFIRM_TTL_MS + 1);
+    assert!(late.unwrap().unwrap().1.starts_with("Restart OFFICE-PC?"));
+    assert!(bot.take_dials().is_empty());
+
+    n.0 += 1;
+    assert!(bot.handle(&msg(n.0, &confirm), NOW).unwrap().is_none());
+    let d = only_dial(&mut bot);
+    assert_eq!((d.target.device_id, d.op), (a, Op::Restart));
+
+    // A second press of the same button does not restart twice.
+    assert!(n.say(&mut bot, &confirm).starts_with("Restart OFFICE-PC?"));
+    assert!(bot.take_dials().is_empty());
+
+    // The page only asks: it cannot press the confirm button.
+    let data = format!(r#"{{"v":1,"op":"shutdown","dev":"{a}"}}"#);
+    let page = bot.handle(&app(500, OWNER, &data), NOW).unwrap().unwrap().1;
+    assert!(page.starts_with("Shut down OFFICE-PC?"), "{page}");
+    assert_eq!(
+        bot.take_keys(),
+        Keys::Commands(vec![format!("/shutdown {a} confirm")])
+    );
+    assert!(bot.take_dials().is_empty());
+}
+
+#[test]
+fn restart_result_comes_late_once_and_only_from_that_device() {
+    let (paths, mut bot) = setup();
+    let mut n = Next(1);
+    let a = approved(&mut bot, &mut n, "OFFICE-PC");
+    let b = approved(&mut bot, &mut n, "HOME-PC");
+    n.say(&mut bot, "/restart office-pc");
+    let d = n.dial(&mut bot, &format!("/restart {a} confirm"));
+    let executing = restart_result(&d, OpState::Executing);
+    let reply = bot
+        .finish_dial(
+            &d,
+            Ok(dial::Answer {
+                result: executing.clone(),
+                unacked: Vec::new(),
+            }),
+            NOW,
+        )
+        .unwrap();
+    assert_eq!(
+        reply,
+        "OFFICE-PC restart: started. I report the result after the device starts again."
+    );
+
+    let done = OpResult {
+        state: OpState::Completed { output: None },
+        seq: 2,
+        ..executing.clone()
+    };
+    // Another device cannot close this command; a result that is not final closes nothing.
+    assert!(
+        bot.late_results(b, std::slice::from_ref(&done), NOW)
+            .unwrap()
+            .is_empty()
+    );
+    let forged = OpResult {
+        device_id: b,
+        ..done.clone()
+    };
+    assert!(bot.late_results(b, &[forged], NOW).unwrap().is_empty());
+    assert!(bot.late_results(a, &[executing], NOW).unwrap().is_empty());
+
+    // The open command survives a bot restart.
+    drop(bot);
+    let mut bot = Bot::open(&paths).unwrap();
+    assert_eq!(
+        bot.late_results(a, std::slice::from_ref(&done), NOW + 1)
+            .unwrap(),
+        ["OFFICE-PC restart: completed."]
+    );
+    assert!(
+        bot.late_results(a, std::slice::from_ref(&done), NOW + 2)
+            .unwrap()
+            .is_empty()
+    );
+    drop(bot);
+    let mut bot = Bot::open(&paths).unwrap();
+    assert!(bot.late_results(a, &[done], NOW + 3).unwrap().is_empty());
+}
+
+#[test]
+fn a_result_from_hello_is_shown_once_and_acked_on_the_next_dial() {
+    let (_, mut bot) = setup();
+    let mut n = Next(1);
+    let a = approved(&mut bot, &mut n, "OFFICE-PC");
+    let b = approved(&mut bot, &mut n, "HOME-PC");
+    n.say(&mut bot, "/restart office-pc");
+    let restart = n.dial(&mut bot, &format!("/restart {a} confirm"));
+    let executing = restart_result(&restart, OpState::Executing);
+    bot.finish_dial(
+        &restart,
+        Ok(dial::Answer {
+            result: executing,
+            unacked: Vec::new(),
+        }),
+        NOW,
+    )
+    .unwrap();
+
+    let uptime = n.dial(&mut bot, "/uptime office-pc");
+    assert!(uptime.ack.is_empty());
+    let done = restart_result(&restart, OpState::Interrupted);
+    let up = restart_result(
+        &uptime,
+        OpState::Completed {
+            output: Some("up 1 h".into()),
+        },
+    );
+    let answer = || dial::Answer {
+        result: up.clone(),
+        unacked: vec![done.clone()],
+    };
+    assert_eq!(
+        bot.finish_dial(&uptime, Ok(answer()), NOW).unwrap(),
+        "OFFICE-PC uptime:\nup 1 h\n\n\
+         OFFICE-PC restart failed: the agent restarted, the machine did not."
+    );
+    // The agent sends it again until the Ack arrives: no second note.
+    assert_eq!(
+        bot.finish_dial(&uptime, Ok(answer()), NOW).unwrap(),
+        "OFFICE-PC uptime:\nup 1 h"
+    );
+
+    assert!(n.dial(&mut bot, &format!("/status {b}")).ack.is_empty());
+    assert_eq!(
+        n.dial(&mut bot, "/status office-pc").ack,
+        [restart.command_id]
+    );
+    assert!(n.dial(&mut bot, "/status office-pc").ack.is_empty());
+}

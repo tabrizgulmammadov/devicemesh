@@ -1,0 +1,4 @@
+[target.x86_64-pc-windows-gnu]
+# iroh 1.6 also builds as a cdylib; GNU ld fails with "export ordinal too large" (over 65535 exports).
+# No DeviceMesh binary uses that DLL, so export nothing from it.
+rustflags = ["-C", "link-arg=-Wl,--exclude-all-symbols"]

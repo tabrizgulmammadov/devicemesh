@@ -1,0 +1,174 @@
+# Email integration
+
+Status: Phase 1. Decision: ADR 0005.
+Implemented and tested with a stub transport (Windows): agent outbox (`Queued`/`Sent` records), message format, envelope armor (`Envelope::to_armor`, `Envelope::from_armor` in `crates/protocol`), `devicemesh-agent send`.
+Real Gmail: the owner ran `apps/agent/tests/live_mail.rs` on 2026-12-04 (Windows, `smtp.gmail.com:465`). The `PAIR_REQUEST` email arrived in `devicemesh.app@gmail.com`. Folder (Inbox, All Mail or Spam) and kept headers: not checked yet. Bot IMAP read (Windows tests with built mail; live read-only check on Gmail passed 2026-12-04): `apps/telegram-bot/src/mail.rs`. Every 120 s the bot opens the `\All` folder (RFC 6154; Gmail `[Gmail]/All Mail`) read-only with `EXAMINE`, searches `SUBJECT "[DeviceMesh]"` after the last UID, reads at most 200 messages of at most 128 KiB each with `BODY.PEEK`, verifies them, and saves the registry and the read position together in `state.json`. The envelope is found in the raw message text, so a provider that re-encodes the body (base64, quoted-printable) is not supported yet.
+Labels (code done 2026-12-08, Windows unit test only, live check not run): after the state is saved, the bot opens a second session, and only if the server has `X-GM-EXT-1` it `SELECT`s the `\All` folder, checks `UIDVALIDITY`, runs `CREATE` and `UID STORE +X-GM-LABELS` for the mail of applied events (`mail::add_labels`). A failed label is logged and not retried. Other providers get no view yet (no folder `COPY`).
+Not implemented: send budget, backoff, folder view for non-Gmail providers, IMAP IDLE.
+
+## Roles
+
+| | Agent | Bot |
+|---|-------|-----|
+| Protocol | SMTP submission with TLS | IMAP with TLS |
+| Does | Sends signed events from the outbox | Reads, verifies, routes by `DeviceId`, labels |
+| Never | Reads the mailbox. Receives commands. | Sends commands by email |
+
+## Logical channels
+
+```text
+DeviceMesh/
+└── Devices/
+    ├── <DeviceId of OFFICE-PC>/
+    ├── <DeviceId of LAPTOP>/
+    └── <DeviceId of SERVER-01>/
+```
+
+A channel is the set of verified events with one `device_id`. It exists in the bot registry. A mailbox label or folder is an optional view of it.
+
+| Provider type | View | How |
+|---------------|------|-----|
+| Gmail | Label `DeviceMesh/Devices/<DeviceId>` | Bot creates the label with IMAP `CREATE` and adds it with `STORE +X-GM-LABELS` ([Google](https://developers.google.com/workspace/gmail/imap/imap-extensions)) |
+| IMAP with folder creation | Folder `DeviceMesh/Devices/<DeviceId>` | Bot `CREATE`, then `COPY` (or `MOVE` if supported, RFC 6851) |
+| IMAP without folder creation | None | Bot uses the subject tag and the verified payload only |
+
+No provider-side filter is needed. Gmail filters cannot be made over IMAP.
+
+## Message format
+
+Subject:
+
+```text
+[DeviceMesh][<DeviceId>][<EVENT_TYPE>] <alias>
+```
+
+Example: `[DeviceMesh][3f9a1c2e-7b4d-4e8a-9c1f-2d5e6a7b8c9d][IP_CHANGED] OFFICE-PC`
+
+Headers:
+
+```text
+X-DeviceMesh-User-ID: <OwnerId>
+X-DeviceMesh-Device-ID: <DeviceId>
+X-DeviceMesh-Event-ID: <EventId, UUID v7>
+X-DeviceMesh-Event-Type: <EVENT_TYPE>
+X-DeviceMesh-Schema-Version: 1
+```
+
+Body: one `text/plain` part. It contains the envelope (ADR 0006) as base64url between two marker lines, with lines of at most 76 characters:
+
+```text
+-----BEGIN DEVICEMESH ENVELOPE-----
+eyJ2IjoxLCJraW5kIjoiZXZlbnQiLCJzaWduZXIiOi...
+-----END DEVICEMESH ENVELOPE-----
+```
+
+Headers and the subject are hints for search and for the owner's view. The bot trusts only the verified envelope. If the `X-DeviceMesh-Device-ID` header names another device than a verified event, the event still counts (only that device's key signed it, about itself), and the bot sends the owner a security note. The header is compared only after verification, so forged mail cannot make the bot send notes.
+
+## Event body
+
+```json
+{
+  "owner_id": "uuid",
+  "device_id": "uuid",
+  "event_id": "uuid v7",
+  "event_type": "IP_CHANGED",
+  "seq": 1764849600123,
+  "boot_id": "string",
+  "created_at": 1764849600123,
+  "agent_version": "0.1.0",
+  "data": { }
+}
+```
+
+`seq` rule: `seq = max(last_seq + 1, now_ms)`. One counter per agent is used for email events, `Hello` and live results. The agent stores `last_seq` in `state.json` before it queues the event. If `state.json` is lost but the clock is right, `seq` still grows. If the clock also goes back, the new events go into the device history but do not change state fields that a higher `seq` set. The bot tells the owner that the device reports a `seq` regression.
+
+## Event types
+
+| Type | When | `data` |
+|------|------|--------|
+| `PAIR_REQUEST` | `devicemesh-agent pair` | `pairing_id`, alias, OS, OS version, agent version, public key, addresses, MAC (ADR 0004 pairing path) |
+| `BOOT` | New boot marker | boot time, addresses, recovered operations |
+| `RECOVERED` | Agent crash restart, or outage longer than 30 minutes | reason, outage length, addresses, recovered operations |
+| `IP_CHANGED` | Address set changed and stable for 60 seconds | all addresses, discovery time |
+| `VPN_CHANGED` | VPN interface up or down | VPN addresses |
+| `AGENT_UPDATED` | Version differs from the stored one | old and new version |
+| `SECURITY` | Rejected command, state reset, many failed connections | type, count |
+| `OPERATION_RESULT` | Result that the bot could not receive live | command ID, state |
+
+## State rebuild in the bot
+
+```mermaid
+flowchart TD
+    F[Fetch new UIDs after last processed UID] --> P[Parse envelope with size limit 64 KiB]
+    P -->|bad| Q[Quarantine, count]
+    P --> PR{kind = pair?}
+    PR -- yes --> PP[Pairing path, ADR 0004]
+    PR -- no --> K{Signer is a known key?}
+    K -- no --> Q
+    K -- yes --> S{Signature valid?}
+    S -- no --> Q
+    S -- yes --> M{"registry[body.device_id].key == signer,<br/>headers match body?"}
+    M -- no --> Q
+    M -- yes --> A{Device authorized?}
+    A -- pending --> Q
+    A -- revoked --> Q
+    A -- authorized --> D{event_id seen before?}
+    D -- yes --> X[Skip, duplicate]
+    D -- no --> H[Append to device history]
+    H --> U[For each field: update only if seq > field seq]
+    U --> L[Add label, store last UID]
+```
+
+| Case | Result |
+|------|--------|
+| Same email twice | `event_id` seen, no change |
+| Old `IP_CHANGED` after a newer one | History gets the event. Current IP does not change. |
+| Email from a revoked device | Quarantine, `SECURITY` note to the owner |
+| Device A signs an event that names device B | Quarantine, `SECURITY` note to the owner |
+| Event from a `pending` device | Kept in quarantine. Applied in `seq` order after approval. |
+| Mailbox `UIDVALIDITY` changed | Read all DeviceMesh mail again. Deduplication by `event_id` makes it safe. |
+| Missing events | Shown as a gap only if a later event reports it. The registry keeps the newest known values. |
+| Provider outage | Agents keep events in the outbox. Bot retries IMAP with backoff. |
+| Device offline | No events. `last_seen_at` shows how old the data is. |
+
+The bot never reads "the newest mail in the mailbox" to get a device IP. It reads the field of that device in the registry.
+
+## Delivery policy on the agent
+
+- Outbox on disk. An event is in the outbox before the agent tries to send it.
+- Retry: exponential backoff from 30 seconds to 1 hour, with ±20 % jitter. Keep at most 200 events or 7 days. On overflow, drop the oldest event of a replaceable type (`IP_CHANGED`, `VPN_CHANGED`) and count the drop.
+- Send budget: 20 emails per day per device (config). When the budget is used up, keep only the newest event of each replaceable type, and send it when the budget allows.
+- Never dropped and never replaced: `PAIR_REQUEST`, `BOOT`, `RECOVERED`, `SECURITY`, `OPERATION_RESULT`. Results of several commands can go into one `OPERATION_RESULT` email.
+- An event leaves the outbox only after the SMTP server accepts it. A result also leaves the agent's unacknowledged list only after the bot acknowledges it (ADR 0006).
+- Gmail account limit: 500 emails per day ([Google](https://support.google.com/mail/answer/22839)).
+- No heartbeat emails.
+
+## Provider support
+
+| Provider | Status | Reason | Source |
+|----------|--------|--------|--------|
+| Gmail (personal) | Target for MVP | App password with 2-Step Verification | [Google](https://support.google.com/accounts/answer/185833) |
+| Fastmail | Expected to work | App passwords, can limit scope. Not on Basic plans. | [Fastmail](https://www.fastmail.help/hc/en-us/articles/360058752854-App-passwords) |
+| iCloud Mail | Expected to work | App-specific passwords, max 25 active | [Apple](https://support.apple.com/en-us/102654) |
+| Yahoo | Expected to work | App passwords, "not available for every account" | [Yahoo](https://help.yahoo.com/kb/SLN15241.html) |
+| Outlook.com | Not supported | Basic auth ended 2024-09-16 | Microsoft (ADR 0005) |
+| Proton | Not supported in MVP | Needs the paid Bridge. Not verified. | — |
+
+"Expected to work" means not tested.
+
+## Open checks for Phase 1 (with the development mailbox)
+
+The owner runs `cargo test -p devicemesh-bot --test live_imap -- --ignored --nocapture` with `DEVICEMESH_MAIL_PASSWORD` set. It is read-only and prints the answers.
+
+
+Results of the owner's run on 2026-12-04 (Windows, `imap.gmail.com:993`, one `PAIR_REQUEST` mail from the agent live test):
+
+| Check | Result |
+|-------|--------|
+| Gmail keeps the five `X-DeviceMesh-*` headers | Yes |
+| Where self-sent mail appears | `INBOX` and `[Gmail]/All Mail` (found by `\All`). Not in `[Gmail]/Spam`. |
+| Envelope found in the raw message | Yes, without MIME decoding |
+| `UID SEARCH SUBJECT "[DeviceMesh]"` finds the mail | Yes |
+| Post-login `CAPABILITY` | CONDSTORE, UIDPLUS, MOVE, X-GM-EXT-1, SPECIAL-USE, IDLE: all present |
+| Nested labels with `/` over IMAP | Not checked. Code done; the owner runs `cargo test -p devicemesh-bot --test live_imap gmail_labels -- --ignored --nocapture` (writes one label) |
+| Spam marking over time and with many devices | Not checked (one message only) |

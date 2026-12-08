@@ -1,0 +1,172 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use devicemesh_agent::*;
+use devicemesh_protocol::*;
+use lettre::transport::stub::StubTransport;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+const NOW: u64 = 1_800_000_000_000;
+
+fn temp_dir() -> PathBuf {
+    static N: AtomicU32 = AtomicU32::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "dm-agent-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::SeqCst)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
+fn code() -> PairingCode {
+    PairingCode {
+        pairing_id: PairingId::new(),
+        secret: random_bytes().unwrap(),
+        owner_id: OwnerId::new(),
+        controller_key: generate_signing_key().unwrap().verifying_key(),
+        expires_at: NOW + 600_000,
+    }
+}
+
+fn input(code: &str) -> PairInput<'_> {
+    PairInput {
+        code,
+        alias: "OFFICE-PC",
+        mail_address: "devicemesh.app@gmail.com",
+        smtp_server: "smtp.example.test:465",
+        mail_password: "app-password".into(),
+        now_ms: NOW,
+    }
+}
+
+#[test]
+fn pair_queues_a_request_that_the_bot_side_accepts() {
+    let paths = Paths::new(temp_dir());
+    let code = code();
+    let text = code.encode();
+    let out = pair(&paths, input(&text)).unwrap();
+
+    let (secret, config) = load(&paths).unwrap();
+    assert_eq!(secret.device_id, out.device_id);
+    assert_eq!(config.owner_id, code.owner_id);
+    assert_eq!(config.controller_key, key_to_text(&code.controller_key));
+
+    let config_text = std::fs::read_to_string(paths.config()).unwrap();
+    assert!(
+        !config_text.contains("app-password"),
+        "secret leaked into config.toml"
+    );
+
+    let items = pending(&paths).unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].event_type, "PAIR_REQUEST");
+    let req = code.verify_request(&items[0].envelope, NOW + 1).unwrap();
+    assert_eq!(req.device_id, out.device_id);
+    assert_eq!(req.alias, "OFFICE-PC");
+    assert_eq!(
+        fingerprint(&key_from_text(&req.device_public_key).unwrap()),
+        out.fingerprint
+    );
+}
+
+#[test]
+fn second_pair_on_the_same_identity_is_refused() {
+    let paths = Paths::new(temp_dir());
+    let text = code().encode();
+    let first = pair(&paths, input(&text)).unwrap();
+    assert!(pair(&paths, input(&code().encode())).is_err());
+    assert_eq!(load(&paths).unwrap().0.device_id, first.device_id);
+}
+
+#[test]
+fn expired_code_creates_nothing() {
+    let paths = Paths::new(temp_dir());
+    let mut c = code();
+    c.expires_at = NOW - 1;
+    assert!(pair(&paths, input(&c.encode())).is_err());
+    assert!(!paths.secret().exists());
+}
+
+#[test]
+fn damaged_secret_is_never_replaced_silently() {
+    let paths = Paths::new(temp_dir());
+    pair(&paths, input(&code().encode())).unwrap();
+    std::fs::write(paths.secret(), b"garbage").unwrap();
+    std::fs::write(paths.dir.join("secret.bak"), b"garbage").unwrap();
+    assert!(load(&paths).is_err());
+    assert!(pair(&paths, input(&code().encode())).is_err());
+}
+
+/// RFC 5322 unfolding, so that a long subject compares as one line.
+fn unfold(raw: &str) -> String {
+    raw.replace("\r\n ", " ").replace("\r\n\t", "\t")
+}
+
+#[test]
+fn send_delivers_the_pair_request_once_in_the_documented_format() {
+    let paths = Paths::new(temp_dir());
+    let code = code();
+    let out = pair(&paths, input(&code.encode())).unwrap();
+    let (_, config) = load(&paths).unwrap();
+    let queued = pending(&paths).unwrap();
+    let stub = StubTransport::new_ok();
+
+    assert_eq!(mail::flush(&paths, &config, &stub).unwrap(), 1);
+    assert_eq!(mail::flush(&paths, &config, &stub).unwrap(), 0);
+    assert!(pending(&paths).unwrap().is_empty());
+
+    let messages = stub.messages();
+    assert_eq!(messages.len(), 1);
+    let raw = unfold(&messages[0].1);
+    for line in [
+        format!(
+            "Subject: [DeviceMesh][{}][PAIR_REQUEST] OFFICE-PC",
+            out.device_id
+        ),
+        format!("X-DeviceMesh-User-ID: {}", code.owner_id),
+        format!("X-DeviceMesh-Device-ID: {}", out.device_id),
+        format!("X-DeviceMesh-Event-ID: {}", queued[0].id),
+        "X-DeviceMesh-Event-Type: PAIR_REQUEST".into(),
+        "X-DeviceMesh-Schema-Version: 1".into(),
+        "From: devicemesh.app@gmail.com".into(),
+        "To: devicemesh.app@gmail.com".into(),
+    ] {
+        assert!(
+            raw.contains(&line),
+            "missing {line:?} in
+{raw}"
+        );
+    }
+    assert!(
+        !raw.contains("app-password"),
+        "secret leaked into the email"
+    );
+    let envelope = Envelope::from_armor(&raw).unwrap();
+    assert_eq!(envelope, queued[0].envelope);
+    code.verify_request(&envelope, NOW + 1).unwrap();
+}
+
+#[test]
+fn failed_send_keeps_the_item_for_the_next_try() {
+    let paths = Paths::new(temp_dir());
+    pair(&paths, input(&code().encode())).unwrap();
+    let (_, config) = load(&paths).unwrap();
+
+    assert!(mail::flush(&paths, &config, &StubTransport::new_error()).is_err());
+    assert_eq!(pending(&paths).unwrap().len(), 1);
+    assert_eq!(
+        mail::flush(&paths, &config, &StubTransport::new_ok()).unwrap(),
+        1
+    );
+    assert!(pending(&paths).unwrap().is_empty());
+}
+
+#[test]
+fn smtp_server_must_be_host_and_port() {
+    for bad in ["smtp.gmail.com", "smtp.gmail.com:smtp", ":465x"] {
+        assert!(mail::smtp_transport(bad, "u", "p").is_err(), "{bad}");
+    }
+    assert!(mail::smtp_transport("smtp.gmail.com:465", "u", "p").is_ok());
+    assert!(mail::smtp_transport("smtp.gmail.com:587", "u", "p").is_ok());
+}

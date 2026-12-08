@@ -1,0 +1,23 @@
+# Build output
+target/
+dist/
+
+# Local runtime state and secrets. Never commit these.
+*.key
+*.pem
+*.secret
+secret
+secret.tmp
+secret.bak
+.env
+.env.*
+state/
+journal/
+*.jsonl
+
+# Editor and OS files
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db

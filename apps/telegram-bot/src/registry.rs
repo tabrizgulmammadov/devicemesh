@@ -1,0 +1,292 @@
+//! Device registry of the bot (docs/ARCHITECTURE.md, "Device registry").
+//!
+//! Every state field keeps the `seq` of the event that set it, so a delayed
+//! older event never overwrites newer state.
+
+use devicemesh_protocol::{
+    Addresses, DeviceId, Envelope, Error, Event, EventData, EventId, Kind, OpResult, OwnerId,
+    PairRequest, key_from_text,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::IpAddr;
+
+/// How many event IDs per device are kept for duplicate detection.
+const SEEN_LIMIT: usize = 4096;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Field<T> {
+    pub value: T,
+    pub seq: u64,
+}
+
+fn set<T>(field: &mut Option<Field<T>>, value: T, seq: u64) -> bool {
+    if field.as_ref().is_some_and(|f| f.seq >= seq) {
+        return false;
+    }
+    *field = Some(Field { value, seq });
+    true
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuthState {
+    Pending,
+    Authorized,
+    Revoked,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DeviceRecord {
+    pub device_id: DeviceId,
+    /// Device public key, base64url. The only key accepted for this device.
+    pub public_key: String,
+    pub auth: AuthState,
+    pub registered_at: Option<u64>,
+    pub alias: Option<Field<String>>,
+    pub os: Option<Field<String>>,
+    pub os_version: Option<Field<String>>,
+    pub agent_version: Option<Field<String>>,
+    pub addresses: Option<Field<Addresses>>,
+    pub vpn: Option<Field<Vec<IpAddr>>>,
+    pub last_boot_at: Option<Field<u64>>,
+    pub last_seen_at: u64,
+    pub last_heartbeat_at: Option<u64>,
+    seen: BTreeSet<EventId>,
+    /// Events received while the device was pending. Applied after approval.
+    held: Vec<Envelope>,
+}
+
+/// What happened to one incoming event envelope.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// Verified and recorded. `changed` is false if newer state already existed.
+    /// `results`: operation results the event carries, all of this device.
+    Applied {
+        device: DeviceId,
+        changed: bool,
+        results: Vec<OpResult>,
+    },
+    Duplicate,
+    /// Kept until the owner approves the device.
+    Held,
+    /// Not from a known key, or not for this owner. Counted, not trusted.
+    Quarantined(String),
+    /// Verified key, but the message breaks a rule. Report to the owner.
+    Security {
+        device: DeviceId,
+        reason: String,
+    },
+}
+
+#[derive(Default, Serialize, Deserialize)]
+pub struct Registry {
+    pub owner_id: Option<OwnerId>,
+    devices: BTreeMap<DeviceId, DeviceRecord>,
+}
+
+impl Registry {
+    pub fn new(owner_id: OwnerId) -> Self {
+        Self {
+            owner_id: Some(owner_id),
+            devices: BTreeMap::new(),
+        }
+    }
+
+    pub fn get(&self, id: DeviceId) -> Option<&DeviceRecord> {
+        self.devices.get(&id)
+    }
+
+    pub fn devices(&self) -> impl Iterator<Item = &DeviceRecord> {
+        self.devices.values()
+    }
+
+    /// Add a device from a pairing request that [`devicemesh_protocol::PairingCode::verify_request`] accepted.
+    pub fn add_pending(&mut self, req: &PairRequest) -> Result<(), String> {
+        if self.devices.contains_key(&req.device_id) {
+            return Err("device ID already known".into());
+        }
+        if self
+            .devices
+            .values()
+            .any(|d| d.public_key == req.device_public_key)
+        {
+            return Err("device key already known".into());
+        }
+        let seq = req.created_at;
+        self.devices.insert(
+            req.device_id,
+            DeviceRecord {
+                device_id: req.device_id,
+                public_key: req.device_public_key.clone(),
+                auth: AuthState::Pending,
+                registered_at: None,
+                alias: Some(Field {
+                    value: req.alias.clone(),
+                    seq,
+                }),
+                os: Some(Field {
+                    value: req.os.clone(),
+                    seq,
+                }),
+                os_version: Some(Field {
+                    value: req.os_version.clone(),
+                    seq,
+                }),
+                agent_version: Some(Field {
+                    value: req.agent_version.clone(),
+                    seq,
+                }),
+                addresses: Some(Field {
+                    value: req.addresses.clone(),
+                    seq,
+                }),
+                vpn: Some(Field {
+                    value: req.addresses.vpn.clone(),
+                    seq,
+                }),
+                last_boot_at: None,
+                last_seen_at: req.created_at,
+                last_heartbeat_at: None,
+                seen: BTreeSet::new(),
+                held: Vec::new(),
+            },
+        );
+        Ok(())
+    }
+
+    /// Owner approval. Applies held events in `seq` order.
+    pub fn approve(&mut self, id: DeviceId, now_ms: u64) -> Result<Vec<Outcome>, String> {
+        let rec = self.devices.get_mut(&id).ok_or("unknown device")?;
+        if rec.auth != AuthState::Pending {
+            return Err("device is not pending".into());
+        }
+        rec.auth = AuthState::Authorized;
+        rec.registered_at = Some(now_ms);
+        let held = std::mem::take(&mut rec.held);
+        let mut events: Vec<(u64, Envelope)> = held
+            .into_iter()
+            .filter_map(|env| {
+                let key = key_from_text(&rec.public_key).ok()?;
+                let ev: Event = env.open_from_device(Kind::Event, id, &key).ok()?;
+                Some((ev.seq, env))
+            })
+            .collect();
+        events.sort_by_key(|(seq, _)| *seq);
+        Ok(events
+            .iter()
+            .map(|(_, env)| self.accept_event(env))
+            .collect())
+    }
+
+    /// Revoke one device. No other device changes.
+    pub fn revoke(&mut self, id: DeviceId) -> Result<(), String> {
+        let rec = self.devices.get_mut(&id).ok_or("unknown device")?;
+        rec.auth = AuthState::Revoked;
+        rec.held.clear();
+        Ok(())
+    }
+
+    /// Verify one event envelope and apply it (docs/EMAIL_INTEGRATION.md, state rebuild).
+    pub fn accept_event(&mut self, env: &Envelope) -> Outcome {
+        let Ok(claimed) = env.claimed_signer() else {
+            return Outcome::Quarantined("bad signer field".into());
+        };
+        let claimed_text = devicemesh_protocol::key_to_text(&claimed);
+        let Some(rec) = self
+            .devices
+            .values_mut()
+            .find(|d| d.public_key == claimed_text)
+        else {
+            return Outcome::Quarantined("unknown signer".into());
+        };
+        let device = rec.device_id;
+        let ev: Event = match env.open_from_device(Kind::Event, device, &claimed) {
+            Ok(ev) => ev,
+            Err(Error::DeviceMismatch) => {
+                return Outcome::Security {
+                    device,
+                    reason: "event names another device".into(),
+                };
+            }
+            Err(e) => return Outcome::Quarantined(e.to_string()),
+        };
+        if Some(ev.owner_id) != self.owner_id {
+            return Outcome::Quarantined("event for another owner".into());
+        }
+        match rec.auth {
+            AuthState::Revoked => {
+                return Outcome::Security {
+                    device,
+                    reason: "event from a revoked device".into(),
+                };
+            }
+            AuthState::Pending => {
+                rec.held.push(env.clone());
+                return Outcome::Held;
+            }
+            AuthState::Authorized => {}
+        }
+        if !rec.seen.insert(ev.event_id) {
+            return Outcome::Duplicate;
+        }
+        if rec.seen.len() > SEEN_LIMIT {
+            // EventId is UUID v7, so the smallest ID is the oldest.
+            rec.seen.pop_first();
+        }
+        rec.last_seen_at = rec.last_seen_at.max(ev.created_at);
+        let s = ev.seq;
+        let mut changed = set(&mut rec.agent_version, ev.agent_version.clone(), s);
+        match &ev.data {
+            EventData::Boot {
+                boot_time,
+                addresses,
+                ..
+            } => {
+                changed |= set(&mut rec.last_boot_at, *boot_time, s);
+                changed |= set(&mut rec.vpn, addresses.vpn.clone(), s);
+                changed |= set(&mut rec.addresses, addresses.clone(), s);
+            }
+            EventData::Recovered { addresses, .. } | EventData::IpChanged { addresses } => {
+                changed |= set(&mut rec.vpn, addresses.vpn.clone(), s);
+                changed |= set(&mut rec.addresses, addresses.clone(), s);
+            }
+            EventData::VpnChanged { vpn } => changed |= set(&mut rec.vpn, vpn.clone(), s),
+            EventData::AgentUpdated { new_version, .. } => {
+                changed |= set(&mut rec.agent_version, new_version.clone(), s);
+            }
+            EventData::Security { .. } | EventData::OperationResult { .. } => {}
+        }
+        let mut results = match ev.data {
+            EventData::Boot { recovered, .. } | EventData::Recovered { recovered, .. } => recovered,
+            EventData::OperationResult { results } => results,
+            _ => Vec::new(),
+        };
+        results.retain(|r| r.device_id == device);
+        Outcome::Applied {
+            device,
+            changed,
+            results,
+        }
+    }
+
+    /// Resolve a name typed by the owner to device IDs. More than one result
+    /// means the bot must ask which one (docs/TELEGRAM_INTEGRATION.md).
+    pub fn resolve(&self, name: &str) -> Vec<DeviceId> {
+        let name = name.trim();
+        self.devices
+            .values()
+            .filter(|d| d.auth != AuthState::Revoked)
+            .filter(|d| {
+                d.alias
+                    .as_ref()
+                    .is_some_and(|a| a.value.eq_ignore_ascii_case(name))
+                    || d.device_id
+                        .to_string()
+                        .starts_with(&name.to_ascii_lowercase())
+                        && name.len() >= 8
+            })
+            .map(|d| d.device_id)
+            .collect()
+    }
+}

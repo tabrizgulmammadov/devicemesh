@@ -1,0 +1,100 @@
+# Dependency and license inventory
+
+Status: Phase 1. The "In use" table lists what is in a `Cargo.toml` now. The other tables are planned.
+`cargo deny check` (cargo-deny 0.22.3) on 2026-12-08: advisories, bans and sources ok; licenses FAILED on one crate, `webpki-roots` 1.0.12 (`CDLA-Permissive-2.0`), a required dependency of iroh. ADR 0012 (Proposed) asks the owner to allow it for this crate only.
+
+## In use (2026-12-04)
+
+| Crate | Version | License | Used by | Why |
+|-------|---------|---------|---------|-----|
+| ed25519-dalek | 3.0.0 | BSD-3-Clause | protocol | Envelope signatures |
+| serde, serde_json | 1.0.229, 1.0.157 | MIT OR Apache-2.0 | all | Message bodies, state files |
+| base64 | 0.23.1 | MIT OR Apache-2.0 | protocol; bot tests (Mini App snapshot) | base64url text for keys, bodies, pairing code |
+| getrandom | 0.4.3 | MIT OR Apache-2.0 | protocol | OS random bytes for keys, secrets, nonces |
+| hmac, sha2 | 0.13.0, 0.11.3 | MIT OR Apache-2.0 | protocol; sha2 also bot | Pairing MAC (HMAC-SHA256), key fingerprint, hash of the `/start` token |
+| thiserror | 2.0.21 | MIT OR Apache-2.0 | protocol | Error type |
+| uuid | 1.29.3 (v4, v7, serde) | MIT OR Apache-2.0 | protocol | `DeviceId`, `CommandId`, `EventId` |
+| toml | 1.2.3 | MIT OR Apache-2.0 | agent, bot | `config.toml` |
+| lettre | 0.11.25, no default features; `smtp-transport`, `builder`, `rustls`, `ring`, `rustls-native-certs` | MIT | agent | SMTP send with TLS. Roots from the OS certificate store. |
+| reqwest | 0.13.5, no default features; `rustls-no-provider`, `json` | MIT OR Apache-2.0 | bot | Telegram Bot API over HTTPS (ADR 0009). Certificates checked by `rustls-platform-verifier` (OS verifier). |
+| rustls | 0.23.48, `ring`, `std` | Apache-2.0 OR ISC OR MIT | bot | Crypto provider for reqwest. |
+| windows-services | 0.101.0 (2026-11-30), Windows only; brings `windows-link` 0.101.0 | MIT OR Apache-2.0 | agent | SCM protocol for `devicemesh-agent service` (ADR 0016). Microsoft `windows-rs` repository, one dependency, about 350 lines. |
+| tokio | 1.54.1; bot: `rt`, `macros`, `time`, `net`, `sync`; agent: `rt`, `rt-multi-thread`, `macros`, `time`, `sync` | MIT | agent, bot | Async runtime: bot polling loop, IMAP, dials; agent iroh listener. |
+| iroh | 1.6.0, no default features; agent: `portmapper`, `tls-ring`; bot: `tls-ring` | MIT OR Apache-2.0 | agent, bot | QUIC connection bot to agent, relay off (ADR 0003). `presets::Minimal`: no address lookup service. Pulls `webpki-roots` (`CDLA-Permissive-2.0`, ADR 0012) through `iroh-relay`. |
+| sysinfo | 0.40.5, no default features; `system` | MIT | agent | Uptime, boot time, OS version for `status` and `uptime`. Boot marker on Windows and macOS for restart and shutdown recovery (ADR 0006). |
+| devicemesh-agent | path, dev-dependency | workspace | bot tests | End-to-end test of the bot dialer against a real agent node. Never in the bot binary. |
+| async-imap | 0.12.0, no default features; `runtime-tokio` | MIT OR Apache-2.0 | bot | IMAP read (ADR 0005). Transitive: `imap-proto`, `nom`, `chrono`, `thiserror` 1. |
+| tokio-rustls | 0.26.6, no default features | MIT OR Apache-2.0 | bot | TLS for IMAP (implicit TLS, port 993). Already in the tree through reqwest. |
+| rustls-platform-verifier | 0.7.1 | MIT OR Apache-2.0 | bot | OS certificate check for IMAP. Already in the tree through reqwest. |
+| futures-util | 0.3.34, no default features | MIT OR Apache-2.0 | bot | Collect the async-imap result streams. Already in the tree. |
+
+lettre transitive licenses: `quoted_printable` 0.5.2 is `0BSD` (BSD family, allowed in `deny.toml`). `rustls-platform-verifier` 0.7.1 depends on `webpki-root-certs` (`CDLA-Permissive-2.0`) only for `wasm32` (its `Cargo.toml`). `deny.toml` now checks only the shipped targets, so it passes. The earlier rejection for lettre was based on the all-targets check.
+`ring` provider: deprecated in rustls 0.23.48 because it has no post-quantum key exchange. Agent (lettre) and bot both use it. A move to `aws-lc-rs` needs an ADR (C toolchain, build size).
+Release build of `devicemesh-bot.exe`: 10.3 MB on Windows GNU with IMAP (not stripped, 2026-12-04).
+Release build of `devicemesh-agent.exe` with lettre: 7.1 MB on Windows GNU (not stripped, 2026-12-04).
+
+CRC32 for journal lines is own code in `crates/store` (about 15 lines), so no crate.
+`crates/store` is a workspace library for atomic files and the journal (ADR 0008). Both applications use it.
+Data read on 2026-12-04 from `https://crates.io/api/v1/crates/<name>` unless a row says otherwise.
+Before you add a crate, check it again. Versions change.
+
+## Runtime dependencies
+
+Maintenance: "active" means a release or a push in the last 3 months on 2026-12-04. Platforms: "all" means Windows, Linux and macOS, from the crate docs; not tested by this project.
+
+| Crate | Purpose | Used by | Version, date | License | Repository | Platforms | Maintenance | Security notes and limits |
+|-------|---------|---------|---------------|---------|------------|-----------|-------------|---------------------------|
+| iroh | QUIC P2P, NAT traversal, port mapping | agent, bot | 1.6.0, 2026-12-02 | MIT OR Apache-2.0 | github.com/n0-computer/iroh | all (desktop list not verified) | active | Stable wire and API in 1.x. Relay off in our config (ADR 0003). Hole punching needs a relay. |
+| tokio | Async runtime | agent, bot | 1.54.1, 2026-10-21 | MIT | github.com/tokio-rs/tokio | all | active | Needs ≥ 1.54.1 (RUSTSEC-2026-0384 in 1.54.0). iroh needs it anyway. |
+| ed25519-dalek | Envelope signatures | protocol | 3.0.0, 2026-07-06 | BSD-3-Clause | github.com/dalek-cryptography/curve25519-dalek | all | active | New major version. Drop it if iroh's key type can sign directly. |
+| serde | Serialization | all | 1.0.229, 2026-07-18 | MIT OR Apache-2.0 | github.com/serde-rs/serde | all | active | |
+| serde_json | Message bodies, state files | all | 1.0.157 (date not verified); 1.0.154 had RUSTSEC-2026-0649, -0650, -0659 | MIT OR Apache-2.0 | github.com/serde-rs/json | all | active | Set size limits before parsing input. |
+| toml | Config files | agent, bot | 1.2.3, 2026-11-25 | MIT OR Apache-2.0 | github.com/toml-rs/toml | all | active | |
+| lettre | SMTP submission | agent | 0.11.25, 2026-12-02 | MIT | github.com/lettre/lettre | all | active | Needs ≥ 0.11.24: six advisories fixed 2026-11-17 (STARTTLS and SMTP command injection). Use the rustls backend. |
+| async-imap | IMAP client | bot | 0.12.0, 2026-09-30 | MIT OR Apache-2.0 | github.com/chatmail/async-imap | all | active | Pre-1.0 API. Crate metadata links an old repository URL. |
+| mail-parser (not used, 2026-12-04: the bot finds the armored envelope in the raw message) | Parse fetched mail | bot | 1.0.4, 2026-12-03 | Apache-2.0 OR MIT | github.com/stalwartlabs/mail-parser | all | active | Parses untrusted input: fuzz our wrapper. |
+| reqwest | Telegram Bot API over HTTPS | bot | 0.13.5, 2026-09-08 | MIT OR Apache-2.0 | github.com/seanmonstar/reqwest | all | active | Use rustls, no native TLS. |
+| rustls | TLS (through lettre, reqwest, iroh) | all | 0.23.48, 2026-12-03 | Apache-2.0 OR ISC OR MIT | github.com/rustls/rustls | all | active | Needs ≥ 0.23.46 (five advisories in 2026). |
+| windows-service (not used, 2026-12-08: replaced by `windows-services`, ADR 0016) | Windows service life cycle | agent, bot | 0.8.1, 2026-05-08 | MIT OR Apache-2.0 | github.com/mullvad/windows-service-rs | Windows | active (push 2026-11-27) | Its `define_windows_service!` macro expands `unsafe` in the calling crate. |
+| tracing | Logs | all | 0.1.44, 2025-12-18 | MIT | github.com/tokio-rs/tracing | all | active repo, last release about 1 year old | Never log secrets (SECURITY.md). |
+
+## Not yet chosen (Phase 1 decision)
+
+| Need | Candidates | Note |
+|------|-----------|------|
+| Windows APIs (DPAPI, ACL) | `windows` or `windows-sys` crate | Not researched. Shutdown uses `shutdown.exe`, no crate (ADR 0015). |
+| Linux logind D-Bus | `zbus` crate, or call `systemctl reboot` | Not researched. `systemctl` keeps the dependency list shorter but starts a process. |
+| STUN client | Small own code (one binding request, RFC 8489), or a crate | Not researched. |
+| Uptime, OS name | Direct OS calls, or `sysinfo` 0.40.5 (MIT) | `sysinfo` is large for two values. |
+| Network change | `netwatch` 0.20.3 (MIT OR Apache-2.0) | iroh already depends on it. |
+| Sealed-box event encryption | Not researched | Only if the owner accepts the ADR 0005 open point. |
+
+## Rejected
+
+| Crate | Reason |
+|-------|--------|
+| teloxide 0.17.0 | No release since 2025-07-11. Large for six API methods. |
+| frankenstein 0.54.0 | WTFPL license. |
+| imap 2.4.1 | Last stable release 2021-01-13. |
+| keyring 4.2.0 | Needs a D-Bus Secret Service on Linux. Headless servers do not have one. The keyutils store does not survive a reboot. |
+| rusqlite, redb | No need for a database (ADR 0008). |
+| libp2p 0.57.1 | ADR 0003. |
+| snow 0.10.3 | No need: iroh gives the encrypted channel. |
+
+## Development and release tools
+
+| Tool | Version, date | License | Use |
+|------|---------------|---------|-----|
+| cargo-deny | 0.22.3, 2026-12-03 | MIT OR Apache-2.0 | Licenses, advisories, sources |
+| cargo-audit | 0.23.0, 2026-11-10 | Apache-2.0 OR MIT | RustSec advisories |
+| cargo-zigbuild | not checked | not checked | Optional local cross builds |
+| minisign | not checked | ISC | Release signatures |
+| nFPM | v2.49.0, 2026-11-12 | MIT | Planned (ADR 0017, Accepted): Linux `.deb` and `.rpm` in CI. Pin version and SHA-256. |
+| NSIS | 3.13, 2026-09-27 | zlib/libpng; bzip2 module bzip2; LZMA module CPL-1.0 with linking exception | Planned (ADR 0017, Accepted): Windows setup `.exe` in CI. Use `SetCompressor zlib`. |
+| pkgbuild, productbuild | Apple tools on the macOS runner, version not checked | Apple | Planned (ADR 0017, Accepted): macOS `.pkg` in CI. |
+
+Not used: cargo-dist 0.34.0 (MIT OR Apache-2.0). Its installers cannot run custom install logic, its `.pkg` has no scripts and its MSI uses WiX v3 (ADR 0017). WiX v7.0.1 (MS-RL), cargo-wix 0.3.9, Inno Setup 7.1.1, cargo-deb 3.8.0 and cargo-generate-rpm 0.21.1: not chosen, reasons in ADR 0017.
+
+## Transitive dependencies
+
+`cargo deny check` checks all of them in CI (`.github/workflows/ci.yml`). Known duplicate: `syn` 2 (through curve25519-dalek) and `syn` 3 (through serde). Warning only.

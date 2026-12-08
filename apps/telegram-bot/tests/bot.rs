@@ -1,0 +1,388 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use devicemesh_bot::telegram::{Telegram, Update};
+use devicemesh_bot::*;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+const NOW: u64 = 1_800_000_000_000;
+const OWNER: i64 = 111;
+const STRANGER: i64 = 222;
+
+fn temp_dir() -> PathBuf {
+    static N: AtomicU32 = AtomicU32::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "dm-bot-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::SeqCst)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
+fn setup() -> (Paths, String) {
+    let paths = Paths::new(temp_dir());
+    let out = init(
+        &paths,
+        InitInput {
+            bot_username: "@devicemesh_test_bot",
+            mail_address: "owner@example.com",
+            bot_token: "123:token".into(),
+            mail_password: "app-password".into(),
+            now_ms: NOW,
+        },
+    )
+    .unwrap();
+    let token = out.start_link.rsplit_once("?start=").unwrap().1.to_owned();
+    assert!(
+        out.start_link
+            .starts_with("https://t.me/devicemesh_test_bot?start=")
+    );
+    assert_eq!(token.len(), 43);
+    (paths, token)
+}
+
+/// A Telegram update as JSON, with a field this client does not know.
+fn update(id: i64, from: i64, chat: i64, kind: &str, text: &str) -> Update {
+    serde_json::from_value(serde_json::json!({
+        "update_id": id,
+        "future_field": true,
+        "message": {
+            "message_id": 1,
+            "date": 0,
+            "from": { "id": from, "is_bot": false, "first_name": "x" },
+            "chat": { "id": chat, "type": kind },
+            "text": text
+        }
+    }))
+    .unwrap()
+}
+
+fn private(id: i64, from: i64, text: &str) -> Update {
+    update(id, from, from, "private", text)
+}
+
+#[test]
+fn init_writes_no_secret_to_config_and_refuses_a_second_init() {
+    let (paths, _) = setup();
+    let config = std::fs::read_to_string(paths.config()).unwrap();
+    assert!(!config.contains("token") && !config.contains("app-password"));
+    let (secret, cfg) = load(&paths).unwrap();
+    assert_eq!(secret.bot_token, "123:token");
+    assert_eq!(cfg.bot_username, "devicemesh_test_bot");
+
+    let again = init(
+        &paths,
+        InitInput {
+            bot_username: "devicemesh_test_bot",
+            mail_address: "owner@example.com",
+            bot_token: "456:other".into(),
+            mail_password: "x".into(),
+            now_ms: NOW,
+        },
+    );
+    assert!(again.is_err());
+    assert_eq!(load(&paths).unwrap().0.bot_token, "123:token");
+}
+
+#[test]
+fn init_rejects_a_username_that_is_not_a_bot_name() {
+    for name in ["", "abc", "devicemesh_home", "dm bot/../x?bot"] {
+        let r = init(
+            &Paths::new(temp_dir()),
+            InitInput {
+                bot_username: name,
+                mail_address: "a@b",
+                bot_token: "t".into(),
+                mail_password: "p".into(),
+                now_ms: NOW,
+            },
+        );
+        assert!(r.is_err(), "{name:?}");
+    }
+}
+
+#[test]
+fn start_token_binds_the_owner_once_and_survives_restart() {
+    let (paths, token) = setup();
+    let mut bot = Bot::open(&paths).unwrap();
+    assert_eq!(bot.owner_user, None);
+
+    let reply = bot
+        .handle(&private(1, OWNER, &format!("/start {token}")), NOW + 1)
+        .unwrap();
+    assert_eq!(reply.unwrap().0, OWNER);
+    assert_eq!(bot.owner_user, Some(OWNER));
+
+    // The token works once: a second account cannot take over with it.
+    let r = bot
+        .handle(&private(2, STRANGER, &format!("/start {token}")), NOW + 2)
+        .unwrap();
+    assert!(r.is_none());
+    drop(bot);
+
+    let bot = Bot::open(&paths).unwrap();
+    assert_eq!(bot.owner_user, Some(OWNER));
+    assert_eq!(bot.offset(), Some(3));
+}
+
+#[test]
+fn wrong_or_expired_token_does_not_bind() {
+    let (paths, token) = setup();
+    let mut bot = Bot::open(&paths).unwrap();
+    assert!(
+        bot.handle(&private(1, OWNER, "/start wrong"), NOW)
+            .unwrap()
+            .is_none()
+    );
+    let late = NOW + START_TOKEN_TTL_MS + 1;
+    assert!(
+        bot.handle(&private(2, OWNER, &format!("/start {token}")), late)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(bot.owner_user, None);
+    assert_eq!(bot.ignored, 2);
+}
+
+#[test]
+fn only_the_owner_in_the_private_chat_gets_an_answer() {
+    let (paths, token) = setup();
+    let mut bot = Bot::open(&paths).unwrap();
+    bot.handle(&private(1, OWNER, &format!("/start {token}")), NOW)
+        .unwrap();
+
+    assert!(
+        bot.handle(&private(2, STRANGER, "/help"), NOW)
+            .unwrap()
+            .is_none()
+    );
+    // The owner in a group chat.
+    assert!(
+        bot.handle(&update(3, OWNER, -500, "group", "/help"), NOW)
+            .unwrap()
+            .is_none()
+    );
+    // A private-type chat that is not the sender's own.
+    assert!(
+        bot.handle(&update(4, OWNER, STRANGER, "private", "/help"), NOW)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(bot.ignored, 3);
+
+    let (chat, text) = bot
+        .handle(&private(5, OWNER, "/help"), NOW)
+        .unwrap()
+        .unwrap();
+    assert_eq!((chat, text.as_str()), (OWNER, HELP));
+}
+
+#[test]
+fn update_seen_before_a_crash_is_not_handled_again() {
+    let (paths, token) = setup();
+    let mut bot = Bot::open(&paths).unwrap();
+    bot.handle(&private(7, OWNER, &format!("/start {token}")), NOW)
+        .unwrap();
+    assert!(
+        bot.handle(&private(8, OWNER, "/help"), NOW)
+            .unwrap()
+            .is_some()
+    );
+    // Crash before the next getUpdates confirmed offset 9: Telegram sends 8 again.
+    drop(bot);
+    let mut bot = Bot::open(&paths).unwrap();
+    assert_eq!(bot.offset(), Some(9));
+    assert!(
+        bot.handle(&private(8, OWNER, "/help"), NOW)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(bot.ignored, 0);
+}
+
+#[test]
+fn rebind_owner_moves_control_to_the_new_account() {
+    let (paths, token) = setup();
+    let mut bot = Bot::open(&paths).unwrap();
+    bot.handle(&private(1, OWNER, &format!("/start {token}")), NOW)
+        .unwrap();
+    drop(bot);
+
+    let link = rebind_owner(&paths, NOW).unwrap();
+    let new_token = link.rsplit_once("?start=").unwrap().1;
+    let mut bot = Bot::open(&paths).unwrap();
+    assert_eq!(bot.owner_user, Some(OWNER));
+    bot.handle(&private(2, STRANGER, &format!("/start {new_token}")), NOW)
+        .unwrap();
+    assert_eq!(bot.owner_user, Some(STRANGER));
+    assert!(
+        bot.handle(&private(3, OWNER, "/help"), NOW)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn set_mail_password_replaces_only_the_password() {
+    let (paths, _) = setup();
+    assert!(set_mail_password(&paths, String::new()).is_err());
+    set_mail_password(&paths, "new-app-password".into()).unwrap();
+    let (secret, _) = load(&paths).unwrap();
+    assert_eq!(secret.mail_password, "new-app-password");
+    assert_eq!(secret.bot_token, "123:token");
+    assert!(
+        !std::fs::read_to_string(paths.config())
+            .unwrap()
+            .contains("new-app-password")
+    );
+}
+
+#[test]
+fn damaged_journal_stops_the_bot() {
+    let (paths, _) = setup();
+    let mut text = std::fs::read_to_string(paths.journal()).unwrap();
+    text.replace_range(0..1, if text.starts_with('0') { "1" } else { "0" });
+    std::fs::write(paths.journal(), text).unwrap();
+    assert!(Bot::open(&paths).is_err());
+}
+
+#[test]
+fn missing_install_is_a_clear_error() {
+    let paths = Paths::new(temp_dir());
+    assert!(load(&paths).is_err());
+    assert!(Bot::open(&paths).is_err());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn telegram_error_text_never_contains_the_token() {
+    // Port 9 on loopback: nothing listens, so the request fails at once.
+    let tg = Telegram::with_api("http://127.0.0.1:9", "123:SECRETTOKEN").unwrap();
+    let err = tg.get_updates(None).await.unwrap_err().to_string();
+    assert!(!err.contains("SECRETTOKEN"), "{err}");
+}
+
+#[test]
+fn command_menu_fits_the_bot_api_and_every_entry_is_handled() {
+    assert!(PROFILE_NAME.chars().count() <= 64);
+    assert!(PROFILE_SHORT.chars().count() <= 120);
+    assert!(PROFILE_DESCRIPTION.chars().count() <= 512);
+    let (paths, token) = setup();
+    let mut bot = Bot::open(&paths).unwrap();
+    bot.handle(&private(1, OWNER, &format!("/start {token}")), NOW)
+        .unwrap();
+    for (i, (cmd, desc)) in COMMANDS.iter().enumerate() {
+        assert!(
+            (1..=32).contains(&cmd.len())
+                && cmd
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'),
+            "{cmd}"
+        );
+        assert!((1..=256).contains(&desc.chars().count()), "{cmd}");
+        assert!(HELP.contains(&format!("/{cmd}")), "/{cmd} missing in HELP");
+        // A command that only falls through to HELP would answer with HELP itself.
+        if *cmd != "help" {
+            let reply = bot.handle(&private(10 + i as i64, OWNER, &format!("/{cmd}")), NOW);
+            assert_ne!(
+                reply.unwrap().map(|(_, t)| t),
+                Some(HELP.to_string()),
+                "/{cmd}"
+            );
+        }
+    }
+}
+
+/// One fake Telegram server connection per request; answers `{"ok":true,"result":true}`.
+async fn fake_telegram(requests: usize) -> (String, tokio::task::JoinHandle<Vec<Vec<u8>>>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let mut seen = Vec::new();
+        for _ in 0..requests {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 8192];
+            loop {
+                let n = s.read(&mut chunk).await.unwrap();
+                buf.extend_from_slice(&chunk[..n]);
+                let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") else {
+                    continue;
+                };
+                let head = String::from_utf8_lossy(&buf[..end]).to_lowercase();
+                let len: usize = head
+                    .lines()
+                    .find_map(|l| l.strip_prefix("content-length:"))
+                    .map_or(0, |v| v.trim().parse().unwrap());
+                if n == 0 || buf.len() >= end + 4 + len {
+                    break;
+                }
+            }
+            let body = r#"{"ok":true,"result":true}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            s.write_all(resp.as_bytes()).await.unwrap();
+            seen.push(buf);
+        }
+        seen
+    });
+    (url, server)
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn profile_sets_texts_owner_menu_and_photo() {
+    let (url, server) = fake_telegram(5).await;
+    let tg = Telegram::with_api(&url, "123:TOKEN").unwrap();
+    tg.set_profile(OWNER, b"\xFF\xD8fake-jpeg\xFF\xD9")
+        .await
+        .unwrap();
+    let seen = server.await.unwrap();
+    let method = |r: &Vec<u8>| {
+        let line = String::from_utf8_lossy(r)
+            .lines()
+            .next()
+            .unwrap()
+            .to_string();
+        line.split_whitespace()
+            .nth(1)
+            .unwrap()
+            .rsplit('/')
+            .next()
+            .unwrap()
+            .to_string()
+    };
+    let json = |r: &Vec<u8>| -> serde_json::Value {
+        let end = r.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        serde_json::from_slice(&r[end + 4..]).unwrap()
+    };
+    assert_eq!(
+        seen.iter().map(method).collect::<Vec<_>>(),
+        [
+            "setMyName",
+            "setMyShortDescription",
+            "setMyDescription",
+            "setMyCommands",
+            "setMyProfilePhoto"
+        ]
+    );
+    assert_eq!(json(&seen[0])["name"], "DeviceMesh");
+    let menu = json(&seen[3]);
+    assert_eq!(
+        menu["scope"],
+        serde_json::json!({ "type": "chat", "chat_id": OWNER })
+    );
+    assert_eq!(menu["commands"].as_array().unwrap().len(), COMMANDS.len());
+    assert_eq!(menu["commands"][0]["command"], "devices");
+    let photo = String::from_utf8_lossy(&seen[4]);
+    assert!(photo.contains("multipart/form-data; boundary=devicemesh-form-boundary-"));
+    assert!(
+        photo.contains(
+            "name=\"photo\"\r\n\r\n{\"type\":\"static\",\"photo\":\"attach://avatar\"}\r\n"
+        )
+    );
+    assert!(photo.contains("filename=\"avatar.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n"));
+    assert!(seen[4].windows(9).any(|w| w == b"fake-jpeg"));
+}

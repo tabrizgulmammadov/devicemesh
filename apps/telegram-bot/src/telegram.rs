@@ -1,0 +1,244 @@
+//! Minimal Telegram Bot API client (ADR 0009). Only the methods the bot uses.
+//! Unknown fields in responses are ignored, so new Bot API versions do not break it.
+
+use crate::Keys;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use std::time::Duration;
+
+/// Long-poll wait that `getUpdates` asks Telegram for, in seconds.
+pub const POLL_TIMEOUT_S: u64 = 50;
+
+#[derive(Debug, Deserialize)]
+pub struct Update {
+    pub update_id: i64,
+    pub message: Option<Message>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Message {
+    pub message_id: i64,
+    pub from: Option<User>,
+    pub chat: Chat,
+    pub text: Option<String>,
+    /// Sent by the Mini App with `sendData` (ADR 0011). Untrusted input.
+    pub web_app_data: Option<WebAppData>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct WebAppData {
+    pub data: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct User {
+    pub id: i64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Chat {
+    pub id: i64,
+    #[serde(rename = "type")]
+    pub kind: String,
+}
+
+#[derive(Deserialize)]
+struct Response<T> {
+    ok: bool,
+    result: Option<T>,
+    description: Option<String>,
+}
+
+/// Error text never contains the bot token: reqwest errors drop the URL.
+#[derive(Debug)]
+pub struct TelegramError(pub String);
+
+impl std::fmt::Display for TelegramError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "telegram: {}", self.0)
+    }
+}
+
+impl std::error::Error for TelegramError {}
+
+pub struct Telegram {
+    http: reqwest::Client,
+    /// `<api>/bot<token>/`. Secret: never print it.
+    base: String,
+}
+
+impl Telegram {
+    pub fn new(token: &str) -> Result<Self, TelegramError> {
+        Self::with_api("https://api.telegram.org", token)
+    }
+
+    /// `api` is the server root. Tests use a local address.
+    pub fn with_api(api: &str, token: &str) -> Result<Self, TelegramError> {
+        crate::install_crypto();
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(POLL_TIMEOUT_S + 20))
+            .build()
+            .map_err(|e| TelegramError(e.without_url().to_string()))?;
+        Ok(Self {
+            http,
+            base: format!("{api}/bot{token}/"),
+        })
+    }
+
+    async fn call<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        body: &impl Serialize,
+    ) -> Result<T, TelegramError> {
+        self.send(method, self.post(method).json(body)).await
+    }
+
+    fn post(&self, method: &str) -> reqwest::RequestBuilder {
+        self.http.post(format!("{}{method}", self.base))
+    }
+
+    async fn send<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        req: reqwest::RequestBuilder,
+    ) -> Result<T, TelegramError> {
+        let fail = |e: reqwest::Error| TelegramError(e.without_url().to_string());
+        let resp: Response<T> = req.send().await.map_err(fail)?.json().await.map_err(fail)?;
+        match (resp.ok, resp.result) {
+            (true, Some(r)) => Ok(r),
+            _ => Err(TelegramError(format!(
+                "{method}: {}",
+                resp.description.unwrap_or_else(|| "no result".into())
+            ))),
+        }
+    }
+
+    /// `offset` confirms every update below it (ADR 0009: only after the journal write).
+    pub async fn get_updates(&self, offset: Option<i64>) -> Result<Vec<Update>, TelegramError> {
+        #[derive(Serialize)]
+        struct Req {
+            offset: Option<i64>,
+            timeout: u64,
+            allowed_updates: [&'static str; 1],
+        }
+        self.call(
+            "getUpdates",
+            &Req {
+                offset,
+                timeout: POLL_TIMEOUT_S,
+                allowed_updates: ["message"],
+            },
+        )
+        .await
+    }
+
+    /// `markup` is the `reply_markup` from [`markup`].
+    pub async fn send_message(
+        &self,
+        chat_id: i64,
+        text: &str,
+        markup: Option<&serde_json::Value>,
+    ) -> Result<(), TelegramError> {
+        let mut req = serde_json::json!({ "chat_id": chat_id, "text": text });
+        if let Some(m) = markup {
+            req["reply_markup"] = m.clone();
+        }
+        let _: serde_json::Value = self.call("sendMessage", &req).await?;
+        Ok(())
+    }
+
+    /// Name, descriptions, the command menu in the owner's chat only, and the photo.
+    /// Each call adds a new photo to the bot's photo history.
+    pub async fn set_profile(
+        &self,
+        owner_chat: i64,
+        photo_jpg: &[u8],
+    ) -> Result<(), TelegramError> {
+        use crate::{COMMANDS, PROFILE_DESCRIPTION, PROFILE_NAME, PROFILE_SHORT};
+        let _: bool = self
+            .call("setMyName", &serde_json::json!({ "name": PROFILE_NAME }))
+            .await?;
+        let _: bool = self
+            .call(
+                "setMyShortDescription",
+                &serde_json::json!({ "short_description": PROFILE_SHORT }),
+            )
+            .await?;
+        let _: bool = self
+            .call(
+                "setMyDescription",
+                &serde_json::json!({ "description": PROFILE_DESCRIPTION }),
+            )
+            .await?;
+        let commands: Vec<_> = COMMANDS
+            .iter()
+            .map(|(c, d)| serde_json::json!({ "command": c, "description": d }))
+            .collect();
+        let scope = serde_json::json!({ "type": "chat", "chat_id": owner_chat });
+        let _: bool = self
+            .call(
+                "setMyCommands",
+                &serde_json::json!({ "commands": commands, "scope": scope }),
+            )
+            .await?;
+        self.set_photo(photo_jpg).await
+    }
+
+    /// `setMyProfilePhoto` takes only an uploaded file. The multipart body is written
+    /// by hand: reqwest's multipart feature would add dependencies for one request.
+    async fn set_photo(&self, jpg: &[u8]) -> Result<(), TelegramError> {
+        const B: &str = "devicemesh-form-boundary-2f8c41d97a";
+        if jpg.windows(B.len()).any(|w| w == B.as_bytes()) {
+            return Err(TelegramError("photo contains the form boundary".into()));
+        }
+        let head = format!(
+            "--{B}\r\nContent-Disposition: form-data; name=\"photo\"\r\n\r\n\
+             {{\"type\":\"static\",\"photo\":\"attach://avatar\"}}\r\n\
+             --{B}\r\nContent-Disposition: form-data; name=\"avatar\"; filename=\"avatar.jpg\"\r\n\
+             Content-Type: image/jpeg\r\n\r\n"
+        );
+        let tail = format!("\r\n--{B}--\r\n");
+        let body = [head.as_bytes(), jpg, tail.as_bytes()].concat();
+        let req = self
+            .post("setMyProfilePhoto")
+            .header("content-type", format!("multipart/form-data; boundary={B}"))
+            .body(body);
+        let _: bool = self.send("setMyProfilePhoto", req).await?;
+        Ok(())
+    }
+
+    /// `getUpdates` does not work while a webhook is set.
+    pub async fn delete_webhook(&self) -> Result<(), TelegramError> {
+        let _: bool = self
+            .call(
+                "deleteWebhook",
+                &serde_json::json!({ "drop_pending_updates": false }),
+            )
+            .await?;
+        Ok(())
+    }
+}
+
+/// The buttons for one reply. `app_url`: the Mini App button (ADR 0011), on a reply keyboard.
+/// A message has one `reply_markup`, so the inline Copy button replaces the keyboard
+/// for that message; the keyboard from the earlier message stays on screen.
+pub fn markup(keys: &Keys, app_url: Option<&str>) -> Option<serde_json::Value> {
+    let open = app_url
+        .map(|url| serde_json::json!([{ "text": "Open DeviceMesh", "web_app": { "url": url } }]));
+    let rows: Vec<serde_json::Value> = match keys {
+        Keys::Copy(code) => {
+            return Some(serde_json::json!({
+                "inline_keyboard": [[{ "text": "Copy code", "copy_text": { "text": code } }]]
+            }));
+        }
+        Keys::App => open.into_iter().collect(),
+        Keys::Commands(cmds) => cmds
+            .iter()
+            .map(|c| serde_json::json!([{ "text": c }]))
+            .chain(open)
+            .collect(),
+    };
+    (!rows.is_empty()).then(
+        || serde_json::json!({ "keyboard": rows, "resize_keyboard": true, "is_persistent": true }),
+    )
+}

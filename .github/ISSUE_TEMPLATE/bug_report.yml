@@ -1,0 +1,44 @@
+name: Bug report
+description: Something does not work as the documents say.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: "Do not report a security problem here. Send it to devicemesh.app@gmail.com (see SECURITY.md). Do not paste tokens, passwords, pairing codes or secret files."
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options: [devicemesh-agent, devicemesh-bot, Mini App, install script, documentation]
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system and version
+      placeholder: Windows 11 24H2, Ubuntu 26.04, macOS 26.1
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected result and actual result
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log output (remove secrets first)
+      render: text

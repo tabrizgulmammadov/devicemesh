@@ -1,0 +1,220 @@
+use crate::envelope::FromDevice;
+use crate::{CommandId, DeviceId, EventId, OwnerId, PairingId};
+use serde::{Deserialize, Serialize};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+/// Network addresses that one agent discovered.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Addresses {
+    pub public_ipv4: Option<Ipv4Addr>,
+    pub public_ipv6: Option<Ipv6Addr>,
+    pub local: Vec<IpAddr>,
+    pub vpn: Vec<IpAddr>,
+    /// UDP port of the agent iroh endpoint, if fixed.
+    pub port: Option<u16>,
+    pub discovered_at: u64,
+}
+
+/// An event that an agent sends by email (docs/EMAIL_INTEGRATION.md).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Event {
+    pub owner_id: OwnerId,
+    pub device_id: DeviceId,
+    pub event_id: EventId,
+    pub seq: u64,
+    pub boot_id: String,
+    pub created_at: u64,
+    pub agent_version: String,
+    #[serde(flatten)]
+    pub data: EventData,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "event_type",
+    content = "data",
+    rename_all = "SCREAMING_SNAKE_CASE"
+)]
+pub enum EventData {
+    Boot {
+        boot_time: u64,
+        addresses: Addresses,
+        recovered: Vec<OpResult>,
+    },
+    Recovered {
+        reason: String,
+        outage_ms: u64,
+        addresses: Addresses,
+        recovered: Vec<OpResult>,
+    },
+    IpChanged {
+        addresses: Addresses,
+    },
+    VpnChanged {
+        vpn: Vec<IpAddr>,
+    },
+    AgentUpdated {
+        old_version: String,
+        new_version: String,
+    },
+    Security {
+        kind: String,
+        count: u32,
+    },
+    OperationResult {
+        results: Vec<OpResult>,
+    },
+}
+
+impl EventData {
+    /// Value for the `X-DeviceMesh-Event-Type` header and the subject tag.
+    pub fn type_name(&self) -> &'static str {
+        match self {
+            EventData::Boot { .. } => "BOOT",
+            EventData::Recovered { .. } => "RECOVERED",
+            EventData::IpChanged { .. } => "IP_CHANGED",
+            EventData::VpnChanged { .. } => "VPN_CHANGED",
+            EventData::AgentUpdated { .. } => "AGENT_UPDATED",
+            EventData::Security { .. } => "SECURITY",
+            EventData::OperationResult { .. } => "OPERATION_RESULT",
+        }
+    }
+
+    /// Replaceable events can be dropped or replaced by a newer one of the
+    /// same type when the outbox is full (docs/EMAIL_INTEGRATION.md).
+    pub fn is_replaceable(&self) -> bool {
+        matches!(
+            self,
+            EventData::IpChanged { .. } | EventData::VpnChanged { .. }
+        )
+    }
+}
+
+impl FromDevice for Event {
+    fn device_id(&self) -> DeviceId {
+        self.device_id
+    }
+}
+
+/// First signed message of a device that wants to pair (ADR 0004).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairRequest {
+    pub pairing_id: PairingId,
+    pub owner_id: OwnerId,
+    pub device_id: DeviceId,
+    /// Device public key, base64url. The envelope signer must equal it.
+    pub device_public_key: String,
+    pub alias: String,
+    pub os: String,
+    pub os_version: String,
+    pub agent_version: String,
+    pub addresses: Addresses,
+    pub created_at: u64,
+    /// HMAC-SHA256 from [`crate::pair_mac`], base64url.
+    pub mac: String,
+}
+
+/// The fixed list of operations in the MVP. Anything else fails to parse.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Op {
+    Status,
+    Uptime,
+    NetDiag,
+    PublicIp,
+    Restart,
+    Shutdown,
+}
+
+impl Op {
+    pub fn is_power(self) -> bool {
+        matches!(self, Op::Restart | Op::Shutdown)
+    }
+}
+
+/// A command from the controller to one device (ADR 0006).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Command {
+    pub command_id: CommandId,
+    pub owner_id: OwnerId,
+    pub target: DeviceId,
+    pub op: Op,
+    pub issued_at: u64,
+    pub expires_at: u64,
+    /// Nonce from the agent `Hello` of this connection, base64url.
+    pub session_nonce: String,
+}
+
+/// Why an agent refused a command without running it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reject {
+    Expired,
+    ClockSkew,
+    BadNonce,
+    WrongTarget,
+    Malformed,
+}
+
+/// Agent journal states of one command (ADR 0006, "One state table").
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum OpState {
+    Accepted,
+    Executing,
+    Completed { output: Option<String> },
+    Failed { reason: String },
+    Interrupted,
+    Uncertain,
+    Rejected { reason: Reject },
+}
+
+impl OpState {
+    pub fn is_final(&self) -> bool {
+        !matches!(self, OpState::Accepted | OpState::Executing)
+    }
+}
+
+/// Result of one command, signed by the target device.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpResult {
+    pub command_id: CommandId,
+    pub device_id: DeviceId,
+    pub op: Op,
+    pub seq: u64,
+    #[serde(flatten)]
+    pub state: OpState,
+    pub at: u64,
+}
+
+impl FromDevice for OpResult {
+    fn device_id(&self) -> DeviceId {
+        self.device_id
+    }
+}
+
+/// First message of an agent on each connection.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hello {
+    pub device_id: DeviceId,
+    pub seq: u64,
+    pub boot_id: String,
+    pub agent_version: String,
+    /// 16 random bytes, base64url. New for each connection.
+    pub session_nonce: String,
+    /// Final results that the controller did not acknowledge yet.
+    pub unacked: Vec<OpResult>,
+}
+
+impl FromDevice for Hello {
+    fn device_id(&self) -> DeviceId {
+        self.device_id
+    }
+}
+
+/// Controller acknowledgement of results it stored.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ack {
+    pub target: DeviceId,
+    pub command_ids: Vec<CommandId>,
+}

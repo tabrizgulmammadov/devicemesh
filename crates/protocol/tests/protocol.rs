@@ -1,0 +1,378 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use devicemesh_protocol::*;
+
+const NOW: u64 = 1_800_000_000_000;
+
+fn key() -> SigningKey {
+    generate_signing_key().unwrap()
+}
+
+fn event(device: DeviceId, owner: OwnerId, seq: u64) -> Event {
+    Event {
+        owner_id: owner,
+        device_id: device,
+        event_id: EventId::new(),
+        seq,
+        boot_id: "boot-1".into(),
+        created_at: NOW,
+        agent_version: "0.1.0".into(),
+        data: EventData::IpChanged {
+            addresses: Addresses {
+                public_ipv4: Some("203.0.113.7".parse().unwrap()),
+                ..Default::default()
+            },
+        },
+    }
+}
+
+fn command(target: DeviceId, owner: OwnerId, nonce: &str) -> Command {
+    Command {
+        command_id: CommandId::new(),
+        owner_id: owner,
+        target,
+        op: Op::Restart,
+        issued_at: NOW,
+        expires_at: NOW + 60_000,
+        session_nonce: nonce.into(),
+    }
+}
+
+#[test]
+fn valid_event_round_trips_through_bytes() {
+    let k = key();
+    let ev = event(DeviceId::new(), OwnerId::new(), 7);
+    let env = Envelope::seal(Kind::Event, &ev, &k).unwrap();
+    let back = Envelope::from_bytes(&env.to_bytes()).unwrap();
+    let opened: Event = back
+        .open_from_device(Kind::Event, ev.device_id, &k.verifying_key())
+        .unwrap();
+    assert_eq!(opened, ev);
+    assert_eq!(opened.data.type_name(), "IP_CHANGED");
+}
+
+#[test]
+fn event_json_has_flat_event_type_and_data() {
+    let ev = event(DeviceId::new(), OwnerId::new(), 1);
+    let json: serde_json::Value = serde_json::to_value(&ev).unwrap();
+    assert_eq!(json["event_type"], "IP_CHANGED");
+    assert_eq!(json["data"]["addresses"]["public_ipv4"], "203.0.113.7");
+}
+
+#[test]
+fn key_from_registry_differs_from_signer() {
+    let env = Envelope::seal(
+        Kind::Event,
+        &event(DeviceId::new(), OwnerId::new(), 1),
+        &key(),
+    )
+    .unwrap();
+    let err = env
+        .open::<Event>(Kind::Event, &key().verifying_key())
+        .unwrap_err();
+    assert_eq!(err, Error::SignerMismatch);
+}
+
+#[test]
+fn signer_field_swapped_to_another_key_fails_signature() {
+    let real = key();
+    let victim = key();
+    let mut env = Envelope::seal(
+        Kind::Event,
+        &event(DeviceId::new(), OwnerId::new(), 1),
+        &real,
+    )
+    .unwrap();
+    env.signer = Envelope::seal(Kind::Event, &1, &victim).unwrap().signer;
+    let err = env
+        .open::<Event>(Kind::Event, &victim.verifying_key())
+        .unwrap_err();
+    assert_eq!(err, Error::BadSignature);
+}
+
+#[test]
+fn device_a_cannot_sign_an_event_that_names_device_b() {
+    let a_key = key();
+    let (a, b) = (DeviceId::new(), DeviceId::new());
+    let env = Envelope::seal(Kind::Event, &event(b, OwnerId::new(), 1), &a_key).unwrap();
+    let err = env
+        .open_from_device::<Event>(Kind::Event, a, &a_key.verifying_key())
+        .unwrap_err();
+    assert_eq!(err, Error::DeviceMismatch);
+}
+
+#[test]
+fn body_changed_by_one_byte_is_rejected() {
+    let k = key();
+    let mut env =
+        Envelope::seal(Kind::Event, &event(DeviceId::new(), OwnerId::new(), 1), &k).unwrap();
+    let mut body = env.body.into_bytes();
+    body[10] = if body[10] == b'A' { b'B' } else { b'A' };
+    env.body = String::from_utf8(body).unwrap();
+    let err = env
+        .open::<Event>(Kind::Event, &k.verifying_key())
+        .unwrap_err();
+    assert!(
+        matches!(err, Error::BadSignature | Error::Malformed(_)),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn signature_for_one_kind_does_not_verify_as_another() {
+    let k = key();
+    let mut env =
+        Envelope::seal(Kind::Result, &event(DeviceId::new(), OwnerId::new(), 1), &k).unwrap();
+    env.kind = Kind::Event;
+    assert_eq!(
+        env.open::<Event>(Kind::Event, &k.verifying_key())
+            .unwrap_err(),
+        Error::BadSignature
+    );
+    assert_eq!(
+        env.open::<Event>(Kind::Result, &k.verifying_key())
+            .unwrap_err(),
+        Error::WrongKind
+    );
+}
+
+#[test]
+fn unknown_schema_version_is_rejected() {
+    let mut env = Envelope::seal(Kind::Event, &1, &key()).unwrap();
+    env.v = 2;
+    assert_eq!(
+        Envelope::from_bytes(&env.to_bytes()).unwrap_err(),
+        Error::UnsupportedVersion(2)
+    );
+}
+
+#[test]
+fn oversized_input_is_rejected_before_parsing() {
+    let big = vec![b' '; MAX_ENVELOPE_BYTES + 1];
+    assert_eq!(Envelope::from_bytes(&big).unwrap_err(), Error::TooLarge);
+}
+
+#[test]
+fn unknown_operation_does_not_parse() {
+    let k = key();
+    let mut cmd = serde_json::to_value(command(DeviceId::new(), OwnerId::new(), "n")).unwrap();
+    cmd["op"] = "run_shell".into();
+    let env = Envelope::seal(Kind::Command, &cmd, &k).unwrap();
+    assert!(matches!(
+        env.open::<Command>(Kind::Command, &k.verifying_key()),
+        Err(Error::Malformed(_))
+    ));
+}
+
+#[test]
+fn command_checks() {
+    let (dev, owner) = (DeviceId::new(), OwnerId::new());
+    let cmd = command(dev, owner, "nonce-1");
+    assert_eq!(
+        check_command(&cmd, dev, owner, "nonce-1", NOW + 1_000),
+        Ok(())
+    );
+    assert_eq!(
+        check_command(&cmd, DeviceId::new(), owner, "nonce-1", NOW),
+        Err(Reject::WrongTarget)
+    );
+    assert_eq!(
+        check_command(&cmd, dev, OwnerId::new(), "nonce-1", NOW),
+        Err(Reject::WrongTarget)
+    );
+    assert_eq!(
+        check_command(&cmd, dev, owner, "nonce-2", NOW),
+        Err(Reject::BadNonce)
+    );
+    assert_eq!(
+        check_command(&cmd, dev, owner, "nonce-1", NOW + 60_000 + 30_001),
+        Err(Reject::Expired)
+    );
+    assert_eq!(
+        check_command(&cmd, dev, owner, "nonce-1", NOW + 60_000 + 30_000),
+        Ok(())
+    );
+    assert_eq!(
+        check_command(&cmd, dev, owner, "nonce-1", NOW - 30_001),
+        Err(Reject::ClockSkew)
+    );
+    let mut long = cmd.clone();
+    long.expires_at = NOW + 60_001;
+    assert_eq!(
+        check_command(&long, dev, owner, "nonce-1", NOW),
+        Err(Reject::Malformed)
+    );
+}
+
+#[test]
+fn seq_grows_even_when_state_was_lost() {
+    assert_eq!(next_seq(5, 3), 6);
+    assert_eq!(next_seq(0, NOW), NOW);
+    assert_eq!(next_seq(NOW + 10, NOW), NOW + 11);
+    assert_eq!(next_seq(u64::MAX, 0), u64::MAX);
+}
+
+fn pairing() -> (PairingCode, SigningKey) {
+    let controller = key();
+    let code = PairingCode {
+        pairing_id: PairingId::new(),
+        secret: random_bytes().unwrap(),
+        owner_id: OwnerId::new(),
+        controller_key: controller.verifying_key(),
+        expires_at: NOW + 600_000,
+    };
+    (code, controller)
+}
+
+fn pair_request(code: &PairingCode, device_key: &SigningKey, device: DeviceId) -> PairRequest {
+    PairRequest {
+        pairing_id: code.pairing_id,
+        owner_id: code.owner_id,
+        device_id: device,
+        device_public_key: Envelope::seal(Kind::Pair, &0, device_key).unwrap().signer,
+        alias: "OFFICE-PC".into(),
+        os: "windows".into(),
+        os_version: "11".into(),
+        agent_version: "0.1.0".into(),
+        addresses: Addresses::default(),
+        created_at: NOW,
+        mac: pair_mac(code, device, &device_key.verifying_key()),
+    }
+}
+
+#[test]
+fn pairing_code_round_trips_and_rejects_garbage() {
+    let (code, _) = pairing();
+    let text = code.encode();
+    assert!(text.starts_with("dm1-"));
+    assert_eq!(PairingCode::decode(&format!("  {text}\n")).unwrap(), code);
+    assert!(PairingCode::decode("dm1-abc").is_err());
+    assert!(PairingCode::decode(&text[4..]).is_err());
+}
+
+#[test]
+fn valid_pair_request_is_accepted() {
+    let (code, _) = pairing();
+    let dk = key();
+    let dev = DeviceId::new();
+    let env = Envelope::seal(Kind::Pair, &pair_request(&code, &dk, dev), &dk).unwrap();
+    let req = code.verify_request(&env, NOW).unwrap();
+    assert_eq!(req.device_id, dev);
+}
+
+#[test]
+fn pair_request_with_wrong_secret_is_rejected() {
+    let (code, _) = pairing();
+    let (other, _) = pairing();
+    let dk = key();
+    let mut req = pair_request(&code, &dk, DeviceId::new());
+    req.mac = pair_mac(
+        &PairingCode {
+            secret: other.secret,
+            ..code.clone()
+        },
+        req.device_id,
+        &dk.verifying_key(),
+    );
+    let env = Envelope::seal(Kind::Pair, &req, &dk).unwrap();
+    assert_eq!(code.verify_request(&env, NOW).unwrap_err(), Error::BadMac);
+}
+
+#[test]
+fn pair_request_for_another_device_id_is_rejected() {
+    let (code, _) = pairing();
+    let dk = key();
+    let mut req = pair_request(&code, &dk, DeviceId::new());
+    req.device_id = DeviceId::new();
+    let env = Envelope::seal(Kind::Pair, &req, &dk).unwrap();
+    assert_eq!(code.verify_request(&env, NOW).unwrap_err(), Error::BadMac);
+}
+
+#[test]
+fn expired_pairing_code_is_rejected() {
+    let (code, _) = pairing();
+    let dk = key();
+    let env = Envelope::seal(Kind::Pair, &pair_request(&code, &dk, DeviceId::new()), &dk).unwrap();
+    assert_eq!(
+        code.verify_request(&env, code.expires_at + 1).unwrap_err(),
+        Error::PairingExpired
+    );
+}
+
+#[test]
+fn pair_request_signed_by_a_key_other_than_the_one_inside_is_rejected() {
+    let (code, _) = pairing();
+    let dk = key();
+    let attacker = key();
+    let env = Envelope::seal(
+        Kind::Pair,
+        &pair_request(&code, &dk, DeviceId::new()),
+        &attacker,
+    )
+    .unwrap();
+    assert_eq!(
+        code.verify_request(&env, NOW).unwrap_err(),
+        Error::SignerMismatch
+    );
+}
+
+#[test]
+fn result_state_serializes_flat() {
+    let r = OpResult {
+        command_id: CommandId::new(),
+        device_id: DeviceId::new(),
+        op: Op::Shutdown,
+        seq: 9,
+        state: OpState::Rejected {
+            reason: Reject::Expired,
+        },
+        at: NOW,
+    };
+    let json = serde_json::to_value(&r).unwrap();
+    assert_eq!(json["state"], "rejected");
+    assert_eq!(json["reason"], "expired");
+    assert_eq!(serde_json::from_value::<OpResult>(json).unwrap(), r);
+    assert!(r.state.is_final() && !OpState::Executing.is_final());
+}
+
+#[test]
+fn fingerprint_is_stable_short_and_key_specific() {
+    let k = SigningKey::from_bytes(&[7u8; 32]);
+    let fp = fingerprint(&k.verifying_key());
+    assert_eq!(fp.len(), 19);
+    assert_eq!(fp.matches('-').count(), 3);
+    assert_eq!(fp, fingerprint(&k.verifying_key()));
+    assert_ne!(fp, fingerprint(&key().verifying_key()));
+}
+
+#[test]
+fn keys_round_trip_through_text() {
+    let k = key();
+    let pk = key_from_text(&key_to_text(&k.verifying_key())).unwrap();
+    assert_eq!(pk, k.verifying_key());
+    let sk = secret_key_from_text(&secret_key_to_text(&k)).unwrap();
+    assert_eq!(sk.verifying_key(), k.verifying_key());
+    assert!(key_from_text("short").is_err());
+}
+
+#[test]
+fn armor_round_trips_through_a_reformatted_mail_body() {
+    let env = Envelope::seal(
+        Kind::Event,
+        &event(DeviceId::new(), OwnerId::new(), 1),
+        &key(),
+    )
+    .unwrap();
+    let armor = env.to_armor();
+    assert!(armor.lines().all(|l| l.len() <= 76));
+    let mail_body = format!("Hi\n\n{}\n-- \nfooter", armor.replace("\r\n", "\n  "));
+    assert_eq!(Envelope::from_armor(&mail_body).unwrap(), env);
+
+    assert!(Envelope::from_armor("no markers here").is_err());
+    assert!(Envelope::from_armor(ARMOR_BEGIN).is_err());
+    let huge = format!(
+        "{ARMOR_BEGIN}\n{}\n{ARMOR_END}",
+        "A".repeat(2 * MAX_ENVELOPE_BYTES)
+    );
+    assert!(matches!(Envelope::from_armor(&huge), Err(Error::TooLarge)));
+}
