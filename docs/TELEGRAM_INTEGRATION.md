@@ -47,7 +47,7 @@ Setup for the spike:
 3. Add `miniapp_url = "https://<user>.github.io/<repo>/"` to the bot `config.toml`. Restart `devicemesh-bot run`.
 4. Send `/help`. Tap "Open DeviceMesh". Open "Spike checks" and tap "Send test data".
 
-Done for the dev bot on 2026-12-08: public repository `tabrizgulmammadov/devicemesh-miniapp` (page files only, one commit), Pages built, `https://tabrizgulmammadov.github.io/devicemesh-miniapp/` returns HTTP 200 for the page, `app.js` and `app.css`. The page files exist in two places: this repository is the source. If a page file changes, push it to the Pages repository too.
+Done for the dev bot on 2026-12-08: public repository `tabrizgulmammadov/devicemesh-miniapp` (the page files of this folder plus the two license files), Pages built, `https://tabrizgulmammadov.github.io/devicemesh-miniapp/` returns HTTP 200 for the page, `app.js` and `app.css`. The page files exist in two places: this repository is the source. If a page file changes, push it to the Pages repository too.
 
 App-first (ADR 0013, Proposed; code done 2026-12-08, Windows tests and a desktop browser only):
 
