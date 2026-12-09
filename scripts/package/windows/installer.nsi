@@ -31,8 +31,9 @@ VIAddVersionKey "LegalCopyright" "MIT OR Apache-2.0"
 !define MUI_ICON "${ROOT}\assets\brand\devicemesh.ico"
 !define MUI_UNICON "${ROOT}\assets\brand\devicemesh.ico"
 !define MUI_WELCOMEPAGE_TEXT "Manage your own Windows, Linux and macOS devices from Telegram.$\r$\n$\r$\nThis setup installs the DeviceMesh agent as the service DeviceMeshAgent. The service starts after you pair this device."
-!define MUI_FINISHPAGE_RUN "$WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe"
-!define MUI_FINISHPAGE_RUN_PARAMETERS '-NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\devicemesh-pair.ps1" -Pause'
+; A function, because MUI puts RUN_PARAMETERS in a double-quoted string and a quoted path splits it.
+!define MUI_FINISHPAGE_RUN
+!define MUI_FINISHPAGE_RUN_FUNCTION PairNow
 !define MUI_FINISHPAGE_RUN_TEXT "Pair this device now (you need the /pair code from Telegram)"
 !define MUI_FINISHPAGE_RUN_NOTCHECKED
 
@@ -52,6 +53,10 @@ Function .onInit
     ; The setup is 32-bit: without this, powershell.exe would be the 32-bit one with other ProgramFiles.
     ${DisableX64FSRedirection}
     SetRegView 64
+FunctionEnd
+
+Function PairNow
+    Exec '${PS} -File "$INSTDIR\devicemesh-pair.ps1" -Pause'
 FunctionEnd
 
 Function un.onInit
