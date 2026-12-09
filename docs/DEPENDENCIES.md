@@ -1,7 +1,7 @@
 # Dependency and license inventory
 
 Status: Phase 1. The "In use" table lists what is in a `Cargo.toml` now. The other tables are planned.
-`cargo deny check` (cargo-deny 0.22.3) on 2026-12-08: advisories, bans and sources ok; licenses FAILED on one crate, `webpki-roots` 1.0.12 (`CDLA-Permissive-2.0`), a required dependency of iroh. ADR 0012 (Proposed) asks the owner to allow it for this crate only.
+`cargo deny check` (cargo-deny 0.22.3) on 2026-12-08: advisories, bans and sources ok; licenses FAILED on one crate, `webpki-roots` 1.0.12 (`CDLA-Permissive-2.0`), a required dependency of iroh. ADR 0012 (Accepted 2026-12-09) allows it for this crate only; `deny.toml` has the exception.
 
 ## In use (2026-12-04)
 
