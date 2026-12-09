@@ -56,6 +56,8 @@ function Set-ShutdownRight([string]$Sid, [bool]$Present) {
 $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
     [Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $admin) { throw "Run this script in an elevated PowerShell." }
+# PowerShell 7.3+ escapes inner quotes itself and would break the sc.exe binPath below.
+if ($PSVersionTable.PSEdition -ne "Desktop") { throw "Run this script with powershell.exe (Windows PowerShell 5.1)." }
 $existing = Get-Service -Name $Name -ErrorAction SilentlyContinue
 $sid = (Invoke-Native sc.exe @("showsid", $Name) | Select-String "SERVICE SID:\s*(S-1-5-80-[\d-]+)").Matches[0].Groups[1].Value
 if ($Uninstall) {
@@ -91,7 +93,8 @@ if ($Binary) {
 $paired = Test-Path (Join-Path $DataDir "secret")
 # Before pairing the service does not start at boot; devicemesh-pair.ps1 sets start=auto (ADR 0017).
 $start = if ($paired) { "auto" } else { "demand" }
-$binPath = "`"$Exe`" --config `"$DataDir`" service"
+# Windows PowerShell 5.1 passes inner quotes to a native program as they are, so sc.exe needs them as \".
+$binPath = "\`"$Exe\`" --config \`"$DataDir\`" service"
 if ($existing) {
     Invoke-Native sc.exe @("config", $Name, "binPath=", $binPath, "start=", $start, "obj=", $Account) | Out-Null
 } else {
