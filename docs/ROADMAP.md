@@ -24,7 +24,7 @@ Scope: bot-to-agent connections over LAN and VPN paths only. No NAT traversal an
 7. iroh connection with the relay off. Commands: `status`, `uptime`, `net_diag`, `public_ip`. Status: code and loopback tests done 2026-12-08 (Windows); live test on two machines not done.
 8. Restart and shutdown with the journal and boot detection. Status: code, unit and loopback tests done 2026-12-08 (Windows). Linux and macOS: not checked. A real restart and shutdown on each OS: not done. ADR 0015 (Windows `shutdown.exe`) is Proposed.
 9. Service install on Windows, Linux, macOS. Status 2026-12-08: agent scripts in `scripts/install/<os>/` and the Windows `service` subcommand (ADR 0016, Proposed). Linux: tested in WSL Ubuntu 26.04. Windows and macOS: not run. Bot service: not started.
-10. Resource measurement gate (ADR 0002).
+10. Resource measurement gate (ADR 0002). Status 2026-12-09: passed on Windows and Linux (WSL2): idle memory under 20 MiB, idle CPU near 0. macOS: not checked.
 11. Telegram Mini App UI (owner request 2026-12-08, ADR 0011 accepted 2026-12-08): spike, bot side, page.
 
 Done when: all Phase 1 cases in `docs/TESTING.md` pass on all three OSes, or the gap is written down.
