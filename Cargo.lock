@@ -605,6 +605,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "toml",
+ "windows-services",
 ]
 
 [[package]]

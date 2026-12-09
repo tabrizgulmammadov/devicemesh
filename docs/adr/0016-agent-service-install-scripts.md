@@ -70,5 +70,5 @@ A Windows service process must talk to the Service Control Manager (SCM) through
 - macOS: not checked. Only `dash -n` and a plist parse ran.
 - `.gitattributes` keeps `*.sh`, `*.service`, `*.rules`, `*.plist` LF: with `core.autocrlf=true` a Windows checkout gave CRLF, and `dash` rejected the script.
 - Older polkit (0.105, `.pkla` files) does not read JavaScript rules. Not supported.
-- The bot service (ADR 0007 accounts for the bot) is the next step, with the same pattern.
+- Bot service (added 2026-12-09), same pattern with the ADR 0007 bot accounts: `install-bot.ps1` (service `DeviceMeshBot`, automatic start, only `SeChangeNotifyPrivilege`), `install-bot.sh` and `devicemesh-bot.service` (user `devicemesh-bot`, no capabilities, no polkit rule), macOS `install-bot.sh` and `devicemesh.bot.plist` (`_devicemeshbot`, no sudoers rule). The first run asks for the bot token and the mailbox app password and runs `init`. The agent service gets no access to the bot data folder. Linux: tested in WSL Ubuntu 26.04. Windows and macOS: only the CI workflow `bot-service.yml`.
 - Windows Fast Startup and DPAPI: see ADR 0007.

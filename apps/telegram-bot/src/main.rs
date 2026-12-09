@@ -15,6 +15,7 @@ usage:
   devicemesh-bot [--config DIR] rebind-owner
   devicemesh-bot [--config DIR] set-mail-password
   devicemesh-bot [--config DIR] run
+  devicemesh-bot [--config DIR] service   (Windows: started by the service manager only)
   devicemesh-bot [--config DIR] profile
 
 init reads the bot token from DEVICEMESH_BOT_TOKEN and the mail app password
@@ -295,6 +296,9 @@ async fn run(mut args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             Ok(())
         }
         Some("run") => serve(&paths).await,
+        // Blocks this thread until the SCM stops the service; the bot runs on a worker thread.
+        #[cfg(windows)]
+        Some("service") => run_service(&paths),
         Some("profile") => {
             let (secret, _) = load(&paths)?;
             let owner = Bot::open(&paths)?
@@ -311,6 +315,66 @@ async fn run(mut args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         }
         _ => Err(USAGE.into()),
     }
+}
+
+#[cfg(windows)]
+fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+}
+
+/// Windows service entry (ADR 0016). The SCM sends start and stop; the bot runs on its own thread.
+#[cfg(windows)]
+fn run_service(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
+    use std::sync::Arc;
+    use windows_services::{Command, Service};
+    let stop = Arc::new(tokio::sync::Notify::new());
+    let mut worker = None;
+    Service::new()
+        .can_stop()
+        .run(|_, command| match command {
+            Command::Start => {
+                let (stop, dir) = (stop.clone(), paths.dir.clone());
+                worker = Some(std::thread::spawn(move || {
+                    let log = dir.join("service.log");
+                    let paths = Paths::new(dir);
+                    let result = runtime().map_err(Into::into).and_then(|rt| {
+                        let r = rt.block_on(async {
+                            tokio::select! {
+                                r = serve(&paths) => r,
+                                () = stop.notified() => Ok(()),
+                            }
+                        });
+                        // A dial or mail read in progress must not hold the stop past the SCM wait.
+                        rt.shutdown_timeout(Duration::from_secs(5));
+                        r
+                    });
+                    if let Err(e) = result {
+                        use std::io::Write;
+                        // shortcut: only the fatal error is logged in service mode; a log file with rotation comes later.
+                        let _ = std::fs::OpenOptions::new()
+                            .create(true)
+                            .append(true)
+                            .open(log)
+                            .and_then(|mut f| writeln!(f, "{} {e}", now_ms()));
+                        // The SCM records an unexpected exit and applies the failure actions.
+                        std::process::exit(1);
+                    }
+                }));
+            }
+            Command::Stop => {
+                stop.notify_one();
+                if let Some(worker) = worker.take() {
+                    let _ = worker.join();
+                }
+            }
+            _ => {}
+        })
+        .map_err(
+            |_| "`service` runs only under the Windows service manager; use `run` in a console",
+        )?;
+    Ok(())
 }
 
 #[tokio::main(flavor = "current_thread")]

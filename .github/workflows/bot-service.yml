@@ -1,0 +1,146 @@
+name: bot-service
+
+# Install-tests devicemesh-bot as a service on each OS (ADR 0007, ADR 0016).
+# The bot token is fake: the service must stay up and retry Telegram, which answers Unauthorized.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/bot-service.yml
+      - apps/telegram-bot/**
+      - scripts/install/*/install-bot.*
+      - scripts/install/linux/devicemesh-bot.service
+      - scripts/install/macos/devicemesh.bot.plist
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  TOKEN: "123456:ci-fake-token"
+  MAIL_PASSWORD: ci-fake-mail-password
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --locked -p devicemesh-bot
+      - name: Install test
+        run: |
+          set -x
+          s=scripts/install/linux/install-bot.sh d=/var/lib/devicemesh-bot
+          if sudo sh $s target/debug/devicemesh-bot </dev/null; then exit 1; fi
+          printf '%s\n%s\n' "$TOKEN" "$MAIL_PASSWORD" |
+            sudo sh $s target/debug/devicemesh-bot --bot devicemesh_ci_bot --mail ci@example.invalid | tee out.txt
+          grep -q '^https://t.me/devicemesh_ci_bot?start=' out.txt
+          sleep 15
+          systemctl is-active devicemesh-bot
+          pid=$(systemctl show -p MainPID --value devicemesh-bot)
+          test "$(ps -o uid= -p "$pid" | tr -d ' ')" = "$(id -u devicemesh-bot)"
+          grep -q '^CapEff:\s*0000000000000000' /proc/$pid/status
+          grep -q '^NoNewPrivs:\s*1' /proc/$pid/status
+          test "$(sudo stat -c %a:%U $d)" = 700:devicemesh-bot
+          test "$(sudo stat -c %a:%U $d/secret)" = 600:devicemesh-bot
+          test -z "$(sudo find $d ! -user devicemesh-bot)"
+          if sudo journalctl -u devicemesh-bot --no-pager | grep -e "$TOKEN" -e "$MAIL_PASSWORD"; then exit 1; fi
+          sudo journalctl -u devicemesh-bot --no-pager | grep -q 'deleteWebhook: Unauthorized'
+          # Run again without BINARY (after rebind-owner as root), then remove: the data stays.
+          sudo touch "$d/root-written"
+          sudo sh $s </dev/null
+          sleep 5
+          systemctl is-active devicemesh-bot
+          test "$(sudo stat -c %U "$d/root-written")" = devicemesh-bot
+          sudo sh $s --uninstall
+          test ! -e /etc/systemd/system/devicemesh-bot.service
+          test ! -e /usr/local/bin/devicemesh-bot
+          sudo test -f $d/secret
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --locked -p devicemesh-bot
+      - name: Install test
+        run: |
+          set -x
+          s=scripts/install/macos/install-bot.sh d="/Library/Application Support/DeviceMesh/bot"
+          if sudo sh $s target/debug/devicemesh-bot </dev/null; then exit 1; fi
+          printf '%s\n%s\n' "$TOKEN" "$MAIL_PASSWORD" |
+            sudo sh $s target/debug/devicemesh-bot --bot devicemesh_ci_bot --mail ci@example.invalid | tee out.txt
+          grep -q '^https://t.me/devicemesh_ci_bot?start=' out.txt
+          sleep 15
+          sudo launchctl print system/devicemesh.bot | tee print.txt
+          grep -q 'state = running' print.txt
+          pid=$(awk '$1 == "pid" {print $3; exit}' print.txt)
+          test "$(ps -o uid= -p "$pid" | tr -d ' ')" = "$(id -u _devicemeshbot)"
+          test "$(sudo stat -f %Lp:%Su "$d")" = 700:_devicemeshbot
+          test "$(sudo stat -f %Lp:%Su "$d/secret")" = 600:_devicemeshbot
+          test -z "$(sudo find "$d" ! -user _devicemeshbot)"
+          if sudo grep -r -e "$TOKEN" -e "$MAIL_PASSWORD" /Library/Logs/DeviceMeshBot; then exit 1; fi
+          sudo grep -q 'deleteWebhook: Unauthorized' /Library/Logs/DeviceMeshBot/bot.log
+          # Run again without BINARY (after rebind-owner as root), then remove: the data stays.
+          sudo touch "$d/root-written"
+          sudo sh $s </dev/null
+          sleep 5
+          sudo launchctl print system/devicemesh.bot | grep -q 'state = running'
+          test "$(sudo stat -f %Su "$d/root-written")" = _devicemeshbot
+          sudo sh $s --uninstall
+          test ! -e /Library/LaunchDaemons/devicemesh.bot.plist
+          test ! -e /usr/local/bin/devicemesh-bot
+          sudo test -f "$d/secret"
+
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --locked -p devicemesh-bot
+      - name: Install test
+        run: |
+          $ErrorActionPreference = "Stop"
+          $script = "scripts\install\windows\install-bot.ps1"
+          $data = Join-Path $env:ProgramData "DeviceMesh\bot"
+          $bin = "target\debug\devicemesh-bot.exe"
+          # install-bot.ps1 needs Windows PowerShell 5.1 for the sc.exe binPath quoting.
+          function Invoke-Install([string[]]$Arguments) {
+            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script @Arguments
+            if ($LASTEXITCODE -ne 0) { throw "install-bot.ps1 $Arguments exit code $LASTEXITCODE" }
+          }
+          function Show-Log {
+            Get-Content -ErrorAction SilentlyContinue (Join-Path $data "service.log")
+            icacls.exe $data
+            icacls.exe (Join-Path $data "secret")
+          }
+
+          # Read-Host cannot read a secret on a runner, so init runs first, as an administrator.
+          $env:DEVICEMESH_BOT_TOKEN = $env:TOKEN
+          $env:DEVICEMESH_MAIL_PASSWORD = $env:MAIL_PASSWORD
+          & $bin --config $data init --bot devicemesh_ci_bot --mail ci@example.invalid
+          if ($LASTEXITCODE -ne 0) { throw "init failed" }
+          Remove-Item Env:DEVICEMESH_BOT_TOKEN, Env:DEVICEMESH_MAIL_PASSWORD
+
+          Invoke-Install @("-Binary", $bin)
+          $svc = Get-CimInstance Win32_Service -Filter "Name='DeviceMeshBot'"
+          if ($svc.StartName -ne "NT SERVICE\DeviceMeshBot") { throw "Service account is $($svc.StartName)." }
+          if ($svc.StartMode -ne "Auto") { throw "Start mode is $($svc.StartMode)." }
+          if (sc.exe qprivs DeviceMeshBot | Select-String "SeShutdownPrivilege") { throw "The bot holds SeShutdownPrivilege." }
+          if (-not (sc.exe qfailure DeviceMeshBot | Select-String "RESTART")) { throw "No failure actions." }
+          if (-not (icacls.exe $data | Select-String "DeviceMeshBot:\(OI\)\(CI\)\(M\)")) { Show-Log; throw "Data folder ACL is wrong." }
+          if (icacls.exe $data | Select-String "Users|Everyone|Authenticated") { Show-Log; throw "Data folder is open to users." }
+          # The service reads the files that init wrote, so it is still running after the first Telegram retries.
+          Start-Sleep 15
+          if ((Get-Service DeviceMeshBot).Status -ne "Running") { Show-Log; throw "Service is not running." }
+
+          # Install again (upgrade path), then uninstall: the data stays.
+          Invoke-Install @("-Binary", $bin)
+          Start-Sleep 5
+          if ((Get-Service DeviceMeshBot).Status -ne "Running") { Show-Log; throw "Service is not running after the upgrade." }
+          Invoke-Install @("-Uninstall")
+          if (Get-Service -Name DeviceMeshBot -ErrorAction SilentlyContinue) { throw "Service still exists." }
+          if (Test-Path (Join-Path $env:ProgramFiles "DeviceMesh\devicemesh-bot.exe")) { throw "Binary still exists." }
+          if (-not (Test-Path (Join-Path $data "secret"))) { throw "The data was removed." }
