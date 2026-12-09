@@ -578,6 +578,7 @@ dependencies = [
  "devicemesh-store",
  "iroh",
  "lettre",
+ "n0-watcher",
  "serde",
  "sysinfo",
  "tokio",

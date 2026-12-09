@@ -1,9 +1,10 @@
 use devicemesh_agent::mail::{flush, send_loop, smtp_transport};
-use devicemesh_agent::node::{Agent, bind, serve};
+use devicemesh_agent::node::{ADDR_QUIET, Agent, bind, serve, settle};
 use devicemesh_agent::{PairInput, Paths, default_dir, load, now_ms, pair};
 use devicemesh_protocol::fingerprint;
 use std::process::ExitCode;
 use std::sync::Arc;
+use tokio::sync::Notify;
 
 const USAGE: &str = "\
 usage:
@@ -24,10 +25,25 @@ async fn run_agent(
     let agent = Arc::new(Agent::open(&paths, &secret, &config)?);
     let endpoint = bind(&secret.signing_key()?, config.listen_port).await?;
     println!("Listening on {:?}", endpoint.bound_sockets());
-    // shortcut: addresses are read once at start; network change detection comes with IP_CHANGED stability (docs/NETWORKING.md).
     for event in agent.queue_start(&endpoint, now_ms())? {
         println!("{event} queued.");
     }
+    let wake = Arc::new(Notify::new());
+    // iroh follows the OS network changes; IP_CHANGED goes out once the new set is stable.
+    let (a, e, w) = (agent.clone(), endpoint.clone(), wake.clone());
+    tokio::spawn(async move {
+        let mut watcher = e.watch_addr();
+        while settle(&mut watcher, ADDR_QUIET).await {
+            match a.queue_addr_change(&e, now_ms()) {
+                Ok(true) => {
+                    println!("IP_CHANGED queued.");
+                    w.notify_one();
+                }
+                Ok(false) => {}
+                Err(err) => eprintln!("IP_CHANGED not queued: {err}"),
+            }
+        }
+    });
     // An unsent event stays in the outbox for the next try, start or `send`.
     match smtp_transport(
         &config.smtp_server,
@@ -35,7 +51,12 @@ async fn run_agent(
         &secret.mail_password,
     ) {
         Ok(transport) => {
-            tokio::spawn(send_loop(Arc::new(paths), Arc::new(config), transport));
+            tokio::spawn(send_loop(
+                Arc::new(paths),
+                Arc::new(config),
+                transport,
+                wake,
+            ));
         }
         Err(e) => eprintln!("Mail not sent: {e}"),
     }

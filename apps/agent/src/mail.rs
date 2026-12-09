@@ -150,8 +150,13 @@ pub fn backoff(failures: u32, jitter: u8) -> Duration {
     Duration::from_millis(base * (800 + u64::from(jitter) * 400 / 255) / 1000)
 }
 
-/// Send the outbox until it is empty: wait for the budget, back off after a failure.
-pub async fn send_loop(paths: Arc<Paths>, config: Arc<Config>, transport: SmtpTransport) {
+/// Send the outbox: wait for the budget, back off after a failure, and when it is empty wait for `wake`.
+pub async fn send_loop(
+    paths: Arc<Paths>,
+    config: Arc<Config>,
+    transport: SmtpTransport,
+    wake: Arc<tokio::sync::Notify>,
+) {
     let mut failures = 0;
     loop {
         let (p, c, t) = (paths.clone(), config.clone(), transport.clone());
@@ -161,7 +166,10 @@ pub async fn send_loop(paths: Arc<Paths>, config: Arc<Config>, transport: SmtpTr
                 println!("Mail sent: {}. Waiting: {}.", f.sent, f.waiting);
                 match f.budget_free_at {
                     Some(at) => Duration::from_millis(at.saturating_sub(now_ms())),
-                    None => return,
+                    None => {
+                        wake.notified().await;
+                        continue;
+                    }
                 }
             }
             Ok(Err(e)) => {

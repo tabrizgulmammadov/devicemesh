@@ -19,9 +19,10 @@ Status: Phase 1. The "In use" table lists what is in a `Cargo.toml` now. The oth
 | reqwest | 0.13.5, no default features; `rustls-no-provider`, `json` | MIT OR Apache-2.0 | bot | Telegram Bot API over HTTPS (ADR 0009). Certificates checked by `rustls-platform-verifier` (OS verifier). |
 | rustls | 0.23.48, `ring`, `std` | Apache-2.0 OR ISC OR MIT | bot | Crypto provider for reqwest. |
 | windows-services | 0.101.0 (2026-11-30), Windows only; brings `windows-link` 0.101.0 | MIT OR Apache-2.0 | agent, bot | SCM protocol for `devicemesh-agent service` and `devicemesh-bot service` (ADR 0016). Microsoft `windows-rs` repository, one dependency, about 350 lines. |
-| tokio | 1.54.1; bot: `rt`, `macros`, `time`, `net`, `sync`; agent: `rt`, `rt-multi-thread`, `macros`, `time`, `sync` | MIT | agent, bot | Async runtime: bot polling loop, IMAP, dials; agent iroh listener. |
+| tokio | 1.54.1; bot: `rt`, `macros`, `time`, `net`, `sync`; agent: `rt`, `rt-multi-thread`, `macros`, `time`, `sync`; agent tests: `test-util` (paused time) | MIT | agent, bot | Async runtime: bot polling loop, IMAP, dials; agent iroh listener. |
 | iroh | 1.6.0, no default features; agent: `portmapper`, `tls-ring`; bot: `tls-ring` | MIT OR Apache-2.0 | agent, bot | QUIC connection bot to agent, relay off (ADR 0003). `presets::Minimal`: no address lookup service. Pulls `webpki-roots` (`CDLA-Permissive-2.0`, ADR 0012) through `iroh-relay`. |
 | sysinfo | 0.40.5, no default features; `system` | MIT | agent | Uptime, boot time, OS version for `status` and `uptime`. Boot marker on Windows and macOS for restart and shutdown recovery (ADR 0006). |
+| n0-watcher | 1.0.1, dev-dependency | MIT OR Apache-2.0 | agent tests | `Watchable` drives the address debounce test. Already in the tree through iroh. |
 | devicemesh-agent | path, dev-dependency | workspace | bot tests | End-to-end test of the bot dialer against a real agent node. Never in the bot binary. |
 | async-imap | 0.12.0, no default features; `runtime-tokio` | MIT OR Apache-2.0 | bot | IMAP read (ADR 0005). Transitive: `imap-proto`, `nom`, `chrono`, `thiserror` 1. |
 | tokio-rustls | 0.26.6, no default features | MIT OR Apache-2.0 | bot | TLS for IMAP (implicit TLS, port 993). Already in the tree through reqwest. |
