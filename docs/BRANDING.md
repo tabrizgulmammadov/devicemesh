@@ -59,7 +59,7 @@ The script needs Pillow. The SVG and the raster files come from the same geometr
 - The command menu is set only for the owner's chat. Other users see no menu, and the bot ignores them.
 - Telegram limits: name 64, short description 120, description 512 characters. A test checks the limits and checks that each menu command has a handler (`apps/telegram-bot/tests/bot.rs`).
 
-## Installer metadata (planned, ADR 0017)
+## Installer metadata (ADR 0017)
 
 | Field | Windows (NSIS) | Linux (nFPM `.deb`, `.rpm`) | macOS (`.pkg`) |
 |-------|----------------|-----------------------------|----------------|
@@ -72,7 +72,7 @@ The script needs Pillow. The SVG and the raster files come from the same geometr
 | Home page | `URLInfoAbout` | `homepage` | Welcome page |
 | License | License page: `LICENSE-MIT` and `LICENSE-APACHE` | `license: MIT OR Apache-2.0` | License page |
 
-Check the field names against the NSIS, nFPM and `productbuild` docs when the packages are written. They are not verified yet.
+Sources of the fields: `scripts/package/windows/installer.nsi`, `scripts/package/linux/nfpm.yaml` and the `macos` job of `.github/workflows/release.yml`.
 
 Not planned now: an icon and a version resource inside `devicemesh-agent.exe` itself. That needs a resource compiler step and a build dependency, which needs an entry in `DEPENDENCIES.md`.
 

@@ -64,8 +64,10 @@
 - For macOS: Apple Developer Program, USD 99 per year, also paid. For the minisign key: offline on the owner's computer, or a CI secret.
 - SignPath Foundation conditions to meet before the application: public repository, OSI license (the workspace is MIT OR Apache-2.0), MFA for all members, a "Code signing policy" section and a privacy statement on the home page, a manual approval per release. The publisher name is "SignPath Foundation", not the owner.
 - Risk of the CI secret: a person who controls the repository or a workflow can sign a malicious file. Keep the secret in a protected `release` environment and require a tag. Whether environment protection rules are available for this repository plan: Not verified.
-- macOS x86_64: Apple says macOS Tahoe 26 is the last release for Intel Macs. How the x86_64 `.pkg` is built (an Intel runner label or a cross build on Apple silicon): Not verified, decide in the release workflow.
+- macOS x86_64: Apple says macOS Tahoe 26 is the last release for Intel Macs. How the x86_64 `.pkg` is built: a cross build (`--target x86_64-apple-darwin`) on the Apple silicon runner (2026-12-09); the workflow checks the architecture with `lipo -archs`.
 - NSIS: the LZMA module is CPL-1.0 with a linking exception. Use `SetCompressor zlib`. That this keeps CPL code out of the installer: Not verified.
+- NSIS publishes no checksum. The workflow pins the SHA-256 of the 2026-12-09 download (trust on first use).
+- The workflow does not use a protected `release` environment yet. The tag check and the secret are the only gates.
 - Not verified: whether `sudo installer -pkg ... -target /` runs a Gatekeeper check; whether files from `curl` get the quarantine flag (only an Apple forum post says no); whether `pkgbuild` ships with macOS or with the Command Line Tools.
 - The bot package is not part of this ADR. It follows the same pattern after the bot service step.
 

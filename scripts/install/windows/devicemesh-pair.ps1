@@ -1,0 +1,51 @@
+# Pair this device with the owner's bot, then start the DeviceMeshAgent service (ADR 0016, ADR 0017).
+# Run in an elevated PowerShell after the setup .exe or install-agent.ps1:
+#   powershell -ExecutionPolicy Bypass -File "C:\Program Files\DeviceMesh\devicemesh-pair.ps1"
+# Asks for the /pair code and the mailbox app password, and for -Alias, -Mail and -Smtp if they are not given.
+# If the device is already paired, it only starts the service.
+# -Pause waits for Enter at the end; the setup .exe opens this script in its own window.
+param(
+    [string]$Alias,
+    [string]$Mail,
+    [string]$Smtp,
+    [switch]$Pause
+)
+$ErrorActionPreference = "Stop"
+
+$Name = "DeviceMeshAgent"
+$Exe = Join-Path $env:ProgramFiles "DeviceMesh\devicemesh-agent.exe"
+$DataDir = Join-Path $env:ProgramData "DeviceMesh\agent"
+
+try {
+    $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
+        [Security.Principal.WindowsBuiltInRole]::Administrator)
+    if (-not $admin) { throw "Run this script in an elevated PowerShell." }
+    $service = Get-Service -Name $Name -ErrorAction SilentlyContinue
+    if (-not $service) { throw "The service $Name does not exist. Install the agent first." }
+
+    if (-not (Test-Path (Join-Path $DataDir "secret"))) {
+        Write-Host "Pair this device. In Telegram, send /pair to your bot and copy the dm1-... code."
+        if (-not $Alias) { $Alias = Read-Host "Device name (alias)" }
+        if (-not $Mail) { $Mail = Read-Host "Owner mailbox address" }
+        if (-not $Smtp) { $Smtp = Read-Host "SMTP server (HOST:PORT, for example smtp.gmail.com:465)" }
+        $code = Read-Host "Pairing code"
+        $secure = Read-Host "Mailbox app password" -AsSecureString
+        $env:DEVICEMESH_MAIL_PASSWORD = [Net.NetworkCredential]::new("", $secure).Password
+        try {
+            & $Exe --config $DataDir pair $code --alias $Alias --mail $Mail --smtp $Smtp
+            if ($LASTEXITCODE -ne 0) { throw "Pairing failed. Run devicemesh-pair.ps1 again with a new code." }
+        } finally {
+            Remove-Item Env:DEVICEMESH_MAIL_PASSWORD -ErrorAction SilentlyContinue
+        }
+    }
+    & sc.exe config $Name start= auto | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "sc.exe config failed ($LASTEXITCODE)." }
+    if ((Get-Service -Name $Name).Status -ne "Running") { Start-Service -Name $Name }
+    Write-Host "$Name started. Approve the device in Telegram if it is new."
+    $status = 0
+} catch {
+    Write-Host $_ -ForegroundColor Red
+    $status = 1
+}
+if ($Pause) { Read-Host "Press Enter to close" | Out-Null }
+exit $status
