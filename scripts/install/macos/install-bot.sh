@@ -1,0 +1,116 @@
+#!/bin/sh
+# Install devicemesh-bot as the LaunchDaemon devicemesh.bot on the controller host (ADR 0007, ADR 0016).
+#   sudo sh install-bot.sh [BINARY] [--bot USERNAME --mail ADDRESS]
+#   sudo sh install-bot.sh --uninstall
+# If the bot has no identity yet, the script asks for the bot token and the mailbox app password, runs init,
+# starts the daemon and shows the one-time owner link. --bot and --mail are needed only for that first run.
+# --uninstall keeps the data directory (controller key, registry, journal) and the _devicemeshbot user.
+# Without BINARY the installed binary stays: run it so after rebind-owner or set-mail-password as root.
+# Safe to run again: each step converges to the same end state.
+set -eu
+
+here=$(cd "$(dirname "$0")" && pwd)
+user=_devicemeshbot
+label=devicemesh.bot
+bin=/usr/local/bin/devicemesh-bot
+data="/Library/Application Support/DeviceMesh/bot"
+logs=/Library/Logs/DeviceMeshBot
+plist=/Library/LaunchDaemons/$label.plist
+
+fail() { echo "$*" >&2; exit 1; }
+
+# Read one line without echo, so the secret is not on screen or in the shell history.
+read_secret() {
+    printf "%s: " "$1"
+    if [ -t 0 ]; then
+        trap 'stty echo' EXIT
+        stty -echo
+    fi
+    read -r secret
+    if [ -t 0 ]; then stty echo; fi
+    echo
+}
+
+[ "$(id -u)" -eq 0 ] || fail "Run as root (sudo)."
+
+if [ "${1:-}" = "--uninstall" ]; then
+    launchctl bootout system/$label 2>/dev/null || true
+    rm -f "$plist" "$bin"
+    echo "devicemesh-bot removed. The controller key, registry and journal stay in $data."
+    exit 0
+fi
+
+binary=""
+case ${1:-} in --* | "") ;; *) binary=$1; shift ;; esac
+bot="" mail=""
+while [ $# -gt 0 ]; do
+    [ $# -ge 2 ] || fail "missing value for $1"
+    case $1 in
+        --bot) bot=$2 ;;
+        --mail) mail=$2 ;;
+        *) fail "unknown argument $1" ;;
+    esac
+    shift 2
+done
+if [ -n "$binary" ]; then
+    [ -f "$binary" ] || fail "No file at $binary."
+else
+    [ -x "$bin" ] || fail "Give BINARY, the path to devicemesh-bot."
+fi
+initialized=no
+[ -e "$data/secret" ] && initialized=yes
+if [ $initialized = no ] && { [ -z "$bot" ] || [ -z "$mail" ]; }; then
+    fail "The bot has no identity yet: give --bot and --mail."
+fi
+
+# A hidden system user and group with the same free ID below 500, no shell and no password.
+# Same steps as the agent user in setup.sh.
+if ! dscl . -read /Users/$user >/dev/null 2>&1; then
+    used=$( (dscl . -list /Users UniqueID; dscl . -list /Groups PrimaryGroupID) | awk '{print $2}')
+    id=""
+    for i in $(seq 300 399); do
+        echo "$used" | grep -qx "$i" || { id=$i; break; }
+    done
+    [ -n "$id" ] || fail "No free user ID between 300 and 399."
+    dscl . -create /Groups/$user PrimaryGroupID "$id"
+    dscl . -create /Groups/$user RealName "DeviceMesh bot"
+    dscl . -create /Users/$user UniqueID "$id"
+    dscl . -create /Users/$user PrimaryGroupID "$id"
+    dscl . -create /Users/$user UserShell /usr/bin/false
+    dscl . -create /Users/$user NFSHomeDirectory /var/empty
+    dscl . -create /Users/$user RealName "DeviceMesh bot"
+    dscl . -create /Users/$user Password "*"
+    dscl . -create /Users/$user IsHidden 1
+fi
+
+launchctl bootout system/$label 2>/dev/null || true
+install -d -m 0755 /usr/local/bin
+[ -z "$binary" ] || install -m 0755 "$binary" "$bin"
+install -d -o $user -g $user -m 0700 "$data"
+install -d -o $user -g $user -m 0750 "$logs"
+
+link=""
+if [ $initialized = no ]; then
+    echo "Create the bot identity. Get the bot token from @BotFather."
+    read_secret "Bot token"
+    token=$secret
+    read_secret "Mailbox app password"
+    umask 077
+    out=$(DEVICEMESH_BOT_TOKEN=$token DEVICEMESH_MAIL_PASSWORD=$secret "$bin" --config "$data" init --bot "$bot" --mail "$mail") ||
+        fail "init failed. Run the script again."
+    token="" secret=""
+    echo "$out" | grep -E '^(Owner ID|Controller fingerprint):' || true
+    link=$(echo "$out" | grep -m1 '^https://t\.me/' || true)
+fi
+# Files written by root (init, rebind-owner, set-mail-password) go to the service user on every run.
+# Only root-owned folders and single-link files: a hard link that the service user made to a system file
+# stays as it is (T27). -h changes a symbolic link itself, never its target.
+find "$data" -user root \( -type d -o -type f -links 1 \) -exec chown -h $user:$user {} +
+
+install -m 0644 -o root -g wheel "$here/devicemesh.bot.plist" "$plist"
+launchctl bootstrap system "$plist"
+echo "devicemesh-bot started."
+if [ -n "$link" ]; then
+    echo "Open this link in Telegram within 10 minutes. It works once:"
+    echo "$link"
+fi
