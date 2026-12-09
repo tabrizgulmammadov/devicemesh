@@ -1,0 +1,13 @@
+#!/bin/sh
+# .pkg postinstall (ADR 0017), run as root after the files are in place. setup.sh is copied next to it.
+# The daemon starts only after devicemesh-pair; on upgrade a paired device restarts with the new files.
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+plist=/Library/LaunchDaemons/devicemesh.agent.plist
+
+sh "$here/setup.sh"
+if [ -f $plist ]; then
+    install -m 0644 -o root -g wheel /usr/local/share/devicemesh/devicemesh.agent.plist $plist
+    launchctl bootout system/devicemesh.agent 2>/dev/null || true
+    launchctl bootstrap system $plist
+fi

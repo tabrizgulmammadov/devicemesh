@@ -88,10 +88,11 @@ Maintenance: "active" means a release or a push in the last 3 months on 2026-12-
 | cargo-deny | 0.22.3, 2026-12-03 | MIT OR Apache-2.0 | Licenses, advisories, sources |
 | cargo-audit | 0.23.0, 2026-11-10 | Apache-2.0 OR MIT | RustSec advisories |
 | cargo-zigbuild | not checked | not checked | Optional local cross builds |
-| minisign | not checked | ISC | Release signatures |
-| nFPM | v2.49.0, 2026-11-12 | MIT | Planned (ADR 0017, Accepted): Linux `.deb` and `.rpm` in CI. Pin version and SHA-256. |
-| NSIS | 3.13, 2026-09-27 | zlib/libpng; bzip2 module bzip2; LZMA module CPL-1.0 with linking exception | Planned (ADR 0017, Accepted): Windows setup `.exe` in CI. Use `SetCompressor zlib`. |
-| pkgbuild, productbuild | Apple tools on the macOS runner, version not checked | Apple | Planned (ADR 0017, Accepted): macOS `.pkg` in CI. |
+| minisign | 2.0.1, 2026-12-08 | ISC | CI only (ADR 0010, ADR 0017): the `release` job signs each package and `SHA256SUMS`. Linux x86_64 binary, SHA-256 pinned in the workflow. Not shipped. |
+| cargo-about | 0.9.3, 2026-10-26 | Apache-2.0 (GitHub license detection) | CI only (ADR 0012 point 2): `THIRD_PARTY_LICENSES.txt` from `scripts/package/about.toml` and `third-party.hbs`. Installed with `cargo install --locked`. Not shipped. |
+| nFPM | v2.49.0, 2026-11-12 | MIT | CI only (ADR 0017): `.github/workflows/release.yml` builds Linux `.deb` and `.rpm` from `scripts/package/linux/nfpm.yaml`. Version and SHA-256 pinned in the workflow. Not shipped. |
+| NSIS | 3.13, 2026-09-27 | zlib/libpng; bzip2 module bzip2; LZMA module CPL-1.0 with linking exception | CI only (ADR 0017): Windows setup `.exe` from `scripts/package/windows/installer.nsi`, `SetCompressor zlib`. NSIS publishes no SHA-256: the workflow pins the hash of the 2026-12-09 download (trust on first use). Not shipped. |
+| pkgbuild, productbuild | Apple tools on the macOS runner, version not checked | Apple | CI only (ADR 0017): macOS `.pkg` per architecture. |
 
 Not used: cargo-dist 0.34.0 (MIT OR Apache-2.0). Its installers cannot run custom install logic, its `.pkg` has no scripts and its MSI uses WiX v3 (ADR 0017). WiX v7.0.1 (MS-RL), cargo-wix 0.3.9, Inno Setup 7.1.1, cargo-deb 3.8.0 and cargo-generate-rpm 0.21.1: not chosen, reasons in ADR 0017.
 

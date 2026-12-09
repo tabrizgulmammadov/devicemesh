@@ -1,0 +1,16 @@
+#!/bin/sh
+# Package postinstall (ADR 0017): service user and data folder. The service starts only after devicemesh-pair.
+set -eu
+user=_devicemesh
+data=/var/lib/devicemesh
+
+id -u $user >/dev/null 2>&1 ||
+    useradd --system --user-group --no-create-home --home-dir $data --shell /usr/sbin/nologin $user
+install -d -o $user -g $user -m 0700 $data
+
+if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload
+    # On upgrade, a running agent restarts with the new binary; a stopped one stays stopped.
+    systemctl try-restart devicemesh-agent.service
+fi
+[ -e $data/secret ] || echo "Next step: sudo devicemesh-pair --alias NAME --mail ADDRESS --smtp HOST:PORT"
