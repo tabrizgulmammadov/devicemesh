@@ -35,7 +35,7 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Third-party license notice (ADR 0012 point 2)
         run: |
-          cargo install --locked cargo-about@0.9.3
+          cargo install --locked --features cli cargo-about@0.9.3
           cargo about generate --locked --fail -c scripts/package/about.toml -m apps/agent/Cargo.toml \
             -o THIRD_PARTY_LICENSES.txt scripts/package/third-party.hbs
           grep -q '(CDLA-Permissive-2.0)' THIRD_PARTY_LICENSES.txt
@@ -178,9 +178,10 @@ jobs:
           pkgbuild --root "$root" --scripts "$scripts" --identifier "$PKG_ID" --version "$VERSION" \
             --install-location / --ownership recommended target/devicemesh-agent.pkg
 
-          printf '%s\n\n%s\n\n%s\n' "Manage your own Windows, Linux and macOS devices from Telegram." \
+          printf '%s\n\n%s\n\n%s\n\n%s\n' "Manage your own Windows, Linux and macOS devices from Telegram." \
             "This package installs the DeviceMesh agent as the LaunchDaemon devicemesh.agent. It starts after you pair this device:" \
-            "sudo devicemesh-pair --alias NAME --mail ADDRESS --smtp HOST:PORT" > "$res/welcome.txt"
+            "sudo devicemesh-pair --alias NAME --mail ADDRESS --smtp HOST:PORT" \
+            "https://github.com/tabrizgulmammadov/devicemesh" > "$res/welcome.txt"
           cat LICENSE-MIT LICENSE-APACHE > "$res/license.txt"
           productbuild --synthesize --package target/devicemesh-agent.pkg target/distribution.xml
           perl -0pi -e 's#(<installer-gui-script[^>]*>)#$1\n    <title>DeviceMesh Agent</title>\n    <welcome file="welcome.txt"/>\n    <license file="license.txt"/>#' \
@@ -252,7 +253,7 @@ jobs:
           Copy-Item target\release\devicemesh-agent.exe target\pkg\
           Get-Content LICENSE-MIT, LICENSE-APACHE | Set-Content -Encoding utf8 target\pkg\LICENSE.txt
           & "$env:RUNNER_TEMP\nsis-3.13\makensis.exe" /V3 "/DROOT=$PWD" "/DVERSION=$env:VERSION" `
-            "/DOUT=$PWD\dist\devicemesh-agent-$env:VERSION-windows-x86_64-setup.exe" scripts\package\windows\installer.nsi
+            "/DOUT=$PWD\dist\devicemesh-agent-$env:VERSION-setup.exe" scripts\package\windows\installer.nsi
           if ($LASTEXITCODE -ne 0) { throw "makensis failed ($LASTEXITCODE)." }
 
       - name: Install test (silent mode, no pairing)

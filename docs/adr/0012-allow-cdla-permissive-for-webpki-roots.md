@@ -52,4 +52,4 @@ It has no copyleft term and no field-of-use limit. The obligation is the same ki
 ## Consequences
 
 - The exception is in `deny.toml` (2026-12-09). `cargo deny check` passes on `licenses`.
-- Point 2 (license text in each release package) is still planned.
+- Point 2: the `release` workflow generates `THIRD_PARTY_LICENSES.txt` with cargo-about (2026-12-09) and puts it in each package. The workflow fails if the CDLA-Permissive-2.0 block or `webpki-roots` is missing.
