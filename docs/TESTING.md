@@ -124,7 +124,9 @@ Rules:
 
 | Measure | Windows | Linux | macOS |
 |---------|---------|-------|-------|
-| Stripped binary size | | | |
-| Idle RSS after 10 minutes | | | |
-| Idle CPU over 10 minutes | | | |
-| Network traffic per idle hour | | | |
+| Stripped binary size | 17.7 MB | 16.1 MB | not checked |
+| Idle RSS after 10 minutes | 19.8 MiB working set (7.3 MiB private) | 16.5 MiB (4.0 MiB anonymous) | not checked |
+| Idle CPU over 10 minutes | 0.000 s (below the timer resolution) | 0.01 s (0.0017 % of one core) | not checked |
+| Network traffic per idle hour | not measured | not measured | not checked |
+
+Method (2026-12-09, commit d64c7dc): `cargo build --release -p devicemesh-agent`, then `strip` on a copy. A throwaway identity was paired with a generated code, with SMTP `127.0.0.1:1` (connection refused, so the retry backoff ran) and no controller. Measurement started 60 s after start and covered 600 s. Windows: `Get-Process` (`WorkingSet64`, `PrivateMemorySize64`, `TotalProcessorTime`), 28 cores. Linux: `/proc/PID/status` and `/proc/PID/stat`, WSL2 kernel 6.18 (a VM, not a native install), 28 cores. The agent had 33 threads on Windows and 29 on Linux: the tokio runtime starts one worker per core, so a small device has fewer.

@@ -55,6 +55,19 @@ Measure the agent on each OS after Phase 1: stripped binary size, idle RSS, idle
 If idle RSS is more than 30 MiB or idle CPU is more than 0.5 %, open an issue and decide before Phase 2.
 These limits are project targets, not measured facts.
 
+### Result (2026-12-09)
+
+Gate passed on Windows and Linux. macOS: not checked. Details and method: `docs/TESTING.md`, "Resource use".
+
+| Measure | Windows 11 (x86_64) | Linux, WSL2 Ubuntu 26.04 (x86_64) |
+|---------|---------------------|-----------------------------------|
+| Release binary, as shipped (not stripped) | 26.0 MB | 22.7 MB |
+| Stripped binary | 17.7 MB | 16.1 MB |
+| Idle memory after 10 minutes | 19.8 MiB working set, 7.3 MiB private | 16.5 MiB RSS, 4.0 MiB anonymous |
+| Idle CPU over 10 minutes | below the timer resolution (0.000 s) | 0.01 s, 0.0017 % of one core |
+
+The binary is about 8 times larger than the Go estimate above. The gate has no size limit, so this needs no decision.
+
 ## Sources
 
 - iroh: https://crates.io/api/v1/crates/iroh, https://www.iroh.computer/blog/v1 (read 2026-12-04)
