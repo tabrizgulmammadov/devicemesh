@@ -1,8 +1,9 @@
 # Install devicemesh-agent as the Windows service DeviceMeshAgent (ADR 0007, ADR 0016).
 # Run in an elevated PowerShell:
 #   powershell -ExecutionPolicy Bypass -File scripts\install\windows\install-agent.ps1 -Binary <devicemesh-agent.exe> -Alias <NAME> -Mail <ADDRESS> -Smtp <HOST:PORT>
-# If the device is not paired yet, the script asks for the /pair code and the mailbox app password.
-# -Alias, -Mail and -Smtp are needed only for that first pairing.
+# Then it runs devicemesh-pair.ps1: pairing if the device is new (asks for the code and the password), then start.
+# -Binary is optional when devicemesh-agent.exe is already in place (the setup .exe puts it there, ADR 0017).
+# -NoPair registers the service and starts it only if the device is already paired (used by the setup .exe).
 # -Uninstall removes the service and its user right. It keeps the data directory (the device identity).
 # Safe to run again: each step converges to the same end state.
 param(
@@ -10,6 +11,7 @@ param(
     [string]$Alias,
     [string]$Mail,
     [string]$Smtp,
+    [switch]$NoPair,
     [switch]$Uninstall
 )
 $ErrorActionPreference = "Stop"
@@ -54,15 +56,20 @@ function Set-ShutdownRight([string]$Sid, [bool]$Present) {
 $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
     [Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $admin) { throw "Run this script in an elevated PowerShell." }
+$existing = Get-Service -Name $Name -ErrorAction SilentlyContinue
 $sid = (Invoke-Native sc.exe @("showsid", $Name) | Select-String "SERVICE SID:\s*(S-1-5-80-[\d-]+)").Matches[0].Groups[1].Value
 if ($Uninstall) {
-    if ($existing) { Invoke-Native sc.exe @("delete", $Name) | Out-Null }
+    if ($existing) {
+        Stop-Service -Name $Name -Force -ErrorAction SilentlyContinue
+        Invoke-Native sc.exe @("delete", $Name) | Out-Null
+    }
     Set-ShutdownRight $sid $false
     Remove-Item -Force -ErrorAction SilentlyContinue $Exe
     Write-Host "$Name removed. The device identity stays in $DataDir; revoke the device in Telegram before you delete it."
     exit 0
 }
-if (-not $Binary -or -not (Test-Path $Binary)) { throw "Give -Binary with the path to devicemesh-agent.exe." }
+if ($Binary -and -not (Test-Path $Binary)) { throw "No file at $Binary." }
+if (-not $Binary -and -not (Test-Path $Exe)) { throw "Give -Binary with the path to devicemesh-agent.exe." }
 
 # Normal users can create folders in ProgramData. A folder that someone else made first could hold a planted
 # identity with their controller key, so refuse links and folders not owned by Administrators, SYSTEM or this user.
@@ -74,14 +81,12 @@ foreach ($dir in $Root, $DataDir) {
     $owner = $item.GetAccessControl().GetOwner([Security.Principal.SecurityIdentifier]).Value
     if ($trusted -notcontains $owner) { throw "$dir is owned by $owner. Check it and remove it, then run again." }
 }
-$paired = Test-Path (Join-Path $DataDir "secret")
-if (-not $paired -and -not ($Alias -and $Mail -and $Smtp)) {
-    throw "The device is not paired yet: give -Alias, -Mail and -Smtp."
+
+if ($Binary) {
+    if ($existing) { Stop-Service -Name $Name -Force }
+    New-Item -ItemType Directory -Force $BinDir | Out-Null
+    Copy-Item -Force $Binary $Exe
 }
-
-
-New-Item -ItemType Directory -Force $BinDir | Out-Null
-Copy-Item -Force $Binary $Exe
 
 # The data directory holds the device secret. Only the service, SYSTEM and Administrators get access.
 # OWNER RIGHTS replaces the implicit WRITE_DAC of the file owner, so the owner cannot widen the ACL.
@@ -92,11 +97,14 @@ Invoke-Native icacls.exe @($Root, "/inheritance:r", "/grant:r",
 Invoke-Native icacls.exe @($DataDir, "/inheritance:r", "/grant:r",
     "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F", "*${sid}:(OI)(CI)M", "*S-1-3-4:(OI)(CI)M") | Out-Null
 
+$paired = Test-Path (Join-Path $DataDir "secret")
+# Before pairing the service does not start at boot; devicemesh-pair.ps1 sets start=auto (ADR 0017).
+$start = if ($paired) { "auto" } else { "demand" }
 $binPath = "`"$Exe`" --config `"$DataDir`" service"
 if ($existing) {
-    Invoke-Native sc.exe @("config", $Name, "binPath=", $binPath, "start=", "auto", "obj=", $Account) | Out-Null
+    Invoke-Native sc.exe @("config", $Name, "binPath=", $binPath, "start=", $start, "obj=", $Account) | Out-Null
 } else {
-    Invoke-Native sc.exe @("create", $Name, "binPath=", $binPath, "start=", "auto", "obj=", $Account,
+    Invoke-Native sc.exe @("create", $Name, "binPath=", $binPath, "start=", $start, "obj=", $Account,
         "DisplayName=", "DeviceMesh agent") | Out-Null
 }
 Invoke-Native sc.exe @("description", $Name, "DeviceMesh agent: answers signed commands of the owner's controller.") | Out-Null
@@ -107,17 +115,9 @@ Invoke-Native sc.exe @("failure", $Name, "reset=", "86400", "actions=", "restart
 
 Set-ShutdownRight $sid $true
 
-if (-not $paired) {
-    Write-Host "Pair this device. In Telegram, send /pair to your bot and copy the dm1-... code."
-    $code = Read-Host "Pairing code"
-    $secure = Read-Host "Mailbox app password" -AsSecureString
-    $env:DEVICEMESH_MAIL_PASSWORD = [Net.NetworkCredential]::new("", $secure).Password
-    try {
-        & $Exe --config $DataDir pair $code --alias $Alias --mail $Mail --smtp $Smtp
-        if ($LASTEXITCODE -ne 0) { throw "Pairing failed. Run this script again with a new code." }
-    } finally {
-        Remove-Item Env:DEVICEMESH_MAIL_PASSWORD -ErrorAction SilentlyContinue
-    }
+if ($NoPair) {
+    if ($paired) { Invoke-Native sc.exe @("start", $Name) | Out-Null }
+    exit 0
 }
-Invoke-Native sc.exe @("start", $Name) | Out-Null
-Write-Host "$Name installed and started. Approve the device in Telegram if it is new."
+& (Join-Path $PSScriptRoot "devicemesh-pair.ps1") -Alias $Alias -Mail $Mail -Smtp $Smtp
+exit $LASTEXITCODE

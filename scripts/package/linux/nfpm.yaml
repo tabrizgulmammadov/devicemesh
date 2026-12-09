@@ -1,5 +1,5 @@
 # Linux packages of devicemesh-agent (ADR 0017), built by .github/workflows/release.yml from the repository root.
-# The workflow sets VERSION and NFPM_ARCH (amd64, arm64) and stages target/pkg/.
+# The workflow sets VERSION and NFPM_ARCH (amd64, arm64) and stages target/pkg/ (binary, unit, license notice).
 name: devicemesh-agent
 arch: ${NFPM_ARCH}
 version: ${VERSION}
@@ -16,9 +16,9 @@ section: admin
 overrides:
   deb:
     # polkit 0.105 (Ubuntu 22.04) has no JavaScript rules; the restart rule needs 121 or later.
-    depends: [systemd, "polkitd (>= 121)"]
+    depends: [systemd, "polkitd (>= 121)", passwd]
   rpm:
-    depends: [systemd, "polkit >= 121"]
+    depends: [systemd, "polkit >= 121", shadow-utils]
 
 contents:
   - src: target/pkg/devicemesh-agent
@@ -38,6 +38,9 @@ contents:
     file_info: {mode: 0644}
   - src: LICENSE-APACHE
     dst: /usr/share/doc/devicemesh-agent/LICENSE-APACHE
+    file_info: {mode: 0644}
+  - src: target/pkg/THIRD_PARTY_LICENSES.txt
+    dst: /usr/share/doc/devicemesh-agent/THIRD_PARTY_LICENSES.txt
     file_info: {mode: 0644}
 
 scripts:
