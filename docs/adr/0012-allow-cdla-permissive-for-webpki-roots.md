@@ -1,6 +1,6 @@
 # 0012. Allow CDLA-Permissive-2.0 for webpki-roots only
 
-- Status: Proposed
+- Status: Accepted (owner, 2026-12-09)
 - Date: 2026-12-08
 
 ## Context
@@ -16,7 +16,7 @@ iroh 1.6.0 depends on `iroh-relay` 1.6.0, and `iroh-relay` depends on `webpki-ro
 
 `cargo deny check` now fails on `licenses` with this one crate. Advisories, bans and sources pass.
 
-## Decision (proposed)
+## Decision
 
 1. Allow `CDLA-Permissive-2.0` for the crate `webpki-roots` only, with a cargo-deny exception. The general allow list does not change:
 
@@ -43,7 +43,7 @@ It has no copyleft term and no field-of-use limit. The obligation is the same ki
 
 | Option | Result | Reason |
 |--------|--------|--------|
-| Exception for this crate only | Proposed | Smallest change. Any other crate with this license still fails. |
+| Exception for this crate only | Chosen | Smallest change. Any other crate with this license still fails. |
 | Add CDLA-Permissive-2.0 to the general allow list | Not chosen | Wider than needed. |
 | Turn off the dependency with a feature | Not possible | Both links are not optional in iroh 1.6.0. |
 | `[patch]` a fork of `iroh-relay` without it | Rejected | A fork of a network crate to maintain on each iroh update. |
@@ -51,5 +51,5 @@ It has no copyleft term and no field-of-use limit. The obligation is the same ki
 
 ## Consequences
 
-- `cargo deny check` passes after the owner accepts this ADR and the exception goes into `deny.toml`.
-- Until then, the CI `cargo deny` job fails on `licenses`.
+- The exception is in `deny.toml` (2026-12-09). `cargo deny check` passes on `licenses`.
+- Point 2 (license text in each release package) is still planned.
