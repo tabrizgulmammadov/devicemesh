@@ -1,0 +1,46 @@
+# Linux packages of devicemesh-agent (ADR 0017), built by .github/workflows/release.yml from the repository root.
+# The workflow sets VERSION and NFPM_ARCH (amd64, arm64) and stages target/pkg/.
+name: devicemesh-agent
+arch: ${NFPM_ARCH}
+version: ${VERSION}
+vendor: DeviceMesh
+maintainer: Tabriz Gulmammadov <devicemesh.app@gmail.com>
+# Branding (docs/BRANDING.md): the one-line text, then the description from apps/agent/Cargo.toml.
+description: |-
+  Manage your own Windows, Linux and macOS devices from Telegram.
+  Device agent of DeviceMesh: a least-privilege service that reports signed events and runs signed commands.
+homepage: https://github.com/tabrizgulmammadov/devicemesh
+license: MIT OR Apache-2.0
+section: admin
+
+overrides:
+  deb:
+    # polkit 0.105 (Ubuntu 22.04) has no JavaScript rules; the restart rule needs 121 or later.
+    depends: [systemd, "polkitd (>= 121)"]
+  rpm:
+    depends: [systemd, "polkit >= 121"]
+
+contents:
+  - src: target/pkg/devicemesh-agent
+    dst: /usr/bin/devicemesh-agent
+    file_info: {mode: 0755}
+  - src: scripts/install/linux/devicemesh-pair.sh
+    dst: /usr/bin/devicemesh-pair
+    file_info: {mode: 0755}
+  - src: target/pkg/devicemesh-agent.service
+    dst: /usr/lib/systemd/system/devicemesh-agent.service
+    file_info: {mode: 0644}
+  - src: scripts/install/linux/50-devicemesh-agent.rules
+    dst: /usr/share/polkit-1/rules.d/50-devicemesh-agent.rules
+    file_info: {mode: 0644}
+  - src: LICENSE-MIT
+    dst: /usr/share/doc/devicemesh-agent/LICENSE-MIT
+    file_info: {mode: 0644}
+  - src: LICENSE-APACHE
+    dst: /usr/share/doc/devicemesh-agent/LICENSE-APACHE
+    file_info: {mode: 0644}
+
+scripts:
+  postinstall: scripts/package/linux/postinstall.sh
+  preremove: scripts/package/linux/preremove.sh
+  postremove: scripts/package/linux/postremove.sh

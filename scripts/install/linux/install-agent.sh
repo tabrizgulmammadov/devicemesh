@@ -59,24 +59,10 @@ install -d -m 0755 /etc/polkit-1/rules.d
 install -m 0644 "$here/50-devicemesh-agent.rules" "$rule"
 systemctl daemon-reload
 
+# The pairing step and the service start are shared with the packages (ADR 0017).
 if [ $paired = no ]; then
-    echo "Pair this device. In Telegram, send /pair to your bot and copy the dm1-... code."
-    printf "Pairing code: "
-    read -r code
-    printf "Mailbox app password: "
-    if [ -t 0 ]; then
-        trap 'stty echo' EXIT
-        stty -echo
-    fi
-    read -r password
-    if [ -t 0 ]; then stty echo; fi
-    echo
-    umask 077
-    DEVICEMESH_MAIL_PASSWORD=$password "$bin" --config "$data" pair "$code" \
-        --alias "$alias" --mail "$mail" --smtp "$smtp" || fail "Pairing failed. Run this script again with a new code."
-    password=""
+    set -- --alias "$alias" --mail "$mail" --smtp "$smtp"
+else
+    set --
 fi
-chown -R $user:$user "$data"
-
-systemctl enable --now devicemesh-agent.service
-echo "devicemesh-agent installed and started. Approve the device in Telegram if it is new."
+DEVICEMESH_AGENT=$bin sh "$here/devicemesh-pair.sh" "$@"

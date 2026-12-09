@@ -89,7 +89,7 @@ Maintenance: "active" means a release or a push in the last 3 months on 2026-12-
 | cargo-audit | 0.23.0, 2026-11-10 | Apache-2.0 OR MIT | RustSec advisories |
 | cargo-zigbuild | not checked | not checked | Optional local cross builds |
 | minisign | not checked | ISC | Release signatures |
-| nFPM | v2.49.0, 2026-11-12 | MIT | Planned (ADR 0017, Accepted): Linux `.deb` and `.rpm` in CI. Pin version and SHA-256. |
+| nFPM | v2.49.0, 2026-11-12 | MIT | CI only (ADR 0017): `.github/workflows/release.yml` builds Linux `.deb` and `.rpm` from `scripts/package/linux/nfpm.yaml`. Version and SHA-256 pinned in the workflow. Not shipped. |
 | NSIS | 3.13, 2026-09-27 | zlib/libpng; bzip2 module bzip2; LZMA module CPL-1.0 with linking exception | Planned (ADR 0017, Accepted): Windows setup `.exe` in CI. Use `SetCompressor zlib`. |
 | pkgbuild, productbuild | Apple tools on the macOS runner, version not checked | Apple | Planned (ADR 0017, Accepted): macOS `.pkg` in CI. |
 

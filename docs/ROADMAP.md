@@ -58,4 +58,4 @@ Done when: all Phase 1 cases in `docs/TESTING.md` pass on all three OSes, or the
 - Signed self-update with rollback.
 - Recovery tests, performance, resource use.
 - Release signing: decided 2026-12-08, free path on every OS (ADR 0017). Later: SignPath Foundation for Windows after the first public release.
-- Release packages per OS (ADR 0017, Accepted 2026-12-08): release workflow, NSIS setup `.exe`, nFPM `.deb` and `.rpm`, macOS `.pkg`, `devicemesh-pair` script. Status 2026-12-08: not started.
+- Release packages per OS (ADR 0017, Accepted 2026-12-08): release workflow, NSIS setup `.exe`, nFPM `.deb` and `.rpm`, macOS `.pkg`, `devicemesh-pair` script. Status 2026-12-09: Linux `.deb` and `.rpm` with `devicemesh-pair` built and install-tested in CI (Ubuntu 24.04 x86_64 and arm64, `.deb` only). Not started: Windows, macOS, minisign signatures, attestation, GitHub release.

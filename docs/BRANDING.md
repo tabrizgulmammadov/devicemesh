@@ -59,7 +59,7 @@ The script needs Pillow. The SVG and the raster files come from the same geometr
 - The command menu is set only for the owner's chat. Other users see no menu, and the bot ignores them.
 - Telegram limits: name 64, short description 120, description 512 characters. A test checks the limits and checks that each menu command has a handler (`apps/telegram-bot/tests/bot.rs`).
 
-## Installer metadata (planned, ADR 0017)
+## Installer metadata (ADR 0017; Linux done, Windows and macOS planned)
 
 | Field | Windows (NSIS) | Linux (nFPM `.deb`, `.rpm`) | macOS (`.pkg`) |
 |-------|----------------|-----------------------------|----------------|

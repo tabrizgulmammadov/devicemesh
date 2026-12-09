@@ -1,0 +1,92 @@
+name: release
+
+# ADR 0017. This step builds and install-tests the Linux packages.
+# Planned: Windows (NSIS) and macOS (pkgbuild) packages, minisign signatures, attestation, the GitHub release.
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - scripts/install/linux/**
+      - scripts/package/linux/**
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+            nfpm: nfpm_2.49.0_Linux_x86_64.tar.gz
+            nfpm_sha256: 2afaa5ffb5e3493402e31e7c67a5a1fb42133e3f66fc315ca0051934125561c7
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+            nfpm: nfpm_2.49.0_Linux_arm64.tar.gz
+            nfpm_sha256: d4eee71839e92c68cbd3b101640bad32d2856fc551acae0635be9118e48c9d9c
+    runs-on: ${{ matrix.runner }}
+    env:
+      NFPM_ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release --locked -p devicemesh-agent
+
+      - name: Version
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 --locked |
+            jq -r '.packages[] | select(.name == "devicemesh-agent") | .version')
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "Tag $GITHUB_REF_NAME does not match the agent version $version." >&2
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Install nFPM (pinned, SHA-256 checked)
+        run: |
+          curl -fsSLo nfpm.tar.gz "https://github.com/goreleaser/nfpm/releases/download/v2.49.0/${{ matrix.nfpm }}"
+          echo "${{ matrix.nfpm_sha256 }}  nfpm.tar.gz" | sha256sum -c -
+          tar -xzf nfpm.tar.gz nfpm
+
+      - name: Stage files
+        run: |
+          mkdir -p target/pkg dist
+          cp target/release/devicemesh-agent target/pkg/
+          sed 's#/usr/local/bin/devicemesh-agent#/usr/bin/devicemesh-agent#' \
+            scripts/install/linux/devicemesh-agent.service > target/pkg/devicemesh-agent.service
+          grep -q '^ExecStart=/usr/bin/devicemesh-agent ' target/pkg/devicemesh-agent.service
+
+      - run: ./nfpm package --config scripts/package/linux/nfpm.yaml --packager deb --target dist/
+      - run: ./nfpm package --config scripts/package/linux/nfpm.yaml --packager rpm --target dist/
+
+      - name: Install test (.deb)
+        run: |
+          set -x
+          sudo apt-get install -y ./dist/*.deb
+          id _devicemesh
+          test "$(sudo stat -c %a:%U /var/lib/devicemesh)" = 700:_devicemesh
+          systemctl cat devicemesh-agent.service | grep -q '^User=_devicemesh$'
+          # Registered, not started: the service starts after devicemesh-pair (ADR 0017).
+          test "$(systemctl is-enabled devicemesh-agent.service || true)" = disabled
+          if systemctl is-active --quiet devicemesh-agent.service; then exit 1; fi
+          (devicemesh-agent 2>&1 || true) | grep -q '^usage:'
+          # Without a pairing and without arguments, devicemesh-pair refuses and starts nothing.
+          # (bash set -e ignores a command that starts with !, so each check uses if.)
+          if sudo devicemesh-pair </dev/null; then exit 1; fi
+          if systemctl is-active --quiet devicemesh-agent.service; then exit 1; fi
+          # Install again (upgrade path), then remove: the identity folder stays.
+          sudo apt-get install -y --reinstall ./dist/*.deb
+          sudo apt-get remove -y devicemesh-agent
+          test ! -e /usr/bin/devicemesh-agent
+          test ! -e /usr/lib/systemd/system/devicemesh-agent.service
+          sudo test -d /var/lib/devicemesh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
