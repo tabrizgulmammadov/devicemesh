@@ -32,6 +32,11 @@ allow = [
 ]
 confidence-threshold = 0.9
 
+# ADR 0012: CA root data required by iroh-relay; this crate only.
+[[licenses.exceptions]]
+crate = "webpki-roots"
+allow = ["CDLA-Permissive-2.0"]
+
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
