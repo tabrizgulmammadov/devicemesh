@@ -1,7 +1,9 @@
 name: ci
 
 on:
+  # Branch pushes run through pull_request; this avoids two runs per commit.
   push:
+    branches: [main]
   pull_request:
   schedule:
     - cron: "17 4 * * *"
