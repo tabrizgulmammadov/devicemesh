@@ -268,7 +268,13 @@ jobs:
           }
           function Invoke-Setup([string]$File, [string[]]$Arguments) {
             $p = Start-Process -FilePath $File -ArgumentList $Arguments -Wait -PassThru
-            if ($p.ExitCode -ne 0) { throw "$File exit code $($p.ExitCode)" }
+            if ($p.ExitCode -eq 0) { return }
+            # A silent setup shows no details: run the step it runs, to print the error.
+            if (Test-Path "$dir\install-agent.ps1") {
+              & "$env:WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass `
+                -File "$dir\install-agent.ps1" $(if ($File -like "*uninstall.exe") { "-Uninstall" } else { "-NoPair" })
+            }
+            throw "$File exit code $($p.ExitCode)"
           }
 
           Invoke-Setup $setup @("/S")
