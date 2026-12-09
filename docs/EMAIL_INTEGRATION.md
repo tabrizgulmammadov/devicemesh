@@ -1,10 +1,11 @@
 # Email integration
 
 Status: Phase 1. Decision: ADR 0005.
-Implemented and tested with a stub transport (Windows): agent outbox (`Queued`/`Sent` records), message format, envelope armor (`Envelope::to_armor`, `Envelope::from_armor` in `crates/protocol`), `devicemesh-agent send`.
+Implemented and tested with a stub transport (Windows): agent outbox (`Queued`/`Sent`/`Replaced` records), message format, envelope armor (`Envelope::to_armor`, `Envelope::from_armor` in `crates/protocol`), `devicemesh-agent send`.
 Real Gmail: the owner ran `apps/agent/tests/live_mail.rs` on 2026-12-04 (Windows, `smtp.gmail.com:465`). The `PAIR_REQUEST` email arrived in `devicemesh.app@gmail.com`. Folder (Inbox, All Mail or Spam) and kept headers: not checked yet. Bot IMAP read (Windows tests with built mail; live read-only check on Gmail passed 2026-12-04): `apps/telegram-bot/src/mail.rs`. Every 120 s the bot opens the `\All` folder (RFC 6154; Gmail `[Gmail]/All Mail`) read-only with `EXAMINE`, searches `SUBJECT "[DeviceMesh]"` after the last UID, reads at most 200 messages of at most 128 KiB each with `BODY.PEEK`, verifies them, and saves the registry and the read position together in `state.json`. The envelope is found in the raw message text, so a provider that re-encodes the body (base64, quoted-printable) is not supported yet.
 Labels (code done 2026-12-08, Windows unit test only, live check not run): after the state is saved, the bot opens a second session, and only if the server has `X-GM-EXT-1` it `SELECT`s the `\All` folder, checks `UIDVALIDITY`, runs `CREATE` and `UID STORE +X-GM-LABELS` for the mail of applied events (`mail::add_labels`). A failed label is logged and not retried. Other providers get no view yet (no folder `COPY`).
-Not implemented: send budget, backoff, folder view for non-Gmail providers, IMAP IDLE.
+Send budget, retry backoff and replacement of an older unsent `IP_CHANGED`/`VPN_CHANGED` (2026-12-09, Windows unit tests with a stub transport): `mail::flush` and `mail::send_loop` in `apps/agent`. `run` retries until the outbox is empty; it does not wake for events queued later (today all events are queued at start).
+Not implemented: outbox limit (200 events or 7 days), the dropped-event count, folder view for non-Gmail providers, IMAP IDLE.
 
 ## Roles
 
@@ -137,7 +138,8 @@ The bot never reads "the newest mail in the mailbox" to get a device IP. It read
 
 - Outbox on disk. An event is in the outbox before the agent tries to send it.
 - Retry: exponential backoff from 30 seconds to 1 hour, with ±20 % jitter. Keep at most 200 events or 7 days. On overflow, drop the oldest event of a replaceable type (`IP_CHANGED`, `VPN_CHANGED`) and count the drop.
-- Send budget: 20 emails per day per device (config). When the budget is used up, keep only the newest event of each replaceable type, and send it when the budget allows.
+- Send budget: 20 emails per day per device (config `send_budget_per_day`), counted over the last 24 hours. When the budget is used up, the next email waits until the oldest counted email is 24 hours old. Order is kept: a waiting event is never skipped. A budget of 0 sends nothing.
+- Replaceable types: an unsent event is replaced by a newer unsent event of the same type before each send, also when the budget is not used up. The newer event carries the current values, so the older one adds nothing.
 - Never dropped and never replaced: `PAIR_REQUEST`, `BOOT`, `RECOVERED`, `SECURITY`, `OPERATION_RESULT`. Results of several commands can go into one `OPERATION_RESULT` email.
 - An event leaves the outbox only after the SMTP server accepts it. A result also leaves the agent's unacknowledged list only after the bot acknowledges it (ADR 0006).
 - Gmail account limit: 500 emails per day ([Google](https://support.google.com/mail/answer/22839)).

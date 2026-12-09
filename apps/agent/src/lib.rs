@@ -80,12 +80,29 @@ pub struct OutboxItem {
     pub envelope: Envelope,
 }
 
-/// One line of `outbox.jsonl`. An item leaves the outbox only through `Sent`.
+/// One line of `outbox.jsonl`. An item leaves the outbox only through `Sent` or `Replaced`.
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "rec", rename_all = "snake_case")]
-enum OutboxRecord {
+pub(crate) enum OutboxRecord {
     Queued(OutboxItem),
-    Sent { id: EventId },
+    /// `at` counts against the send budget. Records from before the budget have 0.
+    Sent {
+        id: EventId,
+        #[serde(default)]
+        at: u64,
+    },
+    /// A newer unsent event of the same replaceable type made this one useless.
+    Replaced {
+        id: EventId,
+    },
+}
+
+/// The outbox as read from disk.
+pub(crate) struct Outbox {
+    /// Queued and not yet sent or replaced, oldest first.
+    pub pending: Vec<OutboxItem>,
+    /// Send times of every sent item.
+    pub sent_at: Vec<u64>,
 }
 
 #[derive(Debug)]
@@ -247,35 +264,44 @@ pub fn pair(paths: &Paths, input: PairInput<'_>) -> Result<PairOutput, AgentErro
 }
 
 pub(crate) fn queue(paths: &Paths, item: OutboxItem) -> Result<(), AgentError> {
+    record(paths, &OutboxRecord::Queued(item))
+}
+
+pub(crate) fn record(paths: &Paths, record: &OutboxRecord) -> Result<(), AgentError> {
     let (mut outbox, _) = Journal::open::<OutboxRecord>(&paths.outbox())?;
-    outbox.append(&OutboxRecord::Queued(item))?;
+    outbox.append(record)?;
     Ok(())
+}
+
+pub(crate) fn read_outbox(paths: &Paths) -> Result<Outbox, AgentError> {
+    let (_, records) = Journal::open::<OutboxRecord>(&paths.outbox())?;
+    let mut done = std::collections::HashSet::new();
+    let mut sent_at = Vec::new();
+    for r in &records {
+        match r {
+            OutboxRecord::Sent { id, at } => {
+                done.insert(*id);
+                sent_at.push(*at);
+            }
+            OutboxRecord::Replaced { id } => {
+                done.insert(*id);
+            }
+            OutboxRecord::Queued(_) => {}
+        }
+    }
+    let pending = records
+        .into_iter()
+        .filter_map(|r| match r {
+            OutboxRecord::Queued(item) if !done.contains(&item.id) => Some(item),
+            _ => None,
+        })
+        .collect();
+    Ok(Outbox { pending, sent_at })
 }
 
 /// Items queued and not yet accepted by the SMTP server, oldest first.
 pub fn pending(paths: &Paths) -> Result<Vec<OutboxItem>, AgentError> {
-    let (_, records) = Journal::open::<OutboxRecord>(&paths.outbox())?;
-    let sent: std::collections::HashSet<EventId> = records
-        .iter()
-        .filter_map(|r| match r {
-            OutboxRecord::Sent { id } => Some(*id),
-            OutboxRecord::Queued(_) => None,
-        })
-        .collect();
-    Ok(records
-        .into_iter()
-        .filter_map(|r| match r {
-            OutboxRecord::Queued(item) if !sent.contains(&item.id) => Some(item),
-            _ => None,
-        })
-        .collect())
-}
-
-/// Record that the SMTP server accepted the item.
-pub fn mark_sent(paths: &Paths, id: EventId) -> Result<(), AgentError> {
-    let (mut outbox, _) = Journal::open::<OutboxRecord>(&paths.outbox())?;
-    outbox.append(&OutboxRecord::Sent { id })?;
-    Ok(())
+    Ok(read_outbox(paths)?.pending)
 }
 
 /// Read the identity and config. Used by every command after `pair`.

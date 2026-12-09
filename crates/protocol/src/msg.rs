@@ -80,13 +80,10 @@ impl EventData {
         }
     }
 
-    /// Replaceable events can be dropped or replaced by a newer one of the
-    /// same type when the outbox is full (docs/EMAIL_INTEGRATION.md).
-    pub fn is_replaceable(&self) -> bool {
-        matches!(
-            self,
-            EventData::IpChanged { .. } | EventData::VpnChanged { .. }
-        )
+    /// A newer unsent event of a replaceable type replaces an older one in the
+    /// outbox (docs/EMAIL_INTEGRATION.md). Takes the `type_name`.
+    pub fn is_replaceable_type(event_type: &str) -> bool {
+        matches!(event_type, "IP_CHANGED" | "VPN_CHANGED")
     }
 }
 

@@ -1,6 +1,6 @@
-use devicemesh_agent::mail::{flush, smtp_transport};
+use devicemesh_agent::mail::{flush, send_loop, smtp_transport};
 use devicemesh_agent::node::{Agent, bind, serve};
-use devicemesh_agent::{PairInput, Paths, default_dir, load, now_ms, pair, pending};
+use devicemesh_agent::{PairInput, Paths, default_dir, load, now_ms, pair};
 use devicemesh_protocol::fingerprint;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -28,23 +28,17 @@ async fn run_agent(
     for event in agent.queue_start(&endpoint, now_ms())? {
         println!("{event} queued.");
     }
-    let send = tokio::task::spawn_blocking(move || -> Result<usize, String> {
-        let transport = smtp_transport(
-            &config.smtp_server,
-            &config.mail_address,
-            &secret.mail_password,
-        )
-        .map_err(|e| e.to_string())?;
-        flush(&paths, &config, &transport).map_err(|e| e.to_string())
-    });
-    tokio::spawn(async move {
-        // An unsent event stays in the outbox for the next start or `send`.
-        match send.await {
-            Ok(Ok(n)) => println!("Mail sent: {n}."),
-            Ok(Err(e)) => eprintln!("Mail not sent: {e}"),
-            Err(e) => eprintln!("Mail task: {e}"),
+    // An unsent event stays in the outbox for the next try, start or `send`.
+    match smtp_transport(
+        &config.smtp_server,
+        &config.mail_address,
+        &secret.mail_password,
+    ) {
+        Ok(transport) => {
+            tokio::spawn(send_loop(Arc::new(paths), Arc::new(config), transport));
         }
-    });
+        Err(e) => eprintln!("Mail not sent: {e}"),
+    }
     tokio::select! {
         () = serve(agent, endpoint) => {}
         () = stop => {}
@@ -151,8 +145,14 @@ fn run(mut args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                 &config.mail_address,
                 &secret.mail_password,
             )?;
-            let sent = flush(&paths, &config, &transport)?;
-            println!("Sent: {sent}. Waiting: {}", pending(&paths)?.len());
+            let f = flush(&paths, &config, &transport, now_ms())?;
+            println!("Sent: {}. Waiting: {}", f.sent, f.waiting);
+            if f.waiting > 0 {
+                println!(
+                    "The send budget ({} per day) is used up.",
+                    config.send_budget_per_day
+                );
+            }
             Ok(())
         }
         Some("run") => runtime()?.block_on(run_agent(paths, std::future::pending())),
