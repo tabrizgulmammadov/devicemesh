@@ -39,10 +39,10 @@ Rules:
 - [ ] Paired device A signs an event that names device B: quarantined, `SECURITY` note.
 - [ ] `PAIR_REQUEST` with a wrong MAC, an expired or a used `pairing_id`: rejected.
 - [ ] Events from a `pending` device: not applied until approval, then applied in `seq` order.
-- [ ] Send budget used up with several `OPERATION_RESULT` events waiting: no result is dropped.
+- [x] Send budget used up with several `OPERATION_RESULT` events waiting: no result is dropped. (`mail::tests`, Windows, stub transport, 2026-12-09)
 - [ ] Header `Device-ID` differs from the payload: quarantined.
 - [ ] SMTP down for 2 hours: events stay in the outbox and are sent later, in order.
-- [ ] Send budget used up: newest event per type is kept and sent later.
+- [x] Send budget used up: newest event per type is kept and sent later. (`mail::tests`, Windows, stub transport, 2026-12-09)
 - [ ] `UIDVALIDITY` changes: full re-read without duplicate state changes.
 
 ### Network
