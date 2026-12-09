@@ -88,15 +88,6 @@ if ($Binary) {
     Copy-Item -Force $Binary $Exe
 }
 
-# The data directory holds the device secret. Only the service, SYSTEM and Administrators get access.
-# OWNER RIGHTS replaces the implicit WRITE_DAC of the file owner, so the owner cannot widen the ACL.
-# The service SID is used because the account name resolves only after sc.exe create.
-New-Item -ItemType Directory -Force $DataDir | Out-Null
-Invoke-Native icacls.exe @($Root, "/inheritance:r", "/grant:r",
-    "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F", "*${sid}:RX") | Out-Null
-Invoke-Native icacls.exe @($DataDir, "/inheritance:r", "/grant:r",
-    "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F", "*${sid}:(OI)(CI)M", "*S-1-3-4:(OI)(CI)M") | Out-Null
-
 $paired = Test-Path (Join-Path $DataDir "secret")
 # Before pairing the service does not start at boot; devicemesh-pair.ps1 sets start=auto (ADR 0017).
 $start = if ($paired) { "auto" } else { "demand" }
@@ -112,6 +103,15 @@ Invoke-Native sc.exe @("sidtype", $Name, "unrestricted") | Out-Null
 Invoke-Native sc.exe @("privs", $Name, "SeShutdownPrivilege/SeChangeNotifyPrivilege") | Out-Null
 # Restart twice after a crash, then no action (the SCM repeats the last action); reset the count after one day.
 Invoke-Native sc.exe @("failure", $Name, "reset=", "86400", "actions=", "restart/60000/restart/60000//1000") | Out-Null
+
+# The data directory holds the device secret. Only the service, SYSTEM and Administrators get access.
+# OWNER RIGHTS replaces the implicit WRITE_DAC of the file owner, so the owner cannot widen the ACL.
+# icacls accepts the service SID only after sc.exe create (error 1332 before), so this runs after it.
+New-Item -ItemType Directory -Force $DataDir | Out-Null
+Invoke-Native icacls.exe @($Root, "/inheritance:r", "/grant:r",
+    "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F", "*${sid}:RX") | Out-Null
+Invoke-Native icacls.exe @($DataDir, "/inheritance:r", "/grant:r",
+    "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F", "*${sid}:(OI)(CI)M", "*S-1-3-4:(OI)(CI)M") | Out-Null
 
 Set-ShutdownRight $sid $true
 
