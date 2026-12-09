@@ -48,7 +48,12 @@ fn pair_request_reaches_the_real_smtp_server() {
 
     let (secret, config) = load(&paths).unwrap();
     let transport = mail::smtp_transport(&smtp, &address, &secret.mail_password).unwrap();
-    assert_eq!(mail::flush(&paths, &config, &transport).unwrap(), 1);
+    assert_eq!(
+        mail::flush(&paths, &config, &transport, devicemesh_agent::now_ms())
+            .unwrap()
+            .sent,
+        1
+    );
     assert!(pending(&paths).unwrap().is_empty());
     println!(
         "Sent. Look in {address} for subject [DeviceMesh][{}][PAIR_REQUEST] LIVE-TEST",

@@ -1,12 +1,17 @@
 //! SMTP send of outbox events (ADR 0005, docs/EMAIL_INTEGRATION.md).
 //! The agent only sends. It never reads the mailbox.
 
-use crate::{AgentError, Config, OutboxItem, Paths, mark_sent, pending};
-use devicemesh_protocol::SCHEMA_VERSION;
+use crate::{AgentError, Config, OutboxItem, OutboxRecord, Paths, now_ms, read_outbox, record};
+use devicemesh_protocol::{EventData, SCHEMA_VERSION, random_bytes};
 use lettre::message::header::{ContentType, HeaderName, HeaderValue};
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::{Message, SmtpTransport, Transport};
+use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
+
+/// The send budget counts the emails of the last 24 hours (ADR 0005).
+pub const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 
 /// The email for one outbox item. Subject and headers are hints only;
 /// the bot trusts only the signed envelope in the body.
@@ -62,24 +67,253 @@ pub fn smtp_transport(
         .build())
 }
 
-/// Send every pending item, oldest first. Stops at the first failure so the
-/// order stays the same; unsent items stay in the outbox.
-// shortcut: no send budget and no backoff yet; the service loop (not written) owns both.
+/// Result of one `flush`.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Flushed {
+    pub sent: usize,
+    pub waiting: usize,
+    /// The budget is used up: the next email may go at this time. `None` with
+    /// `waiting > 0` means a budget of 0.
+    pub budget_free_at: Option<u64>,
+}
+
+/// Send pending items oldest first, within the send budget. A replaceable
+/// event with a newer unsent one of the same type is replaced, not sent.
+/// Stops at the first failure so the order stays the same; unsent items stay in the outbox.
 pub fn flush<T: Transport>(
     paths: &Paths,
     config: &Config,
     transport: &T,
-) -> Result<usize, AgentError>
+    now_ms: u64,
+) -> Result<Flushed, AgentError>
 where
     T::Error: std::fmt::Display,
 {
-    let mut sent = 0;
-    for item in pending(paths)? {
-        transport
-            .send(&message(&item, config)?)
-            .map_err(|e| AgentError::Mail(e.to_string()))?;
-        mark_sent(paths, item.id)?;
-        sent += 1;
+    let outbox = read_outbox(paths)?;
+    let mut sent_at: Vec<u64> = outbox
+        .sent_at
+        .into_iter()
+        .filter(|&at| at.saturating_add(DAY_MS) > now_ms)
+        .collect();
+    sent_at.sort_unstable();
+    let newest: HashMap<&str, _> = outbox
+        .pending
+        .iter()
+        .filter(|i| EventData::is_replaceable_type(&i.event_type))
+        .map(|i| (i.event_type.as_str(), i.id))
+        .collect();
+    let mut send = Vec::new();
+    for item in &outbox.pending {
+        if newest
+            .get(item.event_type.as_str())
+            .is_some_and(|id| *id != item.id)
+        {
+            record(paths, &OutboxRecord::Replaced { id: item.id })?;
+        } else {
+            send.push(item);
+        }
     }
-    Ok(sent)
+    let budget = config.send_budget_per_day as usize;
+    for (n, item) in send.iter().enumerate() {
+        if sent_at.len() >= budget {
+            // The window frees one place when its oldest counted send is 24 h old.
+            let free_at = sent_at.get(sent_at.len() - budget).map(|at| at + DAY_MS);
+            return Ok(Flushed {
+                sent: n,
+                waiting: send.len() - n,
+                budget_free_at: free_at,
+            });
+        }
+        transport
+            .send(&message(item, config)?)
+            .map_err(|e| AgentError::Mail(e.to_string()))?;
+        record(
+            paths,
+            &OutboxRecord::Sent {
+                id: item.id,
+                at: now_ms,
+            },
+        )?;
+        sent_at.push(now_ms);
+    }
+    Ok(Flushed {
+        sent: send.len(),
+        waiting: 0,
+        budget_free_at: None,
+    })
+}
+
+/// Wait after the `failures`-th failed send in a row: 30 s doubling to 1 h,
+/// with `jitter` (0..=255) mapped to -20 %..+20 % (docs/EMAIL_INTEGRATION.md).
+pub fn backoff(failures: u32, jitter: u8) -> Duration {
+    let base = (30_000u64 << failures.saturating_sub(1).min(7)).min(3_600_000);
+    Duration::from_millis(base * (800 + u64::from(jitter) * 400 / 255) / 1000)
+}
+
+/// Send the outbox until it is empty: wait for the budget, back off after a failure.
+pub async fn send_loop(paths: Arc<Paths>, config: Arc<Config>, transport: SmtpTransport) {
+    let mut failures = 0;
+    loop {
+        let (p, c, t) = (paths.clone(), config.clone(), transport.clone());
+        let wait = match tokio::task::spawn_blocking(move || flush(&p, &c, &t, now_ms())).await {
+            Ok(Ok(f)) => {
+                failures = 0;
+                println!("Mail sent: {}. Waiting: {}.", f.sent, f.waiting);
+                match f.budget_free_at {
+                    Some(at) => Duration::from_millis(at.saturating_sub(now_ms())),
+                    None => return,
+                }
+            }
+            Ok(Err(e)) => {
+                failures += 1;
+                let wait = backoff(failures, random_bytes::<1>().map_or(128, |b| b[0]));
+                eprintln!("Mail not sent: {e}. Next try in {} s.", wait.as_secs());
+                wait
+            }
+            Err(e) => {
+                eprintln!("Mail task: {e}");
+                return;
+            }
+        };
+        tokio::time::sleep(wait).await;
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use crate::{pending, queue};
+    use devicemesh_protocol::{DeviceId, Envelope, EventId, Kind, OwnerId, generate_signing_key};
+    use lettre::transport::stub::StubTransport;
+
+    const NOW: u64 = 1_800_000_000_000;
+
+    fn setup(budget: u32, types: &[&str]) -> (Paths, Config, Vec<EventId>) {
+        let dir =
+            std::env::temp_dir().join(format!("dm-mail-{}-{}", std::process::id(), EventId::new()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let paths = Paths::new(dir);
+        let key = generate_signing_key().unwrap();
+        let config = Config {
+            owner_id: OwnerId::new(),
+            controller_key: String::new(),
+            alias: "PC".into(),
+            mail_address: "a@example.com".into(),
+            smtp_server: "127.0.0.1:1".into(),
+            send_budget_per_day: budget,
+            listen_port: 0,
+            stun_servers: Vec::new(),
+        };
+        let device_id = DeviceId::new();
+        let ids = types
+            .iter()
+            .map(|t| {
+                let id = EventId::new();
+                let envelope = Envelope::seal(Kind::Event, &t, &key).unwrap();
+                let item = OutboxItem {
+                    id,
+                    queued_at: NOW,
+                    event_type: (*t).into(),
+                    device_id,
+                    envelope,
+                };
+                queue(&paths, item).unwrap();
+                id
+            })
+            .collect();
+        (paths, config, ids)
+    }
+
+    fn sent_ids(stub: &StubTransport) -> Vec<String> {
+        stub.messages()
+            .iter()
+            .filter_map(|(_, raw)| {
+                raw.lines()
+                    .find_map(|l| l.strip_prefix("X-DeviceMesh-Event-ID: ").map(str::to_owned))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn budget_stops_sending_until_the_oldest_send_is_a_day_old() {
+        let (paths, config, ids) = setup(2, &["OPERATION_RESULT"; 3]);
+        let stub = StubTransport::new_ok();
+        let first = flush(&paths, &config, &stub, NOW).unwrap();
+        assert_eq!(
+            first,
+            Flushed {
+                sent: 2,
+                waiting: 1,
+                budget_free_at: Some(NOW + DAY_MS)
+            }
+        );
+        // Order is kept: the third event waits, it is not skipped.
+        assert_eq!(pending(&paths).unwrap()[0].id, ids[2]);
+        let later = flush(&paths, &config, &stub, NOW + DAY_MS - 1).unwrap();
+        assert_eq!(later.sent, 0);
+        let next_day = flush(&paths, &config, &stub, NOW + DAY_MS).unwrap();
+        assert_eq!(
+            next_day,
+            Flushed {
+                sent: 1,
+                waiting: 0,
+                budget_free_at: None
+            }
+        );
+        assert_eq!(
+            sent_ids(&stub),
+            ids.iter().map(ToString::to_string).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn newer_unsent_ip_changed_replaces_the_older_one() {
+        let (paths, config, ids) = setup(
+            20,
+            &["IP_CHANGED", "BOOT", "IP_CHANGED", "OPERATION_RESULT"],
+        );
+        let stub = StubTransport::new_ok();
+        assert_eq!(flush(&paths, &config, &stub, NOW).unwrap().sent, 3);
+        assert_eq!(
+            sent_ids(&stub),
+            [ids[1], ids[2], ids[3]].map(|i| i.to_string())
+        );
+        assert!(pending(&paths).unwrap().is_empty());
+    }
+
+    #[test]
+    fn failed_send_keeps_order_and_does_not_count_against_the_budget() {
+        let (paths, config, ids) = setup(1, &["BOOT"]);
+        assert!(flush(&paths, &config, &StubTransport::new_error(), NOW).is_err());
+        let stub = StubTransport::new_ok();
+        assert_eq!(flush(&paths, &config, &stub, NOW).unwrap().sent, 1);
+        assert_eq!(sent_ids(&stub), [ids[0].to_string()]);
+    }
+
+    #[test]
+    fn zero_budget_never_sends_and_never_panics() {
+        let (paths, config, _) = setup(0, &["BOOT"]);
+        let f = flush(&paths, &config, &StubTransport::new_ok(), NOW).unwrap();
+        assert_eq!(
+            f,
+            Flushed {
+                sent: 0,
+                waiting: 1,
+                budget_free_at: None
+            }
+        );
+    }
+
+    #[test]
+    fn backoff_doubles_from_30_s_to_1_h_with_20_percent_jitter() {
+        assert_eq!(backoff(1, 0), Duration::from_secs(24));
+        assert_eq!(backoff(1, 255), Duration::from_secs(36));
+        assert_eq!(backoff(2, 0), Duration::from_secs(48));
+        assert_eq!(backoff(8, 255), Duration::from_secs(4320));
+        assert_eq!(backoff(u32::MAX, 0), Duration::from_secs(2880));
+        assert!(
+            (0..=255).all(|j| backoff(3, j) >= backoff(3, 0) && backoff(3, j) <= backoff(3, 255))
+        );
+    }
 }
