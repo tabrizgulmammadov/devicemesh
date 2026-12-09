@@ -1,0 +1,22 @@
+[Unit]
+Description=DeviceMesh bot
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=devicemesh-bot
+Group=devicemesh-bot
+ExecStart=/usr/local/bin/devicemesh-bot --config /var/lib/devicemesh-bot run
+Restart=on-failure
+RestartSec=60
+UMask=0077
+StateDirectory=devicemesh-bot
+StateDirectoryMode=0700
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target
