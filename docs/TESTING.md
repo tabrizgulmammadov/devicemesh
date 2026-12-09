@@ -119,7 +119,7 @@ Rules:
 | polkit rule: `_devicemesh` gets `reboot`, `power-off` and their `-multiple-sessions` variants; `-ignore-inhibit` and `hibernate` denied | n/a | [x] WSL, 2026-12-08, `pkcheck`; logind `CanReboot` = `yes` (`challenge` for `nobody`). No real reboot. | n/a |
 | Another service account cannot read or re-ACL the secret file | [ ] | [ ] | [ ] |
 | Carrier-grade NAT interface in `100.64.0.0/10` is not labeled VPN | [ ] | [ ] | [ ] |
-| Bot service install: init from the script, service runs as its account with no privilege, data 0700/0600 or ACL, no secret in the log, run again without the binary, uninstall keeps data (`bot-service.yml`) | [ ] CI only | [x] WSL Ubuntu 26.04, 2026-12-09: `CapEff` 0, `NoNewPrivs` 1, `nobody` cannot read `secret`, a hard link to `/etc/hostname` stays root's (T27) | [ ] CI only |
+| Bot service install: init from the script, service runs as its account with no privilege, data 0700/0600 or ACL, no secret in the log, run again without the binary, uninstall keeps data (`bot-service.yml`) | [x] `windows-latest`, CI run 48292209960 | [x] WSL Ubuntu 26.04, 2026-12-09, and `ubuntu-24.04`, CI run 48292209960: `CapEff` 0, `NoNewPrivs` 1, `nobody` cannot read `secret`, a hard link to `/etc/hostname` stays root's (T27) | [x] `macos-latest`, CI run 48292209960 |
 
 ### Resource use (Phase 1 gate, ADR 0002)
 
