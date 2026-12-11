@@ -37,7 +37,7 @@ Rules:
 - [ ] Delayed and out-of-order events: history complete, state correct.
 - [ ] Forged email with valid headers and no valid signature: quarantined.
 - [ ] Paired device A signs an event that names device B: quarantined, `SECURITY` note.
-- [ ] `PAIR_REQUEST` with a wrong MAC, an expired or a used `pairing_id`: rejected.
+- [x] `PAIR_REQUEST` with a wrong MAC, an expired or a used `pairing_id`: rejected. Only a request with a correct MAC (late, or a known device) is shown to the owner, once per code; the others are only logged. (`apps/telegram-bot/tests/pairing.rs`, `crates/protocol/tests/protocol.rs`, Windows)
 - [ ] Events from a `pending` device: not applied until approval, then applied in `seq` order.
 - [x] Send budget used up with several `OPERATION_RESULT` events waiting: no result is dropped. (`mail::tests`, Windows, stub transport, 2026-12-09)
 - [ ] Header `Device-ID` differs from the payload: quarantined.
