@@ -1,6 +1,6 @@
 # 0014. Telegram Serverless is not a live link to the bot (spike result)
 
-- Status: Proposed
+- Status: Accepted (owner, 2026-12-11)
 - Date: 2026-12-08
 - Related: ADR 0001 (application boundaries), ADR 0009 (Telegram client), ADR 0011 and ADR 0013 (Mini App)
 
