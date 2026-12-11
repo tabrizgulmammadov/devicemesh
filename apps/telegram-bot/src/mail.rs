@@ -121,6 +121,30 @@ impl Batch {
 /// Mail UIDs of applied events, grouped by device, for the owner's label view.
 pub type Labels = BTreeMap<DeviceId, Vec<u32>>;
 
+/// Labels not added yet. They are tried again at each poll while the UIDs stay valid.
+/// In memory only: a bot restart drops them, and the events stay applied.
+#[derive(Default)]
+pub struct PendingLabels {
+    pub uid_validity: u32,
+    pub labels: Labels,
+}
+
+impl PendingLabels {
+    /// Labels of another `uid_validity` are dropped: their UIDs now name other mail.
+    pub fn add(&mut self, uid_validity: u32, new: Labels) {
+        if self.uid_validity != uid_validity {
+            self.labels.clear();
+            self.uid_validity = uid_validity;
+        }
+        for (device, mut uids) in new {
+            let all = self.labels.entry(device).or_default();
+            all.append(&mut uids);
+            all.sort_unstable();
+            all.dedup();
+        }
+    }
+}
+
 /// Gmail label of one device. A view only: routing uses the verified Device ID (ADR 0005).
 pub fn label(device: DeviceId) -> String {
     format!("DeviceMesh/Devices/{device}")
