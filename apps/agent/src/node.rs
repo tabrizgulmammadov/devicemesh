@@ -61,7 +61,15 @@ enum OpRecord {
     Acked {
         command_ids: Vec<CommandId>,
     },
+    /// First record after a rotation (ADR 0008): the commands of the last 7 days and the unacked results.
+    Snapshot {
+        known: Vec<(CommandId, Option<OpResult>)>,
+        unacked: Vec<CommandId>,
+    },
 }
+
+/// A command ID older than this cannot come again: commands expire after 60 s (ADR 0006).
+const KEEP_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 
 /// Bind the endpoint on `port` (IPv4 required, IPv6 if the host has it). Port 0 picks a free port.
 pub async fn bind(key: &SigningKey, port: u16) -> Result<Endpoint, AgentError> {
@@ -169,7 +177,6 @@ impl Agent {
             Loaded::Primary(s) | Loaded::Backup(s) => s,
             Loaded::Missing | Loaded::Corrupt => State::default(),
         };
-        // shortcut: ops.jsonl has no rotation yet (ADR 0006 keeps 7 days); rotate with the bot journal.
         let (ops, records) = Journal::open::<OpRecord>(&paths.ops())?;
         let mut known = HashMap::new();
         let mut unacked = HashMap::new();
@@ -196,6 +203,17 @@ impl Agent {
                 OpRecord::Acked { command_ids } => {
                     for id in command_ids {
                         unacked.remove(&id);
+                    }
+                }
+                OpRecord::Snapshot {
+                    known: k,
+                    unacked: u,
+                } => {
+                    known.extend(k);
+                    for id in u {
+                        if let Some(Some(r)) = known.get(&id) {
+                            unacked.insert(id, r.clone());
+                        }
                     }
                 }
             }
@@ -228,6 +246,7 @@ impl Agent {
                 let done = agent.finish_power(&mut inner, &result, state)?;
                 inner.recovered.push(done);
             }
+            rotate_if_full(&mut inner, crate::now_ms())?;
         }
         Ok(agent)
     }
@@ -503,6 +522,7 @@ impl Agent {
         let checked = check_command(&cmd, self.device_id, self.owner_id, nonce, now);
         {
             let mut inner = self.lock()?;
+            rotate_if_full(&mut inner, now)?;
             if checked.is_ok()
                 && let Some(known) = inner.known.get(&cmd.command_id)
             {
@@ -584,6 +604,27 @@ impl Agent {
             at,
         })
     }
+}
+
+/// Rotate `ops.jsonl` at 1 MiB (ADR 0008). Not while a power operation waits for the OS:
+/// only its `Executing` record holds the boot marker that decides its result.
+fn rotate_if_full(inner: &mut Inner, now_ms: u64) -> Result<(), AgentError> {
+    let waiting = |r: &Option<OpResult>| matches!(r, Some(r) if r.state == OpState::Executing);
+    if !inner.ops.is_full()? || inner.known.values().any(waiting) {
+        return Ok(());
+    }
+    let since = now_ms.saturating_sub(KEEP_MS);
+    let unacked = &inner.unacked;
+    // A command without a result has no time here; it is kept, so a retry never runs it twice.
+    inner
+        .known
+        .retain(|id, r| r.as_ref().is_none_or(|r| r.at >= since) || unacked.contains_key(id));
+    let snapshot = OpRecord::Snapshot {
+        known: inner.known.iter().map(|(id, r)| (*id, r.clone())).collect(),
+        unacked: inner.unacked.keys().copied().collect(),
+    };
+    inner.ops.rotate(&[snapshot])?;
+    Ok(())
 }
 
 /// Accept connections until the endpoint closes. Each connection gets its own task.

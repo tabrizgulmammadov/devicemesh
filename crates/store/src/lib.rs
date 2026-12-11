@@ -123,6 +123,9 @@ pub fn crc32(data: &[u8]) -> u32 {
     !crc
 }
 
+/// A journal file this large is rotated (ADR 0008).
+pub const ROTATE_AT: u64 = 1024 * 1024;
+
 /// Append-only journal. One record per line: `<crc32 hex> <json>\n`.
 pub struct Journal {
     path: PathBuf,
@@ -133,6 +136,16 @@ impl Journal {
     /// Open the journal and read all records. A damaged last line (a write that
     /// a crash cut off) is removed. A damaged earlier line is an error.
     pub fn open<T: DeserializeOwned>(path: &Path) -> Result<(Self, Vec<T>), StoreError> {
+        // A rotation cut by a crash: `.new` is complete only if the journal was already moved to `.1`.
+        let new = with_suffix(path, ".new");
+        if new.exists() {
+            if path.exists() {
+                fs::remove_file(&new)?;
+            } else {
+                fs::rename(&new, path)?;
+                sync_dir(path);
+            }
+        }
         let bytes = match fs::read(path) {
             Ok(b) => b,
             Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
@@ -182,18 +195,48 @@ impl Journal {
 
     /// Append one record and flush it to disk before returning.
     pub fn append(&mut self, record: &impl Serialize) -> Result<(), StoreError> {
-        let json = serde_json::to_vec(record).map_err(StoreError::Encode)?;
-        let mut line = format!("{:08x} ", crc32(&json)).into_bytes();
-        line.extend_from_slice(&json);
-        line.push(b'\n');
-        self.file.write_all(&line)?;
+        self.file.write_all(&encode_line(record)?)?;
         self.file.sync_data()?;
+        Ok(())
+    }
+
+    pub fn is_full(&self) -> Result<bool, StoreError> {
+        Ok(self.file.metadata()?.len() >= ROTATE_AT)
+    }
+
+    /// Start a new file that holds only `snapshot`, the data the caller still needs (ADR 0008).
+    /// The old files stay as `.1` and `.2` for the audit; an older `.2` is deleted.
+    pub fn rotate(&mut self, snapshot: &[impl Serialize]) -> Result<(), StoreError> {
+        let new = with_suffix(&self.path, ".new");
+        {
+            let mut f = create_private(&new)?;
+            for record in snapshot {
+                f.write_all(&encode_line(record)?)?;
+            }
+            f.sync_all()?;
+        }
+        let old = with_suffix(&self.path, ".1");
+        if old.exists() {
+            fs::rename(&old, with_suffix(&self.path, ".2"))?;
+        }
+        fs::rename(&self.path, &old)?;
+        fs::rename(&new, &self.path)?;
+        sync_dir(&self.path);
+        self.file = OpenOptions::new().append(true).open(&self.path)?;
         Ok(())
     }
 
     pub fn path(&self) -> &Path {
         &self.path
     }
+}
+
+fn encode_line(record: &impl Serialize) -> Result<Vec<u8>, StoreError> {
+    let json = serde_json::to_vec(record).map_err(StoreError::Encode)?;
+    let mut line = format!("{:08x} ", crc32(&json)).into_bytes();
+    line.extend_from_slice(&json);
+    line.push(b'\n');
+    Ok(line)
 }
 
 fn parse_line<T: DeserializeOwned>(line: &[u8]) -> Option<T> {
