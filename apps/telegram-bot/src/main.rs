@@ -1,5 +1,6 @@
 use devicemesh_bot::dial;
 use devicemesh_bot::mail::{self, MailOutcome};
+use devicemesh_bot::outbox::{self, Outbox};
 use devicemesh_bot::registry::Outcome;
 use devicemesh_bot::telegram::{self, Telegram};
 use devicemesh_bot::{
@@ -44,27 +45,6 @@ fn buttons(config: &Config, bot: &Bot, keys: &Keys) -> Option<serde_json::Value>
     telegram::markup(keys, url.as_deref())
 }
 
-/// Send a reply and return its message ID. If it fails with the buttons, send it again without:
-/// the URL length limit is not verified (ADR 0011), and it must not block a reply.
-async fn send(
-    tg: &Telegram,
-    chat: i64,
-    text: &str,
-    markup: Option<serde_json::Value>,
-) -> Option<i64> {
-    let e = match tg.send_message(chat, text, markup.as_ref()).await {
-        Ok(id) => return Some(id),
-        Err(e) => e,
-    };
-    eprintln!("{e}");
-    // Without buttons there is nothing else to try.
-    markup.as_ref()?;
-    tg.send_message(chat, text, None)
-        .await
-        .inspect_err(|e| eprintln!("{e}"))
-        .ok()
-}
-
 /// Delete the messages that show a pairing code that no longer works (TELEGRAM_INTEGRATION.md).
 async fn delete_closed_codes(tg: &Telegram, bot: &mut Bot) {
     for (chat, message_id) in bot.take_closed_codes(now_ms()) {
@@ -94,7 +74,7 @@ async fn poll_mail(
     config: &Config,
     secret: &Secret,
     bot: &mut Bot,
-    tg: &Telegram,
+    outbox: &mut Outbox,
 ) -> Result<(), BotError> {
     let batch = match mail::fetch_new(
         &config.imap_server,
@@ -163,9 +143,8 @@ async fn poll_mail(
     }
     for (note, keys) in notes {
         eprintln!("{note}");
-        // shortcut: a note that fails to send is only in the log; the bot outbox comes with operations.
         if let Some(chat) = bot.owner_user {
-            send(tg, chat, &note, buttons(config, bot, &keys)).await;
+            outbox.push(chat, note, keys);
         }
     }
     Ok(())
@@ -199,12 +178,14 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
             paths.state().display()
         );
     }
+    let mut outbox = Outbox::default();
     for note in bot.interrupted(now_ms())? {
         eprintln!("{note}");
         if let Some(chat) = bot.owner_user {
-            send(&tg, chat, &note, buttons(&config, &bot, &Keys::App)).await;
+            outbox.push(chat, note, Keys::App);
         }
     }
+    outbox.flush(&tg, |k| buttons(&config, &bot, k)).await;
     let controller = secret.controller_key()?;
     let endpoint = dial::bind(&controller).await?;
     let (done_tx, mut done_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -215,13 +196,15 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
         let polled = tokio::select! {
             r = tg.get_updates(bot.offset()) => r,
             _ = mail_tick.tick() => {
-                poll_mail(paths, &config, &secret, &mut bot, &tg).await?;
+                poll_mail(paths, &config, &secret, &mut bot, &mut outbox).await?;
+                outbox.flush(&tg, |k| buttons(&config, &bot, k)).await;
                 delete_closed_codes(&tg, &mut bot).await;
                 continue;
             }
             Some((d, result)) = done_rx.recv() => {
                 let text = bot.finish_dial(&d, result, now_ms())?;
-                send(&tg, d.chat_id, &text, buttons(&config, &bot, &Keys::App)).await;
+                outbox.push(d.chat_id, text, Keys::App);
+                outbox.flush(&tg, |k| buttons(&config, &bot, k)).await;
                 continue;
             }
         };
@@ -248,15 +231,19 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
                 );
             }
             let keys = bot.take_keys();
-            if let Some((chat, text)) = reply {
-                // shortcut: a failed reply is dropped; the bot outbox (TELEGRAM_INTEGRATION.md) comes with operations.
-                let shows_code = matches!(keys, Keys::Copy(_));
-                let sent = send(&tg, chat, &text, buttons(&config, &bot, &keys)).await;
-                if let Some(id) = sent.filter(|_| shows_code) {
-                    bot.code_sent(chat, id);
+            match reply {
+                // A code is not kept for later: it expires, and the owner can send /pair again.
+                Some((chat, text)) if matches!(keys, Keys::Copy(_)) => {
+                    match outbox::deliver(&tg, chat, &text, buttons(&config, &bot, &keys)).await {
+                        Ok(id) => bot.code_sent(chat, id),
+                        Err(e) => eprintln!("{e}; pairing code not sent"),
+                    }
                 }
+                Some((chat, text)) => outbox.push(chat, text, keys),
+                None => {}
             }
         }
+        outbox.flush(&tg, |k| buttons(&config, &bot, k)).await;
         delete_closed_codes(&tg, &mut bot).await;
         // A dial can take dial::TIMEOUT, so it runs beside the Telegram poll.
         for d in bot.take_dials() {
