@@ -5,7 +5,7 @@
 
 use devicemesh_protocol::{
     Addresses, DeviceId, Envelope, Error, Event, EventData, EventId, Kind, OpResult, OwnerId,
-    PairRequest, key_from_text,
+    PairRequest, SECURITY_STATE_RESET, key_from_text,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -256,6 +256,18 @@ impl Registry {
                 changed |= set(&mut rec.agent_version, new_version.clone(), s);
             }
             EventData::Security { .. } | EventData::OperationResult { .. } => {}
+        }
+        if let EventData::Security { kind, count } = &ev.data {
+            // The kind is device text: only a known kind is named, so it cannot shape the note.
+            let what = if kind == SECURITY_STATE_RESET {
+                "its state files were damaged, so it started with an empty state (same Device ID and key)"
+            } else {
+                "a security event of a kind this bot does not know"
+            };
+            return Outcome::Security {
+                device,
+                reason: format!("the device reports {what}; count {count}"),
+            };
         }
         let mut results = match ev.data {
             EventData::Boot { recovered, .. } | EventData::Recovered { recovered, .. } => recovered,

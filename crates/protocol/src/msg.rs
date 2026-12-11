@@ -15,6 +15,10 @@ pub struct Addresses {
     pub discovered_at: u64,
 }
 
+/// `SECURITY` kind: `state.json` and its backup were both damaged, so the agent started with an
+/// empty state. The Device ID and the key are unchanged.
+pub const SECURITY_STATE_RESET: &str = "state_reset";
+
 /// An event that an agent sends by email (docs/EMAIL_INTEGRATION.md).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Event {
@@ -57,6 +61,7 @@ pub enum EventData {
         old_version: String,
         new_version: String,
     },
+    /// `kind` is [`SECURITY_STATE_RESET`] or a kind that a newer agent knows.
     Security {
         kind: String,
         count: u32,
