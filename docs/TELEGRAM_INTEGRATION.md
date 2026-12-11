@@ -119,7 +119,7 @@ States and transitions are in `docs/ARCHITECTURE.md`.
 
 Restart and shutdown (step 8): `/restart NAME` or `/shutdown NAME` only asks. The question shows the alias and the full Device ID, and says that open apps close without saving. The owner taps `/restart <Device ID> confirm` within 2 minutes. The bot keeps only one question, in memory. The next `/restart` or `/shutdown` message, or a Restart or Shut down tap in the page, uses or replaces it. A bot restart clears it. The device answers `started`. The final result comes later: in `Hello` on the next dial, or in a `BOOT` or `OPERATION_RESULT` email. The bot shows it once and sends a signed `Ack` on the next dial to that device.
 
-Now (step 7): no `Requested` message and no edits. The bot journals `command_sent` (with the `update_id`) before the dial and `command_done` after it, then sends one reply: the device output, `failed`, `rejected` with the reason, or `unreachable` with the reason. Device text is shown with control, bidi and zero-width characters replaced by `?`, at most 2000 characters.
+Now (step 7): no `Requested` message and no edits. The bot journals `command_sent` (with the `update_id`) before the dial and `command_done` after it, then sends one reply: the device output, `failed`, `rejected` with the reason, `unreachable` with the reason (the command did not leave the bot), or `result uncertain` (the command was sent, then the connection ended or 30 seconds passed without a result). Device text is shown with control, bidi and zero-width characters replaced by `?`, at most 2000 characters.
 
 ## Rules
 

@@ -412,7 +412,7 @@ fn mini_app_runs_an_operation_and_the_snapshot_shows_its_outcome() {
     assert_eq!((d.target.device_id, d.op), (id, Op::Uptime));
     bot.finish_dial(
         d,
-        Err(dial::DialError("connect: timed out".into())),
+        Err(dial::DialError::Unreachable("connect: timed out".into())),
         NOW + 5,
     )
     .unwrap();
@@ -596,7 +596,11 @@ fn device_command_is_journaled_then_dialed_with_the_registry_address() {
         .unwrap();
     assert_eq!(reply, "OFFICE-PC uptime:\nup 1 h\n?evil?");
     let reply = bot
-        .finish_dial(d, Err(dial::DialError("connect: timed out".into())), NOW)
+        .finish_dial(
+            d,
+            Err(dial::DialError::Unreachable("connect: timed out".into())),
+            NOW,
+        )
         .unwrap();
     assert_eq!(reply, "OFFICE-PC is unreachable: connect: timed out");
     assert!(
@@ -856,7 +860,7 @@ fn a_dial_cut_by_a_bot_crash_is_reported_once_after_restart() {
     assert!(bot.handle(&app(n.0, OWNER, &data), NOW).unwrap().is_none());
     let restart = only_dial(&mut bot);
     let status = n.dial(&mut bot, "/status office-pc");
-    bot.finish_dial(&status, Err(dial::DialError("x".into())), NOW)
+    bot.finish_dial(&status, Err(dial::DialError::Unreachable("x".into())), NOW)
         .unwrap();
     // The bot stops here: the uptime and restart dials never finish.
     drop(bot);
@@ -899,7 +903,7 @@ fn a_full_journal_rotates_and_keeps_every_decision_and_open_command() {
     let gone = approved(&mut bot, &mut n, "OLD-PC");
     n.say(&mut bot, &format!("/revoke {gone}"));
     let done = n.dial(&mut bot, "/uptime office-pc");
-    bot.finish_dial(&done, Err(dial::DialError("x".into())), NOW)
+    bot.finish_dial(&done, Err(dial::DialError::Unreachable("x".into())), NOW)
         .unwrap();
     n.0 += 1;
     let data = format!(r#"{{"v":2,"op":"restart","dev":"{kept}"}}"#);
@@ -1017,4 +1021,28 @@ fn rejected_command_names_the_reason_in_plain_words() {
         };
         assert_eq!(bot.finish_dial(&d, Ok(answer), NOW).unwrap(), text);
     }
+}
+
+#[test]
+fn command_sent_without_a_result_is_uncertain_not_unreachable() {
+    let (_paths, mut bot) = setup();
+    let mut n = Next(1);
+    let id = approved(&mut bot, &mut n, "OFFICE-PC");
+    let lost = || Err(dial::DialError::NoResult("result: connection lost".into()));
+
+    let d = n.dial(&mut bot, &format!("/status {id}"));
+    assert_eq!(
+        bot.finish_dial(&d, lost(), NOW).unwrap(),
+        "OFFICE-PC status: result uncertain. The command was sent, then no result came \
+         (result: connection lost). Send it again to see the result."
+    );
+
+    n.say(&mut bot, &format!("/restart {id}"));
+    let d = n.dial(&mut bot, &format!("/restart {id} confirm"));
+    assert_eq!(
+        bot.finish_dial(&d, lost(), NOW).unwrap(),
+        "OFFICE-PC restart: result uncertain. The command was sent, then no result came \
+         (result: connection lost). If the device acts on it, I report the result after it \
+         starts again."
+    );
 }
