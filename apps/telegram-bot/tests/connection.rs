@@ -191,9 +191,10 @@ async fn agent_restart_during_a_restart_is_interrupted_not_completed() {
         .into_iter()
         .map(|i| i.event_type)
         .collect();
+    // The first process did not stop cleanly, so the result goes out in `RECOVERED`.
     assert_eq!(
         events[..3],
-        ["PAIR_REQUEST", "BOOT", "OPERATION_RESULT"],
+        ["PAIR_REQUEST", "BOOT", "RECOVERED"],
         "{events:?}"
     );
 }

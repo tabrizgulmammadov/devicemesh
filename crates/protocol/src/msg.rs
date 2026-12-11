@@ -19,6 +19,9 @@ pub struct Addresses {
 /// empty state. The Device ID and the key are unchanged.
 pub const SECURITY_STATE_RESET: &str = "state_reset";
 
+/// `RECOVERED` reason: the agent started again on the same boot without a clean stop.
+pub const RECOVERED_AGENT_CRASH: &str = "agent_crash";
+
 /// An event that an agent sends by email (docs/EMAIL_INTEGRATION.md).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Event {
