@@ -1,6 +1,6 @@
 # 0013. Mini App first, with the confirm step in the chat
 
-- Status: Proposed
+- Status: Superseded by 0018 (owner decision, 2026-12-11)
 - Date: 2026-12-08
 - Amends: ADR 0011 (points 5, 6 and 8)
 

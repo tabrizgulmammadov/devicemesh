@@ -65,22 +65,22 @@ Setup for the spike:
 
 Done for the dev bot on 2026-12-08: public repository `tabrizgulmammadov/devicemesh-miniapp` (the page files of this folder plus the two license files), Pages built, `https://tabrizgulmammadov.github.io/devicemesh-miniapp/` returns HTTP 200 for the page, `app.js` and `app.css`. The page files exist in two places: this repository is the source. If a page file changes, push it to the Pages repository too.
 
-App-first (ADR 0013, Proposed; code done 2026-12-08, Windows tests and a desktop browser only):
+Every operation from the page (ADR 0018, Proposed, supersedes ADR 0013; code done 2026-12-11, Windows tests and a desktop browser only). The page shows a warning with OK and Cancel (`showConfirm`, or the browser dialog before Bot API 6.2) before Approve, Reject, Revoke, Restart and Shut down. OK sends the action, and the bot acts at once. The bot refuses `"v":1`, the version of the old page that only asked.
 
 | Page button | `sendData` | Bot answer |
 |-------------|------------|------------|
-| Refresh list | `{"v":1,"op":"devices"}` | One line with the device count |
-| Pair device | `{"v":1,"op":"pair"}` | The code, with an inline "Copy code" button |
-| Status, Uptime, Net diag, Public IP | `{"v":1,"op":"status","dev":ID}` | The result from the device (authorized devices only) |
-| Approve (pending) | `{"v":1,"op":"approve","dev":ID}` | Alias, Device ID, fingerprint, buttons `/approve ID` and `/revoke ID` |
-| Revoke or Reject | `{"v":1,"op":"revoke","dev":ID}` | Alias, Device ID, button `/revoke ID` |
-| Restart, Shut down | `{"v":1,"op":"restart","dev":ID}` | The confirm question with the button `/restart ID confirm` (authorized devices only) |
+| Refresh list | `{"v":2,"op":"devices"}` | One line with the device count |
+| Pair device | `{"v":2,"op":"pair"}` | The code, with an inline "Copy code" button |
+| Status, Uptime, Net diag, Public IP | `{"v":2,"op":"status","dev":ID}` | The result from the device (authorized devices only) |
+| Approve (pending), after a warning with the fingerprint | `{"v":2,"op":"approve","dev":ID}` | "Approved NAME." (pending devices only) |
+| Revoke or Reject, after a warning | `{"v":2,"op":"revoke","dev":ID}` | "Revoked NAME." (devices not revoked) |
+| Restart, Shut down, after a warning | `{"v":2,"op":"restart","dev":ID}` | The result from the device (authorized devices only) |
 
-The snapshot also has `p` (expiry of the open pairing code) and, per device, `l` (last operation, outcome, time). The code and the command output stay in the chat.
+The snapshot also has `p` (expiry of the open pairing code) and, per device, `l` (last operation, outcome, time) and `f` (fingerprint, pending devices only). The code and the command output stay in the chat.
 
 - The bot opens it only from a reply keyboard button. The bot puts a display snapshot in the URL fragment `#s=...`.
 - The page sends one action with `sendData` (up to 4096 bytes) and closes. The bot gets it as `web_app_data` in a normal message.
-- The bot treats the page as untrusted input. Restart and shutdown still need the bot's confirm step in the chat.
+- The bot treats the page as untrusted input and checks the registry state again. An altered page can act in the owner's name (T24, risk accepted by the owner in ADR 0018). The pairing request message points to the app and has no confirm buttons. Typed `/restart` and `/shutdown` keep the chat confirm step.
 - Remote desktop never runs in the Mini App (browser iroh is relay-only).
 - Spike results inside Telegram (fragment kept, URL length, CSP, delivery with long polling): not yet tested. The URL is 7596 characters for 50 devices with 32-character aliases (test `mini_app_snapshot_is_in_the_fragment_with_plain_aliases`). If a send with the button fails, the bot sends the reply again without the button.
 

@@ -1,5 +1,5 @@
 "use strict";
-// ADR 0011, ADR 0013: the page only shows the bot's snapshot and sends one action with sendData.
+// ADR 0011, ADR 0018: the page shows the bot's snapshot and sends one action with sendData.
 // Text goes in with textContent only, never as HTML.
 
 const tg = window.Telegram && window.Telegram.WebApp;
@@ -20,8 +20,8 @@ function readSnapshot() {
   }
 }
 
-// What the owner can ask for each state. The bot checks the state again. Approve, revoke,
-// restart and shutdown only ask: the owner confirms with a button in the chat (ADR 0013).
+// What the owner can do in each state. The bot checks the state again. The actions in WARN
+// act at once in the bot, so the page asks first (ADR 0018).
 const ACTIONS = {
   authorized: [
     ["status", "Status"],
@@ -38,6 +38,19 @@ const ACTIONS = {
   ],
 };
 const DANGER = new Set(["restart", "shutdown", "revoke"]);
+const WARN = {
+  approve: (d) =>
+    `Approve ${d.a}?\n\nFingerprint: ${d.f || "unknown"}\n` +
+    "Approve only if it is the same as the fingerprint on the device screen.",
+  revoke: (d) =>
+    d.s === "pending"
+      ? `Reject ${d.a}? It must pair again.`
+      : `Revoke ${d.a}? Its events are then rejected, and it must pair again.`,
+  restart: (d) => `Restart ${d.a} now? Open apps on it close without saving.`,
+  shutdown: (d) =>
+    `Shut down ${d.a} now? Open apps on it close without saving. ` +
+    "It stays off until someone turns it on.",
+};
 
 function time(ms) {
   return new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -81,7 +94,7 @@ function render(snap) {
         b.type = "button";
         b.textContent = label;
         if (DANGER.has(op)) b.className = "danger";
-        b.addEventListener("click", () => send(op, String(d.id)));
+        b.addEventListener("click", () => act(op, d));
         row.append(b);
       }
       li.append(row);
@@ -92,8 +105,20 @@ function render(snap) {
 
 // sendData closes the page; the bot answers in the chat.
 function send(op, dev) {
-  const data = JSON.stringify(dev ? { v: 1, op, dev } : { v: 1, op });
+  const data = JSON.stringify(dev ? { v: 2, op, dev } : { v: 2, op });
   if (tg && tg.sendData) tg.sendData(data);
+}
+
+// Cancel sends nothing. showConfirm needs Bot API 6.2; older clients get the browser dialog.
+function act(op, d) {
+  const warn = WARN[op];
+  if (!warn) return send(op, String(d.id));
+  const text = warn(d);
+  if (tg && tg.isVersionAtLeast && tg.isVersionAtLeast("6.2")) {
+    tg.showConfirm(text, (ok) => ok && send(op, String(d.id)));
+  } else if (window.confirm(text)) {
+    send(op, String(d.id));
+  }
 }
 
 function check(name, value) {

@@ -1,6 +1,6 @@
 # 0016. Agent service install: OS tools in scripts, and windows-services for the SCM protocol
 
-- Status: Proposed
+- Status: Accepted (owner, 2026-12-11)
 - Date: 2026-12-08
 - Builds on: ADR 0007 (accounts, privileged path, paths), ADR 0015 (Windows `shutdown.exe`). Roadmap Phase 1, item 9.
 
