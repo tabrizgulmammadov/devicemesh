@@ -1,7 +1,9 @@
 //! iroh listener of the agent (ADR 0003, ADR 0006). Relay off, no address lookup.
 //! Only the pinned controller key may connect. One signed message per QUIC stream.
 
-use crate::{AGENT_VERSION, AgentError, Config, OutboxItem, Paths, Secret, ops, power, queue};
+use crate::{
+    AGENT_VERSION, AgentError, Config, OutboxItem, Paths, Secret, ops, power, queue, stun,
+};
 use devicemesh_protocol::{
     ALPN, Ack, Addresses, Command, CommandId, DeviceId, Envelope, Event, EventData, EventId, Hello,
     Kind, MAX_ENVELOPE_BYTES, Op, OpResult, OpState, OwnerId, SigningKey, VerifyingKey,
@@ -31,6 +33,9 @@ pub struct State {
     pub last_seq: u64,
     /// Endpoint addresses in the last queued `BOOT` or `IP_CHANGED` event.
     pub sent_addrs: Vec<SocketAddr>,
+    /// Public IPv4 in the last queued `BOOT` or `IP_CHANGED` event.
+    #[serde(default)]
+    pub sent_public_ipv4: Option<Ipv4Addr>,
     /// Boot marker at the last start: a different one means the device booted.
     pub boot_id: Option<String>,
 }
@@ -126,6 +131,9 @@ pub async fn settle<W: Watcher>(watcher: &mut W, quiet: Duration) -> bool {
     }
 }
 
+/// The public IPv4 is asked again this often: a NAT address can change without a local change.
+pub const PUBLIC_IPV4_EVERY: Duration = Duration::from_secs(30 * 60);
+
 /// Everything one agent process shares between connections.
 pub struct Agent {
     paths: Paths,
@@ -151,6 +159,8 @@ struct Inner {
     unacked: HashMap<CommandId, OpResult>,
     /// Power results decided at this start. They go into the first start event.
     recovered: Vec<OpResult>,
+    /// Last STUN answer. A failed ask keeps it, so a short STUN outage does not erase it at the bot.
+    public_ipv4: Option<Ipv4Addr>,
 }
 
 impl Agent {
@@ -201,6 +211,7 @@ impl Agent {
             power: power::request,
             power_window_ms: power::WINDOW_MS,
             inner: Mutex::new(Inner {
+                public_ipv4: state.sent_public_ipv4,
                 state,
                 ops,
                 known,
@@ -243,8 +254,9 @@ impl Agent {
         now_ms: u64,
     ) -> Result<Vec<&'static str>, AgentError> {
         let boot = power::boot_id();
-        let (found, addrs) = addresses(endpoint, now_ms);
+        let (mut found, addrs) = addresses(endpoint, now_ms);
         let mut inner = self.lock()?;
+        found.public_ipv4 = inner.public_ipv4;
         let recovered = std::mem::take(&mut inner.recovered);
         let booted = inner
             .state
@@ -260,6 +272,7 @@ impl Agent {
             };
             queued.push(self.queue_event(&mut inner, data, now_ms)?);
             inner.state.sent_addrs = addrs.clone();
+            inner.state.sent_public_ipv4 = inner.public_ipv4;
         } else if !recovered.is_empty() {
             let data = EventData::OperationResult { results: recovered };
             queued.push(self.queue_event(&mut inner, data, now_ms)?);
@@ -272,25 +285,43 @@ impl Agent {
         Ok(queued)
     }
 
-    /// Queue `IP_CHANGED` if the endpoint addresses differ from the last sent set.
+    /// Queue `IP_CHANGED` if the endpoint addresses or the public IPv4 differ from the last sent set.
     pub fn queue_addr_change(&self, endpoint: &Endpoint, now_ms: u64) -> Result<bool, AgentError> {
         let (found, addrs) = addresses(endpoint, now_ms);
         let mut inner = self.lock()?;
         self.queue_ip_changed(&mut inner, found, addrs, now_ms)
     }
 
+    /// Ask the STUN servers for the public IPv4 (docs/NETWORKING.md). The caller then queues the change.
+    pub async fn refresh_public_ipv4(&self) -> Result<Ipv4Addr, AgentError> {
+        let servers = self.stun_servers.clone();
+        let ip = tokio::task::spawn_blocking(move || {
+            stun::public_ipv4(&servers, stun::TIMEOUT).map(|(ip, _)| ip)
+        })
+        .await
+        .map_err(|e| AgentError::Net(e.to_string()))?
+        .map_err(|errors| AgentError::Net(format!("public IPv4 unknown: {}", errors.join("; "))))?;
+        self.lock()?.public_ipv4 = Some(ip);
+        Ok(ip)
+    }
+
     fn queue_ip_changed(
         &self,
         inner: &mut Inner,
-        found: Addresses,
+        mut found: Addresses,
         addrs: Vec<SocketAddr>,
         now_ms: u64,
     ) -> Result<bool, AgentError> {
-        if addrs.is_empty() || addrs == inner.state.sent_addrs {
+        found.public_ipv4 = inner.public_ipv4;
+        if addrs.is_empty()
+            || (addrs == inner.state.sent_addrs
+                && found.public_ipv4 == inner.state.sent_public_ipv4)
+        {
             return Ok(false);
         }
         self.queue_event(inner, EventData::IpChanged { addresses: found }, now_ms)?;
         inner.state.sent_addrs = addrs;
+        inner.state.sent_public_ipv4 = inner.public_ipv4;
         save_json(&self.paths.state(), &inner.state)?;
         Ok(true)
     }
