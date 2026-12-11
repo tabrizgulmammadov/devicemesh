@@ -62,9 +62,6 @@ impl PairingCode {
         if env.kind != Kind::Pair {
             return Err(Error::WrongKind);
         }
-        if now_ms > self.expires_at {
-            return Err(Error::PairingExpired);
-        }
         let claimed = env.claimed_signer()?;
         let body = env.verified_body(&claimed)?;
         let req: PairRequest =
@@ -85,6 +82,10 @@ impl PairingCode {
         );
         let tag = b64::decode(&req.mac)?;
         mac.verify_slice(&tag).map_err(|_| Error::BadMac)?;
+        // Checked after the MAC, so `PairingExpired` proves that the sender saw the code.
+        if now_ms > self.expires_at {
+            return Err(Error::PairingExpired);
+        }
         Ok(req)
     }
 }
