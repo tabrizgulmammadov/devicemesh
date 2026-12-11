@@ -47,15 +47,34 @@ struct Response<T> {
     ok: bool,
     result: Option<T>,
     description: Option<String>,
+    error_code: Option<i64>,
 }
 
 /// Error text never contains the bot token: reqwest errors drop the URL.
 #[derive(Debug)]
-pub struct TelegramError(pub String);
+pub struct TelegramError {
+    text: String,
+    /// Telegram's `error_code`; `None` if no answer came.
+    code: Option<i64>,
+}
+
+impl TelegramError {
+    fn new(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            code: None,
+        }
+    }
+
+    /// No answer, a flood limit (429) or a server error: the same request can work later.
+    pub fn later(&self) -> bool {
+        self.code.is_none_or(|c| c == 429 || c >= 500)
+    }
+}
 
 impl std::fmt::Display for TelegramError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "telegram: {}", self.0)
+        write!(f, "telegram: {}", self.text)
     }
 }
 
@@ -78,7 +97,7 @@ impl Telegram {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(POLL_TIMEOUT_S + 20))
             .build()
-            .map_err(|e| TelegramError(e.without_url().to_string()))?;
+            .map_err(|e| TelegramError::new(e.without_url().to_string()))?;
         Ok(Self {
             http,
             base: format!("{api}/bot{token}/"),
@@ -102,14 +121,17 @@ impl Telegram {
         method: &str,
         req: reqwest::RequestBuilder,
     ) -> Result<T, TelegramError> {
-        let fail = |e: reqwest::Error| TelegramError(e.without_url().to_string());
+        let fail = |e: reqwest::Error| TelegramError::new(e.without_url().to_string());
         let resp: Response<T> = req.send().await.map_err(fail)?.json().await.map_err(fail)?;
         match (resp.ok, resp.result) {
             (true, Some(r)) => Ok(r),
-            _ => Err(TelegramError(format!(
-                "{method}: {}",
-                resp.description.unwrap_or_else(|| "no result".into())
-            ))),
+            _ => Err(TelegramError {
+                text: format!(
+                    "{method}: {}",
+                    resp.description.unwrap_or_else(|| "no result".into())
+                ),
+                code: resp.error_code,
+            }),
         }
     }
 
@@ -196,7 +218,7 @@ impl Telegram {
     async fn set_photo(&self, jpg: &[u8]) -> Result<(), TelegramError> {
         const B: &str = "devicemesh-form-boundary-2f8c41d97a";
         if jpg.windows(B.len()).any(|w| w == B.as_bytes()) {
-            return Err(TelegramError("photo contains the form boundary".into()));
+            return Err(TelegramError::new("photo contains the form boundary"));
         }
         let head = format!(
             "--{B}\r\nContent-Disposition: form-data; name=\"photo\"\r\n\r\n\

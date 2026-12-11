@@ -134,6 +134,6 @@ Now (step 7): no `Requested` message and no edits. The bot journals `command_sen
 
 | Case | Behavior |
 |------|----------|
-| Telegram unreachable | Bot retries `getUpdates` with backoff. Results and notifications wait in the bot outbox. |
+| Telegram unreachable | Bot retries `getUpdates` with backoff. Replies, results and notifications wait in the bot outbox, in order, and go out at the next mail tick, dial result or update. The outbox is in memory: at most 100 messages (more drop the oldest), and a bot restart drops them. No answer, 429 and 5xx keep a message; another error drops it. A message whose answer was lost can arrive twice. A pairing code is not kept: send /pair again. |
 | Bot off for more than 24 hours | Telegram drops old updates ([Bot API](https://core.telegram.org/bots/api)). The owner sends them again. |
 | Delayed result | The operation message is edited when the result arrives, also after a reboot. |

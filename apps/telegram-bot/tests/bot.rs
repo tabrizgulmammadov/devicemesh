@@ -8,6 +8,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 const NOW: u64 = 1_800_000_000_000;
 const OWNER: i64 = 111;
 const STRANGER: i64 = 222;
+const TRUE: &str = r#"{"ok":true,"result":true}"#;
+const SENT: &str = r#"{"ok":true,"result":{"message_id":500,"from":{"id":1},"chat":{"id":111,"type":"private"},"text":"x"}}"#;
 
 fn temp_dir() -> PathBuf {
     static N: AtomicU32 = AtomicU32::new(0);
@@ -294,15 +296,16 @@ fn command_menu_fits_the_bot_api_and_every_entry_is_handled() {
 }
 
 /// One fake Telegram server connection per request; answers `{"ok":true,"result":<results[i]>}`.
+/// Answers each request with the next body; an empty body closes the connection without an answer.
 async fn fake_telegram(
-    results: &'static [&'static str],
+    bodies: &'static [&'static str],
 ) -> (String, tokio::task::JoinHandle<Vec<Vec<u8>>>) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move {
         let mut seen = Vec::new();
-        for result in results {
+        for body in bodies {
             let (mut s, _) = listener.accept().await.unwrap();
             let mut buf = Vec::new();
             let mut chunk = [0u8; 8192];
@@ -321,13 +324,15 @@ async fn fake_telegram(
                     break;
                 }
             }
-            let body = format!(r#"{{"ok":true,"result":{result}}}"#);
+            seen.push(buf);
+            if body.is_empty() {
+                continue;
+            }
             let resp = format!(
                 "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                 body.len()
             );
             s.write_all(resp.as_bytes()).await.unwrap();
-            seen.push(buf);
         }
         seen
     });
@@ -336,7 +341,7 @@ async fn fake_telegram(
 
 #[tokio::test(flavor = "current_thread")]
 async fn profile_sets_texts_owner_menu_and_photo() {
-    let (url, server) = fake_telegram(&["true"; 5]).await;
+    let (url, server) = fake_telegram(&[TRUE; 5]).await;
     let tg = Telegram::with_api(&url, "123:TOKEN").unwrap();
     tg.set_profile(OWNER, b"\xFF\xD8fake-jpeg\xFF\xD9")
         .await
@@ -391,9 +396,7 @@ async fn profile_sets_texts_owner_menu_and_photo() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn sent_message_id_is_returned_and_used_to_delete_it() {
-    const SENT: &str =
-        r#"{"message_id":500,"from":{"id":1},"chat":{"id":111,"type":"private"},"text":"x"}"#;
-    let (url, server) = fake_telegram(&[SENT, "true"]).await;
+    let (url, server) = fake_telegram(&[SENT, TRUE]).await;
     let tg = Telegram::with_api(&url, "123:TOKEN").unwrap();
     assert_eq!(tg.send_message(OWNER, "code", None).await.unwrap(), 500);
     tg.delete_message(OWNER, 500).await.unwrap();
@@ -404,4 +407,52 @@ async fn sent_message_id_is_returned_and_used_to_delete_it() {
         last.ends_with(r#"{"chat_id":111,"message_id":500}"#),
         "{last}"
     );
+}
+
+fn sent_text(request: &[u8]) -> String {
+    let end = request.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&request[end + 4..]).unwrap();
+    body["text"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn outbox_keeps_the_order_through_an_outage_and_drops_a_refused_message() {
+    const LIMIT: &str =
+        r#"{"ok":false,"error_code":429,"description":"Too Many Requests: retry after 1"}"#;
+    const REFUSED: &str =
+        r#"{"ok":false,"error_code":400,"description":"Bad Request: chat not found"}"#;
+    let (url, server) = fake_telegram(&["", LIMIT, SENT, REFUSED, SENT]).await;
+    let tg = Telegram::with_api(&url, "123:TOKEN").unwrap();
+    let mut outbox = outbox::Outbox::default();
+
+    outbox.push(OWNER, "first".into(), Keys::App);
+    outbox.flush(&tg, |_| None).await;
+    outbox.push(OWNER, "second".into(), Keys::App);
+    outbox.flush(&tg, |_| None).await;
+    assert_eq!(outbox.len(), 2);
+    outbox.push(OWNER, "third".into(), Keys::App);
+    outbox.flush(&tg, |_| None).await;
+    assert!(outbox.is_empty());
+
+    let seen = server.await.unwrap();
+    assert_eq!(
+        seen.iter().map(|r| sent_text(r)).collect::<Vec<_>>(),
+        ["first", "first", "first", "second", "third"]
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_full_outbox_drops_the_oldest_message() {
+    let (url, server) = fake_telegram(&[SENT]).await;
+    let tg = Telegram::with_api(&url, "123:TOKEN").unwrap();
+    let mut outbox = outbox::Outbox::default();
+    for i in 0..=outbox::MAX_WAITING {
+        outbox.push(OWNER, i.to_string(), Keys::App);
+    }
+    assert_eq!(outbox.len(), outbox::MAX_WAITING);
+    // One answer only: the next send finds the server gone and stops the flush.
+    outbox.flush(&tg, |_| None).await;
+    assert_eq!(outbox.len(), outbox::MAX_WAITING - 1);
+    let seen = server.await.unwrap();
+    assert_eq!(sent_text(&seen[0]), "1");
 }

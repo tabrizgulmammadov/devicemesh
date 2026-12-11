@@ -91,7 +91,7 @@ Rules:
 
 - [ ] Update from a user who is not the owner: ignored, counter increases.
 - [ ] Owner in a group chat: ignored.
-- [ ] Telegram unreachable for 10 minutes: bot recovers, no lost results.
+- [ ] Telegram unreachable for 10 minutes: bot recovers, no lost results. Unit level done: the bot outbox keeps replies and notes in order through no answer and 429, drops a message that Telegram refuses (4xx), and holds at most 100. (`tests/bot.rs` with a fake Telegram server, Windows). A real outage: not checked.
 - [ ] Result after a delay: the operation message is edited.
 - [ ] Alias with Telegram markup characters: shown as text.
 
