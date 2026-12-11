@@ -34,7 +34,7 @@ Rules:
 - [ ] Provider without folder creation: routing still works.
 - [x] Same email twice: one state change. (`apps/telegram-bot/tests/mail.rs`, Windows), (`apps/telegram-bot/tests/registry.rs`, Windows)
 - [x] Old `IP_CHANGED` arrives after a newer one: current IP does not change. (`apps/telegram-bot/tests/registry.rs`, Windows)
-- [ ] Delayed and out-of-order events: history complete, state correct.
+- [x] Delayed and out-of-order events: history complete, state correct. Events that arrive in reverse order are all applied, so each mail gets the device label; each field keeps the value of its highest `seq`. (`apps/telegram-bot/tests/registry.rs`, Windows)
 - [x] Forged email with valid headers and no valid signature: quarantined, the record does not change. Also an unknown signer and another owner. (`apps/telegram-bot/tests/mail.rs`, Windows), (`apps/telegram-bot/tests/registry.rs`, Windows)
 - [x] Paired device A signs an event that names device B: not applied, security note. (`apps/telegram-bot/tests/registry.rs`, Windows)
 - [x] `PAIR_REQUEST` with a wrong MAC, an expired or a used `pairing_id`: rejected. Only a request with a correct MAC (late, or a known device) is shown to the owner, once per code; the others are only logged. (`apps/telegram-bot/tests/pairing.rs`, `crates/protocol/tests/protocol.rs`, Windows)
