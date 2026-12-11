@@ -216,3 +216,43 @@ async fn damaged_state_and_backup_start_empty_with_the_same_id_and_a_security_ev
         .unwrap();
     assert!(!queued.contains(&"SECURITY"), "{queued:?}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn start_after_a_crash_on_the_same_boot_sends_recovered_and_after_a_clean_stop_nothing() {
+    let paths = paired("dm-crash");
+    let (secret, config) = load(&paths).unwrap();
+    let key = secret.signing_key().unwrap().verifying_key();
+    let endpoint = bind(&secret.signing_key().unwrap(), 0).await.unwrap();
+    let start = || {
+        Agent::open(&paths, &secret, &config)
+            .unwrap()
+            .queue_start(&endpoint, now_ms())
+            .unwrap()
+    };
+    let has = |queued: &[&str], kind: &str| queued.contains(&kind);
+
+    // The first start has no boot marker on disk, so it reports a boot.
+    assert!(has(&start(), "BOOT"));
+    // No clean stop: the agent was killed.
+    let queued = start();
+    assert!(
+        has(&queued, "RECOVERED") && !has(&queued, "BOOT"),
+        "{queued:?}"
+    );
+    let item = pending(&paths)
+        .unwrap()
+        .into_iter()
+        .rfind(|i| i.event_type == "RECOVERED")
+        .unwrap();
+    let event: Event = item.envelope.open(Kind::Event, &key).unwrap();
+    let EventData::Recovered { reason, .. } = event.data else {
+        panic!("not RECOVERED");
+    };
+    assert_eq!(reason, RECOVERED_AGENT_CRASH);
+
+    let agent = Agent::open(&paths, &secret, &config).unwrap();
+    agent.queue_start(&endpoint, now_ms()).unwrap();
+    agent.stopped().unwrap();
+    let queued = start();
+    assert!(!has(&queued, "RECOVERED"), "clean stop: {queued:?}");
+}

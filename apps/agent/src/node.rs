@@ -6,8 +6,9 @@ use crate::{
 };
 use devicemesh_protocol::{
     ALPN, Ack, Addresses, Command, CommandId, DeviceId, Envelope, Event, EventData, EventId, Hello,
-    Kind, MAX_ENVELOPE_BYTES, Op, OpResult, OpState, OwnerId, SECURITY_STATE_RESET, SigningKey,
-    VerifyingKey, bytes_to_text, check_command, key_from_text, next_seq, random_bytes,
+    Kind, MAX_ENVELOPE_BYTES, Op, OpResult, OpState, OwnerId, RECOVERED_AGENT_CRASH,
+    SECURITY_STATE_RESET, SigningKey, VerifyingKey, bytes_to_text, check_command, key_from_text,
+    next_seq, random_bytes,
 };
 use devicemesh_store::{Journal, Loaded, load_json, save_json};
 use iroh::endpoint::{BindOpts, Connection, IncomingAddr, presets};
@@ -42,6 +43,9 @@ pub struct State {
     pub sent_public_ipv4: Option<Ipv4Addr>,
     /// Boot marker at the last start: a different one means the device booted.
     pub boot_id: Option<String>,
+    /// Set at start, cleared by a clean stop. Still set at the next start on the same boot: the agent crashed.
+    #[serde(default)]
+    pub running: bool,
 }
 
 /// One line of `ops.jsonl`. `Accepted` is on disk before the operation runs.
@@ -274,7 +278,8 @@ impl Agent {
     }
 
     /// Queue the start events: `BOOT` after a boot, with the power results decided at this start;
-    /// else `OPERATION_RESULT` for those results; then `IP_CHANGED` if the addresses changed.
+    /// else `RECOVERED` after a crash on the same boot; else `OPERATION_RESULT` for those results;
+    /// then `IP_CHANGED` if the addresses changed.
     pub fn queue_start(
         &self,
         endpoint: &Endpoint,
@@ -291,11 +296,21 @@ impl Agent {
             .as_deref()
             .is_none_or(|b| power::same_boot(b, &boot) == Some(false));
         let mut queued = Vec::new();
-        if booted {
-            let data = EventData::Boot {
-                boot_time: power::boot_time_ms().unwrap_or(0),
-                addresses: found.clone(),
-                recovered,
+        if booted || inner.state.running {
+            let data = if booted {
+                EventData::Boot {
+                    boot_time: power::boot_time_ms().unwrap_or(0),
+                    addresses: found.clone(),
+                    recovered,
+                }
+            } else {
+                // The time of the crash is not known, so no outage length.
+                EventData::Recovered {
+                    reason: RECOVERED_AGENT_CRASH.into(),
+                    outage_ms: 0,
+                    addresses: found.clone(),
+                    recovered,
+                }
             };
             queued.push(self.queue_event(&mut inner, data, now_ms)?);
             inner.state.sent_addrs = addrs.clone();
@@ -315,8 +330,17 @@ impl Agent {
             queued.push(self.queue_event(&mut inner, data, now_ms)?);
         }
         inner.state.boot_id = Some(boot);
+        inner.state.running = true;
         save_json(&self.paths.state(), &inner.state)?;
         Ok(queued)
+    }
+
+    /// A clean stop: the next start on this boot sends no `RECOVERED`.
+    pub fn stopped(&self) -> Result<(), AgentError> {
+        let mut inner = self.lock()?;
+        inner.state.running = false;
+        save_json(&self.paths.state(), &inner.state)?;
+        Ok(())
     }
 
     /// Queue `IP_CHANGED` if the endpoint addresses or the public IPv4 differ from the last sent set.
