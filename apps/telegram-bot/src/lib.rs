@@ -8,9 +8,9 @@ pub mod telegram;
 
 use devicemesh_protocol::{
     CommandId, DeviceId, Envelope, Error as ProtocolError, Op, OpResult, OpState, OwnerId,
-    PairRequest, PairingCode, PairingId, SigningKey, VerifyingKey, bytes_to_text, fingerprint,
-    generate_signing_key, key_from_text, key_to_text, random_bytes, secret_key_from_text,
-    secret_key_to_text,
+    PairRequest, PairingCode, PairingId, Reject, SigningKey, VerifyingKey, bytes_to_text,
+    fingerprint, generate_signing_key, key_from_text, key_to_text, random_bytes,
+    secret_key_from_text, secret_key_to_text,
 };
 use devicemesh_store::{Journal, Loaded, StoreError, load_json, save_json, write_atomic};
 use registry::{AuthState, DeviceRecord};
@@ -1336,6 +1336,18 @@ fn snapshot(records: Vec<Record>) -> Vec<Record> {
     kept
 }
 
+fn reject_text(reason: Reject) -> &'static str {
+    match reason {
+        Reject::Expired | Reject::ClockSkew => {
+            "its clock and the clock of this computer differ by more than 30 seconds. \
+             Check the clock on both devices"
+        }
+        Reject::BadNonce => "the connection changed before the command arrived. Send it again",
+        Reject::WrongTarget => "the command names another device or owner",
+        Reject::Malformed => "the command is not valid",
+    }
+}
+
 fn describe(name: &str, r: &OpResult) -> (&'static str, String) {
     let op = op_name(r.op);
     match &r.state {
@@ -1349,7 +1361,7 @@ fn describe(name: &str, r: &OpResult) -> (&'static str, String) {
         ),
         OpState::Rejected { reason } => (
             "rejected",
-            format!("{name} rejected {op}: {reason:?}. Check the clock on both devices."),
+            format!("{name} rejected {op}: {}.", reject_text(*reason)),
         ),
         OpState::Executing if r.op == Op::Shutdown => (
             "executing",

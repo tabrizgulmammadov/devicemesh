@@ -293,30 +293,29 @@ async fn another_key_cannot_get_a_result() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn agent_clock_far_ahead_rejects_the_command() {
+async fn agent_clock_five_minutes_off_rejects_the_command() {
     let s = start_agent().await;
     let ep = dial::bind(&s.controller).await.unwrap();
-    // The bot clock is 10 minutes behind, so the command is expired for the agent.
-    let late = || now_ms() - 600_000;
-    let r = dial::run(
-        &ep,
-        &s.controller,
-        s.owner_id,
-        &s.target,
-        Op::Uptime,
-        CommandId::new(),
-        &[],
-        late,
-    )
-    .await
-    .unwrap()
-    .result;
-    assert_eq!(
-        r.state,
-        OpState::Rejected {
-            reason: Reject::Expired
-        }
-    );
+    // The agent clock 5 minutes ahead finds the command expired; 5 minutes behind, from the future.
+    for (bot_clock, reason) in [
+        (now_ms() - 300_000, Reject::Expired),
+        (now_ms() + 300_000, Reject::ClockSkew),
+    ] {
+        let r = dial::run(
+            &ep,
+            &s.controller,
+            s.owner_id,
+            &s.target,
+            Op::Uptime,
+            CommandId::new(),
+            &[],
+            || bot_clock,
+        )
+        .await
+        .unwrap()
+        .result;
+        assert_eq!(r.state, OpState::Rejected { reason });
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
