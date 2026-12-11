@@ -124,3 +124,47 @@ fn damaged_line_in_the_middle_is_an_error() {
         Err(StoreError::Corrupt { line: 2, .. })
     ));
 }
+
+fn read(p: &std::path::Path) -> Vec<Rec> {
+    Journal::open::<Rec>(p).unwrap().1
+}
+
+#[test]
+fn rotation_starts_with_the_snapshot_and_keeps_two_old_files() {
+    let p = temp_dir().join("ops.jsonl");
+    let (mut j, _) = Journal::open::<Rec>(&p).unwrap();
+    for round in 1..=3u32 {
+        j.append(&Rec { n: round * 10 }).unwrap();
+        j.rotate(&[Rec { n: round }]).unwrap();
+        j.append(&Rec { n: round * 10 + 1 }).unwrap();
+    }
+    assert_eq!(read(&p), [Rec { n: 3 }, Rec { n: 31 }]);
+    let old = |s: &str| read(&p.with_extension(format!("jsonl.{s}")));
+    assert_eq!(old("1"), [Rec { n: 2 }, Rec { n: 21 }, Rec { n: 30 }]);
+    assert_eq!(old("2"), [Rec { n: 1 }, Rec { n: 11 }, Rec { n: 20 }]);
+    assert!(!p.with_extension("jsonl.3").exists());
+    assert!(!j.is_full().unwrap());
+}
+
+#[test]
+fn crash_during_rotation_keeps_one_complete_journal() {
+    let dir = temp_dir();
+    let p = dir.join("ops.jsonl");
+    let new = dir.join("ops.jsonl.new");
+    let (mut j, _) = Journal::open::<Rec>(&p).unwrap();
+    j.append(&Rec { n: 1 }).unwrap();
+    drop(j);
+
+    // Cut before the renames: the half-written new file goes, the journal stays.
+    fs::write(&new, b"00000000 {\"n\":").unwrap();
+    assert_eq!(read(&p), [Rec { n: 1 }]);
+    assert!(!new.exists());
+
+    // Cut after the journal became `.1`: the complete new file takes its place.
+    let (mut j, _) = Journal::open::<Rec>(&p).unwrap();
+    j.rotate(&[Rec { n: 9 }]).unwrap();
+    drop(j);
+    fs::rename(&p, &new).unwrap();
+    assert_eq!(read(&p), [Rec { n: 9 }]);
+    assert!(!new.exists());
+}
