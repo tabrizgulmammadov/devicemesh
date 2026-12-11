@@ -627,8 +627,11 @@ impl Bot {
     ) -> Result<String, BotError> {
         let device = dial.target.device_id;
         let name = self.name(device);
-        let (result, mut lines) = match answer {
-            Err(e) => (Err(e.0), Vec::new()),
+        let (result, mut lines, (outcome, text)) = match answer {
+            Err(e) => {
+                let said = describe_no_answer(&name, dial.op, &e);
+                (Err(e.to_string()), Vec::new(), said)
+            }
             Ok(a) => {
                 let mut lines = Vec::new();
                 for r in &a.unacked {
@@ -638,12 +641,9 @@ impl Bot {
                     }
                     lines.extend(self.late_result(device, r, now_ms)?);
                 }
-                (Ok(a.result), lines)
+                let said = describe(&name, &a.result);
+                (Ok(a.result), lines, said)
             }
-        };
-        let (outcome, text) = match &result {
-            Err(e) => ("unreachable", format!("{name} is unreachable: {e}")),
-            Ok(r) => describe(&name, r),
         };
         if let Ok(r) = &result
             && r.state.is_final()
@@ -1334,6 +1334,27 @@ fn snapshot(records: Vec<Record>) -> Vec<Record> {
         .collect();
     kept.extend(last_update.map(|update_id| Record::Update { update_id }));
     kept
+}
+
+fn describe_no_answer(name: &str, op: Op, e: &dial::DialError) -> (&'static str, String) {
+    match e {
+        dial::DialError::Unreachable(e) => ("unreachable", format!("{name} is unreachable: {e}")),
+        dial::DialError::NoResult(e) => {
+            let next = if op.is_power() {
+                "If the device acts on it, I report the result after it starts again."
+            } else {
+                "Send it again to see the result."
+            };
+            (
+                "uncertain",
+                format!(
+                    "{name} {}: result uncertain. The command was sent, then no result came \
+                     ({e}). {next}",
+                    op_name(op)
+                ),
+            )
+        }
+    }
 }
 
 fn reject_text(reason: Reject) -> &'static str {

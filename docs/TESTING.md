@@ -74,7 +74,7 @@ Rules:
 - [x] Pairing code message: closed after the device pairs or the code expires, deleted once; `sendMessage` returns the message ID that `deleteMessage` uses. (`tests/pairing.rs`, `tests/bot.rs` with a fake Telegram server, Windows)
 - [x] Mini App (ADR 0018): approve, revoke, restart and shutdown from the page act at once (the page asks first); a repeat finds no pending or no active device; an unknown device gets no dial; `v: 1` is refused; the snapshot has the fingerprint of pending devices only; a pending device gets no operation; the pairing code and command output never enter the snapshot; strict `sendData` parser with `dev`. (`tests/pairing.rs`, Windows)
 - [ ] Mini App inside Telegram: `sendData`, reply keyboard text buttons, `copy_text`. (Not checked)
-- [ ] Agent killed during `status`: bot shows `Result uncertain`.
+- [x] Agent killed during `status`: bot shows `Result uncertain`. A fake agent reads the command and closes the connection: the dial gives "no result", not "unreachable"; the reply says the result is uncertain. (`apps/telegram-bot/tests/connection.rs`, `apps/telegram-bot/tests/pairing.rs`, Windows)
 - [x] Restart and shutdown ask first. Only the chat confirm for the same device and operation, inside 2 minutes, dials. Another device, another operation, an expired question and a second tap only ask again. (`tests/pairing.rs`, Windows)
 - [ ] Restart: `Executing`, then `Completed` after the `BOOT` event. (Recovery table: unit tests in `apps/agent/src/power.rs`, Windows. A real reboot: not done.)
 - [ ] Shutdown: `Executing, device offline as expected`, then `Completed` after the next boot inside the 10-minute window. (Recovery table: unit tests, Windows. A real shutdown: not done.)

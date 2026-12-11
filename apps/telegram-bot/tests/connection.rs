@@ -363,7 +363,7 @@ async fn connections_past_the_limit_are_refused() {
     )
     .await;
     assert!(
-        r.as_ref().is_err_and(|e| e.0.starts_with("connect")),
+        matches!(&r, Err(dial::DialError::Unreachable(e)) if e.starts_with("connect")),
         "{r:?}"
     );
 
@@ -466,4 +466,66 @@ async fn a_full_ops_journal_rotates_and_keeps_what_the_agent_needs() {
         "{:?}",
         again.unacked
     );
+}
+
+/// A device that sends `Hello`, reads the command, then stops without a result, as a killed agent.
+async fn agent_that_stops_after_the_command() -> (Setup, tokio::task::JoinHandle<()>) {
+    let device = generate_signing_key().unwrap();
+    let device_id = DeviceId::new();
+    let endpoint = agent_bind(&device, 0).await.unwrap();
+    let port = endpoint
+        .bound_sockets()
+        .into_iter()
+        .find(SocketAddr::is_ipv4)
+        .unwrap()
+        .port();
+    let hello = Hello {
+        device_id,
+        seq: 1,
+        boot_id: "b".into(),
+        agent_version: "0.1.0".into(),
+        session_nonce: "nonce".into(),
+        unacked: Vec::new(),
+    };
+    let hello = Envelope::seal(Kind::Hello, &hello, &device).unwrap();
+    let task = tokio::spawn(async move {
+        let conn = endpoint.accept().await.unwrap().await.unwrap();
+        let mut uni = conn.open_uni().await.unwrap();
+        uni.write_all(&hello.to_bytes()).await.unwrap();
+        uni.finish().unwrap();
+        let (_send, mut recv) = conn.accept_bi().await.unwrap();
+        recv.read_to_end(MAX_ENVELOPE_BYTES).await.unwrap();
+        conn.close(1u32.into(), b"killed");
+        endpoint.close().await;
+    });
+    let setup = Setup {
+        controller: generate_signing_key().unwrap(),
+        owner_id: OwnerId::new(),
+        target: Target {
+            device_id,
+            key: device.verifying_key(),
+            addrs: vec![SocketAddr::from((Ipv4Addr::LOCALHOST, port))],
+        },
+        paths: Paths::new(temp_dir()),
+    };
+    (setup, task)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_stopped_after_the_command_gives_no_result_not_unreachable() {
+    let (s, agent) = agent_that_stops_after_the_command().await;
+    let ep = dial::bind(&s.controller).await.unwrap();
+    let r = dial::run(
+        &ep,
+        &s.controller,
+        s.owner_id,
+        &s.target,
+        Op::Status,
+        CommandId::new(),
+        &[],
+        now_ms,
+    )
+    .await;
+    assert!(matches!(r, Err(dial::DialError::NoResult(_))), "{r:?}");
+    agent.await.unwrap();
 }
