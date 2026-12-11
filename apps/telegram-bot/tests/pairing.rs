@@ -984,3 +984,37 @@ fn same_alias_on_two_devices_asks_which_one_and_the_answer_targets_it() {
     let d = n.dial(&mut bot, &format!("/restart {b} confirm"));
     assert_eq!((d.target.device_id, d.op), (b, Op::Restart));
 }
+
+#[test]
+fn rejected_command_names_the_reason_in_plain_words() {
+    let (_paths, mut bot) = setup();
+    let mut n = Next(1);
+    let id = approved(&mut bot, &mut n, "OFFICE-PC");
+    for (reason, text) in [
+        (
+            Reject::ClockSkew,
+            "OFFICE-PC rejected status: its clock and the clock of this computer differ by \
+             more than 30 seconds. Check the clock on both devices.",
+        ),
+        (
+            Reject::BadNonce,
+            "OFFICE-PC rejected status: the connection changed before the command arrived. \
+             Send it again.",
+        ),
+    ] {
+        let d = n.dial(&mut bot, &format!("/status {id}"));
+        let result = OpResult {
+            command_id: d.command_id,
+            device_id: id,
+            op: Op::Status,
+            seq: 1,
+            state: OpState::Rejected { reason },
+            at: NOW,
+        };
+        let answer = dial::Answer {
+            result,
+            unacked: Vec::new(),
+        };
+        assert_eq!(bot.finish_dial(&d, Ok(answer), NOW).unwrap(), text);
+    }
+}
