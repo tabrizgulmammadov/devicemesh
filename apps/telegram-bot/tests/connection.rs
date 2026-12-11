@@ -414,3 +414,56 @@ fn addresses_are_tried_vpn_first_and_need_a_port() {
     );
     assert!(dial::socket_addrs(&Addresses { port: None, ..a }).is_empty());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_full_ops_journal_rotates_and_keeps_what_the_agent_needs() {
+    let s = start_agent_with(|_| Err("polkit: not authorized".into()), 60_000).await;
+    let ep = dial::bind(&s.controller).await.unwrap();
+    let recent = CommandId::new();
+    let first = ask(&s, &s.target, &ep, Op::Uptime, recent, &[])
+        .await
+        .result;
+    let power = CommandId::new();
+    ask(&s, &s.target, &ep, Op::Shutdown, power, &[]).await;
+    wait_unacked(&s, &s.target, &ep, power).await;
+
+    // Fill the journal past 1 MiB with results 8 days old.
+    let old = CommandId::new();
+    let (mut j, _) = devicemesh_store::Journal::open::<serde_json::Value>(&s.paths.ops()).unwrap();
+    let result = OpResult {
+        command_id: old,
+        device_id: s.target.device_id,
+        op: Op::Uptime,
+        seq: 1,
+        state: OpState::Completed {
+            output: Some("x".repeat(1000)),
+        },
+        at: now_ms() - 8 * 24 * 60 * 60 * 1000,
+    };
+    while !j.is_full().unwrap() {
+        j.append(&serde_json::json!({ "rec": "done", "result": result }))
+            .unwrap();
+    }
+    // The next command rotates.
+    ask(&s, &s.target, &ep, Op::Uptime, CommandId::new(), &[]).await;
+    let ops = std::fs::read_to_string(s.paths.ops()).unwrap();
+    assert!(ops.len() < 10_000, "{}", ops.len());
+    assert!(!ops.contains(&old.to_string()));
+    let rotated = s.paths.ops().with_extension("jsonl.1");
+    assert!(
+        std::fs::read_to_string(rotated)
+            .unwrap()
+            .contains(&old.to_string())
+    );
+
+    // A new agent process reads only the new file and still knows both commands.
+    let target = run_agent(&s.paths, |_| Err("test: no OS call".into()), 60_000).await;
+    let ep = dial::bind(&s.controller).await.unwrap();
+    let again = ask(&s, &target, &ep, Op::Uptime, recent, &[]).await;
+    assert_eq!(again.result.state, first.state);
+    assert!(
+        again.unacked.iter().any(|r| r.command_id == power),
+        "{:?}",
+        again.unacked
+    );
+}
