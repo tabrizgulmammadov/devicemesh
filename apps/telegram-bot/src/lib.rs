@@ -2,6 +2,7 @@
 
 pub mod dial;
 pub mod mail;
+pub mod outbox;
 pub mod registry;
 pub mod telegram;
 
