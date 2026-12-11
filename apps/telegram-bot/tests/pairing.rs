@@ -967,7 +967,10 @@ fn same_alias_on_two_devices_asks_which_one_and_the_answer_targets_it() {
 
     for cmd in ["/status", "/restart"] {
         let ask = n.say(&mut bot, &format!("{cmd} laptop"));
-        assert!(ask.starts_with("More than one device has this name"), "{ask}");
+        assert!(
+            ask.starts_with("More than one device has this name"),
+            "{ask}"
+        );
         assert!(ask.contains(&format!("\n{cmd} {a}   Laptop")), "{ask}");
         assert!(ask.contains(&format!("\n{cmd} {b}   LAPTOP")), "{ask}");
         assert!(bot.take_dials().is_empty());
