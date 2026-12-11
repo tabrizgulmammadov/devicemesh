@@ -5,6 +5,7 @@ use devicemesh_agent::node::{Agent, State, addresses, bind};
 use devicemesh_agent::{PairInput, Paths, load, now_ms, pair, pending};
 use devicemesh_protocol::*;
 use devicemesh_store::{Loaded, load_json, save_json};
+use std::net::{Ipv4Addr, UdpSocket};
 use std::time::Duration;
 
 fn ip_changed(paths: &Paths) -> usize {
@@ -77,4 +78,110 @@ async fn ip_changed_is_queued_once_per_new_address_set() {
         "sent set"
     );
     assert_eq!(ip_changed(&paths), at_start + 1);
+}
+
+/// A STUN server on loopback that answers each binding request with the next address, then stops.
+fn stun_server(answers: Vec<Ipv4Addr>) -> String {
+    let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let addr = socket.local_addr().unwrap().to_string();
+    std::thread::spawn(move || {
+        for ip in answers {
+            let mut buf = [0u8; 64];
+            let (_, client) = socket.recv_from(&mut buf).unwrap();
+            let mut m = vec![0x01, 0x01, 0x00, 0x0c, 0x21, 0x12, 0xa4, 0x42];
+            m.extend_from_slice(&buf[8..20]);
+            m.extend_from_slice(&[0x00, 0x20, 0x00, 0x08, 0x00, 0x01, 0xa1, 0x47]);
+            m.extend(
+                ip.octets()
+                    .iter()
+                    .zip([0x21, 0x12, 0xa4, 0x42])
+                    .map(|(a, k)| a ^ k),
+            );
+            socket.send_to(&m, client).unwrap();
+        }
+    });
+    addr
+}
+
+/// `public_ipv4` of the newest queued `BOOT` or `IP_CHANGED` event.
+fn sent_public_ipv4(paths: &Paths, key: &VerifyingKey) -> Option<Ipv4Addr> {
+    let item = pending(paths).unwrap().pop().unwrap();
+    let event: Event = item.envelope.open(Kind::Event, key).unwrap();
+    match event.data {
+        EventData::Boot { addresses, .. } | EventData::IpChanged { addresses } => {
+            addresses.public_ipv4
+        }
+        other => panic!("not an address event: {}", other.type_name()),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn public_ipv4_from_stun_goes_out_when_it_changes() {
+    let dir = std::env::temp_dir().join(format!("dm-pub4-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let paths = Paths::new(dir);
+    let code = PairingCode {
+        pairing_id: PairingId::new(),
+        secret: random_bytes().unwrap(),
+        owner_id: OwnerId::new(),
+        controller_key: generate_signing_key().unwrap().verifying_key(),
+        expires_at: now_ms() + 600_000,
+    };
+    pair(
+        &paths,
+        PairInput {
+            code: &code.encode(),
+            alias: "TEST-PC",
+            mail_address: "owner@example.com",
+            smtp_server: "smtp.example.com:465",
+            mail_password: "unused".into(),
+            now_ms: now_ms(),
+        },
+    )
+    .unwrap();
+    let (secret, mut config) = load(&paths).unwrap();
+    let key = secret.signing_key().unwrap().verifying_key();
+    let first: Ipv4Addr = "203.0.113.7".parse().unwrap();
+    let second: Ipv4Addr = "198.51.100.9".parse().unwrap();
+    config.stun_servers = vec![stun_server(vec![first, first, Ipv4Addr::LOCALHOST, second])];
+    let endpoint = bind(&secret.signing_key().unwrap(), 0).await.unwrap();
+    for _ in 0..50 {
+        if !addresses(&endpoint, 0).1.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    let agent = Agent::open(&paths, &secret, &config).unwrap();
+    agent.refresh_public_ipv4().await.unwrap();
+    agent.queue_start(&endpoint, now_ms()).unwrap();
+    assert_eq!(sent_public_ipv4(&paths, &key), Some(first), "start event");
+    let queued = pending(&paths).unwrap().len();
+
+    agent.refresh_public_ipv4().await.unwrap();
+    assert!(
+        !agent.queue_addr_change(&endpoint, now_ms()).unwrap(),
+        "same answer"
+    );
+    assert!(
+        agent.refresh_public_ipv4().await.is_err(),
+        "a loopback answer is not a public IPv4"
+    );
+    assert!(
+        !agent.queue_addr_change(&endpoint, now_ms()).unwrap(),
+        "a bad answer keeps the last one"
+    );
+    let agent = Agent::open(&paths, &secret, &config).unwrap();
+    assert!(
+        !agent.queue_addr_change(&endpoint, now_ms()).unwrap(),
+        "a restart keeps the last sent answer"
+    );
+    assert_eq!(pending(&paths).unwrap().len(), queued);
+
+    agent.refresh_public_ipv4().await.unwrap();
+    assert!(
+        agent.queue_addr_change(&endpoint, now_ms()).unwrap(),
+        "new answer"
+    );
+    assert_eq!(sent_public_ipv4(&paths, &key), Some(second));
 }

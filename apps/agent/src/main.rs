@@ -1,5 +1,5 @@
 use devicemesh_agent::mail::{flush, send_loop, smtp_transport};
-use devicemesh_agent::node::{ADDR_QUIET, Agent, bind, serve, settle};
+use devicemesh_agent::node::{ADDR_QUIET, Agent, PUBLIC_IPV4_EVERY, bind, serve, settle};
 use devicemesh_agent::{PairInput, Paths, default_dir, load, now_ms, pair};
 use devicemesh_protocol::fingerprint;
 use std::process::ExitCode;
@@ -25,15 +25,32 @@ async fn run_agent(
     let agent = Arc::new(Agent::open(&paths, &secret, &config)?);
     let endpoint = bind(&secret.signing_key()?, config.listen_port).await?;
     println!("Listening on {:?}", endpoint.bound_sockets());
+    if let Err(e) = agent.refresh_public_ipv4().await {
+        eprintln!("{e}");
+    }
     for event in agent.queue_start(&endpoint, now_ms())? {
         println!("{event} queued.");
     }
     let wake = Arc::new(Notify::new());
     // iroh follows the OS network changes; IP_CHANGED goes out once the new set is stable.
+    // The timer catches a new public IPv4 behind NAT, where no local address changes.
     let (a, e, w) = (agent.clone(), endpoint.clone(), wake.clone());
     tokio::spawn(async move {
         let mut watcher = e.watch_addr();
-        while settle(&mut watcher, ADDR_QUIET).await {
+        let mut timer = tokio::time::interval_at(
+            tokio::time::Instant::now() + PUBLIC_IPV4_EVERY,
+            PUBLIC_IPV4_EVERY,
+        );
+        // After a sleep, one ask, not one per missed period.
+        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                settled = settle(&mut watcher, ADDR_QUIET) => if !settled { break },
+                _ = timer.tick() => {}
+            }
+            if let Err(err) = a.refresh_public_ipv4().await {
+                eprintln!("{err}");
+            }
             match a.queue_addr_change(&e, now_ms()) {
                 Ok(true) => {
                     println!("IP_CHANGED queued.");

@@ -4,7 +4,6 @@ use crate::{AGENT_VERSION, stun};
 use devicemesh_protocol::OpState;
 use iroh::Endpoint;
 use std::net::Ipv6Addr;
-use std::time::Duration;
 use sysinfo::System;
 
 /// `3 d 4 h 5 m` for a number of seconds.
@@ -71,18 +70,8 @@ pub fn net_diag(endpoint: &Endpoint) -> OpState {
 
 /// Public IPv4 from the first STUN server that answers; public IPv6 from the endpoint addresses.
 pub fn public_ip(servers: &[String], ipv6: Option<Ipv6Addr>) -> OpState {
-    let mut errors = Vec::new();
-    let mut ipv4 = None;
-    for server in servers {
-        match stun::query(server, Duration::from_secs(3)) {
-            Ok(addr) => {
-                ipv4 = Some(format!("{} (from {server})", addr.ip()));
-                break;
-            }
-            Err(e) => errors.push(e),
-        }
-    }
-    if ipv4.is_none() && ipv6.is_none() {
+    let ipv4 = stun::public_ipv4(servers, stun::TIMEOUT);
+    if let (Err(errors), None) = (&ipv4, ipv6) {
         return OpState::Failed {
             reason: if servers.is_empty() {
                 "no STUN server configured and no public IPv6".into()
@@ -93,7 +82,10 @@ pub fn public_ip(servers: &[String], ipv6: Option<Ipv6Addr>) -> OpState {
     }
     done(format!(
         "IPv4: {}\nIPv6: {}",
-        ipv4.unwrap_or_else(|| "unknown".into()),
+        ipv4.map_or_else(
+            |_| "unknown".into(),
+            |(ip, server)| format!("{ip} (from {server})")
+        ),
         ipv6.map_or_else(|| "none".into(), |ip| ip.to_string())
     ))
 }
