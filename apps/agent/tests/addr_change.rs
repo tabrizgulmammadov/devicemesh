@@ -1,7 +1,7 @@
 //! `IP_CHANGED` after start (docs/NETWORKING.md): queued only when the address set differs from the last sent set.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use devicemesh_agent::node::{Agent, State, addresses, bind};
+use devicemesh_agent::node::{Agent, PUBLIC_IPV4_EVERY, PUBLIC_IPV4_RETRY, State, addresses, bind};
 use devicemesh_agent::{PairInput, Paths, load, now_ms, pair, pending};
 use devicemesh_protocol::*;
 use devicemesh_store::{Loaded, load_json, save_json};
@@ -138,18 +138,18 @@ async fn public_ipv4_from_stun_goes_out_when_it_changes() {
     }
 
     let agent = Agent::open(&paths, &secret, &config).unwrap();
-    agent.refresh_public_ipv4().await.unwrap();
+    agent.refresh_public_ipv4(now_ms()).await.unwrap();
     agent.queue_start(&endpoint, now_ms()).unwrap();
     assert_eq!(sent_public_ipv4(&paths, &key), Some(first), "start event");
     let queued = pending(&paths).unwrap().len();
 
-    agent.refresh_public_ipv4().await.unwrap();
+    agent.refresh_public_ipv4(now_ms()).await.unwrap();
     assert!(
         !agent.queue_addr_change(&endpoint, now_ms()).unwrap(),
         "same answer"
     );
     assert!(
-        agent.refresh_public_ipv4().await.is_err(),
+        agent.refresh_public_ipv4(now_ms()).await.is_err(),
         "a loopback answer is not a public IPv4"
     );
     assert!(
@@ -163,7 +163,7 @@ async fn public_ipv4_from_stun_goes_out_when_it_changes() {
     );
     assert_eq!(pending(&paths).unwrap().len(), queued);
 
-    agent.refresh_public_ipv4().await.unwrap();
+    agent.refresh_public_ipv4(now_ms()).await.unwrap();
     assert!(
         agent.queue_addr_change(&endpoint, now_ms()).unwrap(),
         "new answer"
@@ -255,4 +255,70 @@ async fn start_after_a_crash_on_the_same_boot_sends_recovered_and_after_a_clean_
     agent.stopped().unwrap();
     let queued = start();
     assert!(!has(&queued, "RECOVERED"), "clean stop: {queued:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn network_outage_of_30_minutes_gives_one_recovered_with_its_length() {
+    let paths = paired("dm-outage");
+    let (secret, mut config) = load(&paths).unwrap();
+    let key = secret.signing_key().unwrap().verifying_key();
+    let first: Ipv4Addr = "203.0.113.7".parse().unwrap();
+    let second: Ipv4Addr = "198.51.100.9".parse().unwrap();
+    let none = Ipv4Addr::LOCALHOST;
+    config.stun_servers = vec![stun_server(vec![first, none, first, none, none, second])];
+    let endpoint = bind(&secret.signing_key().unwrap(), 0).await.unwrap();
+    for _ in 0..50 {
+        if !addresses(&endpoint, 0).1.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let t0 = now_ms();
+    let min = |m: u64| t0 + m * 60_000;
+
+    let agent = Agent::open(&paths, &secret, &config).unwrap();
+    agent.refresh_public_ipv4(t0).await.unwrap();
+    agent.queue_start(&endpoint, t0).unwrap();
+    assert_eq!(agent.next_public_ipv4_ask(), PUBLIC_IPV4_EVERY);
+    let queued = pending(&paths).unwrap().len();
+
+    assert!(agent.refresh_public_ipv4(min(1)).await.is_err());
+    assert_eq!(agent.next_public_ipv4_ask(), PUBLIC_IPV4_RETRY, "ask soon");
+    agent.refresh_public_ipv4(min(10)).await.unwrap();
+    assert!(
+        !agent.queue_addr_change(&endpoint, min(10)).unwrap(),
+        "a 9-minute outage gives no event"
+    );
+    assert_eq!(agent.next_public_ipv4_ask(), PUBLIC_IPV4_EVERY);
+
+    assert!(agent.refresh_public_ipv4(min(20)).await.is_err());
+    assert!(agent.refresh_public_ipv4(min(40)).await.is_err());
+    agent.refresh_public_ipv4(min(51)).await.unwrap();
+    assert!(agent.queue_addr_change(&endpoint, min(51)).unwrap());
+    assert!(
+        !agent.queue_addr_change(&endpoint, min(52)).unwrap(),
+        "one event"
+    );
+
+    let items = pending(&paths).unwrap();
+    assert_eq!(items.len(), queued + 1);
+    let event: Event = items
+        .last()
+        .unwrap()
+        .envelope
+        .open(Kind::Event, &key)
+        .unwrap();
+    let EventData::Recovered {
+        reason,
+        outage_ms,
+        addresses,
+        recovered,
+    } = event.data
+    else {
+        panic!("not RECOVERED: {}", event.data.type_name());
+    };
+    assert_eq!(reason, RECOVERED_NETWORK_OUTAGE);
+    assert_eq!(outage_ms, 31 * 60_000, "from the first failed ask");
+    assert_eq!(addresses.public_ipv4, Some(second));
+    assert!(recovered.is_empty());
 }
