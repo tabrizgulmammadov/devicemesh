@@ -33,7 +33,7 @@ fn device(reg: &mut Registry, alias: &str, approve: bool) -> Dev {
     Dev { id, key }
 }
 
-fn ip_event(reg: &Registry, dev: &Dev, names: DeviceId, seq: u64, ip: &str) -> Envelope {
+fn signed(reg: &Registry, dev: &Dev, names: DeviceId, seq: u64, data: EventData) -> Envelope {
     let ev = Event {
         owner_id: reg.owner_id.unwrap(),
         device_id: names,
@@ -42,14 +42,28 @@ fn ip_event(reg: &Registry, dev: &Dev, names: DeviceId, seq: u64, ip: &str) -> E
         boot_id: "b".into(),
         created_at: seq,
         agent_version: "0.1.0".into(),
-        data: EventData::IpChanged {
-            addresses: Addresses {
-                public_ipv4: Some(ip.parse().unwrap()),
-                ..Default::default()
-            },
-        },
+        data,
     };
     Envelope::seal(Kind::Event, &ev, &dev.key).unwrap()
+}
+
+fn public(ip: &str) -> Addresses {
+    Addresses {
+        public_ipv4: Some(ip.parse().unwrap()),
+        ..Default::default()
+    }
+}
+
+fn ip_event(reg: &Registry, dev: &Dev, names: DeviceId, seq: u64, ip: &str) -> Envelope {
+    signed(
+        reg,
+        dev,
+        names,
+        seq,
+        EventData::IpChanged {
+            addresses: public(ip),
+        },
+    )
 }
 
 fn ip_of(reg: &Registry, id: DeviceId) -> Option<String> {
@@ -109,6 +123,46 @@ fn older_ip_event_arriving_late_does_not_overwrite_newer_ip() {
         }
     );
     assert_eq!(ip_of(&reg, d.id).unwrap(), "198.51.100.20");
+}
+
+#[test]
+fn events_in_reverse_order_are_all_applied_and_each_field_keeps_its_newest_value() {
+    let mut reg = Registry::new(OwnerId::new());
+    let d = device(&mut reg, "A", true);
+    let vpn = vec!["100.64.0.7".parse().unwrap()];
+    let boot = signed(
+        &reg,
+        &d,
+        d.id,
+        NOW + 10,
+        EventData::Boot {
+            boot_time: NOW + 5,
+            addresses: public("198.51.100.10"),
+            recovered: Vec::new(),
+        },
+    );
+    let ip = ip_event(&reg, &d, d.id, NOW + 20, "198.51.100.20");
+    let vpn_changed = signed(
+        &reg,
+        &d,
+        d.id,
+        NOW + 30,
+        EventData::VpnChanged { vpn: vpn.clone() },
+    );
+    let changed: Vec<bool> = [&vpn_changed, &ip, &boot]
+        .into_iter()
+        .map(|env| match reg.accept_event(env) {
+            Outcome::Applied { changed, .. } => changed,
+            other => panic!("not applied: {other:?}"),
+        })
+        .collect();
+    // The late boot still sets its own field, which no newer event set.
+    assert_eq!(changed, [true, true, true]);
+    let rec = reg.get(d.id).unwrap();
+    assert_eq!(ip_of(&reg, d.id).unwrap(), "198.51.100.20");
+    assert_eq!(rec.vpn.as_ref().unwrap().value, vpn);
+    assert_eq!(rec.last_boot_at.as_ref().unwrap().value, NOW + 5);
+    assert_eq!(rec.last_seen_at, NOW + 30);
 }
 
 #[test]
