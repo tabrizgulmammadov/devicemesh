@@ -133,7 +133,7 @@ fn pair_then_approve_and_it_survives_a_restart() {
 }
 
 #[test]
-fn bad_mac_expired_code_or_restart_rejects_the_request() {
+fn bad_mac_expired_code_or_restart_rejects_the_request_and_only_a_late_one_is_shown() {
     let (paths, mut bot) = setup();
     let mut n = Next(1);
     let code = code_in(&n.say(&mut bot, "/pair"));
@@ -148,12 +148,26 @@ fn bad_mac_expired_code_or_restart_rejects_the_request() {
     assert_eq!(auth(&bot, id), None);
 
     let (late, id, _) = request(&code, "LATE");
+    let note = bot
+        .accept_pair(&late, NOW + PAIRING_TTL_MS + 1)
+        .unwrap()
+        .unwrap();
     assert!(
-        bot.accept_pair(&late, NOW + PAIRING_TTL_MS + 1)
+        note.starts_with("A pairing request came after its code expired."),
+        "{note}"
+    );
+    assert_eq!(auth(&bot, id), None);
+    // The note comes once per code: a copy of the mail is only logged.
+    assert!(
+        bot.accept_pair(&late, NOW + PAIRING_TTL_MS + 2)
             .unwrap()
             .is_err()
     );
-    assert_eq!(auth(&bot, id), None);
+    assert!(
+        bot.accept_pair(&forged, NOW + PAIRING_TTL_MS + 2)
+            .unwrap()
+            .is_err()
+    );
 
     // Open codes live in memory only: a restart closes them.
     drop(bot);
@@ -236,8 +250,12 @@ fn revoked_device_cannot_pair_again_with_the_same_id() {
         mac: pair_mac(&code, id, &key.verifying_key()),
     };
     let env = Envelope::seal(Kind::Pair, &again, &key).unwrap();
-    assert!(bot.accept_pair(&env, NOW).unwrap().is_err());
+    assert_eq!(
+        bot.accept_pair(&env, NOW).unwrap().unwrap(),
+        "Pairing request from PC refused: device ID already known. Send /devices to see the known devices."
+    );
     assert_eq!(auth(&bot, id), Some(AuthState::Revoked));
+    assert!(bot.accept_pair(&env, NOW).unwrap().is_err());
 }
 
 #[test]

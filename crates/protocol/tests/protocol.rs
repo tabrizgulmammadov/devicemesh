@@ -297,6 +297,21 @@ fn expired_pairing_code_is_rejected() {
         code.verify_request(&env, code.expires_at + 1).unwrap_err(),
         Error::PairingExpired
     );
+    let guessed = PairingCode {
+        secret: [7; 32],
+        ..code.clone()
+    };
+    let forged = Envelope::seal(
+        Kind::Pair,
+        &pair_request(&guessed, &dk, DeviceId::new()),
+        &dk,
+    )
+    .unwrap();
+    assert_eq!(
+        code.verify_request(&forged, code.expires_at + 1)
+            .unwrap_err(),
+        Error::BadMac
+    );
 }
 
 #[test]

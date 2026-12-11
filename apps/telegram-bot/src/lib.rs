@@ -6,9 +6,10 @@ pub mod registry;
 pub mod telegram;
 
 use devicemesh_protocol::{
-    CommandId, DeviceId, Envelope, Op, OpResult, OpState, OwnerId, PairRequest, PairingCode,
-    PairingId, SigningKey, VerifyingKey, bytes_to_text, fingerprint, generate_signing_key,
-    key_from_text, key_to_text, random_bytes, secret_key_from_text, secret_key_to_text,
+    CommandId, DeviceId, Envelope, Error as ProtocolError, Op, OpResult, OpState, OwnerId,
+    PairRequest, PairingCode, PairingId, SigningKey, VerifyingKey, bytes_to_text, fingerprint,
+    generate_signing_key, key_from_text, key_to_text, random_bytes, secret_key_from_text,
+    secret_key_to_text,
 };
 use devicemesh_store::{Journal, Loaded, StoreError, load_json, save_json, write_atomic};
 use registry::{AuthState, DeviceRecord};
@@ -900,38 +901,53 @@ impl Bot {
     }
 
     /// Pairing path (ADR 0004): a `PAIR_REQUEST` that matches an open code adds
-    /// the device as pending and closes the code. `Ok(Err(reason))` is a rejected
-    /// request; `Ok(Ok(text))` is the message that asks the owner to approve.
+    /// the device as pending and closes the code. `Ok(Ok(text))` is for the owner: the
+    /// message that asks to approve, or why a request with a correct MAC was refused, once
+    /// per code. `Ok(Err(reason))` is only logged, so mail from someone without a code
+    /// cannot reach the owner.
     pub fn accept_pair(
         &mut self,
         env: &Envelope,
         now_ms: u64,
     ) -> Result<Result<String, String>, BotError> {
-        let Some((i, req)) = self
-            .pairing
-            .iter()
-            .enumerate()
-            .find_map(|(i, c)| Some((i, c.verify_request(env, now_ms).ok()?)))
-        else {
+        let Some((i, checked)) = self.pairing.iter().enumerate().find_map(|(i, c)| {
+            match c.verify_request(env, now_ms) {
+                Err(ProtocolError::PairingExpired) => Some((i, None)),
+                r => Some((i, Some(r.ok()?))),
+            }
+        }) else {
             return Ok(Err(
-                "no open pairing code matches (wrong MAC, expired, used, or the bot restarted)"
+                "no pairing code of this bot process matches (wrong MAC, used, or the bot restarted)"
                     .into(),
             ));
         };
+        self.pairing.remove(i);
+        self.keys = Keys::App;
+        let Some(req) = checked else {
+            return Ok(Ok(
+                "A pairing request came after its code expired. I read mail every 2 minutes. \
+                 Send /pair for a new code, then run the pair command on the device again."
+                    .into(),
+            ));
+        };
+        let refused = |why: String| {
+            Ok(Ok(format!(
+                "Pairing request from {} refused: {why}. Send /devices to see the known devices.",
+                shown(&req.alias)
+            )))
+        };
         let print = match key_from_text(&req.device_public_key) {
             Ok(k) => fingerprint(&k),
-            Err(e) => return Ok(Err(e.to_string())),
+            Err(e) => return refused(e.to_string()),
         };
         if let Err(e) = self.state.registry.add_pending(&req) {
-            return Ok(Err(e));
+            return refused(e);
         }
-        self.pairing.remove(i);
         self.journal.append(&Record::DevicePending {
             request: Box::new(req.clone()),
             at: now_ms,
         })?;
         let id = req.device_id;
-        self.keys = Keys::App;
         Ok(Ok(format!(
             "Pairing request\nDevice: {} ({})\nDevice ID: {id}\nFingerprint: {print}\n\n\
              Tap Open DeviceMesh. Compare the fingerprint with the one on the device screen, \
