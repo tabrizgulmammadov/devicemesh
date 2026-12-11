@@ -75,6 +75,7 @@ async fn poll_mail(
     secret: &Secret,
     bot: &mut Bot,
     outbox: &mut Outbox,
+    labels: &mut mail::PendingLabels,
 ) -> Result<(), BotError> {
     let batch = match mail::fetch_new(
         &config.imap_server,
@@ -91,18 +92,26 @@ async fn poll_mail(
         }
     };
     let Some(pos) = batch.position() else {
+        add_labels(
+            config,
+            secret,
+            labels,
+            batch.uid_validity,
+            mail::Labels::new(),
+        )
+        .await;
         return Ok(());
     };
     let mut applied = 0;
     let mut notes = Vec::new();
-    let mut labels = mail::Labels::new();
+    let mut new_labels = mail::Labels::new();
     for (uid, raw) in &batch.messages {
         match mail::apply(&mut bot.state.registry, raw) {
             MailOutcome::Event(Outcome::Applied {
                 device, results, ..
             }) => {
                 applied += 1;
-                labels.entry(device).or_default().push(*uid);
+                new_labels.entry(device).or_default().push(*uid);
                 for note in bot.late_results(device, &results, now_ms())? {
                     notes.push((note, Keys::App));
                 }
@@ -130,17 +139,7 @@ async fn poll_mail(
         batch.messages.len(),
         pos.last_uid
     );
-    if let Err(e) = mail::add_labels(
-        &config.imap_server,
-        &config.mail_address,
-        &secret.mail_password,
-        batch.uid_validity,
-        &labels,
-    )
-    .await
-    {
-        eprintln!("Labels not added: {e}");
-    }
+    add_labels(config, secret, labels, batch.uid_validity, new_labels).await;
     for (note, keys) in notes {
         eprintln!("{note}");
         if let Some(chat) = bot.owner_user {
@@ -148,6 +147,32 @@ async fn poll_mail(
         }
     }
     Ok(())
+}
+
+/// Add the new labels and the ones that failed before. A failure keeps them for the next poll.
+async fn add_labels(
+    config: &Config,
+    secret: &Secret,
+    pending: &mut mail::PendingLabels,
+    uid_validity: u32,
+    new: mail::Labels,
+) {
+    pending.add(uid_validity, new);
+    if pending.labels.is_empty() {
+        return;
+    }
+    match mail::add_labels(
+        &config.imap_server,
+        &config.mail_address,
+        &secret.mail_password,
+        pending.uid_validity,
+        &pending.labels,
+    )
+    .await
+    {
+        Ok(()) => pending.labels.clear(),
+        Err(e) => eprintln!("Labels not added: {e}; retry at the next poll"),
+    }
 }
 
 /// Long-poll Telegram until the process stops. Network errors retry with backoff;
@@ -179,6 +204,7 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     let mut outbox = Outbox::default();
+    let mut labels = mail::PendingLabels::default();
     for note in bot.interrupted(now_ms())? {
         eprintln!("{note}");
         if let Some(chat) = bot.owner_user {
@@ -196,7 +222,7 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
         let polled = tokio::select! {
             r = tg.get_updates(bot.offset()) => r,
             _ = mail_tick.tick() => {
-                poll_mail(paths, &config, &secret, &mut bot, &mut outbox).await?;
+                poll_mail(paths, &config, &secret, &mut bot, &mut outbox, &mut labels).await?;
                 outbox.flush(&tg, |k| buttons(&config, &bot, k)).await;
                 delete_closed_codes(&tg, &mut bot).await;
                 continue;

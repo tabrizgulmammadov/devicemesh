@@ -260,3 +260,19 @@ fn forged_signature_with_a_known_signer_is_quarantined() {
     ));
     assert_eq!(serde_json::to_value(reg.get(id)).unwrap(), before);
 }
+
+#[test]
+fn failed_labels_wait_for_the_next_poll_while_the_uids_stay_valid() {
+    let (a, b) = (DeviceId::new(), DeviceId::new());
+    let mut pending = PendingLabels::default();
+    pending.add(7, Labels::from([(a, vec![12, 10])]));
+    pending.add(7, Labels::from([(a, vec![11, 12]), (b, vec![13])]));
+    assert_eq!(
+        pending.labels,
+        Labels::from([(a, vec![10, 11, 12]), (b, vec![13])])
+    );
+    // A new UIDVALIDITY: the old UIDs name other mail now.
+    pending.add(8, Labels::from([(b, vec![1])]));
+    assert_eq!(pending.uid_validity, 8);
+    assert_eq!(pending.labels, Labels::from([(b, vec![1])]));
+}
