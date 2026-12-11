@@ -209,13 +209,13 @@ pub struct Dial {
     pub ack: Vec<CommandId>,
 }
 
-/// Buttons under one reply (ADR 0013).
+/// Buttons under one reply (ADR 0013, ADR 0018).
 #[derive(Debug, PartialEq, Eq)]
 pub enum Keys {
     /// The Mini App button only.
     App,
     /// Reply keyboard buttons that send these exact commands, above the Mini App button.
-    /// The confirm step for what the page asks: the page itself cannot press them.
+    /// The confirm step of a typed restart or shutdown (the text fallback, ADR 0018).
     Commands(Vec<String>),
     /// An inline button that copies the pairing code in Telegram, so the page never sees it.
     Copy(String),
@@ -707,11 +707,19 @@ impl Bot {
                     self.state.registry.devices().count()
                 ),
                 Some(AppAction::Pair) => self.open_pairing(now_ms)?,
-                Some(AppAction::Approve(id)) => self.ask_approve(id),
-                Some(AppAction::Power(op, id)) => {
-                    self.ask_power(op, &format!("/{}", op_name(op)), &id.to_string(), now_ms)
+                // The owner confirmed in the page; the bot checks the state again (ADR 0018).
+                Some(AppAction::Approve(id)) => self.approve(&id.to_string(), now_ms)?,
+                Some(AppAction::Revoke(id)) => {
+                    if self
+                        .find(&id.to_string(), |a| a != AuthState::Revoked)
+                        .is_some()
+                    {
+                        self.revoke(&id.to_string(), now_ms)?
+                    } else {
+                        "No device to revoke has this Device ID. Tap Open DeviceMesh to see them."
+                            .into()
+                    }
                 }
-                Some(AppAction::Revoke(id)) => self.ask_revoke(id),
                 Some(AppAction::Run(op, id)) => {
                     let cmd = format!("/{}", op_name(op));
                     let reply = self.command(
@@ -851,57 +859,15 @@ impl Bot {
             at: now_ms,
         })?;
         let id = req.device_id;
-        self.keys = Keys::Commands(vec![format!("/approve {id}"), format!("/revoke {id}")]);
+        self.keys = Keys::App;
         Ok(Ok(format!(
             "Pairing request\nDevice: {} ({})\nDevice ID: {id}\nFingerprint: {print}\n\n\
-             Compare the fingerprint with the one on the device screen.\n\
-             If they are the same, tap or send:\n/approve {id}\n\
-             If not, tap or send:\n/revoke {id}",
+             Tap Open DeviceMesh. Compare the fingerprint with the one on the device screen, \
+             then tap Approve, or Reject if they differ.\n\
+             Without the app, send:\n/approve {id}\nor\n/revoke {id}",
             shown(&req.alias),
             shown(&req.os),
         )))
-    }
-
-    /// The page asks to approve: the bot shows the fingerprint from its registry and the
-    /// button that approves. An altered page cannot approve without the owner (T24).
-    fn ask_approve(&mut self, id: DeviceId) -> String {
-        let Some(rec) = self
-            .state
-            .registry
-            .get(id)
-            .filter(|d| d.auth == AuthState::Pending)
-        else {
-            return "No pending device has this Device ID. Tap Open DeviceMesh to see them.".into();
-        };
-        let print = key_from_text(&rec.public_key)
-            .map_or_else(|e| format!("unreadable key: {e}"), |k| fingerprint(&k));
-        let text = format!(
-            "Approve {}?\nDevice ID: {id}\nFingerprint: {print}\n\n\
-             Compare the fingerprint with the one on the device screen. \
-             If they are the same, tap /approve. If not, tap /revoke.",
-            alias(rec)
-        );
-        self.keys = Keys::Commands(vec![format!("/approve {id}"), format!("/revoke {id}")]);
-        text
-    }
-
-    fn ask_revoke(&mut self, id: DeviceId) -> String {
-        let Some(rec) = self
-            .state
-            .registry
-            .get(id)
-            .filter(|d| d.auth != AuthState::Revoked)
-        else {
-            return "No device to revoke has this Device ID. Tap Open DeviceMesh to see them."
-                .into();
-        };
-        let text = format!(
-            "Revoke {}?\nDevice ID: {id}\n\nIts events are then rejected, and it must pair again. \
-             Tap /revoke to confirm.",
-            alias(rec)
-        );
-        self.keys = Keys::Commands(vec![format!("/revoke {id}")]);
-        text
     }
 
     /// A device by its full Device ID, so a similar alias can never be approved or revoked by mistake.
@@ -1102,6 +1068,10 @@ impl Bot {
                     "a": alias(d),
                     "o": d.os.as_ref().map_or("?".into(), |f| shown(&f.value)),
                     "s": format!("{:?}", d.auth).to_lowercase(),
+                    // Shown in the page's Approve warning. A public key hash, not a secret.
+                    "f": (d.auth == AuthState::Pending).then(|| {
+                        key_from_text(&d.public_key).map_or_else(|_| "?".into(), |k| fingerprint(&k))
+                    }),
                     "l": self.last.get(&d.device_id).map(|l| serde_json::json!({
                         "op": op_name(l.op),
                         "r": l.outcome,
@@ -1148,16 +1118,15 @@ pub enum AppAction {
     Pair,
     Approve(DeviceId),
     Revoke(DeviceId),
-    /// A read-only operation on an authorized device.
+    /// An operation on an authorized device. The page confirmed restart and shutdown (ADR 0018).
     Run(Op, DeviceId),
-    /// Restart or shutdown: the bot only asks; the owner confirms in the chat.
-    Power(Op, DeviceId),
     /// Spike check: the bot received `sendData`.
     Ping,
 }
 
 impl AppAction {
-    /// `{"v":1,"op":"...","dev":"<Device ID>"}`, `dev` only where the action needs it.
+    /// `{"v":2,"op":"...","dev":"<Device ID>"}`, `dev` only where the action needs it.
+    /// Version 1 pages asked only; they get no action, so a cached old page cannot act without a warning.
     /// Anything else, extra fields included, is None.
     pub fn parse(data: &str) -> Option<Self> {
         #[derive(Deserialize)]
@@ -1172,7 +1141,7 @@ impl AppAction {
             return None;
         }
         let w: Wire = serde_json::from_str(data).ok()?;
-        if w.v != 1 {
+        if w.v != 2 {
             return None;
         }
         Some(match (w.op.as_str(), w.dev) {
@@ -1185,8 +1154,8 @@ impl AppAction {
             ("uptime", Some(id)) => Self::Run(Op::Uptime, id),
             ("netdiag", Some(id)) => Self::Run(Op::NetDiag, id),
             ("publicip", Some(id)) => Self::Run(Op::PublicIp, id),
-            ("restart", Some(id)) => Self::Power(Op::Restart, id),
-            ("shutdown", Some(id)) => Self::Power(Op::Shutdown, id),
+            ("restart", Some(id)) => Self::Run(Op::Restart, id),
+            ("shutdown", Some(id)) => Self::Run(Op::Shutdown, id),
             _ => return None,
         })
     }

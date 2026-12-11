@@ -268,15 +268,15 @@ fn app(id: i64, from: i64, data: &str) -> Update {
 #[test]
 fn mini_app_data_is_parsed_strictly() {
     assert_eq!(
-        AppAction::parse(r#"{"v":1,"op":"devices"}"#),
+        AppAction::parse(r#"{"v":2,"op":"devices"}"#),
         Some(AppAction::Devices)
     );
     assert_eq!(
-        AppAction::parse(r#"{"v":1,"op":"pair"}"#),
+        AppAction::parse(r#"{"v":2,"op":"pair"}"#),
         Some(AppAction::Pair)
     );
     assert_eq!(
-        AppAction::parse(r#"{"v":1,"op":"ping"}"#),
+        AppAction::parse(r#"{"v":2,"op":"ping"}"#),
         Some(AppAction::Ping)
     );
     let id = DeviceId::new();
@@ -287,25 +287,26 @@ fn mini_app_data_is_parsed_strictly() {
         ("uptime", AppAction::Run(Op::Uptime, id)),
         ("netdiag", AppAction::Run(Op::NetDiag, id)),
         ("publicip", AppAction::Run(Op::PublicIp, id)),
-        ("restart", AppAction::Power(Op::Restart, id)),
-        ("shutdown", AppAction::Power(Op::Shutdown, id)),
+        ("restart", AppAction::Run(Op::Restart, id)),
+        ("shutdown", AppAction::Run(Op::Shutdown, id)),
     ] {
-        let data = format!(r#"{{"v":1,"op":"{op}","dev":"{id}"}}"#);
+        let data = format!(r#"{{"v":2,"op":"{op}","dev":"{id}"}}"#);
         assert_eq!(AppAction::parse(&data), Some(want), "{data}");
     }
-    let long = format!(r#"{{"v":1,"op":"ping","x":"{}"}}"#, "a".repeat(5000));
-    let confirm = format!(r#"{{"v":1,"op":"restart confirm","dev":"{id}"}}"#);
-    let extra = format!(r#"{{"v":1,"op":"status","dev":"{id}","x":1}}"#);
-    let dev_on_list = format!(r#"{{"v":1,"op":"devices","dev":"{id}"}}"#);
+    let long = format!(r#"{{"v":2,"op":"ping","x":"{}"}}"#, "a".repeat(5000));
+    let confirm = format!(r#"{{"v":2,"op":"restart confirm","dev":"{id}"}}"#);
+    let extra = format!(r#"{{"v":2,"op":"status","dev":"{id}","x":1}}"#);
+    let dev_on_list = format!(r#"{{"v":2,"op":"devices","dev":"{id}"}}"#);
     for bad in [
-        r#"{"v":2,"op":"devices"}"#,
-        r#"{"v":1,"op":"restart"}"#,
+        // A page from before ADR 0018 asked only; it must not act now.
+        r#"{"v":1,"op":"devices"}"#,
+        r#"{"v":2,"op":"restart"}"#,
         confirm.as_str(),
         extra.as_str(),
         dev_on_list.as_str(),
-        r#"{"v":1,"op":"approve","dev":"x"}"#,
-        r#"{"v":1,"op":"status"}"#,
-        r#"{"v":1}"#,
+        r#"{"v":2,"op":"approve","dev":"x"}"#,
+        r#"{"v":2,"op":"status"}"#,
+        r#"{"v":2}"#,
         "not json",
         "",
         long.as_str(),
@@ -315,53 +316,61 @@ fn mini_app_data_is_parsed_strictly() {
 }
 
 #[test]
-fn mini_app_data_only_from_the_owner_and_never_approves() {
+fn mini_app_data_only_from_the_owner_approves_and_revokes() {
+    use base64::Engine;
     let (_, mut bot) = setup();
     let mut n = Next(1);
     let code = code_in(&n.say(&mut bot, "/pair"));
     let (env, id, key) = request(&code, "OFFICE-PC");
-    bot.accept_pair(&env, NOW).unwrap().unwrap();
-    let both = Keys::Commands(vec![format!("/approve {id}"), format!("/revoke {id}")]);
-    assert_eq!(bot.take_keys(), both);
+    let ask = bot.accept_pair(&env, NOW).unwrap().unwrap();
+    assert!(ask.contains("Open DeviceMesh"), "{ask}");
+    assert_eq!(bot.take_keys(), Keys::App);
 
     assert!(
-        bot.handle(&app(10, 999, r#"{"v":1,"op":"devices"}"#), NOW)
+        bot.handle(&app(10, 999, r#"{"v":2,"op":"devices"}"#), NOW)
             .unwrap()
             .is_none()
     );
     let list = bot
-        .handle(&app(11, OWNER, r#"{"v":1,"op":"devices"}"#), NOW)
+        .handle(&app(11, OWNER, r#"{"v":2,"op":"devices"}"#), NOW)
         .unwrap()
         .unwrap()
         .1;
     assert!(list.contains("1 devices"), "{list}");
     assert_eq!(bot.take_keys(), Keys::App);
 
-    // The page asks; the bot shows its own fingerprint and the buttons, and nothing changes.
-    let data = format!(r#"{{"v":1,"op":"approve","dev":"{id}"}}"#);
-    let ask = bot.handle(&app(12, OWNER, &data), NOW).unwrap().unwrap().1;
-    assert!(ask.contains(&fingerprint(&key.verifying_key())), "{ask}");
-    assert_eq!(bot.take_keys(), both);
-    assert_eq!(auth(&bot, id), Some(AuthState::Pending));
-    let data = format!(r#"{{"v":1,"op":"revoke","dev":"{id}"}}"#);
-    bot.handle(&app(13, OWNER, &data), NOW).unwrap();
-    assert_eq!(
-        bot.take_keys(),
-        Keys::Commands(vec![format!("/revoke {id}")])
-    );
-    assert_eq!(auth(&bot, id), Some(AuthState::Pending));
+    // The page shows the fingerprint from the snapshot in its warning before Approve.
+    let base = "https://owner.github.io/devicemesh/";
+    let url = bot.app_url(base, NOW);
+    let frag = url.strip_prefix(&format!("{base}#s=")).unwrap();
+    let snap: serde_json::Value = serde_json::from_slice(
+        &base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(frag)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(snap["d"][0]["f"], fingerprint(&key.verifying_key()));
 
-    // The confirm button sends the text command, which acts.
-    n.0 = 13;
-    assert!(
-        n.say(&mut bot, &format!("/approve {id}"))
-            .starts_with("Approved")
-    );
+    // The owner confirmed in the page (ADR 0018): the bot acts at once.
+    let data = format!(r#"{{"v":2,"op":"approve","dev":"{id}"}}"#);
+    let done = bot.handle(&app(12, OWNER, &data), NOW).unwrap().unwrap().1;
+    assert_eq!(done, "Approved OFFICE-PC.");
     assert_eq!(bot.take_keys(), Keys::App);
-    let data = format!(r#"{{"v":1,"op":"approve","dev":"{id}"}}"#);
-    let again = bot.handle(&app(20, OWNER, &data), NOW).unwrap().unwrap().1;
+    assert_eq!(auth(&bot, id), Some(AuthState::Authorized));
+    let again = bot.handle(&app(13, OWNER, &data), NOW).unwrap().unwrap().1;
     assert!(again.starts_with("No pending device"), "{again}");
-    assert_eq!(bot.take_keys(), Keys::App);
+    let snap_after = bot.app_url(base, NOW);
+    assert!(
+        !snap_after.contains(&fingerprint(&key.verifying_key())),
+        "fingerprint only for pending devices"
+    );
+
+    let data = format!(r#"{{"v":2,"op":"revoke","dev":"{id}"}}"#);
+    let done = bot.handle(&app(14, OWNER, &data), NOW).unwrap().unwrap().1;
+    assert!(done.starts_with("Revoked OFFICE-PC."), "{done}");
+    assert_eq!(auth(&bot, id), Some(AuthState::Revoked));
+    let again = bot.handle(&app(15, OWNER, &data), NOW).unwrap().unwrap().1;
+    assert!(again.starts_with("No device to revoke"), "{again}");
 }
 
 #[test]
@@ -370,7 +379,7 @@ fn mini_app_runs_an_operation_and_the_snapshot_shows_its_outcome() {
     let (_, mut bot) = setup();
     let mut n = Next(1);
     let id = approved(&mut bot, &mut n, "OFFICE-PC");
-    let data = format!(r#"{{"v":1,"op":"uptime","dev":"{id}"}}"#);
+    let data = format!(r#"{{"v":2,"op":"uptime","dev":"{id}"}}"#);
     assert!(bot.handle(&app(30, OWNER, &data), NOW).unwrap().is_none());
     let dials = bot.take_dials();
     let [d] = dials.as_slice() else {
@@ -392,7 +401,7 @@ fn mini_app_runs_an_operation_and_the_snapshot_shows_its_outcome() {
     assert!(code.encode().len() <= 256, "copy_text limit");
     let (env, pending, _) = request(&code, "NEW-PC");
     bot.accept_pair(&env, NOW).unwrap().unwrap();
-    let data = format!(r#"{{"v":1,"op":"status","dev":"{pending}"}}"#);
+    let data = format!(r#"{{"v":2,"op":"status","dev":"{pending}"}}"#);
     let no = bot.handle(&app(40, OWNER, &data), NOW).unwrap().unwrap().1;
     assert!(no.starts_with("No approved device"), "{no}");
     assert!(bot.take_dials().is_empty());
@@ -663,14 +672,18 @@ fn restart_asks_first_and_only_a_fresh_confirm_for_that_device_runs_it() {
     assert!(n.say(&mut bot, &confirm).starts_with("Restart OFFICE-PC?"));
     assert!(bot.take_dials().is_empty());
 
-    // The page only asks: it cannot press the confirm button.
-    let data = format!(r#"{{"v":1,"op":"shutdown","dev":"{a}"}}"#);
-    let page = bot.handle(&app(500, OWNER, &data), NOW).unwrap().unwrap().1;
-    assert!(page.starts_with("Shut down OFFICE-PC?"), "{page}");
-    assert_eq!(
-        bot.take_keys(),
-        Keys::Commands(vec![format!("/shutdown {a} confirm")])
-    );
+    // The owner confirmed in the page (ADR 0018): the bot dials at once.
+    let data = format!(r#"{{"v":2,"op":"shutdown","dev":"{a}"}}"#);
+    assert!(bot.handle(&app(500, OWNER, &data), NOW).unwrap().is_none());
+    let d = only_dial(&mut bot);
+    assert_eq!((d.target.device_id, d.op), (a, Op::Shutdown));
+    let unknown = format!(r#"{{"v":2,"op":"restart","dev":"{}"}}"#, DeviceId::new());
+    let no = bot
+        .handle(&app(501, OWNER, &unknown), NOW)
+        .unwrap()
+        .unwrap()
+        .1;
+    assert!(no.starts_with("No approved device"), "{no}");
     assert!(bot.take_dials().is_empty());
 }
 

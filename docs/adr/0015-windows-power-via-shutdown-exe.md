@@ -1,6 +1,6 @@
 # 0015. Windows restart and shutdown through shutdown.exe with fixed arguments
 
-- Status: Proposed
+- Status: Accepted (owner, 2026-12-11)
 - Date: 2026-12-08
 - Supersedes: the Windows cell "Restart and shutdown" of ADR 0007. The other cells of ADR 0007 stay.
 
@@ -58,4 +58,4 @@ Source: [shutdown command](https://learn.microsoft.com/en-us/windows-server/admi
 - `/s` without `/hybrid` should be a full shutdown, so the boot time changes and ADR 0006 can see the new boot. Not verified on a machine with Fast Startup on.
 
 - Phase 1 test on a real machine: `shutdown.exe` from `NT SERVICE\DeviceMeshAgent` with only `SeShutdownPrivilege` and `SeChangeNotifyPrivilege`. Not verified.
-- Owner decision: keep `/f`, or drop it and accept that an open app can stop a restart.
+- (Decided 2026-12-11) The owner accepted this ADR as written: `/f` stays.

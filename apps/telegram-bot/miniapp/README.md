@@ -12,7 +12,7 @@ The page is a static user interface of the owner's own `devicemesh-bot`. It show
 
 - It has no server code and stores no data.
 - It makes no network calls. Its Content Security Policy allows only the Telegram bridge script.
-- It holds no secret. The bot checks the Telegram user ID of each action. The bot asks for confirmation in the chat before a restart or a shutdown.
+- It holds no secret. The bot checks the Telegram user ID of each action. The page shows a warning and asks for confirmation before approve, reject, revoke, restart and shut down (ADR 0018).
 
 ## Files
 
