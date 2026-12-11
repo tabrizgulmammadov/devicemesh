@@ -71,10 +71,10 @@ Rules:
 - [ ] Wrong target `DeviceId`: rejected.
 - [x] Revoked device: bot does not dial it. (`tests/pairing.rs`, Windows)
 - [x] Agent unavailable: `unreachable` in Telegram. (Unit level: `tests/pairing.rs`, wrong device key: `tests/connection.rs`, Windows)
-- [x] Mini App (ADR 0013): approve and revoke from the page only ask, with chat confirm buttons; a pending device gets no operation; the pairing code and command output never enter the snapshot; strict `sendData` parser with `dev`. (`tests/pairing.rs`, Windows)
+- [x] Mini App (ADR 0018): approve, revoke, restart and shutdown from the page act at once (the page asks first); a repeat finds no pending or no active device; an unknown device gets no dial; `v: 1` is refused; the snapshot has the fingerprint of pending devices only; a pending device gets no operation; the pairing code and command output never enter the snapshot; strict `sendData` parser with `dev`. (`tests/pairing.rs`, Windows)
 - [ ] Mini App inside Telegram: `sendData`, reply keyboard text buttons, `copy_text`. (Not checked)
 - [ ] Agent killed during `status`: bot shows `Result uncertain`.
-- [x] Restart and shutdown ask first. Only the chat confirm for the same device and operation, inside 2 minutes, dials. Another device, another operation, an expired question, a second tap and the Mini App only ask again. (`tests/pairing.rs`, Windows)
+- [x] Restart and shutdown ask first. Only the chat confirm for the same device and operation, inside 2 minutes, dials. Another device, another operation, an expired question and a second tap only ask again. (`tests/pairing.rs`, Windows)
 - [ ] Restart: `Executing`, then `Completed` after the `BOOT` event. (Recovery table: unit tests in `apps/agent/src/power.rs`, Windows. A real reboot: not done.)
 - [ ] Shutdown: `Executing, device offline as expected`, then `Completed` after the next boot inside the 10-minute window. (Recovery table: unit tests, Windows. A real shutdown: not done.)
 - [x] Restart request fails at the OS: `Failed`, with the exit status and the error text. (`tests/connection.rs`, simulated OS refusal, Windows)
