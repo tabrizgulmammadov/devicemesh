@@ -10,6 +10,9 @@ const BINDING_SUCCESS: u16 = 0x0101;
 const MAPPED_ADDRESS: u16 = 0x0001;
 const XOR_MAPPED_ADDRESS: u16 = 0x0020;
 
+/// Wait for one server's answer.
+pub const TIMEOUT: Duration = Duration::from_secs(3);
+
 pub fn request(txid: &[u8; 12]) -> [u8; 20] {
     let mut out = [0u8; 20];
     out[..2].copy_from_slice(&BINDING_REQUEST.to_be_bytes());
@@ -106,6 +109,29 @@ pub fn query(server: &str, timeout: Duration) -> Result<SocketAddr, String> {
             return Ok(addr);
         }
     }
+}
+
+/// The public IPv4 from the first server that answers with one, and that server. Else each error.
+/// The bot dials this address, so a private or loopback answer is not used.
+pub fn public_ipv4(servers: &[String], timeout: Duration) -> Result<(Ipv4Addr, &str), Vec<String>> {
+    let mut errors = Vec::new();
+    for server in servers {
+        match query(server, timeout) {
+            Ok(SocketAddr::V4(a))
+                if !(a.ip().is_private()
+                    || a.ip().is_loopback()
+                    || a.ip().is_link_local()
+                    || a.ip().is_unspecified()
+                    || a.ip().is_broadcast()
+                    || a.ip().is_multicast()) =>
+            {
+                return Ok((*a.ip(), server));
+            }
+            Ok(a) => errors.push(format!("{server}: not a public IPv4: {}", a.ip())),
+            Err(e) => errors.push(e),
+        }
+    }
+    Err(errors)
 }
 
 #[cfg(test)]
