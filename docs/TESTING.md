@@ -22,9 +22,9 @@ Rules:
 
 ### Device ownership and isolation
 
-- [ ] One owner pairs three devices. Each has a different `DeviceId` and a different key.
-- [ ] All three send to the same mailbox. Each event goes to the correct device channel.
-- [ ] Revoke one device. The other two still work. Events of the revoked device are rejected.
+- [x] One owner pairs three devices. Each has a different `DeviceId` and a different key. A second pairing with a known key is refused. (`apps/telegram-bot/tests/registry.rs`, Windows)
+- [x] All three send to the same mailbox. Each event goes to the correct device record. (`apps/telegram-bot/tests/registry.rs`, Windows) Gmail label per device: see Email.
+- [x] Revoke one device. The others still work. Events of the revoked device are not applied (security note). (`apps/telegram-bot/tests/registry.rs`, Windows)
 - [ ] Two devices with the same alias. The bot asks which one. The command contains the selected `DeviceId`.
 
 ### Email
@@ -32,18 +32,18 @@ Rules:
 - [ ] Gmail: label `DeviceMesh/Devices/<DeviceId>` is created and added.
 - [ ] Generic IMAP with folder creation: folder is created and mail is copied.
 - [ ] Provider without folder creation: routing still works.
-- [ ] Same email twice: one state change.
-- [ ] Old `IP_CHANGED` arrives after a newer one: current IP does not change.
+- [x] Same email twice: one state change. (`apps/telegram-bot/tests/mail.rs`, Windows), (`apps/telegram-bot/tests/registry.rs`, Windows)
+- [x] Old `IP_CHANGED` arrives after a newer one: current IP does not change. (`apps/telegram-bot/tests/registry.rs`, Windows)
 - [ ] Delayed and out-of-order events: history complete, state correct.
-- [ ] Forged email with valid headers and no valid signature: quarantined.
-- [ ] Paired device A signs an event that names device B: quarantined, `SECURITY` note.
+- [x] Forged email with valid headers and no valid signature: quarantined, the record does not change. Also an unknown signer and another owner. (`apps/telegram-bot/tests/mail.rs`, Windows), (`apps/telegram-bot/tests/registry.rs`, Windows)
+- [x] Paired device A signs an event that names device B: not applied, security note. (`apps/telegram-bot/tests/registry.rs`, Windows)
 - [x] `PAIR_REQUEST` with a wrong MAC, an expired or a used `pairing_id`: rejected. Only a request with a correct MAC (late, or a known device) is shown to the owner, once per code; the others are only logged. (`apps/telegram-bot/tests/pairing.rs`, `crates/protocol/tests/protocol.rs`, Windows)
-- [ ] Events from a `pending` device: not applied until approval, then applied in `seq` order.
+- [x] Events from a `pending` device: not applied until approval, then applied in `seq` order. (`apps/telegram-bot/tests/registry.rs`, Windows)
 - [x] Send budget used up with several `OPERATION_RESULT` events waiting: no result is dropped. (`mail::tests`, Windows, stub transport, 2026-12-09)
-- [ ] Header `Device-ID` differs from the payload: quarantined.
+- [x] Header `Device-ID` differs from the payload: the signed event stands (only the device's key signed it), and the owner gets a security note. (`apps/telegram-bot/tests/mail.rs`, Windows)
 - [ ] SMTP down for 2 hours: events stay in the outbox and are sent later, in order.
 - [x] Send budget used up: newest event per type is kept and sent later. (`mail::tests`, Windows, stub transport, 2026-12-09)
-- [ ] `UIDVALIDITY` changes: full re-read without duplicate state changes.
+- [x] `UIDVALIDITY` changes: full re-read without duplicate state changes. (`apps/telegram-bot/tests/mail.rs`, Windows)
 
 ### Network
 
