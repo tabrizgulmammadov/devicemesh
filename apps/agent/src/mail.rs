@@ -291,12 +291,28 @@ mod tests {
     }
 
     #[test]
-    fn failed_send_keeps_order_and_does_not_count_against_the_budget() {
-        let (paths, config, ids) = setup(1, &["BOOT"]);
-        assert!(flush(&paths, &config, &StubTransport::new_error(), NOW).is_err());
+    fn smtp_down_for_two_hours_keeps_the_events_and_sends_them_later_in_order() {
+        let types = ["BOOT", "SECURITY", "OPERATION_RESULT"];
+        let (paths, config, ids) = setup(3, &types);
+        // Tries at the backoff times: 30 s doubling, 1 h at most, so one try within each hour.
+        let mut at = NOW;
+        let mut failures = 0;
+        while at < NOW + 2 * 3_600_000 {
+            assert!(flush(&paths, &config, &StubTransport::new_error(), at).is_err());
+            assert_eq!(pending(&paths).unwrap().len(), 3, "kept after a failure");
+            failures += 1;
+            at += backoff(failures, 255).as_millis() as u64;
+        }
+        assert!(
+            at - NOW <= 3 * 3_600_000,
+            "back within 1 h of the end of the outage"
+        );
+        // A failure does not count against the budget: all 3 fit in a budget of 3.
         let stub = StubTransport::new_ok();
-        assert_eq!(flush(&paths, &config, &stub, NOW).unwrap().sent, 1);
-        assert_eq!(sent_ids(&stub), [ids[0].to_string()]);
+        assert_eq!(flush(&paths, &config, &stub, at).unwrap().sent, 3);
+        let expected: Vec<String> = ids.iter().map(ToString::to_string).collect();
+        assert_eq!(sent_ids(&stub), expected);
+        assert!(pending(&paths).unwrap().is_empty());
     }
 
     #[test]

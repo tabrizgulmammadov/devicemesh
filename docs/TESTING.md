@@ -41,7 +41,7 @@ Rules:
 - [x] Events from a `pending` device: not applied until approval, then applied in `seq` order. (`apps/telegram-bot/tests/registry.rs`, Windows)
 - [x] Send budget used up with several `OPERATION_RESULT` events waiting: no result is dropped. (`mail::tests`, Windows, stub transport, 2026-12-09)
 - [x] Header `Device-ID` differs from the payload: the signed event stands (only the device's key signed it), and the owner gets a security note. (`apps/telegram-bot/tests/mail.rs`, Windows)
-- [ ] SMTP down for 2 hours: events stay in the outbox and are sent later, in order.
+- [x] SMTP down for 2 hours: events stay in the outbox and are sent later, in order. Three events, failed tries at the backoff times for 2 hours (the next try is at most 1 h + 20 % later), then all three sent in queue order; failures do not use the send budget. (`apps/agent/src/mail.rs` `smtp_down_for_two_hours_*` with a failing stub transport and set times, Windows. A real SMTP outage: not checked.)
 - [x] Send budget used up: newest event per type is kept and sent later. (`mail::tests`, Windows, stub transport, 2026-12-09)
 - [x] `UIDVALIDITY` changes: full re-read without duplicate state changes. (`apps/telegram-bot/tests/mail.rs`, Windows)
 
