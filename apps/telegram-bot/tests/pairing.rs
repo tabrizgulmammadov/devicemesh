@@ -866,3 +866,70 @@ fn a_dial_cut_by_a_bot_crash_is_reported_once_after_restart() {
     );
     assert!(bot.late_results(id, &[done], NOW + 9).unwrap().is_empty());
 }
+
+#[test]
+fn a_full_journal_rotates_and_keeps_every_decision_and_open_command() {
+    let (paths, mut bot) = setup();
+    let mut n = Next(1);
+    let kept = approved(&mut bot, &mut n, "OFFICE-PC");
+    let gone = approved(&mut bot, &mut n, "OLD-PC");
+    n.say(&mut bot, &format!("/revoke {gone}"));
+    let done = n.dial(&mut bot, "/uptime office-pc");
+    bot.finish_dial(&done, Err(dial::DialError("x".into())), NOW)
+        .unwrap();
+    n.0 += 1;
+    let data = format!(r#"{{"v":2,"op":"restart","dev":"{kept}"}}"#);
+    assert!(bot.handle(&app(n.0, OWNER, &data), NOW).unwrap().is_none());
+    let restart = only_dial(&mut bot);
+    let executing = restart_result(&restart, OpState::Executing);
+    bot.finish_dial(
+        &restart,
+        Ok(dial::Answer {
+            result: executing,
+            unacked: Vec::new(),
+        }),
+        NOW,
+    )
+    .unwrap();
+    n.dial(&mut bot, "/status office-pc");
+    let last_update = n.0;
+    drop(bot);
+
+    // Old results fill the journal past 1 MiB.
+    let (mut j, _) =
+        devicemesh_store::Journal::open::<serde_json::Value>(&paths.journal()).unwrap();
+    while !j.is_full().unwrap() {
+        j.append(&serde_json::json!({
+            "rec": "command_done",
+            "command_id": CommandId::new(),
+            "result": { "Err": "x".repeat(100_000) },
+            "at": NOW,
+        }))
+        .unwrap();
+    }
+    drop(j);
+    Bot::open(&paths).unwrap();
+    let size = std::fs::metadata(paths.journal()).unwrap().len();
+    assert!(size < 20_000, "{size}");
+    assert!(paths.journal().with_extension("jsonl.1").exists());
+
+    // Lost state files: the new journal alone rebuilds the decisions.
+    std::fs::remove_file(paths.state()).unwrap();
+    std::fs::remove_file(paths.state().with_extension("json.bak")).unwrap();
+    let mut bot = Bot::open(&paths).unwrap();
+    assert_eq!(bot.owner_user, Some(OWNER));
+    assert_eq!(bot.offset(), Some(last_update + 1));
+    assert_eq!(auth(&bot, kept), Some(AuthState::Authorized));
+    assert_eq!(auth(&bot, gone), Some(AuthState::Revoked));
+    assert_eq!(
+        bot.interrupted(NOW).unwrap(),
+        [
+            "OFFICE-PC status: no answer. The bot stopped while it sent the command. Send it again if you need the result."
+        ]
+    );
+    let final_result = restart_result(&restart, OpState::Completed { output: None });
+    assert_eq!(
+        bot.late_results(kept, &[final_result], NOW).unwrap(),
+        ["OFFICE-PC restart: completed."]
+    );
+}
