@@ -9,7 +9,7 @@ use devicemesh_protocol::{
 };
 use devicemesh_store::{Journal, Loaded, load_json, save_json};
 use iroh::endpoint::{BindOpts, Connection, presets};
-use iroh::{Endpoint, RelayMode, SecretKey};
+use iroh::{Endpoint, RelayMode, SecretKey, Watcher};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -107,6 +107,23 @@ pub fn addresses(endpoint: &Endpoint, now_ms: u64) -> (Addresses, Vec<SocketAddr
         discovered_at: now_ms,
     };
     (found, addrs)
+}
+
+/// An address set must stay the same this long before it goes out in `IP_CHANGED` (docs/NETWORKING.md).
+pub const ADDR_QUIET: Duration = Duration::from_secs(60);
+
+/// Wait for a change, then until no change came for `quiet`. False when the source is gone.
+pub async fn settle<W: Watcher>(watcher: &mut W, quiet: Duration) -> bool {
+    if watcher.updated().await.is_err() {
+        return false;
+    }
+    loop {
+        match tokio::time::timeout(quiet, watcher.updated()).await {
+            Err(_) => return true,
+            Ok(Err(_)) => return false,
+            Ok(Ok(_)) => {}
+        }
+    }
 }
 
 /// Everything one agent process shares between connections.
@@ -247,14 +264,35 @@ impl Agent {
             let data = EventData::OperationResult { results: recovered };
             queued.push(self.queue_event(&mut inner, data, now_ms)?);
         }
-        if !addrs.is_empty() && addrs != inner.state.sent_addrs {
-            let data = EventData::IpChanged { addresses: found };
-            queued.push(self.queue_event(&mut inner, data, now_ms)?);
-            inner.state.sent_addrs = addrs;
+        if self.queue_ip_changed(&mut inner, found, addrs, now_ms)? {
+            queued.push("IP_CHANGED");
         }
         inner.state.boot_id = Some(boot);
         save_json(&self.paths.state(), &inner.state)?;
         Ok(queued)
+    }
+
+    /// Queue `IP_CHANGED` if the endpoint addresses differ from the last sent set.
+    pub fn queue_addr_change(&self, endpoint: &Endpoint, now_ms: u64) -> Result<bool, AgentError> {
+        let (found, addrs) = addresses(endpoint, now_ms);
+        let mut inner = self.lock()?;
+        self.queue_ip_changed(&mut inner, found, addrs, now_ms)
+    }
+
+    fn queue_ip_changed(
+        &self,
+        inner: &mut Inner,
+        found: Addresses,
+        addrs: Vec<SocketAddr>,
+        now_ms: u64,
+    ) -> Result<bool, AgentError> {
+        if addrs.is_empty() || addrs == inner.state.sent_addrs {
+            return Ok(false);
+        }
+        self.queue_event(inner, EventData::IpChanged { addresses: found }, now_ms)?;
+        inner.state.sent_addrs = addrs;
+        save_json(&self.paths.state(), &inner.state)?;
+        Ok(true)
     }
 
     fn queue_event(
@@ -538,5 +576,34 @@ pub async fn serve(agent: Arc<Agent>, endpoint: Endpoint) {
             }
             drop(slot);
         });
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use n0_watcher::Watchable;
+
+    #[tokio::test(start_paused = true)]
+    async fn settle_waits_until_the_value_is_quiet() {
+        let value = Watchable::new(0);
+        let mut watcher = value.watch();
+        let start = tokio::time::Instant::now();
+        let task = tokio::spawn(async move { settle(&mut watcher, Duration::from_secs(60)).await });
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        value.set(1).unwrap();
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        value.set(2).unwrap();
+        assert!(task.await.unwrap());
+        assert_eq!(start.elapsed(), Duration::from_secs(100));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn settle_stops_when_the_source_is_gone() {
+        let value = Watchable::new(0);
+        let mut watcher = value.watch();
+        drop(value);
+        assert!(!settle(&mut watcher, Duration::from_secs(60)).await);
     }
 }

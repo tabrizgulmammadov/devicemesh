@@ -58,6 +58,7 @@ Rules:
 - [x] Connection flood: more than 8 connections at one time are refused; a closed one frees its slot. (`tests/connection.rs`, Windows)
 - [x] STUN: foreign packets do not extend the timeout. (`apps/agent/src/stun.rs`, Windows)
 - [ ] Multiple interfaces: all addresses reported.
+- [x] Local address changes: one `IP_CHANGED` after 60 seconds stable, none for the same set. (`node::tests::settle_*` with paused time, `tests/addr_change.rs`, Windows; real run with `ip addr add` and `del` in WSL Ubuntu 26.04, 2026-12-09)
 - [ ] Public IP changes: one `IP_CHANGED` after 60 seconds stable.
 - [ ] Sleep and resume: discovery runs again, no `BOOT` event.
 
