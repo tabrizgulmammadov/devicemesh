@@ -78,10 +78,30 @@ async fn run_agent(
         Err(e) => eprintln!("Mail not sent: {e}"),
     }
     tokio::select! {
-        () = serve(agent, endpoint) => {}
+        () = serve(agent.clone(), endpoint) => {}
         () = stop => {}
     }
+    agent.stopped()?;
     Ok(())
+}
+
+/// Ctrl+C, or SIGTERM from systemd or launchd at a service stop. A signal with no handler never comes.
+async fn stop_signal() {
+    let ctrl_c = async {
+        if tokio::signal::ctrl_c().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    };
+    #[cfg(unix)]
+    if let Ok(mut term) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+    {
+        tokio::select! {
+            _ = term.recv() => {}
+            () = ctrl_c => {}
+        }
+        return;
+    }
+    ctrl_c.await;
 }
 
 fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
@@ -193,7 +213,7 @@ fn run(mut args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             }
             Ok(())
         }
-        Some("run") => runtime()?.block_on(run_agent(paths, std::future::pending())),
+        Some("run") => runtime()?.block_on(run_agent(paths, stop_signal())),
         #[cfg(windows)]
         Some("service") => run_service(&paths),
         Some("id") => {

@@ -18,7 +18,7 @@ iroh = { version = "1.6.0", default-features = false, features = ["portmapper", 
 lettre = { version = "0.11.25", default-features = false, features = ["smtp-transport", "builder", "rustls", "ring", "rustls-native-certs"] }
 serde = { version = "1.0.229", features = ["derive"] }
 sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }
-tokio = { version = "1.54.1", features = ["rt", "macros", "time", "rt-multi-thread", "sync"] }
+tokio = { version = "1.54.1", features = ["rt", "macros", "time", "rt-multi-thread", "sync", "signal"] }
 toml = "1.2.3"
 
 [dev-dependencies]

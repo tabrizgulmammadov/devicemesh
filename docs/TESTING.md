@@ -97,7 +97,7 @@ Rules:
 
 ### Reliability
 
-- [ ] Agent crash: `RECOVERED` event, journal intact.
+- [x] Agent crash: `RECOVERED` event, journal intact. A start on the same boot without a clean stop queues `RECOVERED` (reason `agent_crash`, outage 0: the crash time is not known) with the power results decided at this start; a clean stop (`stopped`, called after SIGTERM, Ctrl+C or the Windows service stop) queues nothing. (`apps/agent/tests/addr_change.rs`, `apps/telegram-bot/tests/connection.rs`, Windows; agent tests also on Linux in WSL. A real systemd or launchd stop: not checked.)
 - [x] Torn last journal line: cut off, earlier records kept. A damaged line in the middle is an error. (`crates/store/tests/store.rs`, Windows)
 - [x] Journal rotation at 1 MiB: a new file starts with the snapshot, two old files stay, a third goes. A crash during the rotation leaves one complete journal. (`crates/store/tests/store.rs`, Windows)
 - [x] Agent `ops.jsonl` past 1 MiB: rotated at the next command; a new agent process still returns the stored result of a recent command ID and still sends an unacked power result; results older than 7 days leave the current file. (`apps/telegram-bot/tests/connection.rs`, Windows). 
