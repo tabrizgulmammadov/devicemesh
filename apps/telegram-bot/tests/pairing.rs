@@ -268,6 +268,12 @@ fn alias_cannot_add_a_fake_line_to_the_approval_message() {
     let lines = ask.lines().filter(|l| l.starts_with("Fingerprint")).count();
     assert_eq!(lines, 1, "{ask}");
     assert!(!ask.contains('\u{202e}'));
+
+    // The bot sets no parse_mode, and the alias keeps no markup characters.
+    let code = code_in(&n.say(&mut bot, "/pair"));
+    let (env, _, _) = request(&code, "<b>PC</b>`x`");
+    let ask = bot.accept_pair(&env, NOW).unwrap().unwrap();
+    assert!(ask.contains("Device: ?b?PC??b??x? ("), "{ask}");
 }
 
 fn app(id: i64, from: i64, data: &str) -> Update {

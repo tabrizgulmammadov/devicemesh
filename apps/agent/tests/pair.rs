@@ -98,6 +98,23 @@ fn damaged_secret_is_never_replaced_silently() {
     assert!(pair(&paths, input(&code().encode())).is_err());
 }
 
+#[test]
+fn deleted_secret_stops_the_agent_with_a_clear_message() {
+    let paths = Paths::new(temp_dir());
+    pair(&paths, input(&code().encode())).unwrap();
+    std::fs::remove_file(paths.secret()).unwrap();
+    let _ = std::fs::remove_file(paths.dir.join("secret.bak"));
+    let Err(e) = load(&paths) else {
+        panic!("an agent without its secret must not load");
+    };
+    let e = e.to_string();
+    assert!(
+        e.contains("no device identity; run `devicemesh-agent pair` first"),
+        "{e}"
+    );
+    assert!(!paths.secret().exists());
+}
+
 /// RFC 5322 unfolding, so that a long subject compares as one line.
 fn unfold(raw: &str) -> String {
     raw.replace("\r\n ", " ").replace("\r\n\t", "\t")
