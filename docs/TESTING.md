@@ -100,7 +100,8 @@ Rules:
 - [ ] Agent crash: `RECOVERED` event, journal intact.
 - [ ] Torn last journal line: cut off, earlier records kept.
 - [x] Journal rotation at 1 MiB: a new file starts with the snapshot, two old files stay, a third goes. A crash during the rotation leaves one complete journal. (`crates/store/tests/store.rs`, Windows)
-- [x] Agent `ops.jsonl` past 1 MiB: rotated at the next command; a new agent process still returns the stored result of a recent command ID and still sends an unacked power result; results older than 7 days leave the current file. (`apps/telegram-bot/tests/connection.rs`, Windows). Bot journal rotation: planned.
+- [x] Agent `ops.jsonl` past 1 MiB: rotated at the next command; a new agent process still returns the stored result of a recent command ID and still sends an unacked power result; results older than 7 days leave the current file. (`apps/telegram-bot/tests/connection.rs`, Windows). 
+- [x] Bot `journal.jsonl` past 1 MiB: rotated at the next open or update; a new bot process with no `state.json` still has the owner binding, each device decision, the update offset, the open dial and the open power command. (`apps/telegram-bot/tests/pairing.rs`, Windows)
 - [ ] Agent `state.json` corrupt: `state.json.bak` and the journal are used. Both state files corrupt: empty state, same `DeviceId`, a `SECURITY` event.
 - [ ] Bot `state.json` and `.bak` corrupt: state rebuilt from the journal. A revoked device stays revoked.
 - [ ] Bot journal also corrupt: the bot stops with a clear error and does not start with an empty registry.
