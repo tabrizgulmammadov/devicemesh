@@ -124,7 +124,7 @@ Now (step 7): no `Requested` message and no edits. The bot journals `command_sen
 ## Rules
 
 - Only the bound user ID in the private chat. Other updates are ignored.
-- No keys, passwords, tokens or pairing secrets in messages, except the pairing code itself, in the owner's private chat. Planned: the bot deletes that message after the device pairs or the code expires. Now the message stays in the chat; the code is useless after use or expiry.
+- No keys, passwords, tokens or pairing secrets in messages, except the pairing code itself, in the owner's private chat. The bot deletes that message (`deleteMessage`) after the device pairs, or at most 2 minutes after the code expires (the mail poll interval). A bot restart forgets the message IDs, so the message stays; the code is useless after a restart. A failed delete is only logged.
 - No screen frames or bulk data. Telegram carries text and small keyboards only.
 - Rate: at most about 1 message per second per chat ([FAQ](https://core.telegram.org/bots/faq)). The bot edits messages instead of sending new ones.
 - `callback_data` holds an opaque short key, at most 64 bytes ([Bot API](https://core.telegram.org/bots/api)).

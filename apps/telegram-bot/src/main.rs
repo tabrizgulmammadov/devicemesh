@@ -44,17 +44,33 @@ fn buttons(config: &Config, bot: &Bot, keys: &Keys) -> Option<serde_json::Value>
     telegram::markup(keys, url.as_deref())
 }
 
-/// Send a reply. If it fails with the buttons, send it again without:
+/// Send a reply and return its message ID. If it fails with the buttons, send it again without:
 /// the URL length limit is not verified (ADR 0011), and it must not block a reply.
-async fn send(tg: &Telegram, chat: i64, text: &str, markup: Option<serde_json::Value>) {
-    let Err(e) = tg.send_message(chat, text, markup.as_ref()).await else {
-        return;
+async fn send(
+    tg: &Telegram,
+    chat: i64,
+    text: &str,
+    markup: Option<serde_json::Value>,
+) -> Option<i64> {
+    let e = match tg.send_message(chat, text, markup.as_ref()).await {
+        Ok(id) => return Some(id),
+        Err(e) => e,
     };
     eprintln!("{e}");
-    if markup.is_some()
-        && let Err(e) = tg.send_message(chat, text, None).await
-    {
-        eprintln!("{e}");
+    // Without buttons there is nothing else to try.
+    markup.as_ref()?;
+    tg.send_message(chat, text, None)
+        .await
+        .inspect_err(|e| eprintln!("{e}"))
+        .ok()
+}
+
+/// Delete the messages that show a pairing code that no longer works (TELEGRAM_INTEGRATION.md).
+async fn delete_closed_codes(tg: &Telegram, bot: &mut Bot) {
+    for (chat, message_id) in bot.take_closed_codes(now_ms()) {
+        if let Err(e) = tg.delete_message(chat, message_id).await {
+            eprintln!("Pairing code message not deleted: {e}");
+        }
     }
 }
 
@@ -200,6 +216,7 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
             r = tg.get_updates(bot.offset()) => r,
             _ = mail_tick.tick() => {
                 poll_mail(paths, &config, &secret, &mut bot, &tg).await?;
+                delete_closed_codes(&tg, &mut bot).await;
                 continue;
             }
             Some((d, result)) = done_rx.recv() => {
@@ -233,9 +250,14 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
             let keys = bot.take_keys();
             if let Some((chat, text)) = reply {
                 // shortcut: a failed reply is dropped; the bot outbox (TELEGRAM_INTEGRATION.md) comes with operations.
-                send(&tg, chat, &text, buttons(&config, &bot, &keys)).await;
+                let shows_code = matches!(keys, Keys::Copy(_));
+                let sent = send(&tg, chat, &text, buttons(&config, &bot, &keys)).await;
+                if let Some(id) = sent.filter(|_| shows_code) {
+                    bot.code_sent(chat, id);
+                }
             }
         }
+        delete_closed_codes(&tg, &mut bot).await;
         // A dial can take dial::TIMEOUT, so it runs beside the Telegram poll.
         for d in bot.take_dials() {
             let (endpoint, controller, tx) =
