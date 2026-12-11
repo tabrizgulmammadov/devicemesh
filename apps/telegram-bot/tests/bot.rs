@@ -293,14 +293,16 @@ fn command_menu_fits_the_bot_api_and_every_entry_is_handled() {
     }
 }
 
-/// One fake Telegram server connection per request; answers `{"ok":true,"result":true}`.
-async fn fake_telegram(requests: usize) -> (String, tokio::task::JoinHandle<Vec<Vec<u8>>>) {
+/// One fake Telegram server connection per request; answers `{"ok":true,"result":<results[i]>}`.
+async fn fake_telegram(
+    results: &'static [&'static str],
+) -> (String, tokio::task::JoinHandle<Vec<Vec<u8>>>) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move {
         let mut seen = Vec::new();
-        for _ in 0..requests {
+        for result in results {
             let (mut s, _) = listener.accept().await.unwrap();
             let mut buf = Vec::new();
             let mut chunk = [0u8; 8192];
@@ -319,7 +321,7 @@ async fn fake_telegram(requests: usize) -> (String, tokio::task::JoinHandle<Vec<
                     break;
                 }
             }
-            let body = r#"{"ok":true,"result":true}"#;
+            let body = format!(r#"{{"ok":true,"result":{result}}}"#);
             let resp = format!(
                 "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                 body.len()
@@ -334,7 +336,7 @@ async fn fake_telegram(requests: usize) -> (String, tokio::task::JoinHandle<Vec<
 
 #[tokio::test(flavor = "current_thread")]
 async fn profile_sets_texts_owner_menu_and_photo() {
-    let (url, server) = fake_telegram(5).await;
+    let (url, server) = fake_telegram(&["true"; 5]).await;
     let tg = Telegram::with_api(&url, "123:TOKEN").unwrap();
     tg.set_profile(OWNER, b"\xFF\xD8fake-jpeg\xFF\xD9")
         .await
@@ -385,4 +387,21 @@ async fn profile_sets_texts_owner_menu_and_photo() {
     );
     assert!(photo.contains("filename=\"avatar.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n"));
     assert!(seen[4].windows(9).any(|w| w == b"fake-jpeg"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn sent_message_id_is_returned_and_used_to_delete_it() {
+    const SENT: &str =
+        r#"{"message_id":500,"from":{"id":1},"chat":{"id":111,"type":"private"},"text":"x"}"#;
+    let (url, server) = fake_telegram(&[SENT, "true"]).await;
+    let tg = Telegram::with_api(&url, "123:TOKEN").unwrap();
+    assert_eq!(tg.send_message(OWNER, "code", None).await.unwrap(), 500);
+    tg.delete_message(OWNER, 500).await.unwrap();
+    let seen = server.await.unwrap();
+    let last = String::from_utf8_lossy(&seen[1]);
+    assert!(last.contains("/deleteMessage "), "{last}");
+    assert!(
+        last.ends_with(r#"{"chat_id":111,"message_id":500}"#),
+        "{last}"
+    );
 }
