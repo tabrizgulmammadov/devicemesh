@@ -66,9 +66,9 @@ Rules:
 
 - [x] Duplicate command (same `command_id`): stored result, no second run. (`tests/connection.rs`, Windows)
 - [x] Expired command: rejected, state `expired`. (`tests/connection.rs`, Windows)
-- [ ] Command with the nonce of an old session: rejected.
+- [x] Command with the nonce of an old session: rejected, `bad_nonce`. (Unit level: `crates/protocol/tests/protocol.rs` `command_checks`, Windows)
 - [x] Command signed by a key that is not the controller key: rejected. The connection from another key ends before `Hello`. (`tests/connection.rs`, Windows)
-- [ ] Wrong target `DeviceId`: rejected.
+- [x] Wrong target `DeviceId` or owner: rejected, `wrong_target`. (Unit level: `crates/protocol/tests/protocol.rs` `command_checks`, Windows)
 - [x] Revoked device: bot does not dial it. (`tests/pairing.rs`, Windows)
 - [x] Agent unavailable: `unreachable` in Telegram. (Unit level: `tests/pairing.rs`, wrong device key: `tests/connection.rs`, Windows)
 - [x] Pairing code message: closed after the device pairs or the code expires, deleted once; `sendMessage` returns the message ID that `deleteMessage` uses. (`tests/pairing.rs`, `tests/bot.rs` with a fake Telegram server, Windows)
@@ -89,23 +89,23 @@ Rules:
 
 ### Telegram
 
-- [ ] Update from a user who is not the owner: ignored, counter increases.
-- [ ] Owner in a group chat: ignored.
+- [x] Update from a user who is not the owner: ignored, counter increases. (`apps/telegram-bot/tests/bot.rs`, Windows)
+- [x] Owner in a group chat: ignored. (`apps/telegram-bot/tests/bot.rs`, Windows)
 - [ ] Telegram unreachable for 10 minutes: bot recovers, no lost results. Unit level done: the bot outbox keeps replies and notes in order through no answer and 429, drops a message that Telegram refuses (4xx), and holds at most 100. (`tests/bot.rs` with a fake Telegram server, Windows). A real outage: not checked.
 - [ ] Result after a delay: the operation message is edited.
-- [ ] Alias with Telegram markup characters: shown as text.
+- [x] Alias with Telegram markup characters: shown as text. The bot sets no `parse_mode`, and an alias keeps only letters, digits, space and `-_.()`. (`apps/telegram-bot/tests/pairing.rs`, Windows)
 
 ### Reliability
 
 - [ ] Agent crash: `RECOVERED` event, journal intact.
-- [ ] Torn last journal line: cut off, earlier records kept.
+- [x] Torn last journal line: cut off, earlier records kept. A damaged line in the middle is an error. (`crates/store/tests/store.rs`, Windows)
 - [x] Journal rotation at 1 MiB: a new file starts with the snapshot, two old files stay, a third goes. A crash during the rotation leaves one complete journal. (`crates/store/tests/store.rs`, Windows)
 - [x] Agent `ops.jsonl` past 1 MiB: rotated at the next command; a new agent process still returns the stored result of a recent command ID and still sends an unacked power result; results older than 7 days leave the current file. (`apps/telegram-bot/tests/connection.rs`, Windows). 
 - [x] Bot `journal.jsonl` past 1 MiB: rotated at the next open or update; a new bot process with no `state.json` still has the owner binding, each device decision, the update offset, the open dial and the open power command. (`apps/telegram-bot/tests/pairing.rs`, Windows)
 - [ ] Agent `state.json` corrupt: `state.json.bak` and the journal are used. Both state files corrupt: empty state, same `DeviceId`, a `SECURITY` event.
-- [ ] Bot `state.json` and `.bak` corrupt: state rebuilt from the journal. A revoked device stays revoked.
-- [ ] Bot journal also corrupt: the bot stops with a clear error and does not start with an empty registry.
-- [ ] Secret file deleted: agent stops with a clear message and does not create a new identity silently.
+- [x] Bot `state.json` and `.bak` corrupt: state rebuilt from the journal. A revoked device stays revoked. (`apps/telegram-bot/tests/pairing.rs`, `tests/mail.rs`, Windows)
+- [x] Bot journal also corrupt: the bot stops with a clear error and does not start with an empty registry. (`apps/telegram-bot/tests/bot.rs` `damaged_journal_stops_the_bot`, Windows)
+- [x] Secret file deleted: agent stops with a clear message and does not create a new identity silently. A damaged secret: the same, and `pair` refuses. (`apps/agent/tests/pair.rs`, Windows)
 - [ ] Clock 5 minutes off: commands fail with `clock_skew`. Events still ordered by `seq`.
 - [ ] Network down for 1 hour: one `RECOVERED` event after it returns.
 
