@@ -1,6 +1,6 @@
 # 0018. Every operation runs from the Mini App, with the warning and the confirm step in the page
 
-- Status: Proposed
+- Status: Accepted (owner, 2026-12-11)
 - Date: 2026-12-11
 - Supersedes: ADR 0013 (points 2 and 4, and the chat confirm for restart and shutdown)
 
