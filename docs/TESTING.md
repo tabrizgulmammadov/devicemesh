@@ -59,7 +59,7 @@ Rules:
 - [x] STUN: foreign packets do not extend the timeout. (`apps/agent/src/stun.rs`, Windows)
 - [ ] Multiple interfaces: all addresses reported.
 - [x] Local address changes: one `IP_CHANGED` after 60 seconds stable, none for the same set. (`node::tests::settle_*` with paused time, `tests/addr_change.rs`, Windows; real run with `ip addr add` and `del` in WSL Ubuntu 26.04, 2026-12-09)
-- [ ] Public IP changes: one `IP_CHANGED` after 60 seconds stable.
+- [x] Public IP changes: one `IP_CHANGED` per new STUN answer; the same answer, a bad answer or a restart sends none. Behind NAT no local event shows the change, so the agent asks again every 30 minutes (`node::PUBLIC_IPV4_EVERY`) and after each settled local change; the 30-minute period also limits a flapping public IPv4. (`tests/addr_change.rs` `public_ipv4_from_stun_goes_out_when_it_changes` with a loopback STUN server, Windows. Real NAT: not checked.)
 - [ ] Sleep and resume: discovery runs again, no `BOOT` event.
 
 ### Commands
