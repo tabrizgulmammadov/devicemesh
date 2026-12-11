@@ -16,6 +16,7 @@ pub use envelope::{
 pub use ids::{CommandId, DeviceId, EventId, OwnerId, PairingId};
 pub use msg::{
     Ack, Addresses, Command, Event, EventData, Hello, Op, OpResult, OpState, PairRequest, Reject,
+    SECURITY_STATE_RESET,
 };
 pub use pairing::{PairingCode, pair_mac};
 pub use rules::{CLOCK_SKEW_MS, MAX_COMMAND_TTL_MS, check_command, next_seq};
