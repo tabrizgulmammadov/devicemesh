@@ -81,7 +81,8 @@ Rules:
 - [x] Agent restarts but the machine does not: `INTERRUPTED`, not `Completed`. The next start queues `OPERATION_RESULT`. (`tests/connection.rs`, Windows)
 - [x] OS accepts the request but the machine stays up: `FAILED not_executed` after the deadline. The final result does not change after that. (`tests/connection.rs`, simulated with a 300 ms window, Windows. `shutdown /a` on a real machine: not done.)
 - [x] Late final result: the bot accepts it once, only from the same device, after a bot restart too. (`tests/pairing.rs`, Windows)
-- [ ] Bot crashes after it receives `/restart` and before it confirms the Telegram offset: after start, no second command is created.
+- [x] Bot crashes after it receives `/restart` and before it confirms the Telegram offset: after start, no second command is created. (`tests/pairing.rs`, Windows)
+- [x] Bot crashes during a dial: after start, the owner gets one note per cut command (read-only: no answer, send again; restart or shutdown: result when the device sends it). The next start does not repeat it. (`tests/pairing.rs`, Windows)
 - [x] Result produced while the bot is offline: delivered in `Hello` on the next connection, shown once and acknowledged with a signed `Ack` on the next dial. (`tests/connection.rs`, `tests/pairing.rs`, Windows)
 - [ ] Live status with a lower `seq` than an already applied email event: does not overwrite newer fields.
 
