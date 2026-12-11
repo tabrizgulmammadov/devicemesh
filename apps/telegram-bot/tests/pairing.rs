@@ -957,3 +957,27 @@ fn a_full_journal_rotates_and_keeps_every_decision_and_open_command() {
         ["OFFICE-PC restart: completed."]
     );
 }
+
+#[test]
+fn same_alias_on_two_devices_asks_which_one_and_the_answer_targets_it() {
+    let (_paths, mut bot) = setup();
+    let mut n = Next(1);
+    let a = approved(&mut bot, &mut n, "Laptop");
+    let b = approved(&mut bot, &mut n, "LAPTOP");
+
+    for cmd in ["/status", "/restart"] {
+        let ask = n.say(&mut bot, &format!("{cmd} laptop"));
+        assert!(ask.starts_with("More than one device has this name"), "{ask}");
+        assert!(ask.contains(&format!("\n{cmd} {a}   Laptop")), "{ask}");
+        assert!(ask.contains(&format!("\n{cmd} {b}   LAPTOP")), "{ask}");
+        assert!(bot.take_dials().is_empty());
+    }
+
+    let d = n.dial(&mut bot, &format!("/status {b}"));
+    assert_eq!((d.target.device_id, d.op), (b, Op::Status));
+
+    let ask = n.say(&mut bot, &format!("/restart {b}"));
+    assert!(ask.contains(&format!("/restart {b} confirm")), "{ask}");
+    let d = n.dial(&mut bot, &format!("/restart {b} confirm"));
+    assert_eq!((d.target.device_id, d.op), (b, Op::Restart));
+}
