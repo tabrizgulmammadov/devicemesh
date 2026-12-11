@@ -65,7 +65,7 @@ Setup for the spike:
 
 Done for the dev bot on 2026-12-08: public repository `tabrizgulmammadov/devicemesh-miniapp` (the page files of this folder plus the two license files), Pages built, `https://tabrizgulmammadov.github.io/devicemesh-miniapp/` returns HTTP 200 for the page, `app.js` and `app.css`. The page files exist in two places: this repository is the source. If a page file changes, push it to the Pages repository too.
 
-Every operation from the page (ADR 0018, Proposed, supersedes ADR 0013; code done 2026-12-11, Windows tests and a desktop browser only). The page shows a warning with OK and Cancel (`showConfirm`, or the browser dialog before Bot API 6.2) before Approve, Reject, Revoke, Restart and Shut down. OK sends the action, and the bot acts at once. The bot refuses `"v":1`, the version of the old page that only asked.
+Every operation from the page (ADR 0018, Accepted, supersedes ADR 0013; code done 2026-12-11, Windows tests and a desktop browser only). The page shows a warning with OK and Cancel (`showConfirm`, or the browser dialog before Bot API 6.2) before Approve, Reject, Revoke, Restart and Shut down. OK sends the action, and the bot acts at once. The bot refuses `"v":1`, the version of the old page that only asked.
 
 | Page button | `sendData` | Bot answer |
 |-------------|------------|------------|
