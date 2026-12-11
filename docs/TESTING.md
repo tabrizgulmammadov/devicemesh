@@ -25,7 +25,7 @@ Rules:
 - [x] One owner pairs three devices. Each has a different `DeviceId` and a different key. A second pairing with a known key is refused. (`apps/telegram-bot/tests/registry.rs`, Windows)
 - [x] All three send to the same mailbox. Each event goes to the correct device record. (`apps/telegram-bot/tests/registry.rs`, Windows) Gmail label per device: see Email.
 - [x] Revoke one device. The others still work. Events of the revoked device are not applied (security note). (`apps/telegram-bot/tests/registry.rs`, Windows)
-- [ ] Two devices with the same alias. The bot asks which one. The command contains the selected `DeviceId`.
+- [x] Two devices with the same alias. The bot asks which one. The command contains the selected `DeviceId`. Also for `/restart`: the confirm names the selected device. (`apps/telegram-bot/tests/pairing.rs`, Windows)
 
 ### Email
 
