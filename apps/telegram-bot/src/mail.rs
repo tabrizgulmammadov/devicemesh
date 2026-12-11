@@ -244,7 +244,6 @@ pub async fn fetch_new(
 
 /// Add the device label to each applied event mail. Gmail only (`X-GM-EXT-1`);
 /// other providers keep no view. `SELECT` is needed for `STORE`; no flag changes.
-// shortcut: a failed label is not retried (the read position has moved on); add a retry list if owners miss labels.
 pub async fn add_labels(
     server: &str,
     user: &str,
