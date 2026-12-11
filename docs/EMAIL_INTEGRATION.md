@@ -89,7 +89,7 @@ Headers and the subject are hints for search and for the owner's view. The bot t
 |------|------|--------|
 | `PAIR_REQUEST` | `devicemesh-agent pair` | `pairing_id`, alias, OS, OS version, agent version, public key, addresses, MAC (ADR 0004 pairing path) |
 | `BOOT` | New boot marker | boot time, addresses, recovered operations |
-| `RECOVERED` | Agent crash restart (reason `agent_crash`, outage length 0 because the crash time is not known), or outage longer than 30 minutes (planned) | reason, outage length, addresses, recovered operations |
+| `RECOVERED` | Agent crash restart (reason `agent_crash`, outage length 0 because the crash time is not known), or network outage of 30 minutes or more (reason `network_outage`, outage length from the first failed STUN ask to the first answer) | reason, outage length, addresses, recovered operations |
 | `IP_CHANGED` | Address set changed and stable for 60 seconds | all addresses, discovery time |
 | `VPN_CHANGED` | VPN interface up or down | VPN addresses |
 | `AGENT_UPDATED` | Version differs from the stored one | old and new version |

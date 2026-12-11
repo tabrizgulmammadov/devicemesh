@@ -107,7 +107,7 @@ Rules:
 - [x] Bot journal also corrupt: the bot stops with a clear error and does not start with an empty registry. (`apps/telegram-bot/tests/bot.rs` `damaged_journal_stops_the_bot`, Windows)
 - [x] Secret file deleted: agent stops with a clear message and does not create a new identity silently. A damaged secret: the same, and `pair` refuses. (`apps/agent/tests/pair.rs`, Windows)
 - [x] Clock 5 minutes off: commands fail with `clock_skew`. Events still ordered by `seq`. An agent clock 5 minutes behind gives `clock_skew`; 5 minutes ahead gives `expired` (the command is too old for the agent). The owner reads both as a clock difference over 30 seconds. `seq` is `max(last + 1, now)`, so it still grows. (`apps/telegram-bot/tests/connection.rs`, `apps/telegram-bot/tests/pairing.rs`, `crates/protocol/tests/protocol.rs`, Windows)
-- [ ] Network down for 1 hour: one `RECOVERED` event after it returns.
+- [x] Network down for 1 hour: one `RECOVERED` event after it returns. An outage is the time with no public IPv4 from any STUN server; 30 minutes or more gives `RECOVERED` (reason `network_outage`, length from the first failed ask) in place of `IP_CHANGED`; 9 minutes gives nothing; while STUN fails, the agent asks every 60 seconds. (`apps/agent/tests/addr_change.rs` with a loopback STUN server and set times, Windows. A real outage: not checked.)
 
 ### Platform
 

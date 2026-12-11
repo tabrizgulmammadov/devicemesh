@@ -21,6 +21,8 @@ pub const SECURITY_STATE_RESET: &str = "state_reset";
 
 /// `RECOVERED` reason: the agent started again on the same boot without a clean stop.
 pub const RECOVERED_AGENT_CRASH: &str = "agent_crash";
+/// `RECOVERED` reason: no STUN server gave a public IPv4 for at least 30 minutes.
+pub const RECOVERED_NETWORK_OUTAGE: &str = "network_outage";
 
 /// An event that an agent sends by email (docs/EMAIL_INTEGRATION.md).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
