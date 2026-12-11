@@ -8,25 +8,32 @@ use devicemesh_protocol::{
 use iroh::endpoint::presets;
 use iroh::{Endpoint, EndpointAddr, PublicKey, RelayMode, SecretKey};
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 /// Connect, read `Hello`, send the command and read the result.
 pub const TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Why a command did not get a result. Shown to the owner as "unreachable" or "failed".
+/// Why a command did not get a result.
 #[derive(Debug, PartialEq, Eq)]
-pub struct DialError(pub String);
+pub enum DialError {
+    /// The command did not leave the bot. Shown as "unreachable".
+    Unreachable(String),
+    /// The command was sent, then no result came: the device may have run it. Shown as "result uncertain".
+    NoResult(String),
+}
 
 impl std::fmt::Display for DialError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
+        let (Self::Unreachable(text) | Self::NoResult(text)) = self;
+        f.write_str(text)
     }
 }
 
 impl std::error::Error for DialError {}
 
-fn err(what: &str) -> impl Fn(&dyn std::fmt::Display) -> DialError + '_ {
-    move |e| DialError(format!("{what}: {e}"))
+fn err(what: &str) -> impl Fn(&dyn std::fmt::Display) -> String + '_ {
+    move |e| format!("{what}: {e}")
 }
 
 /// The answer to one command, and the final results the device kept for the controller (ADR 0006).
@@ -70,7 +77,7 @@ pub async fn bind(controller: &SigningKey) -> Result<Endpoint, DialError> {
         .secret_key(SecretKey::from_bytes(&controller.to_bytes()))
         .bind()
         .await
-        .map_err(|e| err("bind")(&e))
+        .map_err(|e| DialError::Unreachable(err("bind")(&e)))
 }
 
 /// Run one command on one device (ADR 0006, "Command flow"). `ack`: results the bot journal
@@ -87,16 +94,18 @@ pub async fn run(
     now_ms: impl Fn() -> u64,
 ) -> Result<Answer, DialError> {
     if target.addrs.is_empty() {
-        return Err(DialError(
+        return Err(DialError::Unreachable(
             "no address known yet; the device reports it by email when its agent starts".into(),
         ));
     }
-    let id = PublicKey::from_bytes(target.key.as_bytes()).map_err(|e| err("device key")(&e))?;
+    let id = PublicKey::from_bytes(target.key.as_bytes())
+        .map_err(|e| DialError::Unreachable(err("device key")(&e)))?;
     let addr = target
         .addrs
         .iter()
         .fold(EndpointAddr::new(id), |a, s| a.with_ip_addr(*s));
-    tokio::time::timeout(TIMEOUT, async {
+    let sent = AtomicBool::new(false);
+    let outcome = tokio::time::timeout(TIMEOUT, async {
         let conn = endpoint
             .connect(addr, ALPN)
             .await
@@ -134,6 +143,7 @@ pub async fn run(
         };
         let env = Envelope::seal(Kind::Command, &cmd, controller).map_err(|e| err("sign")(&e))?;
         let (mut send, mut recv) = conn.open_bi().await.map_err(|e| err("send")(&e))?;
+        sent.store(true, Ordering::Relaxed);
         send.write_all(&env.to_bytes())
             .await
             .map_err(|e| err("send")(&e))?;
@@ -147,12 +157,21 @@ pub async fn run(
             .map_err(|e| err("result")(&e))?;
         conn.close(0u32.into(), b"done");
         if result.command_id != command_id || result.op != op {
-            return Err(DialError("result: answers another command".into()));
+            return Err("result: answers another command".to_owned());
         }
         let mut unacked = hello.unacked;
         unacked.retain(|r| r.device_id == target.device_id);
         Ok(Answer { result, unacked })
     })
-    .await
-    .map_err(|_| DialError(format!("no answer in {} s", TIMEOUT.as_secs())))?
+    .await;
+    let text = match outcome {
+        Ok(Ok(answer)) => return Ok(answer),
+        Ok(Err(text)) => text,
+        Err(_) => format!("no answer in {} s", TIMEOUT.as_secs()),
+    };
+    Err(if sent.load(Ordering::Relaxed) {
+        DialError::NoResult(text)
+    } else {
+        DialError::Unreachable(text)
+    })
 }
