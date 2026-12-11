@@ -245,3 +245,18 @@ fn state_of_a_newer_bot_or_another_owner_stops_the_bot() {
     state.save(&paths).unwrap();
     assert!(State::load(&paths, OwnerId::new()).is_err());
 }
+
+#[test]
+fn forged_signature_with_a_known_signer_is_quarantined() {
+    let (mut reg, id, key) = registry();
+    let before = serde_json::to_value(reg.get(id)).unwrap();
+    let attacker = generate_signing_key().unwrap();
+    let mut env = event(&reg, id, &attacker);
+    env.signer = key_to_text(&key.verifying_key());
+    assert_eq!(env.claimed_signer().unwrap(), key.verifying_key());
+    assert!(matches!(
+        apply(&mut reg, &mail(id, &env)),
+        MailOutcome::Event(Outcome::Quarantined(_))
+    ));
+    assert_eq!(serde_json::to_value(reg.get(id)).unwrap(), before);
+}
