@@ -7,8 +7,8 @@ use crate::{
 use devicemesh_protocol::{
     ALPN, Ack, Addresses, Command, CommandId, DeviceId, Envelope, Event, EventData, EventId, Hello,
     Kind, MAX_ENVELOPE_BYTES, Op, OpResult, OpState, OwnerId, RECOVERED_AGENT_CRASH,
-    SECURITY_STATE_RESET, SigningKey, VerifyingKey, bytes_to_text, check_command, key_from_text,
-    next_seq, random_bytes,
+    RECOVERED_NETWORK_OUTAGE, SECURITY_STATE_RESET, SigningKey, VerifyingKey, bytes_to_text,
+    check_command, key_from_text, next_seq, random_bytes,
 };
 use devicemesh_store::{Journal, Loaded, load_json, save_json};
 use iroh::endpoint::{BindOpts, Connection, IncomingAddr, presets};
@@ -149,6 +149,10 @@ pub async fn settle<W: Watcher>(watcher: &mut W, quiet: Duration) -> bool {
 
 /// The public IPv4 is asked again this often: a NAT address can change without a local change.
 pub const PUBLIC_IPV4_EVERY: Duration = Duration::from_secs(30 * 60);
+/// While no STUN server answers, the agent asks this often, so a recovery is seen soon.
+pub const PUBLIC_IPV4_RETRY: Duration = Duration::from_secs(60);
+/// An outage at least this long gives `RECOVERED` when the network returns (docs/ARCHITECTURE.md).
+pub const OUTAGE_MIN: Duration = Duration::from_secs(30 * 60);
 
 /// Everything one agent process shares between connections.
 pub struct Agent {
@@ -177,6 +181,10 @@ struct Inner {
     recovered: Vec<OpResult>,
     /// Last STUN answer. A failed ask keeps it, so a short STUN outage does not erase it at the bot.
     public_ipv4: Option<Ipv4Addr>,
+    /// Time of the first failed STUN ask after the last answer.
+    offline_since: Option<u64>,
+    /// Length of an outage of at least `OUTAGE_MIN` that ended and is not yet in an event.
+    outage_ms: Option<u64>,
     /// `state.json` and its backup were both damaged at this start: the owner gets a `SECURITY` event.
     state_reset: bool,
 }
@@ -246,6 +254,8 @@ impl Agent {
                 known,
                 unacked,
                 recovered: Vec::new(),
+                offline_since: None,
+                outage_ms: None,
                 state_reset,
             }),
         };
@@ -351,16 +361,47 @@ impl Agent {
     }
 
     /// Ask the STUN servers for the public IPv4 (docs/NETWORKING.md). The caller then queues the change.
-    pub async fn refresh_public_ipv4(&self) -> Result<Ipv4Addr, AgentError> {
+    /// No public IPv4 from any server counts as a network outage, from the first failed ask.
+    pub async fn refresh_public_ipv4(&self, now_ms: u64) -> Result<Ipv4Addr, AgentError> {
         let servers = self.stun_servers.clone();
-        let ip = tokio::task::spawn_blocking(move || {
+        if servers.is_empty() {
+            return Err(AgentError::Net(
+                "public IPv4 unknown: no STUN servers".into(),
+            ));
+        }
+        let answer = tokio::task::spawn_blocking(move || {
             stun::public_ipv4(&servers, stun::TIMEOUT).map(|(ip, _)| ip)
         })
         .await
-        .map_err(|e| AgentError::Net(e.to_string()))?
-        .map_err(|errors| AgentError::Net(format!("public IPv4 unknown: {}", errors.join("; "))))?;
-        self.lock()?.public_ipv4 = Some(ip);
-        Ok(ip)
+        .map_err(|e| AgentError::Net(e.to_string()))?;
+        let mut inner = self.lock()?;
+        match answer {
+            Ok(ip) => {
+                inner.public_ipv4 = Some(ip);
+                if let Some(since) = inner.offline_since.take() {
+                    let length = now_ms.saturating_sub(since);
+                    if length >= OUTAGE_MIN.as_millis() as u64 {
+                        inner.outage_ms = Some(length);
+                    }
+                }
+                Ok(ip)
+            }
+            Err(errors) => {
+                inner.offline_since.get_or_insert(now_ms);
+                Err(AgentError::Net(format!(
+                    "public IPv4 unknown: {}",
+                    errors.join("; ")
+                )))
+            }
+        }
+    }
+
+    /// When to ask STUN again: soon while it fails, else after `PUBLIC_IPV4_EVERY`.
+    pub fn next_public_ipv4_ask(&self) -> Duration {
+        match self.lock() {
+            Ok(inner) if inner.offline_since.is_some() => PUBLIC_IPV4_RETRY,
+            _ => PUBLIC_IPV4_EVERY,
+        }
     }
 
     fn queue_ip_changed(
@@ -372,12 +413,23 @@ impl Agent {
     ) -> Result<bool, AgentError> {
         found.public_ipv4 = inner.public_ipv4;
         if addrs.is_empty()
-            || (addrs == inner.state.sent_addrs
+            || (inner.outage_ms.is_none()
+                && addrs == inner.state.sent_addrs
                 && found.public_ipv4 == inner.state.sent_public_ipv4)
         {
             return Ok(false);
         }
-        self.queue_event(inner, EventData::IpChanged { addresses: found }, now_ms)?;
+        let data = match inner.outage_ms {
+            Some(outage_ms) => EventData::Recovered {
+                reason: RECOVERED_NETWORK_OUTAGE.into(),
+                outage_ms,
+                addresses: found,
+                recovered: Vec::new(),
+            },
+            None => EventData::IpChanged { addresses: found },
+        };
+        self.queue_event(inner, data, now_ms)?;
+        inner.outage_ms = None;
         inner.state.sent_addrs = addrs;
         inner.state.sent_public_ipv4 = inner.public_ipv4;
         save_json(&self.paths.state(), &inner.state)?;
