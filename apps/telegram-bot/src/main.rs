@@ -183,6 +183,12 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
             paths.state().display()
         );
     }
+    for note in bot.interrupted(now_ms())? {
+        eprintln!("{note}");
+        if let Some(chat) = bot.owner_user {
+            send(&tg, chat, &note, buttons(&config, &bot, &Keys::App)).await;
+        }
+    }
     let controller = secret.controller_key()?;
     let endpoint = dial::bind(&controller).await?;
     let (done_tx, mut done_rx) = tokio::sync::mpsc::unbounded_channel();

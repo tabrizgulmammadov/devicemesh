@@ -797,3 +797,49 @@ fn a_result_from_hello_is_shown_once_and_acked_on_the_next_dial() {
     );
     assert!(n.dial(&mut bot, "/status office-pc").ack.is_empty());
 }
+
+#[test]
+fn a_dial_cut_by_a_bot_crash_is_reported_once_after_restart() {
+    let (paths, mut bot) = setup();
+    let mut n = Next(1);
+    let id = approved(&mut bot, &mut n, "OFFICE-PC");
+    n.dial(&mut bot, "/uptime office-pc");
+    n.0 += 1;
+    let data = format!(r#"{{"v":2,"op":"restart","dev":"{id}"}}"#);
+    assert!(bot.handle(&app(n.0, OWNER, &data), NOW).unwrap().is_none());
+    let restart = only_dial(&mut bot);
+    let status = n.dial(&mut bot, "/status office-pc");
+    bot.finish_dial(&status, Err(dial::DialError("x".into())), NOW)
+        .unwrap();
+    // The bot stops here: the uptime and restart dials never finish.
+    drop(bot);
+
+    let mut bot = Bot::open(&paths).unwrap();
+    assert_eq!(
+        bot.interrupted(NOW + 5).unwrap(),
+        [
+            "OFFICE-PC uptime: no answer. The bot stopped while it sent the command. Send it again if you need the result.",
+            "OFFICE-PC restart: the bot stopped while it sent the command. I report the result if the device sends one.",
+        ]
+    );
+    assert!(bot.interrupted(NOW + 6).unwrap().is_empty());
+    drop(bot);
+    let mut bot = Bot::open(&paths).unwrap();
+    assert!(bot.interrupted(NOW + 7).unwrap().is_empty());
+    // Telegram sends the restart update again (offset not confirmed): no second command.
+    assert!(
+        bot.handle(&app(n.0 - 1, OWNER, &data), NOW)
+            .unwrap()
+            .is_none()
+    );
+    assert!(bot.take_dials().is_empty());
+
+    // The restart stays open, so its final result still comes once.
+    let done = restart_result(&restart, OpState::Completed { output: None });
+    assert_eq!(
+        bot.late_results(id, std::slice::from_ref(&done), NOW + 8)
+            .unwrap(),
+        ["OFFICE-PC restart: completed."]
+    );
+    assert!(bot.late_results(id, &[done], NOW + 9).unwrap().is_empty());
+}
