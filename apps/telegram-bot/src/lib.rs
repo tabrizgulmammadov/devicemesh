@@ -459,6 +459,8 @@ pub struct Bot {
     open_power: HashMap<CommandId, (DeviceId, Op)>,
     /// Results each device sent in `Hello` and the journal holds, for the next `Ack`.
     to_ack: HashMap<DeviceId, Vec<CommandId>>,
+    /// Commands sent before the last bot stop that have no `CommandDone`: the stop cut their dial.
+    unfinished: Vec<(CommandId, DeviceId, Op)>,
     /// The last restart or shutdown question and its expiry. In memory: a bot restart asks again.
     confirm: Option<(DeviceId, Op, u64)>,
 }
@@ -475,6 +477,7 @@ impl Bot {
         let mut start = None;
         let mut last_update_id: Option<i64> = None;
         let mut open_power = HashMap::new();
+        let mut unfinished = Vec::new();
         for r in records {
             match r {
                 Record::Init {
@@ -491,7 +494,6 @@ impl Bot {
                     owner_user = Some(telegram_user_id);
                     start = None;
                 }
-                // shortcut: a CommandSent without CommandDone (crash during the dial) is not reported after restart; report it with the bot outbox.
                 Record::Update { update_id } => {
                     last_update_id = Some(last_update_id.map_or(update_id, |l| l.max(update_id)));
                 }
@@ -506,13 +508,15 @@ impl Bot {
                     if op.is_power() {
                         open_power.insert(command_id, (device_id, op));
                     }
+                    unfinished.push((command_id, device_id, op));
                 }
                 Record::CommandDone {
-                    command_id,
-                    result: Ok(r),
-                    ..
-                } if r.state.is_final() => {
-                    open_power.remove(&command_id);
+                    command_id, result, ..
+                } => {
+                    unfinished.retain(|(id, ..)| *id != command_id);
+                    if result.is_ok_and(|r| r.state.is_final()) {
+                        open_power.remove(&command_id);
+                    }
                 }
                 r => decisions.push(r),
             }
@@ -553,8 +557,36 @@ impl Bot {
             last: HashMap::new(),
             open_power,
             to_ack: HashMap::new(),
+            unfinished,
             confirm: None,
         })
+    }
+
+    /// Notes for the commands whose dial the last bot stop cut off. Each gets a `CommandDone`,
+    /// so the next start does not report it again. A restart or shutdown stays open:
+    /// a later result from `Hello` or an email still closes it.
+    pub fn interrupted(&mut self, now_ms: u64) -> Result<Vec<String>, BotError> {
+        let mut notes = Vec::new();
+        for (command_id, device, op) in std::mem::take(&mut self.unfinished) {
+            self.journal.append(&Record::CommandDone {
+                command_id,
+                result: Err("the bot stopped during the dial".into()),
+                at: now_ms,
+            })?;
+            let (name, op_text) = (self.name(device), op_name(op));
+            notes.push(if op.is_power() {
+                format!(
+                    "{name} {op_text}: the bot stopped while it sent the command. \
+                     I report the result if the device sends one."
+                )
+            } else {
+                format!(
+                    "{name} {op_text}: no answer. The bot stopped while it sent the command. \
+                     Send it again if you need the result."
+                )
+            });
+        }
+        Ok(notes)
     }
 
     /// Commands that [`Bot::handle`] journaled and the caller must now send.
