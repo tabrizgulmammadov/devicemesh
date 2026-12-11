@@ -49,7 +49,7 @@ flowchart TB
 
 - Log event IDs, command IDs, Device IDs, states and error codes.
 - Never log keys, passwords, tokens, pairing codes, message bodies of email, or Telegram message text.
-- The audit journal on each side keeps every command and its result. It keeps the current file and two rotated files of 1 MiB each (ADR 0008). Agent: implemented. Bot: planned. The retention time depends on the number of commands.
+- The audit journal on each side keeps every command and its result. It keeps the current file and two rotated files of 1 MiB each (ADR 0008). Agent and bot: implemented. The retention time depends on the number of commands.
 
 ## Reporting a vulnerability
 

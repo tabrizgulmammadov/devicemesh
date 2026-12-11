@@ -13,7 +13,7 @@ use devicemesh_protocol::{
 use devicemesh_store::{Journal, Loaded, StoreError, load_json, save_json, write_atomic};
 use registry::{AuthState, DeviceRecord};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use telegram::Update;
 
@@ -471,7 +471,6 @@ pub struct Bot {
 impl Bot {
     /// Replay the journal. A damaged journal stops the bot (ADR 0008).
     pub fn open(paths: &Paths) -> Result<Self, BotError> {
-        // shortcut: no journal rotation yet (ADR 0008: 1 MiB); one short line per update, rotate before release.
         let (journal, records) = Journal::open::<Record>(&paths.journal())?;
         let mut owner_id = None;
         let mut controller = None;
@@ -543,7 +542,7 @@ impl Bot {
                 _ => Ok(()),
             };
         }
-        Ok(Self {
+        let mut bot = Self {
             journal,
             paths: Paths::new(paths.dir.clone()),
             controller_key: key_from_text(&controller)?,
@@ -563,7 +562,20 @@ impl Bot {
             to_ack: HashMap::new(),
             unfinished,
             confirm: None,
-        })
+        };
+        bot.rotate_if_full()?;
+        Ok(bot)
+    }
+
+    /// Rotate the journal at 1 MiB (ADR 0008). The new file starts with the records that
+    /// [`Bot::open`] still needs, so the old files are for the audit only.
+    fn rotate_if_full(&mut self) -> Result<(), BotError> {
+        if !self.journal.is_full()? {
+            return Ok(());
+        }
+        let (_, records) = Journal::open::<Record>(self.journal.path())?;
+        self.journal.rotate(&snapshot(records))?;
+        Ok(())
     }
 
     /// Notes for the commands whose dial the last bot stop cut off. Each gets a `CommandDone`,
@@ -719,6 +731,7 @@ impl Bot {
             update_id: update.update_id,
         })?;
         self.last_update_id = Some(update.update_id);
+        self.rotate_if_full()?;
         Ok(reply)
     }
 
@@ -1252,6 +1265,60 @@ fn shown_text(text: &str) -> String {
 }
 
 /// The outcome word for the Mini App and the reply text for one result (ADR 0006, "One state table").
+/// The records that replay still needs, in their order: the identity, the owner binding or the open
+/// `/start` token, every device decision, the commands without a final answer, and the last update ID.
+fn snapshot(records: Vec<Record>) -> Vec<Record> {
+    let mut last_update = None;
+    let mut power = HashSet::new();
+    let (mut answered, mut closed) = (HashSet::new(), HashSet::new());
+    let (mut last_bound, mut last_token) = (None, None);
+    for (i, r) in records.iter().enumerate() {
+        match r {
+            Record::OwnerBound { .. } => last_bound = Some(i),
+            Record::StartToken { .. } => last_token = Some(i),
+            Record::Update { update_id } => last_update = last_update.max(Some(*update_id)),
+            Record::CommandSent {
+                update_id,
+                command_id,
+                op,
+                ..
+            } => {
+                last_update = last_update.max(Some(*update_id));
+                if op.is_power() {
+                    power.insert(*command_id);
+                }
+            }
+            Record::CommandDone {
+                command_id, result, ..
+            } => {
+                answered.insert(*command_id);
+                if result.as_ref().is_ok_and(|r| r.state.is_final()) {
+                    closed.insert(*command_id);
+                }
+            }
+            _ => {}
+        }
+    }
+    let open =
+        |id: &CommandId| !answered.contains(id) || (power.contains(id) && !closed.contains(id));
+    let mut kept: Vec<Record> = records
+        .into_iter()
+        .enumerate()
+        .filter(|(i, r)| match r {
+            Record::OwnerBound { .. } => Some(*i) == last_bound,
+            Record::StartToken { .. } => Some(*i) == last_token && last_token > last_bound,
+            Record::Update { .. } => false,
+            Record::CommandSent { command_id, .. } | Record::CommandDone { command_id, .. } => {
+                open(command_id)
+            }
+            _ => true,
+        })
+        .map(|(_, r)| r)
+        .collect();
+    kept.extend(last_update.map(|update_id| Record::Update { update_id }));
+    kept
+}
+
 fn describe(name: &str, r: &OpResult) -> (&'static str, String) {
     let op = op_name(r.op);
     match &r.state {
