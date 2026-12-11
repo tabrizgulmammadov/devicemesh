@@ -55,7 +55,7 @@ Rules:
 - [ ] Symmetric NAT with an opt-in relay: bot shows the path type.
 - [ ] Existing VPN (Tailscale or WireGuard): connects over the VPN address.
 - [ ] UDP blocked: `unreachable`, no crash, no busy loop.
-- [x] Connection flood: more than 8 connections at one time are refused; a closed one frees its slot. (`tests/connection.rs`, Windows)
+- [x] Connection flood: more than 8 connections at one time are refused, and one source (IP address, or peer key through a relay) holds at most 4; a closed one frees its slot. (`tests/connection.rs`, `apps/agent/src/node.rs` unit test, Windows)
 - [x] STUN: foreign packets do not extend the timeout. (`apps/agent/src/stun.rs`, Windows)
 - [ ] Multiple interfaces: all addresses reported.
 - [x] Local address changes: one `IP_CHANGED` after 60 seconds stable, none for the same set. (`node::tests::settle_*` with paused time, `tests/addr_change.rs`, Windows; real run with `ip addr add` and `del` in WSL Ubuntu 26.04, 2026-12-09)

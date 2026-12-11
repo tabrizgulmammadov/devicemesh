@@ -348,7 +348,8 @@ async fn connections_past_the_limit_are_refused() {
     let id = iroh::PublicKey::from_bytes(s.target.key.as_bytes()).unwrap();
     let addr = iroh::EndpointAddr::new(id).with_ip_addr(s.target.addrs[0]);
     let mut held = Vec::new();
-    for _ in 0..devicemesh_agent::node::MAX_CONNECTIONS {
+    // All from one address, so the per-source limit is the one that refuses.
+    for _ in 0..devicemesh_agent::node::MAX_PER_SOURCE {
         held.push(ep.connect(addr.clone(), ALPN).await.unwrap());
     }
     let r = dial::run(
