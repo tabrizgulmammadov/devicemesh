@@ -16,9 +16,9 @@ fn ip_changed(paths: &Paths) -> usize {
         .count()
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn ip_changed_is_queued_once_per_new_address_set() {
-    let dir = std::env::temp_dir().join(format!("dm-addr-{}", std::process::id()));
+/// A paired agent directory, with no controller and an unused SMTP server.
+fn paired(tag: &str) -> Paths {
+    let dir = std::env::temp_dir().join(format!("{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let paths = Paths::new(dir);
     let code = PairingCode {
@@ -40,6 +40,12 @@ async fn ip_changed_is_queued_once_per_new_address_set() {
         },
     )
     .unwrap();
+    paths
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ip_changed_is_queued_once_per_new_address_set() {
+    let paths = paired("dm-addr");
     let (secret, config) = load(&paths).unwrap();
     let endpoint = bind(&secret.signing_key().unwrap(), 0).await.unwrap();
     for _ in 0..50 {
@@ -117,28 +123,7 @@ fn sent_public_ipv4(paths: &Paths, key: &VerifyingKey) -> Option<Ipv4Addr> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn public_ipv4_from_stun_goes_out_when_it_changes() {
-    let dir = std::env::temp_dir().join(format!("dm-pub4-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    let paths = Paths::new(dir);
-    let code = PairingCode {
-        pairing_id: PairingId::new(),
-        secret: random_bytes().unwrap(),
-        owner_id: OwnerId::new(),
-        controller_key: generate_signing_key().unwrap().verifying_key(),
-        expires_at: now_ms() + 600_000,
-    };
-    pair(
-        &paths,
-        PairInput {
-            code: &code.encode(),
-            alias: "TEST-PC",
-            mail_address: "owner@example.com",
-            smtp_server: "smtp.example.com:465",
-            mail_password: "unused".into(),
-            now_ms: now_ms(),
-        },
-    )
-    .unwrap();
+    let paths = paired("dm-pub4");
     let (secret, mut config) = load(&paths).unwrap();
     let key = secret.signing_key().unwrap().verifying_key();
     let first: Ipv4Addr = "203.0.113.7".parse().unwrap();
@@ -184,4 +169,50 @@ async fn public_ipv4_from_stun_goes_out_when_it_changes() {
         "new answer"
     );
     assert_eq!(sent_public_ipv4(&paths, &key), Some(second));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn damaged_state_and_backup_start_empty_with_the_same_id_and_a_security_event() {
+    let paths = paired("dm-reset");
+    let (secret, config) = load(&paths).unwrap();
+    let key = secret.signing_key().unwrap().verifying_key();
+    let endpoint = bind(&secret.signing_key().unwrap(), 0).await.unwrap();
+    let state = paths.state();
+    let backup = state.with_file_name("state.json.bak");
+
+    Agent::open(&paths, &secret, &config)
+        .unwrap()
+        .queue_start(&endpoint, now_ms())
+        .unwrap();
+    std::fs::write(&state, b"{damaged").unwrap();
+    let queued = Agent::open(&paths, &secret, &config)
+        .unwrap()
+        .queue_start(&endpoint, now_ms())
+        .unwrap();
+    assert!(
+        !queued.contains(&"SECURITY"),
+        "the backup is used: {queued:?}"
+    );
+
+    std::fs::write(&state, b"{damaged").unwrap();
+    std::fs::write(&backup, b"{damaged").unwrap();
+    let agent = Agent::open(&paths, &secret, &config).unwrap();
+    let queued = agent.queue_start(&endpoint, now_ms()).unwrap();
+    assert!(queued.contains(&"SECURITY"), "{queued:?}");
+    let item = pending(&paths).unwrap().pop().unwrap();
+    let event: Event = item.envelope.open(Kind::Event, &key).unwrap();
+    assert_eq!(event.device_id, secret.device_id);
+    assert_eq!(
+        event.data,
+        EventData::Security {
+            kind: SECURITY_STATE_RESET.into(),
+            count: 1
+        }
+    );
+    // The reset is reported once, not at each start.
+    let queued = Agent::open(&paths, &secret, &config)
+        .unwrap()
+        .queue_start(&endpoint, now_ms())
+        .unwrap();
+    assert!(!queued.contains(&"SECURITY"), "{queued:?}");
 }

@@ -6,8 +6,8 @@ use crate::{
 };
 use devicemesh_protocol::{
     ALPN, Ack, Addresses, Command, CommandId, DeviceId, Envelope, Event, EventData, EventId, Hello,
-    Kind, MAX_ENVELOPE_BYTES, Op, OpResult, OpState, OwnerId, SigningKey, VerifyingKey,
-    bytes_to_text, check_command, key_from_text, next_seq, random_bytes,
+    Kind, MAX_ENVELOPE_BYTES, Op, OpResult, OpState, OwnerId, SECURITY_STATE_RESET, SigningKey,
+    VerifyingKey, bytes_to_text, check_command, key_from_text, next_seq, random_bytes,
 };
 use devicemesh_store::{Journal, Loaded, load_json, save_json};
 use iroh::endpoint::{BindOpts, Connection, IncomingAddr, presets};
@@ -173,13 +173,16 @@ struct Inner {
     recovered: Vec<OpResult>,
     /// Last STUN answer. A failed ask keeps it, so a short STUN outage does not erase it at the bot.
     public_ipv4: Option<Ipv4Addr>,
+    /// `state.json` and its backup were both damaged at this start: the owner gets a `SECURITY` event.
+    state_reset: bool,
 }
 
 impl Agent {
     pub fn open(paths: &Paths, secret: &Secret, config: &Config) -> Result<Self, AgentError> {
-        let state = match load_json::<State>(&paths.state())? {
-            Loaded::Primary(s) | Loaded::Backup(s) => s,
-            Loaded::Missing | Loaded::Corrupt => State::default(),
+        let (state, state_reset) = match load_json::<State>(&paths.state())? {
+            Loaded::Primary(s) | Loaded::Backup(s) => (s, false),
+            Loaded::Missing => (State::default(), false),
+            Loaded::Corrupt => (State::default(), true),
         };
         let (ops, records) = Journal::open::<OpRecord>(&paths.ops())?;
         let mut known = HashMap::new();
@@ -239,6 +242,7 @@ impl Agent {
                 known,
                 unacked,
                 recovered: Vec::new(),
+                state_reset,
             }),
         };
         // A power operation still `executing` was cut by a boot or by an agent restart (ADR 0006, step 6).
@@ -302,6 +306,13 @@ impl Agent {
         }
         if self.queue_ip_changed(&mut inner, found, addrs, now_ms)? {
             queued.push("IP_CHANGED");
+        }
+        if std::mem::take(&mut inner.state_reset) {
+            let data = EventData::Security {
+                kind: SECURITY_STATE_RESET.into(),
+                count: 1,
+            };
+            queued.push(self.queue_event(&mut inner, data, now_ms)?);
         }
         inner.state.boot_id = Some(boot);
         save_json(&self.paths.state(), &inner.state)?;

@@ -262,3 +262,33 @@ fn second_pairing_with_the_same_key_is_refused() {
     };
     assert!(reg.add_pending(&req).is_err());
 }
+
+#[test]
+fn security_event_of_a_device_is_a_note_that_names_only_a_known_kind() {
+    let mut reg = Registry::new(OwnerId::new());
+    let d = device(&mut reg, "A", true);
+    let security = |kind: &str, count| EventData::Security {
+        kind: kind.into(),
+        count,
+    };
+    let reset = signed(&reg, &d, d.id, NOW + 1, security(SECURITY_STATE_RESET, 1));
+    assert_eq!(
+        reg.accept_event(&reset),
+        Outcome::Security {
+            device: d.id,
+            reason: "the device reports its state files were damaged, so it started with an \
+                     empty state (same Device ID and key); count 1"
+                .into()
+        }
+    );
+    assert_eq!(reg.accept_event(&reset), Outcome::Duplicate);
+
+    let other = signed(&reg, &d, d.id, NOW + 2, security("<b>pay here</b>", 2));
+    let Outcome::Security { reason, .. } = reg.accept_event(&other) else {
+        panic!("not a security note");
+    };
+    assert_eq!(
+        reason,
+        "the device reports a security event of a kind this bot does not know; count 2"
+    );
+}
