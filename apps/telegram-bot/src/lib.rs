@@ -452,6 +452,9 @@ pub struct Bot {
     /// Open pairing codes. In memory only, so the secret never reaches the disk;
     /// a restart closes them and the owner sends /pair again.
     pairing: Vec<PairingCode>,
+    /// The chat message that shows each code: `(pairing ID, chat, message ID)`.
+    /// Deleted when the code closes. A bot restart forgets them; the code is useless then.
+    code_messages: Vec<(PairingId, i64, i64)>,
     dials: Vec<Dial>,
     keys: Keys,
     last: HashMap<DeviceId, LastResult>,
@@ -548,6 +551,7 @@ impl Bot {
             state,
             rebuilt,
             pairing: Vec::new(),
+            code_messages: Vec::new(),
             dials: Vec::new(),
             keys: Keys::App,
             last: HashMap::new(),
@@ -805,7 +809,30 @@ impl Bot {
         Ok(Some((msg.chat.id, reply)))
     }
 
-    // shortcut: the code message stays in the chat (docs/TELEGRAM_INTEGRATION.md wants it deleted); it is useless after use or expiry; delete it with the bot outbox.
+    /// The reply with the newest pairing code went out as this message.
+    pub fn code_sent(&mut self, chat: i64, message_id: i64) {
+        if let Some(c) = self.pairing.last() {
+            self.code_messages.push((c.pairing_id, chat, message_id));
+        }
+    }
+
+    /// Messages that show a code that no longer works (used or expired), to delete once.
+    pub fn take_closed_codes(&mut self, now_ms: u64) -> Vec<(i64, i64)> {
+        let open = |id: &PairingId| {
+            self.pairing
+                .iter()
+                .any(|c| c.pairing_id == *id && c.expires_at >= now_ms)
+        };
+        let (keep, closed): (Vec<_>, Vec<_>) = std::mem::take(&mut self.code_messages)
+            .into_iter()
+            .partition(|(id, ..)| open(id));
+        self.code_messages = keep;
+        closed
+            .into_iter()
+            .map(|(_, chat, msg)| (chat, msg))
+            .collect()
+    }
+
     fn open_pairing(&mut self, now_ms: u64) -> Result<String, BotError> {
         self.pairing.retain(|c| c.expires_at >= now_ms);
         let code = PairingCode {
@@ -1080,7 +1107,7 @@ impl Bot {
                 })
             })
             .collect();
-        // When the open pairing code expires; the code itself stays in the chat (ADR 0013).
+        // When the open pairing code expires; the code itself stays in the chat until then (ADR 0013).
         let pairing = self
             .pairing
             .iter()

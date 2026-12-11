@@ -138,12 +138,19 @@ impl Telegram {
         chat_id: i64,
         text: &str,
         markup: Option<&serde_json::Value>,
-    ) -> Result<(), TelegramError> {
+    ) -> Result<i64, TelegramError> {
         let mut req = serde_json::json!({ "chat_id": chat_id, "text": text });
         if let Some(m) = markup {
             req["reply_markup"] = m.clone();
         }
-        let _: serde_json::Value = self.call("sendMessage", &req).await?;
+        let sent: Message = self.call("sendMessage", &req).await?;
+        Ok(sent.message_id)
+    }
+
+    /// A bot can delete its own message in a private chat for 48 hours (Bot API `deleteMessage`).
+    pub async fn delete_message(&self, chat_id: i64, message_id: i64) -> Result<(), TelegramError> {
+        let req = serde_json::json!({ "chat_id": chat_id, "message_id": message_id });
+        let _: bool = self.call("deleteMessage", &req).await?;
         Ok(())
     }
 

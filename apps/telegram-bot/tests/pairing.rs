@@ -797,3 +797,26 @@ fn a_result_from_hello_is_shown_once_and_acked_on_the_next_dial() {
     );
     assert!(n.dial(&mut bot, "/status office-pc").ack.is_empty());
 }
+
+#[test]
+fn code_message_is_closed_after_use_or_expiry() {
+    let (_, mut bot) = setup();
+    let mut n = Next(1);
+    let code = code_in(&n.say(&mut bot, "/pair"));
+    assert!(matches!(bot.take_keys(), Keys::Copy(_)));
+    bot.code_sent(OWNER, 500);
+    assert!(bot.take_closed_codes(NOW).is_empty());
+    let (env, _, _) = request(&code, "NEW-PC");
+    bot.accept_pair(&env, NOW + 1).unwrap().unwrap();
+    assert_eq!(bot.take_closed_codes(NOW + 1), [(OWNER, 500)]);
+    assert!(bot.take_closed_codes(NOW + 1).is_empty());
+
+    // A code that nobody used closes when it expires.
+    n.say(&mut bot, "/pair");
+    bot.code_sent(OWNER, 501);
+    assert!(bot.take_closed_codes(NOW + PAIRING_TTL_MS).is_empty());
+    assert_eq!(
+        bot.take_closed_codes(NOW + PAIRING_TTL_MS + 1),
+        [(OWNER, 501)]
+    );
+}
