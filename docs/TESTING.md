@@ -93,6 +93,11 @@ Rules:
 - [x] Result produced while the bot is offline: delivered in `Hello` on the next connection, shown once and acknowledged with a signed `Ack` on the next dial. (`tests/connection.rs`, `tests/pairing.rs`, Windows)
 - [x] Live status with a lower `seq` than an already applied email event: does not overwrite newer fields. The bot applies the verified `Hello` of each dial: its `agent_version` with its `seq` (the agent counter that email events also use). An older `Hello` keeps the email value, a newer one wins, and a later delayed email does not undo it; a pending or revoked device gets no change. The `status` result is text and sets no registry field. (`apps/telegram-bot/tests/registry.rs`, `apps/telegram-bot/tests/pairing.rs`, `apps/telegram-bot/tests/connection.rs`, Linux)
 
+- [x] Device key rotation (ADR 0019): the agent answers `/rotatekey` with a proof signed by the new key, mails `KEY_ROTATED` signed by the old key, stores the new key, binds again on the same port with the new key, and the old key gets no answer. (`apps/telegram-bot/tests/connection.rs`, Linux)
+- [x] A crash after the new key is stored and before the event and the result: the next start finishes the rotation once. (`apps/agent/src/node.rs` unit test, Linux)
+- [x] The bot takes the new key only from a `RotateKey` it journaled and with a proof that verifies; the old key verifies only events up to the rotation `seq`; a lost result is applied from the email, also after a bot restart; a repeat changes nothing; the Mini App "New key" dials at once. (`apps/telegram-bot/tests/rotation.rs`, Linux)
+- [ ] Device key rotation on a real device on Windows and macOS. (Not checked)
+
 ### Telegram
 
 - [x] Update from a user who is not the owner: ignored, counter increases. (`apps/telegram-bot/tests/bot.rs`, Windows)

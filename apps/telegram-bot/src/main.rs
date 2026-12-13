@@ -175,6 +175,17 @@ async fn poll_mail(
                     notes.push((note, Keys::App));
                 }
             }
+            MailOutcome::Event(Outcome::KeyRotated {
+                device,
+                rotation,
+                seq,
+            }) => {
+                applied += 1;
+                new_labels.entry(device).or_default().push(*uid);
+                if let Some(note) = bot.key_rotated(device, &rotation, seq, now_ms())? {
+                    notes.push((note, Keys::App));
+                }
+            }
             MailOutcome::Event(Outcome::Security { device, reason }) => {
                 notes.push((
                     format!("Security note: device {device}: {reason}"),

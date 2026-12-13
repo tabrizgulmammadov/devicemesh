@@ -391,3 +391,81 @@ fn armor_round_trips_through_a_reformatted_mail_body() {
     );
     assert!(matches!(Envelope::from_armor(&huge), Err(Error::TooLarge)));
 }
+
+#[test]
+fn key_rotation_proof_needs_the_new_key_and_names_device_old_key_and_command() {
+    let (old, new) = (
+        generate_signing_key().unwrap(),
+        generate_signing_key().unwrap(),
+    );
+    let (device, command) = (DeviceId::new(), CommandId::new());
+    let r = KeyRotation::new(device, command, &old.verifying_key(), &new);
+    assert_eq!(
+        r.verify(device, &old.verifying_key()).unwrap(),
+        new.verifying_key()
+    );
+    // Another device, another old key, or a changed field fails.
+    assert_eq!(
+        r.verify(DeviceId::new(), &old.verifying_key()),
+        Err(Error::DeviceMismatch)
+    );
+    let stranger = generate_signing_key().unwrap();
+    assert_eq!(
+        r.verify(device, &stranger.verifying_key()),
+        Err(Error::SignerMismatch)
+    );
+    let other_command = KeyRotation {
+        command_id: CommandId::new(),
+        ..r.clone()
+    };
+    assert_eq!(
+        other_command.verify(device, &old.verifying_key()),
+        Err(Error::BadSignature)
+    );
+    let swapped = KeyRotation {
+        new_key: key_to_text(&stranger.verifying_key()),
+        ..r.clone()
+    };
+    assert_eq!(
+        swapped.verify(device, &old.verifying_key()),
+        Err(Error::BadSignature)
+    );
+    // The old key cannot prove itself as the new one.
+    let same = KeyRotation::new(device, command, &old.verifying_key(), &old);
+    assert!(matches!(
+        same.verify(device, &old.verifying_key()),
+        Err(Error::Malformed(_))
+    ));
+}
+
+#[test]
+fn key_rotation_travels_in_a_result_and_an_event() {
+    let (old, new) = (
+        generate_signing_key().unwrap(),
+        generate_signing_key().unwrap(),
+    );
+    let device = DeviceId::new();
+    let rotation = KeyRotation::new(device, CommandId::new(), &old.verifying_key(), &new);
+    let result = OpResult {
+        command_id: rotation.command_id,
+        device_id: device,
+        op: Op::RotateKey,
+        seq: 7,
+        state: OpState::KeyRotated {
+            rotation: rotation.clone(),
+        },
+        at: 1,
+    };
+    let json = serde_json::to_value(&result).unwrap();
+    assert_eq!(json["op"], "rotate_key");
+    assert_eq!(json["state"], "key_rotated");
+    assert!(result.state.is_final());
+    let env = Envelope::seal(Kind::Result, &result, &old).unwrap();
+    let back: OpResult = env
+        .open_from_device(Kind::Result, device, &old.verifying_key())
+        .unwrap();
+    assert_eq!(back, result);
+    let data = EventData::KeyRotated { rotation };
+    assert_eq!(data.type_name(), "KEY_ROTATED");
+    assert!(!EventData::is_replaceable_type(data.type_name()));
+}

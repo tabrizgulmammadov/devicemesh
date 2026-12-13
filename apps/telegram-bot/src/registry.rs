@@ -4,8 +4,8 @@
 //! older event never overwrites newer state.
 
 use devicemesh_protocol::{
-    Addresses, DeviceId, Envelope, Error, Event, EventData, EventId, Kind, OpResult, OwnerId,
-    PairRequest, SECURITY_STATE_RESET, key_from_text,
+    Addresses, DeviceId, Envelope, Error, Event, EventData, EventId, KeyRotation, Kind, OpResult,
+    OwnerId, PairRequest, SECURITY_STATE_RESET, key_from_text,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -39,8 +39,12 @@ pub enum AuthState {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DeviceRecord {
     pub device_id: DeviceId,
-    /// Device public key, base64url. The only key accepted for this device.
+    /// Device public key, base64url. The key accepted for this device.
     pub public_key: String,
+    /// The key before the last rotation (ADR 0019), with the last `seq` it may still sign:
+    /// events it signed before the rotation can still be in the mailbox.
+    #[serde(default)]
+    pub retired_key: Option<Field<String>>,
     pub auth: AuthState,
     pub registered_at: Option<u64>,
     pub alias: Option<Field<String>>,
@@ -66,6 +70,13 @@ pub enum Outcome {
         device: DeviceId,
         changed: bool,
         results: Vec<OpResult>,
+    },
+    /// A `KEY_ROTATED` event, signed by the current key. The bot checks it against its
+    /// journal before [`Registry::rotate_key`] (ADR 0019).
+    KeyRotated {
+        device: DeviceId,
+        rotation: KeyRotation,
+        seq: u64,
     },
     Duplicate,
     /// Kept until the owner approves the device.
@@ -106,11 +117,12 @@ impl Registry {
         if self.devices.contains_key(&req.device_id) {
             return Err("device ID already known".into());
         }
-        if self
-            .devices
-            .values()
-            .any(|d| d.public_key == req.device_public_key)
-        {
+        if self.devices.values().any(|d| {
+            d.public_key == req.device_public_key
+                || d.retired_key
+                    .as_ref()
+                    .is_some_and(|r| r.value == req.device_public_key)
+        }) {
             return Err("device key already known".into());
         }
         let seq = req.created_at;
@@ -119,6 +131,7 @@ impl Registry {
             DeviceRecord {
                 device_id: req.device_id,
                 public_key: req.device_public_key.clone(),
+                retired_key: None,
                 auth: AuthState::Pending,
                 registered_at: None,
                 alias: Some(Field {
@@ -193,14 +206,20 @@ impl Registry {
             return Outcome::Quarantined("bad signer field".into());
         };
         let claimed_text = devicemesh_protocol::key_to_text(&claimed);
-        let Some(rec) = self
-            .devices
-            .values_mut()
-            .find(|d| d.public_key == claimed_text)
-        else {
+        let Some(rec) = self.devices.values_mut().find(|d| {
+            d.public_key == claimed_text
+                || d.retired_key
+                    .as_ref()
+                    .is_some_and(|r| r.value == claimed_text)
+        }) else {
             return Outcome::Quarantined("unknown signer".into());
         };
         let device = rec.device_id;
+        let retired_until = rec
+            .retired_key
+            .as_ref()
+            .filter(|r| r.value == claimed_text)
+            .map(|r| r.seq);
         let ev: Event = match env.open_from_device(Kind::Event, device, &claimed) {
             Ok(ev) => ev,
             Err(Error::DeviceMismatch) => {
@@ -226,6 +245,21 @@ impl Registry {
                 return Outcome::Held;
             }
             AuthState::Authorized => {}
+        }
+        if let Some(limit) = retired_until {
+            // The same rotation again, from the mail after the result applied it, or a resend after a crash.
+            if let EventData::KeyRotated { rotation } = &ev.data
+                && rotation.new_key == rec.public_key
+            {
+                return Outcome::Duplicate;
+            }
+            if ev.seq > limit {
+                return Outcome::Security {
+                    device,
+                    reason: "an event signed by its replaced key, sent after the key rotation"
+                        .into(),
+                };
+            }
         }
         if !rec.seen.insert(ev.event_id) {
             return Outcome::Duplicate;
@@ -255,7 +289,16 @@ impl Registry {
             EventData::AgentUpdated { new_version, .. } => {
                 changed |= set(&mut rec.agent_version, new_version.clone(), s);
             }
-            EventData::Security { .. } | EventData::OperationResult { .. } => {}
+            EventData::Security { .. }
+            | EventData::OperationResult { .. }
+            | EventData::KeyRotated { .. } => {}
+        }
+        if let EventData::KeyRotated { rotation } = ev.data {
+            return Outcome::KeyRotated {
+                device,
+                rotation,
+                seq: ev.seq,
+            };
         }
         if let EventData::Security { kind, count } = &ev.data {
             // The kind is device text: only a known kind is named, so it cannot shape the note.
@@ -280,6 +323,33 @@ impl Registry {
             changed,
             results,
         }
+    }
+
+    /// Replace the key of `device` with the new key of `rotation`, once its proof holds for the
+    /// current key (ADR 0019). The old key stays valid for events up to `seq`.
+    /// False: this rotation is already applied.
+    pub fn rotate_key(
+        &mut self,
+        device: DeviceId,
+        rotation: &KeyRotation,
+        seq: u64,
+    ) -> Result<bool, String> {
+        if self
+            .devices
+            .values()
+            .any(|d| d.device_id != device && d.public_key == rotation.new_key)
+        {
+            return Err("the new key belongs to another device".into());
+        }
+        let rec = self.devices.get_mut(&device).ok_or("unknown device")?;
+        if rec.public_key == rotation.new_key {
+            return Ok(false);
+        }
+        let old = key_from_text(&rec.public_key).map_err(|e| e.to_string())?;
+        rotation.verify(device, &old).map_err(|e| e.to_string())?;
+        let old = std::mem::replace(&mut rec.public_key, rotation.new_key.clone());
+        rec.retired_key = Some(Field { value: old, seq });
+        Ok(true)
     }
 
     /// Apply the verified `Hello` of a live connection (docs/ARCHITECTURE.md, "Device registry").

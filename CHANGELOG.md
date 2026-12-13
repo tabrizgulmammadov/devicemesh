@@ -11,6 +11,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 - `devicemesh-bot`: owner binding, pairing with approval, device registry from mail events, Telegram commands, Telegram Mini App actions.
 - `devicemesh-bot profile`: sets the bot name, descriptions, owner command menu and photo.
 - Brand assets in `assets/brand/`.
+- Device key rotation (ADR 0019): `/rotatekey NAME` and the Mini App action "New key". The Device ID and the history stay.
 
 ### Changed
 

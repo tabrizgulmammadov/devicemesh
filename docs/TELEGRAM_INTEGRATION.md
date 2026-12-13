@@ -42,6 +42,7 @@ Run the install script once on the controller host (ADR 0016, ADR 0007 accounts)
 | `/netdiag <name>` | Network diagnostics: listen sockets and addresses. Status: implemented (step 7); VPN, mapped port and path type planned | Yes |
 | `/restart <name>` | Restart, with a confirm step | Yes |
 | `/shutdown <name>` | Shut down, with a confirm step | Yes |
+| `/rotatekey <name>` | Give the device a new key, with a confirm step (ADR 0019) | Yes |
 | `/pair` | Create a pairing code: 10 minutes, one use, closed by a bot restart. If a request with a correct MAC is refused (it came after the code expired, or the device is already known), the bot tells the owner once and closes the code. A request without a correct MAC is only logged. | No |
 | `/approve <Device ID>` | Approve a pending device after the fingerprint comparison. Needs the full Device ID | No |
 | `/revoke <name>` | Revoke a device. A name or a prefix answers with the full Device ID to send; the full Device ID revokes | No |
@@ -122,6 +123,8 @@ The bot sends one message per operation and edits it when the state changes:
 States and transitions are in `docs/ARCHITECTURE.md`.
 
 Restart and shutdown (step 8): `/restart NAME` or `/shutdown NAME` only asks. The question shows the alias and the full Device ID, and says that open apps close without saving. The owner taps `/restart <Device ID> confirm` within 2 minutes. The bot keeps only one question, in memory. The next `/restart` or `/shutdown` message, or a Restart or Shut down tap in the page, uses or replaces it. A bot restart clears it. The device answers `started`. The final result comes later: in `Hello` on the next dial, or in a `BOOT` or `OPERATION_RESULT` email. The bot shows it once and sends a signed `Ack` on the next dial to that device.
+
+Device key (ADR 0019): `/rotatekey NAME` asks like `/restart`; the Mini App action "New key" asks in the page. The device must be online. The bot accepts the new key from the result, or from the `KEY_ROTATED` email if the result was lost, and replies with the new fingerprint. The Device ID and the history stay. An agent older than the bot gives no answer to `RotateKey`; the reply says to update it.
 
 Now (step 7): no `Requested` message, and only one edit: the restart or shutdown reply that waits for the final result (`Executing`) is edited to the final result when it arrives, from `Hello` or an email, also after a bot restart (the message ID is in the journal). Telegram sends no notification for an edit, so the final result also goes out as a new note. A failed edit is only logged. The bot journals `command_sent` (with the `update_id`) before the dial and `command_done` after it, then sends one reply: the device output, `failed`, `rejected` with the reason, `unreachable` with the reason (the command did not leave the bot), or `result uncertain` (the command was sent, then the connection ended or 30 seconds passed without a result). Device text is shown with control, bidi and zero-width characters replaced by `?`, at most 2000 characters.
 
