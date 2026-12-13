@@ -15,6 +15,8 @@ If the owner loses the Telegram account: run `devicemesh-bot rebind-owner`, rest
 
 To replace the controller key (ADR 0019): run `devicemesh-bot rotate-controller-key` and restart `run`. New pairing codes carry the new key, and each device moves to it at its next command. The bot deletes the old key after the last device moved. Run the command again to list the devices on the old key; `--finish` deletes the old key at once, and those devices must pair again.
 
+To back up the bot or move it to another computer (ADR 0022): set `DEVICEMESH_BACKUP_PASSPHRASE` (12 characters or more) and run `devicemesh-bot backup --out FILE`. The file holds the controller key, the bot token and the mail app password, encrypted. Keep the file and the passphrase apart, off the host. To move: stop the bot on the old computer for good, run `devicemesh-bot restore --from FILE` on the new one with the same passphrase, then start it. Never run two bots with the same token. Make a new backup after each pairing or revoke.
+
 ## Run the bot as a service
 
 Run the install script once on the controller host (ADR 0016, ADR 0007 accounts). On the first run it asks for the bot token and the mailbox app password without echo, runs `init`, starts the service and shows the one-time link.

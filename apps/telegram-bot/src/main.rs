@@ -1,3 +1,4 @@
+use devicemesh_bot::backup;
 use devicemesh_bot::dial;
 use devicemesh_bot::live;
 use devicemesh_bot::mail::{self, MailOutcome};
@@ -24,13 +25,18 @@ usage:
   devicemesh-bot [--config DIR] run
   devicemesh-bot [--config DIR] service   (Windows: started by the service manager only)
   devicemesh-bot [--config DIR] profile
+  devicemesh-bot [--config DIR] backup --out FILE
+  devicemesh-bot [--config DIR] restore --from FILE
 
 init reads the bot token from DEVICEMESH_BOT_TOKEN and the mail app password
 from DEVICEMESH_MAIL_PASSWORD. set-mail-password reads DEVICEMESH_MAIL_PASSWORD.
 profile sets the bot name, descriptions, command menu and photo. Run it after
 the owner is bound and after an upgrade. rotate-controller-key starts a
 controller key change, or shows the devices that still have the old key;
---finish deletes the old key (ADR 0019).";
+--finish deletes the old key (ADR 0019). backup writes an encrypted copy of
+the installation, controller key included; restore puts it into an empty
+folder on this or another computer. Both read the passphrase from
+DEVICEMESH_BACKUP_PASSPHRASE (ADR 0022).";
 
 /// How often the bot reads the mailbox. With IMAP IDLE a new message starts a read at once too.
 const MAIL_POLL: Duration = Duration::from_secs(120);
@@ -641,6 +647,31 @@ async fn run(mut args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                     "--finish to delete the old key now; the devices above must then pair again."
                 );
             }
+            Ok(())
+        }
+        Some("backup") => {
+            let out = take_flag(&mut args, "--out").ok_or(USAGE)?;
+            let out = std::path::Path::new(&out);
+            if out.exists() {
+                return Err(format!("{} exists; choose a new file", out.display()).into());
+            }
+            let pass = env("DEVICEMESH_BACKUP_PASSPHRASE")?;
+            let bytes = backup::create(&paths, &pass, backup::Cost::DEFAULT)?;
+            devicemesh_store::write_atomic(out, &bytes)?;
+            println!("Backup written to {}.", out.display());
+            println!(
+                "It holds the controller key. Keep it and its passphrase apart, off this computer."
+            );
+            Ok(())
+        }
+        Some("restore") => {
+            let from = take_flag(&mut args, "--from").ok_or(USAGE)?;
+            let bytes = std::fs::read(&from)?;
+            let pass = env("DEVICEMESH_BACKUP_PASSPHRASE")?;
+            let n = backup::restore(&paths, &bytes, &pass)?;
+            println!("Restored {n} files into {}.", paths.dir.display());
+            println!("Stop the bot on the old computer for good before you start this one:");
+            println!("two bots must never read the same bot token.");
             Ok(())
         }
         Some("run") => serve(&paths).await,

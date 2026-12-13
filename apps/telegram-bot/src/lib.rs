@@ -1,5 +1,6 @@
 //! `devicemesh-bot`: the owner's Telegram bot and controller.
 
+pub mod backup;
 pub mod dial;
 pub mod live;
 pub mod mail;

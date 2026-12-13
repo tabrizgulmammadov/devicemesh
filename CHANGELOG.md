@@ -13,6 +13,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 - Brand assets in `assets/brand/`.
 - Device key rotation (ADR 0019): `/rotatekey NAME` and the Mini App action "New key". The Device ID and the history stay.
 - Controller key change (ADR 0019): `devicemesh-bot rotate-controller-key [--finish]`. Each device moves to the new key at its next command.
+- Encrypted bot backup and move (ADR 0022): `devicemesh-bot backup --out FILE` and `restore --from FILE`, passphrase from `DEVICEMESH_BACKUP_PASSPHRASE`.
 - Live Mini App, optional (ADR 0021): `api_listen` and `api_url` in the bot `config.toml`. With Tailscale Funnel, the page opens from the chat menu button too, stays open and shows answers. The bot checks the Telegram `initData` signature and the owner.
 
 ### Changed
