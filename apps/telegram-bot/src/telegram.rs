@@ -188,6 +188,26 @@ impl Telegram {
         Ok(())
     }
 
+    /// The menu button of the owner's chat opens the live Mini App (ADR 0021). With
+    /// `url` None it goes back to the command list.
+    pub async fn set_chat_menu_button(
+        &self,
+        chat_id: i64,
+        url: Option<&str>,
+    ) -> Result<(), TelegramError> {
+        let button = match url {
+            Some(url) => serde_json::json!({
+                "type": "web_app",
+                "text": "DeviceMesh",
+                "web_app": { "url": url },
+            }),
+            None => serde_json::json!({ "type": "commands" }),
+        };
+        let req = serde_json::json!({ "chat_id": chat_id, "menu_button": button });
+        let _: bool = self.call("setChatMenuButton", &req).await?;
+        Ok(())
+    }
+
     /// Name, descriptions, the command menu in the owner's chat only, and the photo.
     /// Each call adds a new photo to the bot's photo history.
     pub async fn set_profile(

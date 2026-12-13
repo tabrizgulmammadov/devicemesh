@@ -1,6 +1,7 @@
 //! `devicemesh-bot`: the owner's Telegram bot and controller.
 
 pub mod dial;
+pub mod live;
 pub mod mail;
 pub mod outbox;
 pub mod registry;
@@ -109,6 +110,14 @@ pub struct Config {
     /// HTTPS address of the Mini App page (ADR 0011). None: no keyboard button.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub miniapp_url: Option<String>,
+    /// Live Mini App (ADR 0021): the loopback address of the page endpoint, for example
+    /// `127.0.0.1:8787`. None: the page acts with `sendData` only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_listen: Option<std::net::SocketAddr>,
+    /// Live Mini App: the public Tailscale Funnel address of `api_listen`,
+    /// `https://NAME.TAILNET.ts.net`. Set it together with `api_listen`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_url: Option<String>,
     /// Opt-in relay, the same URL as in each agent config (ADR 0003 point 4). None: relay off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relay_url: Option<iroh::RelayUrl>,
@@ -434,6 +443,8 @@ pub fn init(paths: &Paths, input: InitInput<'_>) -> Result<InitOutput, BotError>
         mail_address: input.mail_address.to_owned(),
         imap_server: gmail_imap(),
         miniapp_url: None,
+        api_listen: None,
+        api_url: None,
         relay_url: None,
     };
     let toml = toml::to_string(&config).map_err(|e| BotError::Usage(e.to_string()))?;
@@ -599,7 +610,36 @@ pub fn load(paths: &Paths) -> Result<(Secret, Config), BotError> {
             paths.config().display()
         )));
     }
+    check_live(&config)
+        .map_err(|e| BotError::Usage(format!("{e} in {}", paths.config().display())))?;
     Ok((secret, config))
+}
+
+/// The live Mini App settings go together (ADR 0021).
+fn check_live(config: &Config) -> Result<(), String> {
+    match (&config.api_listen, &config.api_url) {
+        (None, None) => Ok(()),
+        (Some(_), None) | (None, Some(_)) => Err("set api_listen and api_url together".into()),
+        (Some(addr), Some(url)) => {
+            if !addr.ip().is_loopback() {
+                return Err("api_listen must be a loopback address such as 127.0.0.1:8787".into());
+            }
+            if !live::valid_api_url(url) {
+                return Err(
+                    "api_url must be a Tailscale Funnel address https://NAME.TAILNET.ts.net".into(),
+                );
+            }
+            if config
+                .miniapp_url
+                .as_deref()
+                .and_then(live::origin_of)
+                .is_none()
+            {
+                return Err("the live Mini App needs miniapp_url".into());
+            }
+            Ok(())
+        }
+    }
 }
 
 /// The bot's view of its journal (owner binding, Telegram read position,
@@ -1117,45 +1157,7 @@ impl Bot {
             if self.owner_user != Some(from.id) {
                 return Ok(self.ignore());
             }
-            let reply = match AppAction::parse(&app.data) {
-                Some(AppAction::Devices) => format!(
-                    "List updated: {} devices. Tap Open DeviceMesh.",
-                    self.state.registry.devices().count()
-                ),
-                Some(AppAction::Pair) => self.open_pairing(now_ms)?,
-                // The owner confirmed in the page; the bot checks the state again (ADR 0018).
-                Some(AppAction::Approve(id)) => self.approve(&id.to_string(), now_ms)?,
-                Some(AppAction::Revoke(id)) => {
-                    if self
-                        .find(&id.to_string(), |a| a != AuthState::Revoked)
-                        .is_some()
-                    {
-                        self.revoke(&id.to_string(), now_ms)?
-                    } else {
-                        "No device to revoke has this Device ID. Tap Open DeviceMesh to see them."
-                            .into()
-                    }
-                }
-                Some(AppAction::Run(op, id)) => {
-                    let cmd = format!("/{}", op_name(op));
-                    let reply = self.command(
-                        update.update_id,
-                        msg.chat.id,
-                        op,
-                        &cmd,
-                        &id.to_string(),
-                        now_ms,
-                    )?;
-                    return Ok(reply.map(|t| (msg.chat.id, t)));
-                }
-                Some(AppAction::Ping) => {
-                    format!("Mini App data received: {} bytes.", app.data.len())
-                }
-                None => "The Mini App sent an action that this bot does not know. \
-                         Update the page or use a text command."
-                    .into(),
-            };
-            return Ok(Some((msg.chat.id, reply)));
+            return self.app_action(update.update_id, msg.chat.id, &app.data, now_ms);
         }
         let Some(text) = &msg.text else {
             return Ok(self.ignore());
@@ -1653,9 +1655,91 @@ impl Bot {
         }
     }
 
+    /// One Mini App action from the owner, by `sendData` or the live endpoint.
+    fn app_action(
+        &mut self,
+        update_id: i64,
+        chat_id: i64,
+        data: &str,
+        now_ms: u64,
+    ) -> Result<Option<(i64, String)>, BotError> {
+        let reply = match AppAction::parse(data) {
+            Some(AppAction::Devices) => format!(
+                "List updated: {} devices. Tap Open DeviceMesh.",
+                self.state.registry.devices().count()
+            ),
+            Some(AppAction::Pair) => self.open_pairing(now_ms)?,
+            // The owner confirmed in the page; the bot checks the state again (ADR 0018).
+            Some(AppAction::Approve(id)) => self.approve(&id.to_string(), now_ms)?,
+            Some(AppAction::Revoke(id)) => {
+                if self
+                    .find(&id.to_string(), |a| a != AuthState::Revoked)
+                    .is_some()
+                {
+                    self.revoke(&id.to_string(), now_ms)?
+                } else {
+                    "No device to revoke has this Device ID. Tap Open DeviceMesh to see them."
+                        .into()
+                }
+            }
+            Some(AppAction::Run(op, id)) => {
+                let cmd = format!("/{}", op_name(op));
+                let reply = self.command(update_id, chat_id, op, &cmd, &id.to_string(), now_ms)?;
+                return Ok(reply.map(|t| (chat_id, t)));
+            }
+            Some(AppAction::Ping) => {
+                format!("Mini App data received: {} bytes.", data.len())
+            }
+            None => "The Mini App sent an action that this bot does not know. \
+                     Update the page or use a text command."
+                .into(),
+        };
+        Ok(Some((chat_id, reply)))
+    }
+
+    /// One action from the live page (ADR 0021). The `initData` signature proves that
+    /// Telegram opened the page for this user; only the owner acts. The chat gets the
+    /// same reply as with `sendData`, except for the list refresh, which only the page needs.
+    pub fn live(
+        &mut self,
+        bot_token: &str,
+        init_data: &str,
+        action: &str,
+        now_ms: u64,
+    ) -> Result<Live, BotError> {
+        let user = match live::verify_init_data(init_data, bot_token, now_ms) {
+            Ok(u) => u,
+            Err(e) => return Ok(Live::Denied(401, e.to_string())),
+        };
+        if self.owner_user != Some(user) {
+            return Ok(Live::Denied(
+                403,
+                "this Telegram account is not the owner".into(),
+            ));
+        }
+        let quiet = matches!(
+            AppAction::parse(action),
+            Some(AppAction::Devices | AppAction::Ping)
+        );
+        // Not a Telegram update: the command record keeps the current read position.
+        let update_id = self.last_update_id.unwrap_or(0);
+        let reply = self.app_action(update_id, user, action, now_ms)?;
+        Ok(Live::Done {
+            text: reply.as_ref().map(|(_, t)| t.clone()),
+            chat: reply.filter(|_| !quiet),
+            snapshot: self.app_snapshot(now_ms),
+        })
+    }
+
     /// The Mini App address with a display snapshot in the fragment (ADR 0011).
     /// The fragment never reaches the static host.
     pub fn app_url(&self, base: &str, now_ms: u64) -> String {
+        let snap = self.app_snapshot(now_ms);
+        format!("{base}#s={}", bytes_to_text(snap.to_string().as_bytes()))
+    }
+
+    /// What the page shows: devices, last results and the pairing code expiry.
+    pub fn app_snapshot(&self, now_ms: u64) -> serde_json::Value {
         let devices: Vec<_> = self
             .state
             .registry
@@ -1687,8 +1771,7 @@ impl Bot {
             .map(|c| c.expires_at)
             .filter(|&e| e >= now_ms)
             .max();
-        let snap = serde_json::json!({ "v": 1, "t": now_ms, "d": devices, "p": pairing });
-        format!("{base}#s={}", bytes_to_text(snap.to_string().as_bytes()))
+        serde_json::json!({ "v": 1, "t": now_ms, "d": devices, "p": pairing })
     }
 
     pub fn name(&self, id: DeviceId) -> String {
@@ -1708,6 +1791,19 @@ impl Bot {
         self.ignored += 1;
         None
     }
+}
+
+/// The answer to a live page request.
+#[derive(Debug)]
+pub enum Live {
+    /// HTTP status and the reason, for the page.
+    Denied(u16, String),
+    /// `text` goes to the page, `chat` to the owner's chat, `snapshot` is the fresh list.
+    Done {
+        text: Option<String>,
+        chat: Option<(i64, String)>,
+        snapshot: serde_json::Value,
+    },
 }
 
 /// One action from the Mini App. The page is untrusted (ADR 0011, T24): approve and

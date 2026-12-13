@@ -1,5 +1,7 @@
 "use strict";
 // ADR 0011, ADR 0018: the page shows the bot's snapshot and sends one action with sendData.
+// ADR 0021: with ?api= set, the page posts actions to the owner's bot through Tailscale
+// Funnel, stays open and shows the answers. The bot checks initData; the page proves nothing.
 // Text goes in with textContent only, never as HTML.
 
 const tg = window.Telegram && window.Telegram.WebApp;
@@ -9,6 +11,14 @@ const at = (v) => Boolean(tg && tg.isVersionAtLeast && tg.isVersionAtLeast(v));
 // Telegram: initData "is empty if the Mini App was launched from a keyboard button".
 // sendData works only for that launch, so any other launch (menu, profile, link) cannot act.
 const canSend = inTelegram && tg.initData === "" && typeof tg.sendData === "function";
+// The live endpoint: only a Tailscale Funnel address, the same form the bot accepts.
+const API = (() => {
+  const api = new URLSearchParams(location.search).get("api");
+  return api && /^https:\/\/[a-z0-9-]{1,63}\.[a-z0-9-]{1,63}\.ts\.net(:(443|8443|10000))?$/.test(api) ? api : null;
+})();
+// Live works from every launch that has initData: the menu button, a link, the keyboard button too.
+const live = Boolean(API && inTelegram && tg.initData);
+const canAct = canSend || live;
 
 function readSnapshot() {
   const params = new URLSearchParams(location.hash.slice(1));
@@ -68,6 +78,8 @@ const RESULT = { ok: "done", failed: "failed", rejected: "refused", unreachable:
 
 let snap = null;
 let filter = "all";
+let busy = false;
+let watch = null;
 
 function haptic(kind) {
   if (!at("6.1")) return;
@@ -253,8 +265,102 @@ function closeSheet() {
   if (at("6.1")) tg.BackButton.hide();
 }
 
-// sendData closes the page; the bot answers in the chat.
+let toastTimer = 0;
+function toast(text, kind) {
+  const t = $("toast");
+  t.textContent = text;
+  t.className = "toast " + (kind || "");
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (t.hidden = true), kind === "error" ? 8000 : 5000);
+}
+
+// Operations that dial the device. Their result comes later, so the page asks again.
+const DIALS = new Set(["status", "uptime", "netdiag", "publicip", "restart", "shutdown", "rotatekey"]);
+
+async function post(op, dev) {
+  const action = JSON.stringify(dev ? { v: 2, op, dev } : { v: 2, op });
+  const r = await fetch(API + "/v1", {
+    method: "POST",
+    // text/plain keeps this a simple request: no preflight.
+    headers: { "Content-Type": "text/plain" },
+    body: JSON.stringify({ init_data: tg.initData, action }),
+    cache: "no-store",
+    credentials: "omit",
+  });
+  let j = null;
+  try {
+    j = await r.json();
+  } catch (_) {
+    j = null;
+  }
+  if (!r.ok || !j || !j.ok) {
+    const why = j && typeof j.error === "string" ? j.error : `the bot answered ${r.status}`;
+    throw new Error(why);
+  }
+  if (j.s && j.s.v === 1 && Array.isArray(j.s.d)) snap = j.s;
+  render();
+  return j;
+}
+
+function lastAt(dev) {
+  const d = snap && snap.d.find((x) => String(x.id) === dev);
+  return d && d.l && typeof d.l.t === "number" ? d.l.t : 0;
+}
+
+// Ask for the list until the device has a newer result, up to one minute.
+function watchResult(dev, before) {
+  clearInterval(watch);
+  let tries = 0;
+  watch = setInterval(async () => {
+    tries += 1;
+    try {
+      await post("devices");
+    } catch (_) {
+      // The next try or the chat has the answer.
+    }
+    const d = snap && snap.d.find((x) => String(x.id) === dev);
+    if (lastAt(dev) > before && d) {
+      clearInterval(watch);
+      haptic(d.l.r === "ok" ? "success" : "error");
+      toast(`${d.a}: ${OP_NAME[d.l.op] || d.l.op} ${RESULT[d.l.r] || d.l.r}. Details are in the chat.`, d.l.r === "ok" ? "ok" : "error");
+    } else if (tries >= 20) {
+      clearInterval(watch);
+      toast("No result yet. The bot sends it to the chat when it comes.");
+    }
+  }, 3000);
+}
+
+async function sendLive(op, dev) {
+  if (busy) return;
+  busy = true;
+  document.body.classList.add("busy");
+  const before = dev ? lastAt(dev) : 0;
+  try {
+    const j = await post(op, dev);
+    closeSheet();
+    if (op === "devices") {
+      toast("List updated.", "ok");
+    } else if (DIALS.has(op) && !j.text) {
+      const d = snap && snap.d.find((x) => String(x.id) === dev);
+      toast(`Sent to ${d ? d.a : "the device"}. Waiting for the answer…`);
+      watchResult(dev, before);
+    } else if (j.text) {
+      toast(j.text, "ok");
+    }
+    haptic("success");
+  } catch (e) {
+    haptic("error");
+    toast(`Not done: ${e.message || e}`, "error");
+  } finally {
+    busy = false;
+    document.body.classList.remove("busy");
+  }
+}
+
+// sendData closes the page; the bot answers in the chat. Live mode stays open.
 function send(op, dev) {
+  if (live) return sendLive(op, dev);
   if (!canSend) {
     closeSheet();
     haptic("error");
@@ -280,7 +386,7 @@ function act(op, d) {
 }
 
 // Telegram's own bottom buttons (Bot API 7.10) where the page can act; the in-page bar elsewhere.
-const native = canSend && at("7.10");
+const native = canAct && at("7.10");
 function nativeButtons(show) {
   if (!native) return;
   if (show) {
@@ -299,7 +405,12 @@ function check(name, value) {
 const read = readSnapshot();
 snap = read.snap;
 render();
-$("launch").hidden = canSend;
+$("launch").hidden = canAct;
+if (live) {
+  document.body.classList.add("live");
+  // A launch from the menu button has no snapshot: ask for the list at once.
+  post("devices").catch((e) => toast(`List not loaded: ${e.message || e}`, "error"));
+}
 $("launch-close").hidden = !inTelegram;
 
 if (tg) {
@@ -336,8 +447,15 @@ $("launch-close").addEventListener("click", () => tg.close());
 document.addEventListener("keydown", (e) => e.key === "Escape" && closeSheet());
 // The relative times ("5 min ago") move on while the page is open.
 setInterval(() => snap && render(), 30000);
+// Live: a fresh list every minute while the page is in view.
+if (live) {
+  setInterval(() => {
+    if (!document.hidden && !busy) post("devices").catch(() => {});
+  }, 60000);
+}
 
-check("launch", canSend ? "keyboard button" : inTelegram ? "other (cannot send)" : "outside Telegram");
+check("launch", canSend ? "keyboard button" : inTelegram ? "other (sendData off)" : "outside Telegram");
+check("live link", live ? API : API ? "set, but no initData" : "off");
 check("snapshot", snap ? `${snap.d.length} devices, ${read.raw.length} chars` : `missing: ${read.error}`);
 check("page URL length", String(location.href.length));
 check("WebApp version", tg ? tg.version : "no Telegram bridge");

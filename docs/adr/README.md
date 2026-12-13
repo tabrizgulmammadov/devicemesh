@@ -24,4 +24,4 @@ Use the `adr` skill to add a record. Only the owner changes a status to `Accepte
 | [0018](0018-mini-app-confirm-in-the-page.md) | Every operation from the Mini App, warning and confirm in the page | Accepted |
 | [0019](0019-key-rotation.md) | Key rotation for the device key and the controller key | Accepted |
 | [0020](0020-tls-crypto-aws-lc-rs.md) | TLS crypto provider: aws-lc-rs in place of ring | Accepted |
-| [0021](0021-mini-app-live-link-free-tunnel.md) | A Mini App that stays open: the bot's own HTTPS endpoint through a free tunnel | Proposed |
+| [0021](0021-mini-app-live-link-free-tunnel.md) | A Mini App that stays open: the bot's own HTTPS endpoint through a free tunnel | Accepted |

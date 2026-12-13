@@ -4,8 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
-<!-- ADR 0011: no network calls from the page; only Telegram's bridge script. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://telegram.org; style-src 'self'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<!-- ADR 0011, ADR 0021: Telegram's bridge script; network calls only to a Tailscale Funnel
+     address (the owner's bot, live mode). One static page serves every owner, so the
+     host is a wildcard; app.js accepts only NAME.TAILNET.ts.net from ?api=. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://telegram.org; style-src 'self'; img-src 'self' data:; connect-src https://*.ts.net; base-uri 'none'; form-action 'none'">
 <title>DeviceMesh</title>
 <script src="https://telegram.org/js/telegram-web-app.js?65"></script>
 <link rel="icon" href="icon.svg" type="image/svg+xml">
@@ -98,6 +100,9 @@
   <button id="pair" class="btn primary" type="button"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg>Pair a device</button>
 </footer>
 
+<!-- Live mode: the bot's answer. -->
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
 <!-- Device details and actions. -->
 <div id="scrim" class="scrim" hidden></div>
 <section id="sheet" class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title" hidden>
@@ -113,7 +118,8 @@
   <dl id="sheet-facts" class="facts"></dl>
   <div id="sheet-ops" class="ops"></div>
   <div id="sheet-danger" class="danger-zone"></div>
-  <p class="hint">The answer comes as a message in the chat. The page closes after each action.</p>
+  <p class="hint hint-send">The answer comes as a message in the chat. The page closes after each action.</p>
+  <p class="hint hint-live">The answer shows here and in the chat.</p>
 </section>
 
 <script src="app.js"></script>
