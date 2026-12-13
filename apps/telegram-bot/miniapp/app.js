@@ -4,6 +4,11 @@
 
 const tg = window.Telegram && window.Telegram.WebApp;
 const $ = (id) => document.getElementById(id);
+const inTelegram = Boolean(tg && tg.platform && tg.platform !== "unknown");
+const at = (v) => Boolean(tg && tg.isVersionAtLeast && tg.isVersionAtLeast(v));
+// Telegram: initData "is empty if the Mini App was launched from a keyboard button".
+// sendData works only for that launch, so any other launch (menu, profile, link) cannot act.
+const canSend = inTelegram && tg.initData === "" && typeof tg.sendData === "function";
 
 function readSnapshot() {
   const params = new URLSearchParams(location.hash.slice(1));
@@ -20,24 +25,25 @@ function readSnapshot() {
   }
 }
 
-// What the owner can do in each state. The bot checks the state again. The actions in WARN
-// act at once in the bot, so the page asks first (ADR 0018).
-const ACTIONS = {
+// What the owner can do in each state. The bot checks the state again.
+const OPS = {
   authorized: [
-    ["status", "Status"],
-    ["uptime", "Uptime"],
-    ["netdiag", "Net diag"],
-    ["publicip", "Public IP"],
-    ["restart", "Restart"],
-    ["shutdown", "Shut down"],
-    ["revoke", "Revoke"],
+    ["status", "Status", "i-status"],
+    ["uptime", "Uptime", "i-clock"],
+    ["netdiag", "Network", "i-network"],
+    ["publicip", "Public IP", "i-globe"],
   ],
-  pending: [
-    ["approve", "Approve"],
-    ["revoke", "Reject"],
-  ],
+  pending: [],
 };
-const DANGER = new Set(["restart", "shutdown", "revoke"]);
+const DANGER = {
+  authorized: [
+    ["restart", "Restart", "i-restart"],
+    ["shutdown", "Shut down", "i-power"],
+    ["revoke", "Revoke", "i-ban"],
+  ],
+  pending: [["revoke", "Reject", "i-ban"]],
+};
+// The actions in WARN act at once in the bot, so the page asks first (ADR 0018).
 const WARN = {
   approve: (d) =>
     `Approve ${d.a}?\n\nFingerprint: ${d.f || "unknown"}\n` +
@@ -51,99 +57,285 @@ const WARN = {
     `Shut down ${d.a} now? Open apps on it close without saving. ` +
     "It stays off until someone turns it on.",
 };
+const STATE = { authorized: "Active", pending: "Pending", revoked: "Revoked" };
+const OS = { windows: ["Windows", "i-windows"], linux: ["Linux", "i-linux"], macos: ["macOS", "i-apple"] };
+const OP_NAME = { status: "Status", uptime: "Uptime", netdiag: "Network", publicip: "Public IP", restart: "Restart", shutdown: "Shut down" };
+const RESULT = { ok: "done", failed: "failed", rejected: "refused", unreachable: "not reached" };
 
-function time(ms) {
+let snap = null;
+let filter = "all";
+
+function haptic(kind) {
+  if (!at("6.1")) return;
+  if (kind === "tap") tg.HapticFeedback.impactOccurred("light");
+  else tg.HapticFeedback.notificationOccurred(kind);
+}
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+function icon(id) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("class", "ic");
+  svg.setAttribute("aria-hidden", "true");
+  const use = document.createElementNS(ns, "use");
+  use.setAttribute("href", "#" + id);
+  svg.append(use);
+  return svg;
+}
+
+function clock(ms) {
   return new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
-function render(snap) {
-  const list = $("devices");
-  list.replaceChildren();
-  $("asof").textContent = "As of " + new Date(snap.t).toLocaleString();
-  $("empty").hidden = snap.d.length > 0;
-  const open = typeof snap.p === "number" && snap.p > Date.now();
+function ago(ms) {
+  const min = Math.round((Date.now() - ms) / 60000);
+  if (min < 1) return "just now";
+  if (min < 60) return `${min} min ago`;
+  if (min < 24 * 60) return `${Math.round(min / 60)} h ago`;
+  return new Date(ms).toLocaleDateString([], { day: "numeric", month: "short" });
+}
+
+function osOf(d) {
+  const key = String(d.o || "").toLowerCase();
+  return OS[key] || [d.o && d.o !== "?" ? String(d.o) : "Unknown OS", "i-device"];
+}
+
+function osBadge(d) {
+  const span = el("span", "os " + String(d.s));
+  span.append(icon(osOf(d)[1]));
+  return span;
+}
+
+function lastLine(d) {
+  if (!d.l || typeof d.l !== "object") return null;
+  const ok = d.l.r === "ok";
+  const p = el("span", "last");
+  const r = el("span", ok ? "r-ok" : "r-bad", ok ? "✓" : "!");
+  r.setAttribute("aria-hidden", "true");
+  p.append(r, `${OP_NAME[d.l.op] || d.l.op} ${RESULT[d.l.r] || d.l.r} · ${clock(d.l.t)}`);
+  return p;
+}
+
+function renderFresh() {
+  const chip = $("fresh");
+  if (!snap) {
+    chip.textContent = "No data";
+    chip.className = "chip";
+    return;
+  }
+  const old = Date.now() - snap.t > 10 * 60000;
+  chip.textContent = "Updated " + ago(snap.t);
+  chip.className = "chip " + (old ? "old" : "fresh");
+}
+
+function renderPairing() {
+  const until = snap && typeof snap.p === "number" ? snap.p : 0;
+  const open = until > Date.now();
   $("pairing").hidden = !open;
   if (open) {
-    $("pairing").textContent =
-      "A pairing code is open until " + time(snap.p) + ". Tap Copy code under it in the chat.";
+    const left = Math.max(1, Math.round((until - Date.now()) / 60000));
+    $("pairing-text").textContent =
+      `It works until ${clock(until)} (${left} min left). Copy it from the chat with the Copy code button.`;
   }
-  for (const d of snap.d) {
-    const li = document.createElement("li");
-    li.className = "card";
-    const dot = document.createElement("span");
-    dot.className = "dot " + String(d.s);
-    const name = document.createElement("span");
-    name.className = "name";
-    name.textContent = d.a;
-    const meta = document.createElement("span");
-    meta.className = "meta";
-    meta.textContent = [d.o, d.s, String(d.id).slice(0, 8)].join(" · ");
-    li.append(dot, name, meta);
-    if (d.l && typeof d.l === "object") {
-      const last = document.createElement("span");
-      last.className = "meta last";
-      last.textContent = `Last: ${d.l.op} ${d.l.r} at ${time(d.l.t)} (output in the chat)`;
-      li.append(last);
-    }
-    const ops = ACTIONS[d.s] || [];
-    if (ops.length) {
-      const row = document.createElement("div");
-      row.className = "ops";
-      for (const [op, label] of ops) {
-        const b = document.createElement("button");
-        b.type = "button";
-        b.textContent = label;
-        if (DANGER.has(op)) b.className = "danger";
-        b.addEventListener("click", () => act(op, d));
-        row.append(b);
-      }
-      li.append(row);
-    }
-    list.append(li);
+}
+
+function render() {
+  const list = $("devices");
+  list.replaceChildren();
+  const all = snap ? snap.d : [];
+  const count = { all: all.length, authorized: 0, pending: 0, revoked: 0 };
+  for (const d of all) if (d.s in count) count[d.s] += 1;
+  for (const k of Object.keys(count)) $("n-" + k).textContent = String(count[k]);
+  for (const b of document.querySelectorAll(".stat")) {
+    b.setAttribute("aria-pressed", String(b.dataset.filter === filter));
   }
+  // Pending devices first: they wait for the owner.
+  const shown = all
+    .filter((d) => filter === "all" || d.s === filter)
+    .sort((a, b) => (b.s === "pending") - (a.s === "pending"));
+  for (const d of shown) list.append(card(d));
+  const none = shown.length === 0;
+  $("empty").hidden = !none;
+  if (none && all.length > 0) {
+    $("empty-title").textContent = "Nothing here";
+    $("empty-text").textContent = "No device is in this group.";
+  }
+  renderFresh();
+  renderPairing();
+}
+
+function card(d) {
+  const li = el("li", "card " + String(d.s));
+  const main = el("button", "card-main");
+  main.type = "button";
+  const body = el("span", "body");
+  const name = el("span", "name", String(d.a));
+  const meta = el("span", "meta");
+  const pill = el("span", "pill " + String(d.s), STATE[d.s] || String(d.s));
+  const seen = typeof d.w === "number" ? " · seen " + ago(d.w) : "";
+  meta.append(pill, ` ${osOf(d)[0]}${seen}`);
+  body.append(name, meta);
+  const chev = icon("i-chevron");
+  chev.classList.add("chev");
+  main.append(osBadge(d), body, chev);
+  const last = lastLine(d);
+  if (last) main.append(last);
+  main.setAttribute("aria-label", `${d.a}, ${STATE[d.s] || d.s}, ${osOf(d)[0]}. Open actions.`);
+  main.addEventListener("click", () => openSheet(d));
+  li.append(main);
+  if (d.s === "pending") {
+    const quick = el("div", "quick");
+    const reject = button("Reject", "btn danger", "i-ban", () => act("revoke", d));
+    const approve = button("Approve", "btn ok", "i-check", () => act("approve", d));
+    quick.append(reject, approve);
+    li.append(quick);
+  }
+  return li;
+}
+
+function button(label, cls, ic, onClick) {
+  const b = el("button", cls);
+  b.type = "button";
+  b.append(icon(ic), label);
+  b.addEventListener("click", onClick);
+  return b;
+}
+
+function fact(dl, name, value, mono) {
+  dl.append(el("dt", "", name), el("dd", mono ? "mono" : "", value));
+}
+
+function openSheet(d) {
+  haptic("tap");
+  $("sheet-os").replaceWith(Object.assign(osBadge(d), { id: "sheet-os" }));
+  $("sheet-title").textContent = String(d.a);
+  $("sheet-sub").textContent = `${STATE[d.s] || d.s} · ${osOf(d)[0]}`;
+  const facts = $("sheet-facts");
+  facts.replaceChildren();
+  fact(facts, "Device ID", String(d.id), true);
+  if (typeof d.w === "number") fact(facts, "Last seen", `${ago(d.w)} (${new Date(d.w).toLocaleString()})`);
+  if (d.s === "pending") fact(facts, "Fingerprint", String(d.f || "unknown"), true);
+  if (d.l && typeof d.l === "object") {
+    fact(facts, "Last action", `${OP_NAME[d.l.op] || d.l.op} ${RESULT[d.l.r] || d.l.r} at ${clock(d.l.t)}`);
+  }
+  if (d.s === "revoked") fact(facts, "Note", "Pair it again to use it.");
+  const ops = $("sheet-ops");
+  ops.replaceChildren();
+  if (d.s === "pending") ops.append(button("Approve", "op", "i-check", () => act("approve", d)));
+  for (const [op, label, ic] of OPS[d.s] || []) ops.append(button(label, "op", ic, () => act(op, d)));
+  const danger = $("sheet-danger");
+  danger.replaceChildren();
+  for (const [op, label, ic] of DANGER[d.s] || []) danger.append(button(label, "btn danger", ic, () => act(op, d)));
+  $("scrim").hidden = false;
+  $("sheet").hidden = false;
+  document.body.classList.add("locked");
+  nativeButtons(false);
+  if (at("6.1")) tg.BackButton.show();
+  $("sheet-close").focus();
+}
+
+function closeSheet() {
+  if ($("sheet").hidden) return;
+  $("scrim").hidden = true;
+  $("sheet").hidden = true;
+  document.body.classList.remove("locked");
+  nativeButtons(true);
+  if (at("6.1")) tg.BackButton.hide();
 }
 
 // sendData closes the page; the bot answers in the chat.
 function send(op, dev) {
-  const data = JSON.stringify(dev ? { v: 2, op, dev } : { v: 2, op });
-  if (tg && tg.sendData) tg.sendData(data);
+  if (!canSend) {
+    closeSheet();
+    haptic("error");
+    $("launch").hidden = false;
+    $("launch").scrollIntoView({ behavior: "smooth", block: "start" });
+    return;
+  }
+  haptic("success");
+  tg.sendData(JSON.stringify(dev ? { v: 2, op, dev } : { v: 2, op }));
 }
 
 // Cancel sends nothing. showConfirm needs Bot API 6.2; older clients get the browser dialog.
 function act(op, d) {
   const warn = WARN[op];
   if (!warn) return send(op, String(d.id));
+  if (op !== "approve") haptic("warning");
   const text = warn(d);
-  if (tg && tg.isVersionAtLeast && tg.isVersionAtLeast("6.2")) {
+  if (at("6.2")) {
     tg.showConfirm(text, (ok) => ok && send(op, String(d.id)));
   } else if (window.confirm(text)) {
     send(op, String(d.id));
   }
 }
 
-function check(name, value) {
-  const dt = document.createElement("dt");
-  dt.textContent = name;
-  const dd = document.createElement("dd");
-  dd.textContent = value;
-  $("checks").append(dt, dd);
+// Telegram's own bottom buttons (Bot API 7.10) where the page can act; the in-page bar elsewhere.
+const native = canSend && at("7.10");
+function nativeButtons(show) {
+  if (!native) return;
+  if (show) {
+    tg.MainButton.setParams({ text: "Pair a device", is_visible: true });
+    tg.SecondaryButton.setParams({ text: "Refresh", position: "left", is_visible: true });
+  } else {
+    tg.MainButton.hide();
+    tg.SecondaryButton.hide();
+  }
 }
 
-const { raw, snap, error } = readSnapshot();
-if (snap) render(snap);
+function check(name, value) {
+  $("checks").append(el("dt", "", name), el("dd", "", value));
+}
+
+const read = readSnapshot();
+snap = read.snap;
+render();
+$("launch").hidden = canSend;
+$("launch-close").hidden = !inTelegram;
+
 if (tg) {
   tg.ready();
   tg.expand();
+  if (at("6.1")) {
+    tg.setHeaderColor("secondary_bg_color");
+    tg.setBackgroundColor("secondary_bg_color");
+    tg.BackButton.onClick(closeSheet);
+  }
+  if (at("7.10")) tg.setBottomBarColor("secondary_bg_color");
+  if (native) {
+    document.body.classList.add("native-buttons");
+    $("bar").hidden = true;
+    tg.MainButton.onClick(() => send("pair"));
+    tg.SecondaryButton.onClick(() => send("devices"));
+    nativeButtons(true);
+  }
 }
 
-check("fragment keys", [...new URLSearchParams(location.hash.slice(1)).keys()].join(", ") || "(none)");
-check("snapshot", snap ? `${snap.d.length} devices, ${raw.length} chars` : `missing: ${error}`);
+for (const b of document.querySelectorAll(".stat")) {
+  b.addEventListener("click", () => {
+    haptic("tap");
+    filter = b.dataset.filter;
+    render();
+  });
+}
+$("refresh").addEventListener("click", () => send("devices"));
+$("pair").addEventListener("click", () => send("pair"));
+$("ping").addEventListener("click", () => send("ping"));
+$("scrim").addEventListener("click", closeSheet);
+$("sheet-close").addEventListener("click", closeSheet);
+$("launch-close").addEventListener("click", () => tg.close());
+document.addEventListener("keydown", (e) => e.key === "Escape" && closeSheet());
+// The relative times ("5 min ago") move on while the page is open.
+setInterval(() => snap && render(), 30000);
+
+check("launch", canSend ? "keyboard button" : inTelegram ? "other (cannot send)" : "outside Telegram");
+check("snapshot", snap ? `${snap.d.length} devices, ${read.raw.length} chars` : `missing: ${read.error}`);
 check("page URL length", String(location.href.length));
 check("WebApp version", tg ? tg.version : "no Telegram bridge");
 check("platform", tg ? tg.platform : "-");
 check("initData length", tg ? String(tg.initData.length) : "-");
-check("sendData", tg && tg.sendData ? "available" : "missing");
-
-$("refresh").addEventListener("click", () => send("devices"));
-$("pair").addEventListener("click", () => send("pair"));
-$("ping").addEventListener("click", () => send("ping"));
