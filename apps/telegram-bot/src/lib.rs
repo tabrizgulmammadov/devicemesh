@@ -1265,6 +1265,8 @@ impl Bot {
                     "a": alias(d),
                     "o": d.os.as_ref().map_or("?".into(), |f| shown(&f.value)),
                     "s": format!("{:?}", d.auth).to_lowercase(),
+                    // When the bot last heard from the device; the page shows "seen 5 min ago".
+                    "w": (d.last_seen_at > 0).then_some(d.last_seen_at),
                     // Shown in the page's Approve warning. A public key hash, not a secret.
                     "f": (d.auth == AuthState::Pending).then(|| {
                         key_from_text(&d.public_key).map_or_else(|_| "?".into(), |k| fingerprint(&k))

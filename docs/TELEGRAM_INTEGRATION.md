@@ -61,7 +61,7 @@ Setup for the spike:
 1. Create a public GitHub repository. Upload the files of `apps/telegram-bot/miniapp/` to its root, including `.nojekyll`.
 2. Open Settings, then Pages. Under "Build and deployment", set "Source" to "Deploy from a branch", branch `main`, folder `/` ([GitHub Docs](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site)).
 3. Add `miniapp_url = "https://<user>.github.io/<repo>/"` to the bot `config.toml`. Restart `devicemesh-bot run`.
-4. Send `/help`. Tap "Open DeviceMesh". Open "Spike checks" and tap "Send test data".
+4. Send `/help`. Tap "Open DeviceMesh". Open "Diagnostics" and tap "Send test data".
 
 Done for the dev bot on 2026-12-08: public repository `tabrizgulmammadov/devicemesh-miniapp` (the page files of this folder plus the two license files), Pages built, `https://tabrizgulmammadov.github.io/devicemesh-miniapp/` returns HTTP 200 for the page, `app.js` and `app.css`. The page files exist in two places: this repository is the source. If a page file changes, push it to the Pages repository too.
 
@@ -69,20 +69,24 @@ Every operation from the page (ADR 0018, Accepted, supersedes ADR 0013; code don
 
 | Page button | `sendData` | Bot answer |
 |-------------|------------|------------|
-| Refresh list | `{"v":2,"op":"devices"}` | One line with the device count |
-| Pair device | `{"v":2,"op":"pair"}` | The code, with an inline "Copy code" button |
-| Status, Uptime, Net diag, Public IP | `{"v":2,"op":"status","dev":ID}` | The result from the device (authorized devices only) |
+| Refresh | `{"v":2,"op":"devices"}` | One line with the device count |
+| Pair a device | `{"v":2,"op":"pair"}` | The code, with an inline "Copy code" button |
+| Status, Uptime, Network, Public IP | `{"v":2,"op":"status","dev":ID}` | The result from the device (authorized devices only) |
 | Approve (pending), after a warning with the fingerprint | `{"v":2,"op":"approve","dev":ID}` | "Approved NAME." (pending devices only) |
 | Revoke or Reject, after a warning | `{"v":2,"op":"revoke","dev":ID}` | "Revoked NAME." (devices not revoked) |
 | Restart, Shut down, after a warning | `{"v":2,"op":"restart","dev":ID}` | The result from the device (authorized devices only) |
 
-The snapshot also has `p` (expiry of the open pairing code) and, per device, `l` (last operation, outcome, time) and `f` (fingerprint, pending devices only). The code and the command output stay in the chat.
+The snapshot also has `p` (expiry of the open pairing code) and, per device, `l` (last operation, outcome, time), `w` (when the bot last heard from the device, since 2026-12-13) and `f` (fingerprint, pending devices only). The code and the command output stay in the chat.
+
+Page layout since 2026-12-13 (owner request, redesign): a header with the snapshot age, filter tiles (All, Active, Pending, Revoked), one card per device with its OS icon, state and "seen" time, Approve and Reject on pending cards, and a bottom sheet with the device details and its actions. Refresh and Pair a device are Telegram's own bottom buttons on Bot API 7.10 and later, and page buttons before that. The page uses Telegram's theme colors, back button and haptic feedback.
+
+Launch check: Telegram leaves `initData` empty only for a keyboard-button launch, and only that launch can use `sendData`. A page opened from the menu button, the bot profile or a link shows "Open DeviceMesh from the chat button" with the steps, and sends nothing. A Mini App that works from every launch and stays open needs a live link to the bot: ADR 0021 (Proposed).
 
 - The bot opens it only from a reply keyboard button. The bot puts a display snapshot in the URL fragment `#s=...`.
 - The page sends one action with `sendData` (up to 4096 bytes) and closes. The bot gets it as `web_app_data` in a normal message.
 - The bot treats the page as untrusted input and checks the registry state again. An altered page can act in the owner's name (T24, risk accepted by the owner in ADR 0018). The pairing request message points to the app and has no confirm buttons. Typed `/restart` and `/shutdown` keep the chat confirm step.
 - Remote desktop never runs in the Mini App (browser iroh is relay-only).
-- Spike results inside Telegram (fragment kept, URL length, CSP, delivery with long polling): not yet tested. The URL is 7596 characters for 50 devices with 32-character aliases (test `mini_app_snapshot_is_in_the_fragment_with_plain_aliases`). If a send with the button fails, the bot sends the reply again without the button.
+- Spike results inside Telegram (fragment kept, URL length, CSP, delivery with long polling): not yet tested. The URL is 11141 characters for 50 pending devices with 32-character aliases (2026-12-13, with `f` and `w`) (test `mini_app_snapshot_is_in_the_fragment_with_plain_aliases`). If a send with the button fails, the bot sends the reply again without the button.
 
 ## Name resolution
 

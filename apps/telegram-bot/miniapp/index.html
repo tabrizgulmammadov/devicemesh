@@ -2,7 +2,8 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
 <!-- ADR 0011: no network calls from the page; only Telegram's bridge script. -->
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://telegram.org; style-src 'self'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
 <title>DeviceMesh</title>
@@ -11,24 +12,110 @@
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
-<header>
-  <h1 class="brand"><img src="icon.svg" alt="" width="28" height="28">DeviceMesh</h1>
-  <p id="asof" class="muted">No data from the bot</p>
-</header>
-<main>
-  <p id="pairing" class="note" hidden></p>
-  <ul id="devices" class="cards"></ul>
-  <p id="empty" class="muted" hidden>No devices. Pair one to start.</p>
-  <div class="actions">
-    <button id="refresh" type="button">Refresh list</button>
-    <button id="pair" type="button">Pair device</button>
+<!-- Icons: one sprite, used with <use href="#i-…">. Line icons, 24 x 24. -->
+<svg class="sprite" aria-hidden="true" focusable="false">
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.9-3.9M4 5v4h4M4 13a8 8 0 0 0 14.9 3.9M20 19v-4h-4"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+  <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="m11 12 9-9M17 6l3 3M15 8l2 2"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></symbol>
+  <symbol id="i-status" viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+  <symbol id="i-network" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="5" rx="1"/><rect x="3" y="16" width="6" height="5" rx="1"/><rect x="15" y="16" width="6" height="5" rx="1"/><path d="M12 8v4M6 16v-2h12v2"/></symbol>
+  <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.7 3.8 5.7 3.8 9s-1.3 6.3-3.8 9c-2.5-2.7-3.8-5.7-3.8-9S9.5 5.7 12 3Z"/></symbol>
+  <symbol id="i-restart" viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.3-5.7L4 8.6M4 4v4.6h4.6"/></symbol>
+  <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 3v8M6.3 6.3a8 8 0 1 0 11.4 0"/></symbol>
+  <symbol id="i-ban" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m5.6 5.6 12.8 12.8"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 5 5 9-10"/></symbol>
+  <symbol id="i-windows" viewBox="0 0 24 24"><path d="M3 5.5 10.5 4.5v7H3zM12 4.3 21 3v8.5h-9zM3 12.5h7.5v7L3 18.5zM12 12.5h9V21l-9-1.3z"/></symbol>
+  <symbol id="i-linux" viewBox="0 0 24 24"><path d="M12 3c-2.2 0-3.5 1.8-3.5 4.3 0 1.6-.6 2.8-1.6 4.2C5.6 13.3 5 15 5.5 17c-1 .4-1.5 1.2-1 2 .6 1 2.5.8 3.6 1.6 1 .7 2.4.6 2.9-.4h2c.5 1 1.9 1.1 2.9.4 1.1-.8 3-.6 3.6-1.6.5-.8 0-1.6-1-2 .5-2-.1-3.7-1.4-5.5-1-1.4-1.6-2.6-1.6-4.2C15.5 4.8 14.2 3 12 3Z"/><path d="M10.5 8h.01M13.5 8h.01M11 10.5h2"/></symbol>
+  <symbol id="i-apple" viewBox="0 0 24 24"><path d="M16.5 12.6c0-2.3 1.9-3.4 2-3.5-1.1-1.6-2.8-1.8-3.4-1.8-1.4-.2-2.8.8-3.5.8s-1.9-.8-3.1-.8C6.9 7.3 5 8.9 5 12c0 3.6 2.7 8.5 4.8 8.5 1 0 1.5-.7 2.7-.7s1.6.7 2.7.7c2 0 3.5-3.6 3.8-4.4-2.4-1-2.5-3.2-2.5-3.5ZM14.4 5.4c.6-.8 1-1.8.9-2.9-.9 0-2 .6-2.6 1.4-.6.7-1.1 1.7-.9 2.8 1 0 2-.5 2.6-1.3Z"/></symbol>
+  <symbol id="i-device" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></symbol>
+</svg>
+
+<header class="top">
+  <div class="brand">
+    <img src="icon.svg" alt="" width="36" height="36">
+    <div>
+      <h1>DeviceMesh</h1>
+      <p class="tagline">Connect. Control. Anywhere.</p>
+    </div>
   </div>
-  <details id="diag">
-    <summary>Spike checks</summary>
+  <p id="fresh" class="chip" role="status">No data</p>
+</header>
+
+<main id="main">
+  <!-- Shown when the page cannot send actions back: it was not opened from the chat keyboard button. -->
+  <section id="launch" class="banner warn" hidden>
+    <svg class="ic" aria-hidden="true"><use href="#i-info"/></svg>
+    <div>
+      <h2>Open DeviceMesh from the chat button</h2>
+      <p>This page can act only when you open it with the <b>Open DeviceMesh</b> button under the message field.</p>
+      <ol>
+        <li>Close this page.</li>
+        <li>In the bot chat, tap the keyboard icon next to the message field.</li>
+        <li>Tap <b>Open DeviceMesh</b>.</li>
+      </ol>
+      <p class="sub">No button there? Send any message to the bot, and it answers with the button.</p>
+      <button id="launch-close" class="btn tonal" type="button" hidden>Close this page</button>
+    </div>
+  </section>
+
+  <section id="pairing" class="banner accent" hidden>
+    <svg class="ic" aria-hidden="true"><use href="#i-key"/></svg>
+    <div>
+      <h2>A pairing code is open</h2>
+      <p id="pairing-text"></p>
+    </div>
+  </section>
+
+  <section id="stats" class="stats" aria-label="Filter devices">
+    <button class="stat" type="button" data-filter="all" aria-pressed="true"><span class="n" id="n-all">0</span><span class="l">All</span></button>
+    <button class="stat ok" type="button" data-filter="authorized" aria-pressed="false"><span class="n" id="n-authorized">0</span><span class="l">Active</span></button>
+    <button class="stat wait" type="button" data-filter="pending" aria-pressed="false"><span class="n" id="n-pending">0</span><span class="l">Pending</span></button>
+    <button class="stat bad" type="button" data-filter="revoked" aria-pressed="false"><span class="n" id="n-revoked">0</span><span class="l">Revoked</span></button>
+  </section>
+
+  <ul id="devices" class="list" aria-label="Devices"></ul>
+
+  <section id="empty" class="empty" hidden>
+    <svg class="ic big" aria-hidden="true"><use href="#i-device"/></svg>
+    <h2 id="empty-title">No devices yet</h2>
+    <p id="empty-text">Install DeviceMesh Agent on a computer, then tap <b>Pair a device</b> to get a code for it.</p>
+  </section>
+
+  <details id="diag" class="diag">
+    <summary>Diagnostics</summary>
     <dl id="checks"></dl>
-    <button id="ping" type="button">Send test data</button>
+    <button id="ping" class="btn tonal" type="button">Send test data</button>
   </details>
 </main>
+
+<!-- In-page buttons. Hidden when Telegram shows its own bottom buttons. -->
+<footer id="bar" class="bar">
+  <button id="refresh" class="btn tonal" type="button"><svg class="ic" aria-hidden="true"><use href="#i-refresh"/></svg>Refresh</button>
+  <button id="pair" class="btn primary" type="button"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg>Pair a device</button>
+</footer>
+
+<!-- Device details and actions. -->
+<div id="scrim" class="scrim" hidden></div>
+<section id="sheet" class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title" hidden>
+  <div class="grip" aria-hidden="true"></div>
+  <div class="sheet-head">
+    <span id="sheet-os" class="os"></span>
+    <div class="grow">
+      <h2 id="sheet-title"></h2>
+      <p id="sheet-sub" class="sub"></p>
+    </div>
+    <button id="sheet-close" class="icon-btn" type="button" aria-label="Close"><svg class="ic" aria-hidden="true"><use href="#i-close"/></svg></button>
+  </div>
+  <dl id="sheet-facts" class="facts"></dl>
+  <div id="sheet-ops" class="ops"></div>
+  <div id="sheet-danger" class="danger-zone"></div>
+  <p class="hint">The answer comes as a message in the chat. The page closes after each action.</p>
+</section>
+
 <script src="app.js"></script>
 </body>
 </html>
