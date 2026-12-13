@@ -34,6 +34,7 @@ Text commands also work:\n\
 /approve DEVICE-ID: approve a paired device after you compare the fingerprint\n\
 /devices: list the devices\n\
 /status NAME, /uptime NAME, /netdiag NAME, /publicip NAME: ask the device directly\n\
+/connect NAME: open a connection and show its path and round-trip time\n\
 /restart NAME, /shutdown NAME: the bot asks first, then you tap the confirm button\n\
 /revoke NAME: revoke a device\n\
 /help: show this text";
@@ -48,12 +49,13 @@ and go directly to the device.\n\n\
 This is a private bot. It answers only the Telegram account that set it up and ignores everyone else.";
 
 /// Command menu, shown only in the owner's chat. Every entry is a command that `handle` knows.
-pub const COMMANDS: [(&str, &str); 11] = [
+pub const COMMANDS: [(&str, &str); 12] = [
     ("devices", "List your devices"),
     ("status", "Status of a device: /status NAME"),
     ("uptime", "Uptime of a device: /uptime NAME"),
     ("netdiag", "Network diagnostics: /netdiag NAME"),
     ("publicip", "Public IP of a device: /publicip NAME"),
+    ("connect", "Test the connection path: /connect NAME"),
     ("restart", "Restart a device (asks to confirm)"),
     ("shutdown", "Shut down a device (asks to confirm)"),
     ("pair", "Create a code to pair one new device"),
@@ -218,6 +220,8 @@ pub struct Dial {
     pub target: dial::Target,
     /// Results from this device that the journal now holds; the device drops them from `Hello`.
     pub ack: Vec<CommandId>,
+    /// From `/connect`: a read-only `uptime` whose reply shows the path, not the uptime.
+    pub probe: bool,
 }
 
 /// A new text for an operation message, after [`Bot::finish_dial`] or [`Bot::late_results`].
@@ -697,18 +701,29 @@ impl Bot {
         let name = self.name(device);
         let mut path = None;
         let (result, mut lines, (outcome, text)) = match answer {
+            Err(dial::DialError::NoResult(e)) if dial.probe => (
+                Err(e.clone()),
+                Vec::new(),
+                (
+                    "uncertain",
+                    format!("{name}: connected, then no answer came ({e}). Send /connect again."),
+                ),
+            ),
             Err(e) => {
                 let said = describe_no_answer(&name, dial.op, &e);
                 (Err(e.to_string()), Vec::new(), said)
             }
             Ok(a) => {
-                if self.relay.is_some() {
-                    path = Some(if a.relayed {
-                        "Path: relay."
-                    } else {
-                        "Path: direct."
-                    });
+                if self.relay.is_some() && !dial.probe {
+                    path = match a.path {
+                        dial::Path::Direct(_) => Some("Path: direct."),
+                        dial::Path::Relay => Some("Path: relay."),
+                        dial::Path::Unknown => None,
+                    };
                 }
+                let probe = dial
+                    .probe
+                    .then(|| ("ok", describe_path(&name, a.path, a.rtt_ms)));
                 self.state
                     .registry
                     .accept_hello(device, a.seq, &a.agent_version);
@@ -720,7 +735,7 @@ impl Bot {
                     }
                     lines.extend(self.late_result(device, r, now_ms)?);
                 }
-                let said = describe(&name, &a.result);
+                let said = probe.unwrap_or_else(|| describe(&name, &a.result));
                 (Ok(a.result), lines, said)
             }
         };
@@ -911,6 +926,8 @@ impl Bot {
             "/uptime" => Some(Op::Uptime),
             "/netdiag" => Some(Op::NetDiag),
             "/publicip" => Some(Op::PublicIp),
+            // A read-only command: the reply shows the path (docs/TELEGRAM_INTEGRATION.md).
+            "/connect" => Some(Op::Uptime),
             _ => None,
         };
         if let Some(op) = op {
@@ -930,7 +947,7 @@ impl Bot {
                 && let Some(id) = self.find(id, |a| a == AuthState::Authorized)
                 && asked.is_some_and(|(d, o, exp)| d == id && o == op && now_ms <= exp)
             {
-                self.queue_dial(update.update_id, msg.chat.id, op, id, now_ms)?;
+                self.queue_dial(update.update_id, msg.chat.id, op, id, now_ms, false)?;
                 return Ok(None);
             }
             let arg = arg.strip_suffix(" confirm").unwrap_or(arg);
@@ -1114,7 +1131,7 @@ impl Bot {
     ) -> Result<Option<String>, BotError> {
         match self.resolve(cmd, arg) {
             Ok(id) => self
-                .queue_dial(update_id, chat_id, op, id, now_ms)
+                .queue_dial(update_id, chat_id, op, id, now_ms, cmd == "/connect")
                 .map(|()| None),
             Err(text) => Ok(Some(text)),
         }
@@ -1182,6 +1199,7 @@ impl Bot {
         op: Op,
         id: DeviceId,
         now_ms: u64,
+        probe: bool,
     ) -> Result<(), BotError> {
         let Some(rec) = self.state.registry.get(id) else {
             return Err(BotError::Usage(format!("device {id} not in the registry")));
@@ -1212,6 +1230,7 @@ impl Bot {
             op,
             target,
             ack: self.to_ack.remove(&id).unwrap_or_default(),
+            probe,
         });
         Ok(())
     }
@@ -1425,6 +1444,20 @@ fn snapshot(records: Vec<Record>) -> Vec<Record> {
         .collect();
     kept.extend(last_update.map(|update_id| Record::Update { update_id }));
     kept
+}
+
+/// The `/connect` reply: where the connection went and how long a round trip took.
+fn describe_path(name: &str, path: dial::Path, rtt_ms: u64) -> String {
+    match path {
+        dial::Path::Direct(addr) => {
+            format!("{name}: connected directly to {addr}. Round trip: {rtt_ms} ms.")
+        }
+        dial::Path::Relay => format!(
+            "{name}: connected through the relay. Round trip: {rtt_ms} ms. \
+             No direct path was found during this connection."
+        ),
+        dial::Path::Unknown => format!("{name}: connected. Round trip: {rtt_ms} ms."),
+    }
 }
 
 fn describe_no_answer(name: &str, op: Op, e: &dial::DialError) -> (&'static str, String) {

@@ -78,6 +78,7 @@ async fn with_no_known_address_the_command_goes_over_the_relay_and_the_reply_say
     assert_eq!(a.result.command_id, id);
     assert!(matches!(a.result.state, OpState::Completed { .. }));
     // On one host the path can move to direct at once, so both path types are fine here.
+    assert_ne!(a.path, dial::Path::Unknown);
 
     // Without the relay the same target has nothing to dial.
     let off = Target {

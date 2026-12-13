@@ -35,7 +35,7 @@ Done when: all Phase 1 cases in `docs/TESTING.md` pass on all three OSes, or the
 - Opt-in relay (self-hosted `iroh-relay` or n0 public for tests), path type shown. Status: code and a local relay test done 2026-12-13 (Linux); a real NAT: not checked.
 - Connection recovery after network change and resume.
 - Network lab tests: CGNAT, symmetric NAT, UDP blocked.
-- `/connect`.
+- `/connect`. Status: done 2026-12-13 (Linux tests): path and round-trip time; a real network: not checked.
 
 ## Phase 3: advanced management
 
