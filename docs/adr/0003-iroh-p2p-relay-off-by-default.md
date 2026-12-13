@@ -65,6 +65,7 @@ A relay forwards encrypted QUIC packets. It does not see the content and it cann
 - Confirm in Phase 2 that `RelayMode::Disabled` plus `MemoryLookup` connects on LAN, IPv6 and a port-mapped IPv4 path.
 - Confirm how to bind a fixed UDP port in the iroh 1.6 API, for manual port forwarding. Not verified.
 - iroh 0.96 had a regression: no new hole punch after a network change. Check that the current version has fixed it.
+- Point 4 is built with one relay URL, `relay_url`, the same in the bot and agent configs (2026-12-13, docs/NETWORKING.md). Tested on one host only.
 - The 9-in-10 figure is n0's. The libp2p study measured 70 % ± 7.1 % hole-punch success ([arXiv 2510.27500](https://arxiv.org/abs/2510.27500)).
 
 ## Sources

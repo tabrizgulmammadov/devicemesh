@@ -23,7 +23,12 @@ async fn run_agent(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (secret, config) = load(&paths)?;
     let agent = Arc::new(Agent::open(&paths, &secret, &config)?);
-    let endpoint = bind(&secret.signing_key()?, config.listen_port).await?;
+    let endpoint = bind(
+        &secret.signing_key()?,
+        config.listen_port,
+        config.relay_url.as_ref(),
+    )
+    .await?;
     devicemesh_store::log_line!("Listening on {:?}", endpoint.bound_sockets());
     if let Err(e) = agent.refresh_public_ipv4(now_ms()).await {
         devicemesh_store::log_line!("{e}");

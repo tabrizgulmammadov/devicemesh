@@ -47,7 +47,7 @@ fn paired(tag: &str) -> Paths {
 async fn ip_changed_is_queued_once_per_new_address_set() {
     let paths = paired("dm-addr");
     let (secret, config) = load(&paths).unwrap();
-    let endpoint = bind(&secret.signing_key().unwrap(), 0).await.unwrap();
+    let endpoint = bind(&secret.signing_key().unwrap(), 0, None).await.unwrap();
     for _ in 0..50 {
         if !addresses(&endpoint, 0).1.is_empty() {
             break;
@@ -129,7 +129,7 @@ async fn public_ipv4_from_stun_goes_out_when_it_changes() {
     let first: Ipv4Addr = "203.0.113.7".parse().unwrap();
     let second: Ipv4Addr = "198.51.100.9".parse().unwrap();
     config.stun_servers = vec![stun_server(vec![first, first, Ipv4Addr::LOCALHOST, second])];
-    let endpoint = bind(&secret.signing_key().unwrap(), 0).await.unwrap();
+    let endpoint = bind(&secret.signing_key().unwrap(), 0, None).await.unwrap();
     for _ in 0..50 {
         if !addresses(&endpoint, 0).1.is_empty() {
             break;
@@ -176,7 +176,7 @@ async fn damaged_state_and_backup_start_empty_with_the_same_id_and_a_security_ev
     let paths = paired("dm-reset");
     let (secret, config) = load(&paths).unwrap();
     let key = secret.signing_key().unwrap().verifying_key();
-    let endpoint = bind(&secret.signing_key().unwrap(), 0).await.unwrap();
+    let endpoint = bind(&secret.signing_key().unwrap(), 0, None).await.unwrap();
     let state = paths.state();
     let backup = state.with_file_name("state.json.bak");
 
@@ -222,7 +222,7 @@ async fn start_after_a_crash_on_the_same_boot_sends_recovered_and_after_a_clean_
     let paths = paired("dm-crash");
     let (secret, config) = load(&paths).unwrap();
     let key = secret.signing_key().unwrap().verifying_key();
-    let endpoint = bind(&secret.signing_key().unwrap(), 0).await.unwrap();
+    let endpoint = bind(&secret.signing_key().unwrap(), 0, None).await.unwrap();
     let start = || {
         Agent::open(&paths, &secret, &config)
             .unwrap()
@@ -266,7 +266,7 @@ async fn network_outage_of_30_minutes_gives_one_recovered_with_its_length() {
     let second: Ipv4Addr = "198.51.100.9".parse().unwrap();
     let none = Ipv4Addr::LOCALHOST;
     config.stun_servers = vec![stun_server(vec![first, none, first, none, none, second])];
-    let endpoint = bind(&secret.signing_key().unwrap(), 0).await.unwrap();
+    let endpoint = bind(&secret.signing_key().unwrap(), 0, None).await.unwrap();
     for _ in 0..50 {
         if !addresses(&endpoint, 0).1.is_empty() {
             break;

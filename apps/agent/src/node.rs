@@ -12,7 +12,7 @@ use devicemesh_protocol::{
 };
 use devicemesh_store::{Journal, Loaded, load_json, save_json};
 use iroh::endpoint::{BindOpts, Connection, IncomingAddr, presets};
-use iroh::{Endpoint, RelayMode, SecretKey, Watcher};
+use iroh::{Endpoint, RelayMap, RelayMode, RelayUrl, SecretKey, Watcher};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
@@ -80,10 +80,15 @@ enum OpRecord {
 const KEEP_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 
 /// Bind the endpoint on `port` (IPv4 required, IPv6 if the host has it). Port 0 picks a free port.
-pub async fn bind(key: &SigningKey, port: u16) -> Result<Endpoint, AgentError> {
+/// `relay`: the owner's opt-in relay (ADR 0003 point 4). None: relay off.
+pub async fn bind(
+    key: &SigningKey,
+    port: u16,
+    relay: Option<&RelayUrl>,
+) -> Result<Endpoint, AgentError> {
     let net = |e: &dyn std::fmt::Display| AgentError::Net(e.to_string());
     Endpoint::builder(presets::Minimal)
-        .relay_mode(RelayMode::Disabled)
+        .relay_mode(relay_mode(relay))
         .secret_key(SecretKey::from_bytes(&key.to_bytes()))
         .alpns(vec![ALPN.to_vec()])
         .bind_addr((Ipv4Addr::UNSPECIFIED, port))
@@ -96,6 +101,13 @@ pub async fn bind(key: &SigningKey, port: u16) -> Result<Endpoint, AgentError> {
         .bind()
         .await
         .map_err(|e| net(&e))
+}
+
+/// One relay the owner chose, or none (ADR 0003 point 4).
+pub fn relay_mode(relay: Option<&RelayUrl>) -> RelayMode {
+    relay.map_or(RelayMode::Disabled, |url| {
+        RelayMode::Custom(RelayMap::from(url.clone()))
+    })
 }
 
 /// The address set for an event: endpoint addresses without loopback, and the port.
