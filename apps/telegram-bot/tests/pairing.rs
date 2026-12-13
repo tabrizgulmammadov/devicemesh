@@ -1093,3 +1093,79 @@ fn a_dial_applies_the_hello_version_only_when_its_seq_is_newer() {
         assert_eq!(version(&bot).as_deref(), Some(kept));
     }
 }
+
+#[test]
+fn a_late_result_edits_the_restart_message_also_after_a_bot_restart() {
+    let (paths, mut bot) = setup();
+    let mut n = Next(1);
+    let a = approved(&mut bot, &mut n, "OFFICE-PC");
+    n.say(&mut bot, "/restart office-pc");
+    let restart = n.dial(&mut bot, &format!("/restart {a} confirm"));
+    let shown = bot
+        .finish_dial(
+            &restart,
+            Ok(dial::Answer {
+                result: restart_result(&restart, OpState::Executing),
+                unacked: Vec::new(),
+                seq: 0,
+                agent_version: String::new(),
+            }),
+            NOW,
+        )
+        .unwrap();
+    assert!(bot.awaits_result(restart.command_id));
+    bot.op_message(restart.command_id, OWNER, 77).unwrap();
+    assert!(bot.take_edits().is_empty());
+    drop(bot);
+
+    let mut bot = Bot::open(&paths).unwrap();
+    let done = restart_result(&restart, OpState::Completed { output: None });
+    let notes = bot
+        .late_results(a, std::slice::from_ref(&done), NOW + 1)
+        .unwrap();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(
+        bot.take_edits(),
+        [Edit {
+            chat_id: OWNER,
+            message_id: 77,
+            text: notes[0].clone(),
+        }]
+    );
+    assert_ne!(notes[0], shown);
+    assert!(!bot.awaits_result(restart.command_id));
+    // The same result again: no note and no second edit.
+    assert!(bot.late_results(a, &[done], NOW + 2).unwrap().is_empty());
+    assert!(bot.take_edits().is_empty());
+    // A message for a closed command is not kept.
+    bot.op_message(restart.command_id, OWNER, 78).unwrap();
+    drop(bot);
+    let mut bot = Bot::open(&paths).unwrap();
+    assert!(!bot.awaits_result(restart.command_id));
+    assert!(bot.take_edits().is_empty());
+}
+
+#[test]
+fn a_restart_that_fails_at_once_needs_no_edit() {
+    let (_, mut bot) = setup();
+    let mut n = Next(1);
+    let a = approved(&mut bot, &mut n, "OFFICE-PC");
+    n.say(&mut bot, "/restart office-pc");
+    let restart = n.dial(&mut bot, &format!("/restart {a} confirm"));
+    let failed = OpState::Failed {
+        reason: "os refused".into(),
+    };
+    bot.finish_dial(
+        &restart,
+        Ok(dial::Answer {
+            result: restart_result(&restart, failed),
+            unacked: Vec::new(),
+            seq: 0,
+            agent_version: String::new(),
+        }),
+        NOW,
+    )
+    .unwrap();
+    assert!(!bot.awaits_result(restart.command_id));
+    assert!(bot.take_edits().is_empty());
+}

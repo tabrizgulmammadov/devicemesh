@@ -192,6 +192,12 @@ enum Record {
         op: Op,
         at: u64,
     },
+    /// The chat message that shows a restart or shutdown. Its final result edits it.
+    OpMessage {
+        command_id: CommandId,
+        chat_id: i64,
+        message_id: i64,
+    },
     /// The device's signed answer, or why there was none.
     CommandDone {
         command_id: CommandId,
@@ -209,6 +215,14 @@ pub struct Dial {
     pub target: dial::Target,
     /// Results from this device that the journal now holds; the device drops them from `Hello`.
     pub ack: Vec<CommandId>,
+}
+
+/// A new text for an operation message, after [`Bot::finish_dial`] or [`Bot::late_results`].
+#[derive(Debug, PartialEq, Eq)]
+pub struct Edit {
+    pub chat_id: i64,
+    pub message_id: i64,
+    pub text: String,
 }
 
 /// Buttons under one reply (ADR 0013, ADR 0018).
@@ -462,6 +476,10 @@ pub struct Bot {
     last: HashMap<DeviceId, LastResult>,
     /// Restart and shutdown without a final result: a later result from `Hello` or an email closes them.
     open_power: HashMap<CommandId, (DeviceId, Op)>,
+    /// The message that shows each open restart or shutdown: `(chat, message ID)`. From the journal.
+    op_messages: HashMap<CommandId, (i64, i64)>,
+    /// Operation messages to edit with their final result. The caller takes them.
+    edits: Vec<Edit>,
     /// Results each device sent in `Hello` and the journal holds, for the next `Ack`.
     to_ack: HashMap<DeviceId, Vec<CommandId>>,
     /// Commands sent before the last bot stop that have no `CommandDone`: the stop cut their dial.
@@ -481,6 +499,7 @@ impl Bot {
         let mut start = None;
         let mut last_update_id: Option<i64> = None;
         let mut open_power = HashMap::new();
+        let mut op_messages = HashMap::new();
         let mut unfinished = Vec::new();
         for r in records {
             match r {
@@ -514,6 +533,13 @@ impl Bot {
                     }
                     unfinished.push((command_id, device_id, op));
                 }
+                Record::OpMessage {
+                    command_id,
+                    chat_id,
+                    message_id,
+                } => {
+                    op_messages.insert(command_id, (chat_id, message_id));
+                }
                 Record::CommandDone {
                     command_id, result, ..
                 } => {
@@ -525,6 +551,7 @@ impl Bot {
                 r => decisions.push(r),
             }
         }
+        op_messages.retain(|id, _| open_power.contains_key(id));
         let (Some(owner_id), Some(controller)) = (owner_id, controller) else {
             return Err(BotError::Usage(
                 "no bot identity; run `devicemesh-bot init` first".into(),
@@ -561,6 +588,8 @@ impl Bot {
             keys: Keys::App,
             last: HashMap::new(),
             open_power,
+            op_messages,
+            edits: Vec::new(),
             to_ack: HashMap::new(),
             unfinished,
             confirm: None,
@@ -612,6 +641,38 @@ impl Bot {
         std::mem::take(&mut self.dials)
     }
 
+    /// True while a restart or shutdown waits for its final result. Its reply is then the
+    /// operation message: send it with [`outbox::Outbox::push_op`] and pass its ID to [`Bot::op_message`].
+    pub fn awaits_result(&self, command_id: CommandId) -> bool {
+        self.open_power.contains_key(&command_id)
+    }
+
+    /// Journal the message that shows an open restart or shutdown, so its final result
+    /// edits it, also after a bot restart. A closed command gets nothing.
+    pub fn op_message(
+        &mut self,
+        command_id: CommandId,
+        chat_id: i64,
+        message_id: i64,
+    ) -> Result<(), BotError> {
+        if !self.awaits_result(command_id) {
+            return Ok(());
+        }
+        self.journal.append(&Record::OpMessage {
+            command_id,
+            chat_id,
+            message_id,
+        })?;
+        self.op_messages.insert(command_id, (chat_id, message_id));
+        Ok(())
+    }
+
+    /// Operation messages to edit. Telegram sends no notification for an edit, so the
+    /// result also goes out as a new note.
+    pub fn take_edits(&mut self) -> Vec<Edit> {
+        std::mem::take(&mut self.edits)
+    }
+
     /// Buttons for the reply that [`Bot::handle`] or [`Bot::accept_pair`] just returned.
     pub fn take_keys(&mut self) -> Keys {
         std::mem::replace(&mut self.keys, Keys::App)
@@ -652,6 +713,7 @@ impl Bot {
             && r.state.is_final()
         {
             self.open_power.remove(&dial.command_id);
+            self.op_messages.remove(&dial.command_id);
         }
         self.journal.append(&Record::CommandDone {
             command_id: dial.command_id,
@@ -704,6 +766,13 @@ impl Bot {
         })?;
         self.open_power.remove(&r.command_id);
         let (outcome, text) = describe(&self.name(device), r);
+        if let Some((chat_id, message_id)) = self.op_messages.remove(&r.command_id) {
+            self.edits.push(Edit {
+                chat_id,
+                message_id,
+                text: text.clone(),
+            });
+        }
         self.last.insert(
             device,
             LastResult {
@@ -1328,9 +1397,9 @@ fn snapshot(records: Vec<Record>) -> Vec<Record> {
             Record::OwnerBound { .. } => Some(*i) == last_bound,
             Record::StartToken { .. } => Some(*i) == last_token && last_token > last_bound,
             Record::Update { .. } => false,
-            Record::CommandSent { command_id, .. } | Record::CommandDone { command_id, .. } => {
-                open(command_id)
-            }
+            Record::CommandSent { command_id, .. }
+            | Record::CommandDone { command_id, .. }
+            | Record::OpMessage { command_id, .. } => open(command_id),
             _ => true,
         })
         .map(|(_, r)| r)

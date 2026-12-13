@@ -169,6 +169,18 @@ impl Telegram {
         Ok(sent.message_id)
     }
 
+    /// Replace the text of a message the bot sent. Telegram does not notify the user about an edit.
+    pub async fn edit_message_text(
+        &self,
+        chat_id: i64,
+        message_id: i64,
+        text: &str,
+    ) -> Result<(), TelegramError> {
+        let req = serde_json::json!({ "chat_id": chat_id, "message_id": message_id, "text": text });
+        let _: serde_json::Value = self.call("editMessageText", &req).await?;
+        Ok(())
+    }
+
     /// A bot can delete its own message in a private chat for 48 hours (Bot API `deleteMessage`).
     pub async fn delete_message(&self, chat_id: i64, message_id: i64) -> Result<(), TelegramError> {
         let req = serde_json::json!({ "chat_id": chat_id, "message_id": message_id });
