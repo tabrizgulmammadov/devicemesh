@@ -8,7 +8,9 @@ use devicemesh_bot::{
     set_mail_password,
 };
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::sync::Notify;
 
 const USAGE: &str = "\
 usage:
@@ -24,8 +26,7 @@ from DEVICEMESH_MAIL_PASSWORD. set-mail-password reads DEVICEMESH_MAIL_PASSWORD.
 profile sets the bot name, descriptions, command menu and photo. Run it after
 the owner is bound and after an upgrade.";
 
-/// How often the bot reads the mailbox.
-// shortcut: a poll per interval, not IMAP IDLE; events are not urgent (the registry shows their age).
+/// How often the bot reads the mailbox. With IMAP IDLE a new message starts a read at once too.
 const MAIL_POLL: Duration = Duration::from_secs(120);
 
 fn now_ms() -> u64 {
@@ -85,6 +86,45 @@ fn take_flag(args: &mut Vec<String>, flag: &str) -> Option<String> {
 
 fn env(name: &str) -> Result<String, String> {
     std::env::var(name).map_err(|_| format!("set {name}"))
+}
+
+/// Hold an IMAP IDLE session and wake the main loop on new mail. A server without IDLE ends it;
+/// the timed reads go on. A lost session comes back after a wait that doubles up to 5 minutes.
+async fn watch_mail(server: String, user: String, password: String, new_mail: Arc<Notify>) {
+    let mut backoff = 1u64;
+    loop {
+        let started = tokio::time::Instant::now();
+        let r = async {
+            let session = mail::connect(&server, &user, &password).await?;
+            mail::watch(session, mail::IDLE_RENEW, || new_mail.notify_one()).await
+        }
+        .await;
+        match r {
+            Ok(()) => {
+                devicemesh_store::log_line!(
+                    "The mailbox has no IMAP IDLE; reading it every {} s.",
+                    MAIL_POLL.as_secs()
+                );
+                return;
+            }
+            Err(e) => {
+                if started.elapsed() > Duration::from_secs(60) {
+                    backoff = 1;
+                }
+                devicemesh_store::log_line!("IMAP IDLE: {e}; again in {backoff} s");
+                tokio::time::sleep(Duration::from_secs(backoff)).await;
+                backoff = (backoff * 2).min(300);
+            }
+        }
+    }
+}
+
+/// The next mailbox read: the timer, or new mail from IDLE, which restarts the timer.
+async fn next_mail_read(tick: &mut tokio::time::Interval, new_mail: &Notify) {
+    tokio::select! {
+        _ = tick.tick() => {}
+        () = new_mail.notified() => tick.reset(),
+    }
 }
 
 /// One mailbox read. A network error waits for the next tick; a state write error stops the bot.
@@ -239,12 +279,19 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
     let endpoint = dial::bind(&controller).await?;
     let (done_tx, mut done_rx) = tokio::sync::mpsc::unbounded_channel();
     let mut mail_tick = tokio::time::interval(MAIL_POLL);
+    let new_mail = Arc::new(Notify::new());
+    tokio::spawn(watch_mail(
+        config.imap_server.clone(),
+        config.mail_address.clone(),
+        secret.mail_password.clone(),
+        new_mail.clone(),
+    ));
     devicemesh_store::log_line!("Polling Telegram and the mailbox.");
     loop {
         // A long poll cut off by the mail tick is safe: Telegram keeps updates until the next offset confirms them.
         let polled = tokio::select! {
             r = tg.get_updates(bot.offset()) => r,
-            _ = mail_tick.tick() => {
+            () = next_mail_read(&mut mail_tick, &new_mail) => {
                 poll_mail(paths, &config, &secret, &mut bot, &mut outbox, &mut labels).await?;
                 send_all(&tg, &config, &mut bot, &mut outbox).await?;
                 delete_closed_codes(&tg, &mut bot).await;
