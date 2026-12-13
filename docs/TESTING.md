@@ -92,7 +92,7 @@ Rules:
 - [x] Update from a user who is not the owner: ignored, counter increases. (`apps/telegram-bot/tests/bot.rs`, Windows)
 - [x] Owner in a group chat: ignored. (`apps/telegram-bot/tests/bot.rs`, Windows)
 - [ ] Telegram unreachable for 10 minutes: bot recovers, no lost results. Unit level done: the bot outbox keeps replies and notes in order through no answer and 429, drops a message that Telegram refuses (4xx), and holds at most 100. (`tests/bot.rs` with a fake Telegram server, Windows). A real outage: not checked.
-- [ ] Result after a delay: the operation message is edited.
+- [x] Result after a delay: the operation message is edited. The restart or shutdown reply that waits for the final result is the operation message; the bot journals its message ID (`OpMessage`). The final result from `Hello` or an email edits it, also after a bot restart, and still goes out as a new note, because Telegram sends no notification for an edit. A second copy of the result edits nothing; a result that is final at once needs no edit. (`apps/telegram-bot/tests/pairing.rs`, `apps/telegram-bot/tests/bot.rs` with a fake Telegram server, Linux. A real Telegram chat: not checked.)
 - [x] Alias with Telegram markup characters: shown as text. The bot sets no `parse_mode`, and an alias keeps only letters, digits, space and `-_.()`. (`apps/telegram-bot/tests/pairing.rs`, Windows)
 
 ### Reliability

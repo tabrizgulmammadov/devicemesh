@@ -456,3 +456,25 @@ async fn a_full_outbox_drops_the_oldest_message() {
     let seen = server.await.unwrap();
     assert_eq!(sent_text(&seen[0]), "1");
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn flush_returns_the_id_of_an_operation_message_and_edit_replaces_its_text() {
+    let (url, server) = fake_telegram(&[SENT, SENT, TRUE]).await;
+    let tg = Telegram::with_api(&url, "123:TOKEN").unwrap();
+    let mut outbox = outbox::Outbox::default();
+    let command = devicemesh_protocol::CommandId::new();
+    outbox.push(OWNER, "note".into(), Keys::App);
+    outbox.push_op(OWNER, "restart: executing".into(), Keys::App, command);
+    // Only the operation message comes back.
+    assert_eq!(outbox.flush(&tg, |_| None).await, [(command, OWNER, 500)]);
+    tg.edit_message_text(OWNER, 500, "restart: done")
+        .await
+        .unwrap();
+    let seen = server.await.unwrap();
+    let last = String::from_utf8_lossy(&seen[2]);
+    assert!(last.contains("/editMessageText "), "{last}");
+    assert!(
+        last.ends_with(r#"{"chat_id":111,"message_id":500,"text":"restart: done"}"#),
+        "{last}"
+    );
+}
