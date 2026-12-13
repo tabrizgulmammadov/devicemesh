@@ -58,7 +58,7 @@ async fn send_all(
     }
     for e in bot.take_edits() {
         if let Err(err) = tg.edit_message_text(e.chat_id, e.message_id, &e.text).await {
-            eprintln!("{err}; the operation message keeps its old text");
+            devicemesh_store::log_line!("{err}; the operation message keeps its old text");
         }
     }
     Ok(())
@@ -68,7 +68,7 @@ async fn send_all(
 async fn delete_closed_codes(tg: &Telegram, bot: &mut Bot) {
     for (chat, message_id) in bot.take_closed_codes(now_ms()) {
         if let Err(e) = tg.delete_message(chat, message_id).await {
-            eprintln!("Pairing code message not deleted: {e}");
+            devicemesh_store::log_line!("Pairing code message not deleted: {e}");
         }
     }
 }
@@ -106,7 +106,7 @@ async fn poll_mail(
     {
         Ok(b) => b,
         Err(e) => {
-            eprintln!("{e}; retry in {} s", MAIL_POLL.as_secs());
+            devicemesh_store::log_line!("{e}; retry in {} s", MAIL_POLL.as_secs());
             return Ok(());
         }
     };
@@ -142,25 +142,27 @@ async fn poll_mail(
                 ));
             }
             MailOutcome::Event(Outcome::Quarantined(r)) | MailOutcome::Rejected(r) => {
-                eprintln!("Mail UID {uid}: quarantined: {r}");
+                devicemesh_store::log_line!("Mail UID {uid}: quarantined: {r}");
             }
             MailOutcome::Pair(env) => match bot.accept_pair(&env, now_ms())? {
                 Ok(ask) => notes.push((ask, bot.take_keys())),
-                Err(r) => eprintln!("Mail UID {uid}: pairing request rejected: {r}"),
+                Err(r) => {
+                    devicemesh_store::log_line!("Mail UID {uid}: pairing request rejected: {r}")
+                }
             },
             MailOutcome::Event(Outcome::Duplicate | Outcome::Held) => {}
         }
     }
     bot.state.mail = Some(pos);
     bot.state.save(paths)?;
-    eprintln!(
+    devicemesh_store::log_line!(
         "Mail: {} read, {applied} applied, position {}.",
         batch.messages.len(),
         pos.last_uid
     );
     add_labels(config, secret, labels, batch.uid_validity, new_labels).await;
     for (note, keys) in notes {
-        eprintln!("{note}");
+        devicemesh_store::log_line!("{note}");
         if let Some(chat) = bot.owner_user {
             outbox.push(chat, note, keys);
         }
@@ -190,7 +192,7 @@ async fn add_labels(
     .await
     {
         Ok(()) => pending.labels.clear(),
-        Err(e) => eprintln!("Labels not added: {e}; retry at the next poll"),
+        Err(e) => devicemesh_store::log_line!("Labels not added: {e}; retry at the next poll"),
     }
 }
 
@@ -202,12 +204,14 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
     let tg = Telegram::new(&secret.bot_token)?;
     let mut backoff = 1u64;
     while let Err(e) = tg.delete_webhook().await {
-        eprintln!("{e}; retry in {backoff} s");
+        devicemesh_store::log_line!("{e}; retry in {backoff} s");
         tokio::time::sleep(Duration::from_secs(backoff)).await;
         backoff = (backoff * 2).min(60);
     }
     if bot.owner_user.is_none() {
-        eprintln!("No owner bound yet. Open the start link from `init` or `rebind-owner`.");
+        devicemesh_store::log_line!(
+            "No owner bound yet. Open the start link from `init` or `rebind-owner`."
+        );
     }
     if bot.owner_id != config.owner_id {
         return Err(format!(
@@ -217,7 +221,7 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
         .into());
     }
     if bot.rebuilt {
-        eprintln!(
+        devicemesh_store::log_line!(
             "{} and its backup are damaged. Device decisions come from the journal; reading the whole mailbox again.",
             paths.state().display()
         );
@@ -225,7 +229,7 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
     let mut outbox = Outbox::default();
     let mut labels = mail::PendingLabels::default();
     for note in bot.interrupted(now_ms())? {
-        eprintln!("{note}");
+        devicemesh_store::log_line!("{note}");
         if let Some(chat) = bot.owner_user {
             outbox.push(chat, note, Keys::App);
         }
@@ -235,7 +239,7 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
     let endpoint = dial::bind(&controller).await?;
     let (done_tx, mut done_rx) = tokio::sync::mpsc::unbounded_channel();
     let mut mail_tick = tokio::time::interval(MAIL_POLL);
-    eprintln!("Polling Telegram and the mailbox.");
+    devicemesh_store::log_line!("Polling Telegram and the mailbox.");
     loop {
         // A long poll cut off by the mail tick is safe: Telegram keeps updates until the next offset confirms them.
         let polled = tokio::select! {
@@ -263,7 +267,7 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
                 u
             }
             Err(e) => {
-                eprintln!("{e}; retry in {backoff} s");
+                devicemesh_store::log_line!("{e}; retry in {backoff} s");
                 tokio::time::sleep(Duration::from_secs(backoff)).await;
                 backoff = (backoff * 2).min(60);
                 continue;
@@ -275,7 +279,7 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
             let reply = bot.handle(update, now_ms())?;
             if let Some(id) = bot.owner_user.filter(|id| Some(*id) != owner) {
                 // The local record of who opened the link: the only check against a leaked link.
-                eprintln!(
+                devicemesh_store::log_line!(
                     "Owner bound: Telegram user ID {id}. If the bot did not answer you, run `rebind-owner`."
                 );
             }
@@ -285,7 +289,7 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
                 Some((chat, text)) if matches!(keys, Keys::Copy(_)) => {
                     match outbox::deliver(&tg, chat, &text, buttons(&config, &bot, &keys)).await {
                         Ok(id) => bot.code_sent(chat, id),
-                        Err(e) => eprintln!("{e}; pairing code not sent"),
+                        Err(e) => devicemesh_store::log_line!("{e}; pairing code not sent"),
                     }
                 }
                 Some((chat, text)) => outbox.push(chat, text, keys),
@@ -315,7 +319,7 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
             });
         }
         if bot.ignored > ignored {
-            eprintln!("Ignored updates: {}", bot.ignored);
+            devicemesh_store::log_line!("Ignored updates: {}", bot.ignored);
         }
     }
 }
@@ -401,7 +405,13 @@ fn run_service(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
             Command::Start => {
                 let (stop, dir) = (stop.clone(), paths.dir.clone());
                 worker = Some(std::thread::spawn(move || {
+                    // stderr is lost in service mode: log lines go to a capped file (ADR 0016).
                     let log = dir.join("service.log");
+                    if let Err(e) =
+                        devicemesh_store::log::to_file(log, devicemesh_store::log::MAX_LOG_BYTES)
+                    {
+                        devicemesh_store::log_line!("service log not opened: {e}");
+                    }
                     let paths = Paths::new(dir);
                     let result = runtime().map_err(Into::into).and_then(|rt| {
                         let r = rt.block_on(async {
@@ -415,13 +425,7 @@ fn run_service(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
                         r
                     });
                     if let Err(e) = result {
-                        use std::io::Write;
-                        // shortcut: only the fatal error is logged in service mode; a log file with rotation comes later.
-                        let _ = std::fs::OpenOptions::new()
-                            .create(true)
-                            .append(true)
-                            .open(log)
-                            .and_then(|mut f| writeln!(f, "{} {e}", now_ms()));
+                        devicemesh_store::log_line!("{e}");
                         // The SCM records an unexpected exit and applies the failure actions.
                         std::process::exit(1);
                     }
@@ -446,7 +450,7 @@ async fn main() -> ExitCode {
     match run(std::env::args().skip(1).collect()).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("{e}");
+            devicemesh_store::log_line!("{e}");
             ExitCode::FAILURE
         }
     }
