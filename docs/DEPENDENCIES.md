@@ -15,12 +15,13 @@ Status: Phase 1. The "In use" table lists what is in a `Cargo.toml` now. The oth
 | thiserror | 2.0.21 | MIT OR Apache-2.0 | protocol | Error type |
 | uuid | 1.29.3 (v4, v7, serde) | MIT OR Apache-2.0 | protocol | `DeviceId`, `CommandId`, `EventId` |
 | toml | 1.2.3 | MIT OR Apache-2.0 | agent, bot | `config.toml` |
-| lettre | 0.11.25, no default features; `smtp-transport`, `builder`, `rustls`, `ring`, `rustls-native-certs` | MIT | agent | SMTP send with TLS. Roots from the OS certificate store. |
+| lettre | 0.11.25, no default features; `smtp-transport`, `builder`, `rustls`, `aws-lc-rs`, `rustls-native-certs` | MIT | agent | SMTP send with TLS. Roots from the OS certificate store. |
 | reqwest | 0.13.5, no default features; `rustls-no-provider`, `json` | MIT OR Apache-2.0 | bot | Telegram Bot API over HTTPS (ADR 0009). Certificates checked by `rustls-platform-verifier` (OS verifier). |
-| rustls | 0.23.48, `ring`, `std` | Apache-2.0 OR ISC OR MIT | bot | Crypto provider for reqwest. |
+| rustls | 0.23.48, no default features; `aws_lc_rs`, `std` | Apache-2.0 OR ISC OR MIT | bot | Crypto provider for reqwest. |
 | windows-services | 0.101.0 (2026-11-30), Windows only; brings `windows-link` 0.101.0 | MIT OR Apache-2.0 | agent, bot | SCM protocol for `devicemesh-agent service` and `devicemesh-bot service` (ADR 0016). Microsoft `windows-rs` repository, one dependency, about 350 lines. |
 | tokio | 1.54.1; bot: `rt`, `macros`, `time`, `net`, `sync`; agent: `rt`, `rt-multi-thread`, `macros`, `time`, `sync`, `signal` (clean stop on SIGTERM or Ctrl+C; `signal-hook-registry` was already in the tree); agent tests: `test-util` (paused time) | MIT | agent, bot | Async runtime: bot polling loop, IMAP, dials; agent iroh listener. |
-| iroh | 1.6.0, no default features; agent: `portmapper`, `tls-ring`; bot: `tls-ring` | MIT OR Apache-2.0 | agent, bot | QUIC connection bot to agent, relay off unless the owner sets `relay_url` (ADR 0003). `presets::Minimal`: no address lookup service. Pulls `webpki-roots` (`CDLA-Permissive-2.0`, ADR 0012) through `iroh-relay`. |
+| iroh | 1.6.0, no default features; agent: `portmapper`, `tls-aws-lc-rs`; bot: `tls-aws-lc-rs` | MIT OR Apache-2.0 | agent, bot | QUIC connection bot to agent, relay off unless the owner sets `relay_url` (ADR 0003). `presets::Minimal`: no address lookup service. Pulls `webpki-roots` (`CDLA-Permissive-2.0`, ADR 0012) through `iroh-relay`. |
+| aws-lc-rs | 1.20.0 (through rustls, iroh, lettre) | ISC AND (Apache-2.0 OR ISC) | agent, bot | TLS crypto (ADR 0020). Pulls `aws-lc-sys` 0.48.0 (C code, license in ADR 0020) and, at build time, `cmake`, `dunce`, `jobserver`, `pkg-config`. |
 | sysinfo | 0.40.5, no default features; `system` | MIT | agent | Uptime, boot time, OS version for `status` and `uptime`. Boot marker on Windows and macOS for restart and shutdown recovery (ADR 0006). |
 | netdev | 0.48.1, no default features | MIT | agent | Interface names, Windows friendly names and descriptions, to tell VPN addresses apart (docs/NETWORKING.md). Already in the tree through iroh (`netwatch`), which hides the Windows friendly name. |
 | n0-watcher | 1.0.1, dev-dependency | MIT OR Apache-2.0 | agent tests | `Watchable` drives the address debounce test. Already in the tree through iroh. |
@@ -32,7 +33,7 @@ Status: Phase 1. The "In use" table lists what is in a `Cargo.toml` now. The oth
 | futures-util | 0.3.34, no default features | MIT OR Apache-2.0 | bot | Collect the async-imap result streams. Already in the tree. |
 
 lettre transitive licenses: `quoted_printable` 0.5.2 is `0BSD` (BSD family, allowed in `deny.toml`). `rustls-platform-verifier` 0.7.1 depends on `webpki-root-certs` (`CDLA-Permissive-2.0`) only for `wasm32` (its `Cargo.toml`). `deny.toml` now checks only the shipped targets, so it passes. The earlier rejection for lettre was based on the all-targets check.
-`ring` provider: deprecated in rustls 0.23.48 because it has no post-quantum key exchange. Agent (lettre) and bot both use it. A move to `aws-lc-rs` needs an ADR (C toolchain, build size).
+TLS provider: `aws-lc-rs` in rustls, iroh and lettre (ADR 0020, 2026-12-13). `ring` was deprecated in rustls 0.23.48 because it has no post-quantum key exchange. `aws-lc-rs` 1.20.0 and `aws-lc-sys` 0.48.0 add about 2.2 MB per binary and need a C compiler. `ring` stays only in test builds, through the `iroh-relay` `server` dev-dependency.
 Release build of `devicemesh-bot.exe`: 10.3 MB on Windows GNU with IMAP (not stripped, 2026-12-04).
 Release build of `devicemesh-agent.exe` with lettre: 7.1 MB on Windows GNU (not stripped, 2026-12-04).
 

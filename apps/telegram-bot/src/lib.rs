@@ -101,11 +101,9 @@ fn gmail_imap() -> String {
     "imap.gmail.com:993".into()
 }
 
-/// Set the TLS crypto provider once for reqwest and IMAP. Err means one is set already.
-// shortcut: ring has no post-quantum key exchange (deprecated in rustls 0.23.48), same as the agent's lettre; move both to aws-lc-rs with an ADR.
-#[allow(deprecated)]
+/// Set the TLS crypto provider once for reqwest and IMAP (aws-lc-rs, ADR 0020). Err means one is set already.
 pub fn install_crypto() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }
 
 pub const STATE_SCHEMA_VERSION: u32 = 1;
