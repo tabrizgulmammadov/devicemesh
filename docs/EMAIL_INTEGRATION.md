@@ -57,13 +57,15 @@ X-DeviceMesh-Event-Type: <EVENT_TYPE>
 X-DeviceMesh-Schema-Version: 1
 ```
 
-Body: one `text/plain` part. It contains the envelope (ADR 0006) as base64url between two marker lines, with lines of at most 76 characters:
+Body: one `text/plain` part. It contains the envelope (ADR 0006), encrypted to the pinned controller key (ADR 0023), as base64url between two marker lines, with lines of at most 76 characters:
 
 ```text
------BEGIN DEVICEMESH ENVELOPE-----
-eyJ2IjoxLCJraW5kIjoiZXZlbnQiLCJzaWduZXIiOi...
------END DEVICEMESH ENVELOPE-----
+-----BEGIN DEVICEMESH SEALED-----
+AQ3x...
+-----END DEVICEMESH SEALED-----
 ```
+
+The decoded bytes are `0x01`, the controller Ed25519 public key (32 bytes), an ephemeral X25519 key (32 bytes), then the AES-256-GCM ciphertext and tag of the envelope JSON. ADR 0023 has the key derivation. The bot also reads the older plain form, the envelope JSON as base64url between `-----BEGIN DEVICEMESH ENVELOPE-----` and `-----END DEVICEMESH ENVELOPE-----`.
 
 Headers and the subject are hints for search and for the owner's view. The bot trusts only the verified envelope. If the `X-DeviceMesh-Device-ID` header names another device than a verified event, the event still counts (only that device's key signed it, about itself), and the bot sends the owner a security note. The header is compared only after verification, so forged mail cannot make the bot send notes.
 

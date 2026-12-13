@@ -526,3 +526,65 @@ fn controller_key_change_needs_the_new_key_names_the_device_and_travels_signed_b
         Err(Error::BadSignature)
     );
 }
+
+fn signed_event() -> (Envelope, SigningKey) {
+    let device = key();
+    let env = Envelope::seal(
+        Kind::Event,
+        &event(DeviceId::new(), OwnerId::new(), 1),
+        &device,
+    )
+    .unwrap();
+    (env, device)
+}
+
+#[test]
+fn a_sealed_mail_body_opens_only_with_its_controller_key() {
+    let (env, device) = signed_event();
+    let controller = key();
+    let text = env.to_sealed_armor(&controller.verifying_key()).unwrap();
+    assert!(text.starts_with(SEALED_BEGIN));
+    assert!(!text.contains("203.0.113.7"));
+    let opened = Envelope::from_mail(&text, &[&controller]).unwrap();
+    assert_eq!(opened, env);
+    let _: Event = opened.open(Kind::Event, &device.verifying_key()).unwrap();
+    assert_eq!(
+        Envelope::from_mail(&text, &[&key()]),
+        Err(Error::Sealed),
+        "another controller key"
+    );
+}
+
+#[test]
+fn during_a_controller_key_change_both_keys_open_mail() {
+    let (env, _) = signed_event();
+    let (old, new) = (key(), key());
+    let to_new = env.to_sealed_armor(&new.verifying_key()).unwrap();
+    let to_old = env.to_sealed_armor(&old.verifying_key()).unwrap();
+    assert_eq!(Envelope::from_mail(&to_new, &[&old, &new]).unwrap(), env);
+    assert_eq!(Envelope::from_mail(&to_old, &[&old, &new]).unwrap(), env);
+}
+
+#[test]
+fn a_changed_sealed_body_is_refused_and_plain_mail_still_reads() {
+    let (env, _) = signed_event();
+    let controller = key();
+    let text = env.to_sealed_armor(&controller.verifying_key()).unwrap();
+    let line = text.lines().nth(2).unwrap();
+    let flipped = line.replacen(&line[..1], if &line[..1] == "A" { "B" } else { "A" }, 1);
+    let changed = text.replacen(line, &flipped, 1);
+    assert_eq!(
+        Envelope::from_mail(&changed, &[&controller]),
+        Err(Error::Sealed)
+    );
+    assert_eq!(
+        Envelope::from_mail(&env.to_armor(), &[&controller]).unwrap(),
+        env,
+        "an agent older than ADR 0023"
+    );
+    assert_ne!(
+        env.to_sealed_armor(&controller.verifying_key()).unwrap(),
+        text,
+        "a new ephemeral key each time"
+    );
+}

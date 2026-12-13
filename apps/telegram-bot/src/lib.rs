@@ -84,6 +84,15 @@ impl Secret {
         Ok(secret_key_from_text(&self.controller_key)?)
     }
 
+    /// Every controller key this bot holds: one, or two during a key change (ADR 0019).
+    /// Mail from an agent is sealed to one of them (ADR 0023).
+    pub fn controller_keys(&self) -> Result<Vec<SigningKey>, BotError> {
+        std::iter::once(&self.controller_key)
+            .chain(&self.new_controller_key)
+            .map(|t| Ok(secret_key_from_text(t)?))
+            .collect()
+    }
+
     /// The controller key whose public key is `public`. The journal says which key has which
     /// role, so a crash between the journal and this file cannot swap them (ADR 0019).
     pub fn signing_key_for(&self, public: &VerifyingKey) -> Result<Option<SigningKey>, BotError> {

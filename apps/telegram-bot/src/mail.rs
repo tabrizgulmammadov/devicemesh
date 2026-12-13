@@ -4,7 +4,7 @@
 
 use crate::registry::{Outcome, Registry};
 use async_imap::types::NameAttribute;
-use devicemesh_protocol::{DeviceId, Envelope, Kind};
+use devicemesh_protocol::{DeviceId, Envelope, Kind, SigningKey};
 use futures_util::TryStreamExt;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -63,10 +63,11 @@ fn header<'a>(raw: &'a str, name: &str) -> Option<&'a str> {
     })
 }
 
-/// Verify one raw message and apply it to the registry.
-pub fn apply(registry: &mut Registry, raw: &[u8]) -> MailOutcome {
+/// Open, verify and apply one raw message to the registry. `controllers` are the bot's
+/// controller keys; a sealed body names the one it is for (ADR 0023).
+pub fn apply(registry: &mut Registry, raw: &[u8], controllers: &[&SigningKey]) -> MailOutcome {
     let text = String::from_utf8_lossy(raw);
-    let env = match Envelope::from_armor(&text) {
+    let env = match Envelope::from_mail(&text, controllers) {
         Ok(env) => env,
         Err(e) => return MailOutcome::Rejected(e.to_string()),
     };

@@ -60,12 +60,17 @@ fn event(reg: &Registry, id: DeviceId, key: &SigningKey) -> Envelope {
     Envelope::seal(Kind::Event, &ev, key).unwrap()
 }
 
-/// A raw message in the agent's format (docs/EMAIL_INTEGRATION.md).
+/// The bot's controller key in these tests.
+fn controller() -> SigningKey {
+    SigningKey::from_bytes(&[9u8; 32])
+}
+
+/// A raw message in the agent's format (docs/EMAIL_INTEGRATION.md), sealed to the controller key.
 fn mail(header_device: DeviceId, env: &Envelope) -> Vec<u8> {
     format!(
         "From: owner@example.com\r\nSubject: [DeviceMesh][{header_device}][IP_CHANGED] OFFICE-PC\r\n\
          X-DeviceMesh-Device-ID: {header_device}\r\nContent-Type: text/plain\r\n\r\n{}",
-        env.to_armor()
+        env.to_sealed_armor(&controller().verifying_key()).unwrap()
     )
     .into_bytes()
 }
@@ -75,7 +80,7 @@ fn signed_event_from_an_authorized_device_is_applied_once() {
     let (mut reg, id, key) = registry();
     let raw = mail(id, &event(&reg, id, &key));
     assert_eq!(
-        apply(&mut reg, &raw),
+        apply(&mut reg, &raw, &[&controller()]),
         MailOutcome::Event(Outcome::Applied {
             device: id,
             changed: true,
@@ -84,7 +89,7 @@ fn signed_event_from_an_authorized_device_is_applied_once() {
     );
     // The same mail read again after a crash or a UIDVALIDITY change.
     assert_eq!(
-        apply(&mut reg, &raw),
+        apply(&mut reg, &raw, &[&controller()]),
         MailOutcome::Event(Outcome::Duplicate)
     );
 }
@@ -94,7 +99,7 @@ fn header_that_names_another_device_is_a_security_note() {
     let (mut reg, id, key) = registry();
     let raw = mail(DeviceId::new(), &event(&reg, id, &key));
     assert!(matches!(
-        apply(&mut reg, &raw),
+        apply(&mut reg, &raw, &[&controller()]),
         MailOutcome::Event(Outcome::Security { device, .. }) if device == id
     ));
 }
@@ -106,7 +111,7 @@ fn unknown_signer_is_quarantined() {
     let id = DeviceId::new();
     let raw = mail(id, &event(&reg, id, &stranger));
     assert!(matches!(
-        apply(&mut reg, &raw),
+        apply(&mut reg, &raw, &[&controller()]),
         MailOutcome::Event(Outcome::Quarantined(_))
     ));
 }
@@ -120,9 +125,34 @@ fn mail_without_a_valid_envelope_is_rejected() {
         // Cut off by the partial fetch limit: no end marker.
         mail(id, &event(&reg, id, &key))[..200].to_vec(),
         vec![0xff, 0xfe, 0x00],
+        // Sealed to a controller key this bot does not hold.
+        format!(
+            "Subject: x\r\n\r\n{}",
+            event(&reg, id, &key)
+                .to_sealed_armor(&generate_signing_key().unwrap().verifying_key())
+                .unwrap()
+        )
+        .into_bytes(),
     ] {
-        assert!(matches!(apply(&mut reg, &raw), MailOutcome::Rejected(_)));
+        assert!(matches!(
+            apply(&mut reg, &raw, &[&controller()]),
+            MailOutcome::Rejected(_)
+        ));
     }
+}
+
+#[test]
+fn plain_mail_from_an_agent_before_sealing_is_still_read() {
+    let (mut reg, id, key) = registry();
+    let raw = format!(
+        "X-DeviceMesh-Device-ID: {id}\r\n\r\n{}",
+        event(&reg, id, &key).to_armor()
+    )
+    .into_bytes();
+    assert!(matches!(
+        apply(&mut reg, &raw, &[&controller()]),
+        MailOutcome::Event(Outcome::Applied { .. })
+    ));
 }
 
 #[test]
@@ -149,7 +179,7 @@ fn pairing_request_is_passed_on_unverified() {
     )
     .unwrap();
     assert_eq!(
-        apply(&mut reg, &mail(id, &env)),
+        apply(&mut reg, &mail(id, &env), &[&controller()]),
         MailOutcome::Pair(Box::new(env))
     );
     assert!(reg.get(id).is_none());
@@ -205,7 +235,7 @@ fn state_keeps_registry_and_position_together() {
         registry: reg,
     };
     let raw = mail(id, &event(&state.registry, id, &key));
-    apply(&mut state.registry, &raw);
+    apply(&mut state.registry, &raw, &[&controller()]);
     state.save(&paths).unwrap();
 
     let (mut loaded, rebuilt) = State::load(&paths, owner).unwrap();
@@ -213,7 +243,7 @@ fn state_keeps_registry_and_position_together() {
     assert_eq!(loaded.mail, state.mail);
     // The event ID survived the restart, so the same mail is a duplicate.
     assert_eq!(
-        apply(&mut loaded.registry, &raw),
+        apply(&mut loaded.registry, &raw, &[&controller()]),
         MailOutcome::Event(Outcome::Duplicate)
     );
 }
@@ -256,7 +286,7 @@ fn forged_signature_with_a_known_signer_is_quarantined() {
     env.signer = key_to_text(&key.verifying_key());
     assert_eq!(env.claimed_signer().unwrap(), key.verifying_key());
     assert!(matches!(
-        apply(&mut reg, &mail(id, &env)),
+        apply(&mut reg, &mail(id, &env), &[&controller()]),
         MailOutcome::Event(Outcome::Quarantined(_))
     ));
     assert_eq!(serde_json::to_value(reg.get(id)).unwrap(), before);

@@ -2,7 +2,7 @@
 //! The agent only sends. It never reads the mailbox.
 
 use crate::{AgentError, Config, OutboxItem, OutboxRecord, Paths, now_ms, read_outbox, record};
-use devicemesh_protocol::{EventData, SCHEMA_VERSION, random_bytes};
+use devicemesh_protocol::{EventData, SCHEMA_VERSION, key_from_text, random_bytes};
 use lettre::message::header::{ContentType, HeaderName, HeaderValue};
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::{Message, SmtpTransport, Transport};
@@ -14,7 +14,8 @@ use std::time::Duration;
 pub const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 
 /// The email for one outbox item. Subject and headers are hints only;
-/// the bot trusts only the signed envelope in the body.
+/// the bot trusts only the signed envelope in the body, which is encrypted to the
+/// pinned controller key (ADR 0023).
 pub fn message(item: &OutboxItem, config: &Config) -> Result<Message, AgentError> {
     let mailbox = config
         .mail_address
@@ -40,8 +41,11 @@ pub fn message(item: &OutboxItem, config: &Config) -> Result<Message, AgentError
             value,
         ));
     }
+    let body = item
+        .envelope
+        .to_sealed_armor(&key_from_text(&config.controller_key)?)?;
     builder
-        .body(item.envelope.to_armor())
+        .body(body)
         .map_err(|e| AgentError::Mail(e.to_string()))
 }
 
@@ -195,7 +199,9 @@ pub async fn send_loop(
 mod tests {
     use super::*;
     use crate::{pending, queue};
-    use devicemesh_protocol::{DeviceId, Envelope, EventId, Kind, OwnerId, generate_signing_key};
+    use devicemesh_protocol::{
+        DeviceId, Envelope, EventId, Kind, OwnerId, generate_signing_key, key_to_text,
+    };
     use lettre::transport::stub::StubTransport;
 
     const NOW: u64 = 1_800_000_000_000;
@@ -208,7 +214,7 @@ mod tests {
         let key = generate_signing_key().unwrap();
         let config = Config {
             owner_id: OwnerId::new(),
-            controller_key: String::new(),
+            controller_key: key_to_text(&generate_signing_key().unwrap().verifying_key()),
             alias: "PC".into(),
             mail_address: "a@example.com".into(),
             smtp_server: "127.0.0.1:1".into(),
