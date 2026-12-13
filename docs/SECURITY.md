@@ -16,8 +16,8 @@ Threats and residual risks are in `docs/THREAT_MODEL.md`. Decisions are in `docs
 
 | Secret | Holder | Protection | Rotation |
 |--------|--------|------------|----------|
-| Device key (Ed25519) | Agent | ADR 0007 secret storage | Signed rotation, Phase 3 |
-| Controller key (Ed25519) | Bot | Same, on the controller host | Signed rotation, Phase 3 |
+| Device key (Ed25519) | Agent | ADR 0007 secret storage | Signed rotation, Phase 3 (design: ADR 0019, Proposed) |
+| Controller key (Ed25519) | Bot | Same, on the controller host | Signed rotation, Phase 3 (design: ADR 0019, Proposed) |
 | Mailbox app password | Each agent and the bot | Same | New app password, entered locally on each device |
 | Bot token | Bot | Same | BotFather `/token`, then update the bot secret |
 | Pairing secret | Bot memory only (never on disk), the owner's chat, the agent during `pair` | 10-minute expiry, single use | Closed on use, on expiry and on bot restart |

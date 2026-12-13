@@ -76,6 +76,8 @@ What each step proves:
 
 ### Key rotation
 
+ADR 0019 (Proposed, 2026-12-13) gives the detailed design. Until the owner accepts it, the two lines below stand.
+
 - Device key: the agent creates a new key and sends `KEY_ROTATED`, signed by the old key, that contains the new public key. The bot shows it and asks the owner to approve. Phase 3.
 - Controller key: the bot connects to each agent and sends the new key, signed by the old key. Offline agents get it on their next connection. Phase 3.
 
