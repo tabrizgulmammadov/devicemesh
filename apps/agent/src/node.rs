@@ -14,7 +14,7 @@ use devicemesh_store::{Journal, Loaded, load_json, save_json};
 use iroh::endpoint::{BindOpts, Connection, IncomingAddr, presets};
 use iroh::{Endpoint, RelayMode, SecretKey, Watcher};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -118,16 +118,59 @@ pub fn addresses(endpoint: &Endpoint, now_ms: u64) -> (Addresses, Vec<SocketAddr
         IpAddr::V6(ip) if ip.segments()[0] & 0xe000 == 0x2000 => Some(ip),
         _ => None,
     });
+    let (vpn, local) = split_vpn(&addrs, &vpn_ips());
     let found = Addresses {
         public_ipv4: None,
         public_ipv6,
-        local: addrs.iter().map(SocketAddr::ip).collect(),
-        // shortcut: VPN interfaces are not told apart (needs interface names); they are in `local`.
-        vpn: Vec::new(),
+        local,
+        vpn,
         port,
         discovered_at: now_ms,
     };
     (found, addrs)
+}
+
+/// True when a label of an interface (name, Windows friendly name or description) marks a VPN.
+/// The address range alone never does: carrier-grade NAT uses `100.64.0.0/10` too (docs/NETWORKING.md).
+pub fn is_vpn_interface(labels: &[&str]) -> bool {
+    labels.iter().any(|label| {
+        let l = label.to_ascii_lowercase();
+        let zerotier_linux =
+            l.len() > 2 && l.starts_with("zt") && l[2..].chars().all(|c| c.is_ascii_alphanumeric());
+        ["tun", "utun", "wg", "tailscale"]
+            .iter()
+            .any(|p| l.starts_with(p))
+            || ["wireguard", "tailscale", "zerotier", "wintun"]
+                .iter()
+                .any(|w| l.contains(w))
+            || zerotier_linux
+    })
+}
+
+/// The addresses of the host interfaces that `is_vpn_interface` marks.
+fn vpn_ips() -> HashSet<IpAddr> {
+    netdev::get_interfaces()
+        .into_iter()
+        .filter(|i| {
+            let mut labels = vec![i.name.as_str()];
+            labels.extend(i.friendly_name.as_deref());
+            labels.extend(i.description.as_deref());
+            is_vpn_interface(&labels)
+        })
+        .flat_map(|i| {
+            let v4 = i.ipv4.iter().map(|n| IpAddr::V4(n.addr()));
+            let v6 = i.ipv6.iter().map(|n| IpAddr::V6(n.addr()));
+            v4.chain(v6).collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// Split endpoint addresses into (VPN, local). An address is VPN only if a VPN interface holds it.
+fn split_vpn(addrs: &[SocketAddr], vpn_ips: &HashSet<IpAddr>) -> (Vec<IpAddr>, Vec<IpAddr>) {
+    addrs
+        .iter()
+        .map(SocketAddr::ip)
+        .partition(|ip| vpn_ips.contains(ip))
 }
 
 /// An address set must stay the same this long before it goes out in `IP_CHANGED` (docs/NETWORKING.md).
@@ -833,6 +876,44 @@ mod tests {
         drop(a);
         assert!(slots.take('c').is_some());
         assert!(slots.take('a').is_some());
+    }
+
+    #[test]
+    fn vpn_interfaces_are_told_apart_by_name_not_by_address() {
+        for vpn in [
+            &["tailscale0"][..],
+            &["wg0"],
+            &["utun4"],
+            &["tun0"],
+            &["ztabcdef12"],
+            &["{4C1E-GUID}", "Tailscale", "Tailscale Tunnel"],
+            &["{GUID}", "home", "WireGuard Tunnel"],
+            &["{GUID}", "ZeroTier One [8056c2e21c000001]"],
+        ] {
+            assert!(is_vpn_interface(vpn), "{vpn:?}");
+        }
+        for plain in [
+            &["eth0"][..],
+            &["en0"],
+            &["wlan0"],
+            &["lo"],
+            &["{GUID}", "Ethernet", "Intel(R) Ethernet Connection"],
+            &["{GUID}", "Wi-Fi", "Intel(R) Wi-Fi 6 AX201"],
+        ] {
+            assert!(!is_vpn_interface(plain), "{plain:?}");
+        }
+    }
+
+    #[test]
+    fn a_carrier_grade_nat_address_on_a_plain_interface_stays_local() {
+        let cgnat: SocketAddr = "100.64.1.2:47100".parse().unwrap();
+        let tailscale: SocketAddr = "100.101.102.103:47100".parse().unwrap();
+        let lan: SocketAddr = "192.168.1.10:47100".parse().unwrap();
+        // Only the Tailscale address is on an interface that `is_vpn_interface` marks.
+        let vpn_ips = HashSet::from([tailscale.ip()]);
+        let (vpn, local) = split_vpn(&[cgnat, tailscale, lan], &vpn_ips);
+        assert_eq!(vpn, vec![tailscale.ip()]);
+        assert_eq!(local, vec![cgnat.ip(), lan.ip()]);
     }
 
     #[tokio::test(start_paused = true)]
