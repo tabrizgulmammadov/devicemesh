@@ -20,7 +20,7 @@ pub use msg::{
     RECOVERED_AGENT_CRASH, RECOVERED_NETWORK_OUTAGE, Reject, SECURITY_STATE_RESET,
 };
 pub use pairing::{PairingCode, pair_mac};
-pub use rotate::KeyRotation;
+pub use rotate::{ControllerKeyChange, KeyRotation};
 pub use rules::{CLOCK_SKEW_MS, MAX_COMMAND_TTL_MS, check_command, next_seq};
 
 /// iroh ALPN of the bot-to-agent connection. A new wire format gets a new value.

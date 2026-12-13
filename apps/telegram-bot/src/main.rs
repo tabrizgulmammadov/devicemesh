@@ -4,9 +4,11 @@ use devicemesh_bot::outbox::{self, Outbox};
 use devicemesh_bot::registry::Outcome;
 use devicemesh_bot::telegram::{self, Telegram};
 use devicemesh_bot::{
-    Bot, BotError, Config, InitInput, Keys, Paths, Secret, default_dir, init, load, rebind_owner,
+    Bot, BotError, Config, InitInput, Keys, Paths, Secret, default_dir, finish_controller_key,
+    finish_controller_key_in_run, init, load, rebind_owner, rotate_controller_key,
     set_mail_password,
 };
+use devicemesh_protocol::{SigningKey, VerifyingKey};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -17,6 +19,7 @@ usage:
   devicemesh-bot [--config DIR] init --bot USERNAME --mail ADDRESS
   devicemesh-bot [--config DIR] rebind-owner
   devicemesh-bot [--config DIR] set-mail-password
+  devicemesh-bot [--config DIR] rotate-controller-key [--finish]
   devicemesh-bot [--config DIR] run
   devicemesh-bot [--config DIR] service   (Windows: started by the service manager only)
   devicemesh-bot [--config DIR] profile
@@ -24,7 +27,9 @@ usage:
 init reads the bot token from DEVICEMESH_BOT_TOKEN and the mail app password
 from DEVICEMESH_MAIL_PASSWORD. set-mail-password reads DEVICEMESH_MAIL_PASSWORD.
 profile sets the bot name, descriptions, command menu and photo. Run it after
-the owner is bound and after an upgrade.";
+the owner is bound and after an upgrade. rotate-controller-key starts a
+controller key change, or shows the devices that still have the old key;
+--finish deletes the old key (ADR 0019).";
 
 /// How often the bot reads the mailbox. With IMAP IDLE a new message starts a read at once too.
 const MAIL_POLL: Duration = Duration::from_secs(120);
@@ -247,6 +252,75 @@ async fn add_labels(
     }
 }
 
+/// One endpoint per controller key: two while a controller key change is open (ADR 0019).
+type Controllers = Arc<Vec<(SigningKey, iroh::Endpoint)>>;
+
+async fn bind_controllers(
+    bot: &Bot,
+    secret: &Secret,
+    relay: Option<&iroh::RelayUrl>,
+) -> Result<Controllers, Box<dyn std::error::Error>> {
+    let (current, new) = bot.controller_keys();
+    let mut out = Vec::new();
+    for public in std::iter::once(current).chain(new) {
+        let key = secret.signing_key_for(&public)?.ok_or(
+            "the secret file does not hold a controller key of the journal; restore it from a backup",
+        )?;
+        let endpoint = dial::bind(&key, relay).await?;
+        out.push((key, endpoint));
+    }
+    Ok(Arc::new(out))
+}
+
+fn controller<'a>(
+    c: &'a Controllers,
+    public: &VerifyingKey,
+) -> Option<&'a (SigningKey, iroh::Endpoint)> {
+    c.iter().find(|(k, _)| k.verifying_key() == *public)
+}
+
+/// Move the device to the new controller key first if needed, then run the command (ADR 0019).
+async fn dial_one(
+    c: Controllers,
+    owner_id: devicemesh_protocol::OwnerId,
+    d: &devicemesh_bot::Dial,
+) -> (
+    Option<Result<(), dial::DialError>>,
+    Result<dial::Answer, dial::DialError>,
+) {
+    let mut key = d.controller;
+    let mut switched = None;
+    if let Some(to) = d.switch_to
+        && let (Some((old, ep)), Some((new, _))) = (controller(&c, &key), controller(&c, &to))
+    {
+        let r = dial::switch_controller(ep, old, &d.target, new).await;
+        if r.is_ok() {
+            key = to;
+        }
+        switched = Some(r);
+    }
+    let Some((sk, ep)) = controller(&c, &key) else {
+        return (
+            switched,
+            Err(dial::DialError::Unreachable(
+                "this device has a controller key that the bot deleted; pair it again".into(),
+            )),
+        );
+    };
+    let r = dial::run(
+        ep,
+        sk,
+        owner_id,
+        &d.target,
+        d.op,
+        d.command_id,
+        &d.ack,
+        now_ms,
+    )
+    .await;
+    (switched, r)
+}
+
 /// Long-poll Telegram until the process stops. Network errors retry with backoff;
 /// a journal error stops the bot, because it can no longer prove what it did.
 async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
@@ -286,10 +360,13 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     send_all(&tg, &config, &mut bot, &mut outbox).await?;
-    let controller = secret.controller_key()?;
     bot.relay = config.relay_url.clone();
-    let endpoint = dial::bind(&controller, config.relay_url.as_ref()).await?;
-    let (done_tx, mut done_rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut controllers = bind_controllers(&bot, &secret, config.relay_url.as_ref()).await?;
+    let (done_tx, mut done_rx) = tokio::sync::mpsc::unbounded_channel::<(
+        devicemesh_bot::Dial,
+        Option<Result<(), dial::DialError>>,
+        Result<dial::Answer, dial::DialError>,
+    )>();
     let mut mail_tick = tokio::time::interval(MAIL_POLL);
     let new_mail = Arc::new(Notify::new());
     tokio::spawn(watch_mail(
@@ -309,12 +386,39 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
                 delete_closed_codes(&tg, &mut bot).await;
                 continue;
             }
-            Some((d, result)) = done_rx.recv() => {
+            Some((d, switched, result)) = done_rx.recv() => {
+                let note = match switched {
+                    Some(s) => bot.controller_switched(d.target.device_id, s, now_ms())?,
+                    None => None,
+                };
                 let text = bot.finish_dial(&d, result, now_ms())?;
                 if bot.awaits_result(d.command_id) {
                     outbox.push_op(d.chat_id, text, Keys::App, d.command_id);
                 } else {
                     outbox.push(d.chat_id, text, Keys::App);
+                }
+                if let Some(note) = note {
+                    outbox.push(d.chat_id, note, Keys::App);
+                }
+                if bot.controller_change_complete() {
+                    finish_controller_key_in_run(paths, &mut bot, now_ms())?;
+                    let (current, _) = bot.controller_keys();
+                    let (kept, old): (Vec<_>, Vec<_>) = controllers
+                        .iter()
+                        .cloned()
+                        .partition(|(k, _)| k.verifying_key() == current);
+                    controllers = Arc::new(kept);
+                    tokio::spawn(async move {
+                        for (_, ep) in old {
+                            ep.close().await;
+                        }
+                    });
+                    devicemesh_store::log_line!("Controller key change finished: the old key is deleted.");
+                    outbox.push(
+                        d.chat_id,
+                        "Every device has the new controller key. I deleted the old key.".into(),
+                        Keys::App,
+                    );
                 }
                 send_all(&tg, &config, &mut bot, &mut outbox).await?;
                 continue;
@@ -359,22 +463,11 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
         delete_closed_codes(&tg, &mut bot).await;
         // A dial can take dial::TIMEOUT, so it runs beside the Telegram poll.
         for d in bot.take_dials() {
-            let (endpoint, controller, tx) =
-                (endpoint.clone(), controller.clone(), done_tx.clone());
+            let (c, tx) = (controllers.clone(), done_tx.clone());
             let owner_id = bot.owner_id;
             tokio::spawn(async move {
-                let r = dial::run(
-                    &endpoint,
-                    &controller,
-                    owner_id,
-                    &d.target,
-                    d.op,
-                    d.command_id,
-                    &d.ack,
-                    now_ms,
-                )
-                .await;
-                let _ = tx.send((d, r));
+                let (switched, r) = dial_one(c, owner_id, &d).await;
+                let _ = tx.send((d, switched, r));
             });
         }
         if bot.ignored > ignored {
@@ -420,6 +513,46 @@ async fn run(mut args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         Some("set-mail-password") => {
             set_mail_password(&paths, env("DEVICEMESH_MAIL_PASSWORD")?)?;
             println!("Mail app password replaced. Restart `devicemesh-bot run` if it is running.");
+            Ok(())
+        }
+        Some("rotate-controller-key") if args.iter().any(|a| a == "--finish") => {
+            let stranded = finish_controller_key(&paths, now_ms())?;
+            println!("The new controller key is now the only one; the old key is deleted.");
+            if !stranded.is_empty() {
+                println!("These devices still had the old key. Pair them again:");
+                for name in stranded {
+                    println!("  {name}");
+                }
+            }
+            println!("Restart `devicemesh-bot run` if it is running.");
+            Ok(())
+        }
+        Some("rotate-controller-key") => {
+            let out = rotate_controller_key(&paths, now_ms())?;
+            if out.started {
+                println!("New controller key. Fingerprint: {}", out.fingerprint);
+                println!("Restart `devicemesh-bot run` if it is running. New pairing codes carry");
+                println!("the new key; each device gets it at its next command.");
+            } else {
+                println!(
+                    "A controller key change is open. New key fingerprint: {}",
+                    out.fingerprint
+                );
+            }
+            if out.waiting.is_empty() {
+                println!("No device has the old key.");
+            } else {
+                println!("Devices that still have the old key:");
+                for name in &out.waiting {
+                    println!("  {name}");
+                }
+                println!(
+                    "Send each one a command, for example /status NAME. Run this command with"
+                );
+                println!(
+                    "--finish to delete the old key now; the devices above must then pair again."
+                );
+            }
             Ok(())
         }
         Some("run") => serve(&paths).await,

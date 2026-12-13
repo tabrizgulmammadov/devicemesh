@@ -45,6 +45,10 @@ pub struct DeviceRecord {
     /// events it signed before the rotation can still be in the mailbox.
     #[serde(default)]
     pub retired_key: Option<Field<String>>,
+    /// The controller public key this device pins, base64url. None: the bot's key at pairing,
+    /// before any controller key change (ADR 0019).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub controller_key: Option<String>,
     pub auth: AuthState,
     pub registered_at: Option<u64>,
     pub alias: Option<Field<String>>,
@@ -132,6 +136,7 @@ impl Registry {
                 device_id: req.device_id,
                 public_key: req.device_public_key.clone(),
                 retired_key: None,
+                controller_key: None,
                 auth: AuthState::Pending,
                 registered_at: None,
                 alias: Some(Field {
@@ -350,6 +355,13 @@ impl Registry {
         let old = std::mem::replace(&mut rec.public_key, rotation.new_key.clone());
         rec.retired_key = Some(Field { value: old, seq });
         Ok(true)
+    }
+
+    /// Record the controller key that `device` pins now (ADR 0019).
+    pub fn set_controller_key(&mut self, device: DeviceId, key: &str) -> Result<(), String> {
+        let rec = self.devices.get_mut(&device).ok_or("unknown device")?;
+        rec.controller_key = Some(key.to_owned());
+        Ok(())
     }
 
     /// Apply the verified `Hello` of a live connection (docs/ARCHITECTURE.md, "Device registry").

@@ -96,7 +96,10 @@ Rules:
 - [x] Device key rotation (ADR 0019): the agent answers `/rotatekey` with a proof signed by the new key, mails `KEY_ROTATED` signed by the old key, stores the new key, binds again on the same port with the new key, and the old key gets no answer. (`apps/telegram-bot/tests/connection.rs`, Linux)
 - [x] A crash after the new key is stored and before the event and the result: the next start finishes the rotation once. (`apps/agent/src/node.rs` unit test, Linux)
 - [x] The bot takes the new key only from a `RotateKey` it journaled and with a proof that verifies; the old key verifies only events up to the rotation `seq`; a lost result is applied from the email, also after a bot restart; a repeat changes nothing; the Mini App "New key" dials at once. (`apps/telegram-bot/tests/rotation.rs`, Linux)
+- [x] Controller key change: the agent takes the new key only from the old controller key with a proof by the new key, stores it in `config.toml`, and accepts only the new key after it, also in a new process. (`apps/telegram-bot/tests/connection.rs`, `crates/protocol/tests/protocol.rs`, Linux)
+- [x] Controller key change in the bot: new codes carry the new key; a device moves at its next dial; a failed move is told once; the change ends itself when the last device moved; a revoked device does not count; `--finish` lists the devices left on the old key; a key cut before the journal is used again; the journal rebuilds each device's key. (`apps/telegram-bot/tests/controller_key.rs`, Linux)
 - [ ] Device key rotation on a real device on Windows and macOS. (Not checked)
+- [ ] Controller key change with a running service bot and real devices. (Not checked)
 
 ### Telegram
 
