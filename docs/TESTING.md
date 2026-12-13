@@ -30,8 +30,8 @@ Rules:
 ### Email
 
 - [ ] Gmail: label `DeviceMesh/Devices/<DeviceId>` is created and added.
-- [ ] Generic IMAP with folder creation: folder is created and mail is copied.
-- [ ] Provider without folder creation: routing still works.
+- [x] Generic IMAP with folder creation: folder is created and mail is copied. `CREATE "DeviceMesh.Devices.<DeviceId>"` with the server's delimiter, then `UID COPY`; a folder that already exists still gets the copy; a changed `UIDVALIDITY` copies nothing; Gmail gets the label and no copy. (`apps/telegram-bot/tests/mail.rs` with a fake IMAP server, Linux. A real server: not checked.)
+- [x] Provider without folder creation: routing still works. A refused `CREATE` for a folder that is not in the `LIST`, or a flat namespace, gives no view and no error, so nothing waits for a retry; the events are applied before the view step. (`apps/telegram-bot/tests/mail.rs` with a fake IMAP server, Linux)
 - [x] Same email twice: one state change. (`apps/telegram-bot/tests/mail.rs`, Windows), (`apps/telegram-bot/tests/registry.rs`, Windows)
 - [x] Old `IP_CHANGED` arrives after a newer one: current IP does not change. (`apps/telegram-bot/tests/registry.rs`, Windows)
 - [x] Delayed and out-of-order events: history complete, state correct. Events that arrive in reverse order are all applied, so each mail gets the device label; each field keeps the value of its highest `seq`. (`apps/telegram-bot/tests/registry.rs`, Windows)
