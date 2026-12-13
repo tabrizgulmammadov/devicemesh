@@ -142,6 +142,9 @@ async fn restart_answers_executing_and_the_final_result_waits_until_acked() {
     ask(&s, &s.target, &ep, Op::Uptime, CommandId::new(), &[id]).await;
     let after = ask(&s, &s.target, &ep, Op::Uptime, CommandId::new(), &[]).await;
     assert!(after.unacked.is_empty(), "{:?}", after.unacked);
+    // `Hello` takes its `seq` from the agent counter, so a later connection has a higher one.
+    assert!(after.seq > first.seq, "{} > {}", after.seq, first.seq);
+    assert_eq!(after.agent_version, devicemesh_agent::AGENT_VERSION);
     assert_eq!(OS_CALLS.load(Ordering::SeqCst), 1);
 
     let journal = std::fs::read_to_string(s.paths.ops()).unwrap();

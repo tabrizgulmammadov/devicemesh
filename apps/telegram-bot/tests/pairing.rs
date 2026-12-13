@@ -590,6 +590,8 @@ fn device_command_is_journaled_then_dialed_with_the_registry_address() {
             Ok(dial::Answer {
                 result,
                 unacked: Vec::new(),
+                seq: 0,
+                agent_version: String::new(),
             }),
             NOW,
         )
@@ -730,6 +732,8 @@ fn restart_result_comes_late_once_and_only_from_that_device() {
             Ok(dial::Answer {
                 result: executing.clone(),
                 unacked: Vec::new(),
+                seq: 0,
+                agent_version: String::new(),
             }),
             NOW,
         )
@@ -789,6 +793,8 @@ fn a_result_from_hello_is_shown_once_and_acked_on_the_next_dial() {
         Ok(dial::Answer {
             result: executing,
             unacked: Vec::new(),
+            seq: 0,
+            agent_version: String::new(),
         }),
         NOW,
     )
@@ -806,6 +812,8 @@ fn a_result_from_hello_is_shown_once_and_acked_on_the_next_dial() {
     let answer = || dial::Answer {
         result: up.clone(),
         unacked: vec![done.clone()],
+        seq: 0,
+        agent_version: String::new(),
     };
     assert_eq!(
         bot.finish_dial(&uptime, Ok(answer()), NOW).unwrap(),
@@ -915,6 +923,8 @@ fn a_full_journal_rotates_and_keeps_every_decision_and_open_command() {
         Ok(dial::Answer {
             result: executing,
             unacked: Vec::new(),
+            seq: 0,
+            agent_version: String::new(),
         }),
         NOW,
     )
@@ -1018,6 +1028,8 @@ fn rejected_command_names_the_reason_in_plain_words() {
         let answer = dial::Answer {
             result,
             unacked: Vec::new(),
+            seq: 0,
+            agent_version: String::new(),
         };
         assert_eq!(bot.finish_dial(&d, Ok(answer), NOW).unwrap(), text);
     }
@@ -1045,4 +1057,39 @@ fn command_sent_without_a_result_is_uncertain_not_unreachable() {
          (result: connection lost). If the device acts on it, I report the result after it \
          starts again."
     );
+}
+
+#[test]
+fn a_dial_applies_the_hello_version_only_when_its_seq_is_newer() {
+    let (_, mut bot) = setup();
+    let mut n = Next(1);
+    let a = approved(&mut bot, &mut n, "OFFICE-PC");
+    let version = |bot: &Bot| {
+        bot.state
+            .registry
+            .get(a)
+            .and_then(|d| d.agent_version.as_ref())
+            .map(|f| f.value.clone())
+    };
+    for (seq, sent, kept) in [
+        // The pairing request set "0.1.0" with seq NOW.
+        (NOW - 1, "0.0.9", "0.1.0"),
+        (NOW + 1, "0.2.0", "0.2.0"),
+    ] {
+        let d = n.dial(&mut bot, "/uptime office-pc");
+        let result = restart_result(
+            &d,
+            OpState::Completed {
+                output: Some("up 1 h".into()),
+            },
+        );
+        let answer = dial::Answer {
+            result,
+            unacked: Vec::new(),
+            seq,
+            agent_version: sent.into(),
+        };
+        bot.finish_dial(&d, Ok(answer), NOW).unwrap();
+        assert_eq!(version(&bot).as_deref(), Some(kept));
+    }
 }

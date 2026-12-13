@@ -282,6 +282,18 @@ impl Registry {
         }
     }
 
+    /// Apply the verified `Hello` of a live connection (docs/ARCHITECTURE.md, "Device registry").
+    /// It uses the same `seq` counter as email events, so an older `Hello` changes no newer field.
+    /// Returns true if a field changed.
+    pub fn accept_hello(&mut self, device: DeviceId, seq: u64, agent_version: &str) -> bool {
+        match self.devices.get_mut(&device) {
+            Some(rec) if rec.auth == AuthState::Authorized => {
+                set(&mut rec.agent_version, agent_version.to_owned(), seq)
+            }
+            _ => false,
+        }
+    }
+
     /// Resolve a name typed by the owner to device IDs. More than one result
     /// means the bot must ask which one (docs/TELEGRAM_INTEGRATION.md).
     pub fn resolve(&self, name: &str) -> Vec<DeviceId> {

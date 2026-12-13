@@ -42,6 +42,9 @@ pub struct Answer {
     pub result: OpResult,
     /// From `Hello`: results of earlier power operations. Only those of this device.
     pub unacked: Vec<OpResult>,
+    /// From `Hello`: the agent `seq` and version, for the registry (newer `seq` wins).
+    pub seq: u64,
+    pub agent_version: String,
 }
 
 /// One device to dial, from the registry.
@@ -115,7 +118,7 @@ pub async fn run(
             .read_to_end(MAX_ENVELOPE_BYTES)
             .await
             .map_err(|e| err("hello")(&e))?;
-        let hello: Hello = Envelope::from_bytes(&bytes)
+        let mut hello: Hello = Envelope::from_bytes(&bytes)
             .and_then(|env| env.open_from_device(Kind::Hello, target.device_id, &target.key))
             .map_err(|e| err("hello")(&e))?;
         if !ack.is_empty() {
@@ -159,9 +162,14 @@ pub async fn run(
         if result.command_id != command_id || result.op != op {
             return Err("result: answers another command".to_owned());
         }
-        let mut unacked = hello.unacked;
+        let mut unacked = std::mem::take(&mut hello.unacked);
         unacked.retain(|r| r.device_id == target.device_id);
-        Ok(Answer { result, unacked })
+        Ok(Answer {
+            result,
+            unacked,
+            seq: hello.seq,
+            agent_version: hello.agent_version,
+        })
     })
     .await;
     let text = match outcome {

@@ -85,7 +85,7 @@ Rules:
 - [x] Bot crashes after it receives `/restart` and before it confirms the Telegram offset: after start, no second command is created. (`tests/pairing.rs`, Windows)
 - [x] Bot crashes during a dial: after start, the owner gets one note per cut command (read-only: no answer, send again; restart or shutdown: result when the device sends it). The next start does not repeat it. (`tests/pairing.rs`, Windows)
 - [x] Result produced while the bot is offline: delivered in `Hello` on the next connection, shown once and acknowledged with a signed `Ack` on the next dial. (`tests/connection.rs`, `tests/pairing.rs`, Windows)
-- [ ] Live status with a lower `seq` than an already applied email event: does not overwrite newer fields.
+- [x] Live status with a lower `seq` than an already applied email event: does not overwrite newer fields. The bot applies the verified `Hello` of each dial: its `agent_version` with its `seq` (the agent counter that email events also use). An older `Hello` keeps the email value, a newer one wins, and a later delayed email does not undo it; a pending or revoked device gets no change. The `status` result is text and sets no registry field. (`apps/telegram-bot/tests/registry.rs`, `apps/telegram-bot/tests/pairing.rs`, `apps/telegram-bot/tests/connection.rs`, Linux)
 
 ### Telegram
 

@@ -633,6 +633,9 @@ impl Bot {
                 (Err(e.to_string()), Vec::new(), said)
             }
             Ok(a) => {
+                self.state
+                    .registry
+                    .accept_hello(device, a.seq, &a.agent_version);
                 let mut lines = Vec::new();
                 for r in &a.unacked {
                     let ack = self.to_ack.entry(device).or_default();
