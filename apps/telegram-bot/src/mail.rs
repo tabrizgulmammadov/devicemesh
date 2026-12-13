@@ -178,20 +178,53 @@ pub async fn connect(server: &str, user: &str, password: &str) -> Result<Session
     client.login(user, password).await.map_err(|(e, _)| err(e))
 }
 
-/// The folder that holds all mail (RFC 6154 `\All`, on Gmail `[Gmail]/All Mail`
-/// in the account language), else `INBOX`. Self-sent mail can skip the Inbox (ADR 0005).
-pub async fn all_mail_folder(session: &mut Session) -> Result<String, MailError> {
-    let names: Vec<_> = session
+/// Folder name of one device on a server that is not Gmail, with the server's hierarchy delimiter.
+pub fn folder(device: DeviceId, delimiter: &str) -> String {
+    format!("DeviceMesh{delimiter}Devices{delimiter}{device}")
+}
+
+/// The folders of the account, the folder that holds all mail (RFC 6154 `\All`, on Gmail
+/// `[Gmail]/All Mail` in the account language, else `INBOX`; self-sent mail can skip the Inbox,
+/// ADR 0005), and the hierarchy delimiter (`None`: a flat namespace).
+struct Folders {
+    names: Vec<String>,
+    all_mail: String,
+    delimiter: Option<String>,
+}
+
+async fn folders<T: Stream>(session: &mut async_imap::Session<T>) -> Result<Folders, MailError> {
+    let list: Vec<_> = session
         .list(Some(""), Some("*"))
         .await
         .map_err(err)?
         .try_collect()
         .await
         .map_err(err)?;
-    Ok(names
-        .iter()
-        .find(|n| n.attributes().contains(&NameAttribute::All))
-        .map_or_else(|| "INBOX".to_owned(), |n| n.name().to_owned()))
+    Ok(Folders {
+        names: list.iter().map(|n| n.name().to_owned()).collect(),
+        all_mail: list
+            .iter()
+            .find(|n| n.attributes().contains(&NameAttribute::All))
+            .map_or_else(|| "INBOX".to_owned(), |n| n.name().to_owned()),
+        delimiter: list.iter().find_map(|n| n.delimiter().map(str::to_owned)),
+    })
+}
+
+/// The folder that holds all mail (RFC 6154 `\All`), else `INBOX`.
+pub async fn all_mail_folder<T: Stream>(
+    session: &mut async_imap::Session<T>,
+) -> Result<String, MailError> {
+    Ok(folders(session).await?.all_mail)
+}
+
+/// A stream an IMAP session runs on: TLS in the bot, plain TCP in tests.
+pub trait Stream:
+    tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send
+{
+}
+impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send> Stream
+    for T
+{
 }
 
 /// Read DeviceMesh messages after `pos`. Read-only: `EXAMINE` and `BODY.PEEK` change no flags.
@@ -242,8 +275,7 @@ pub async fn fetch_new(
     .map_err(|_| MailError("timed out".into()))?
 }
 
-/// Add the device label to each applied event mail. Gmail only (`X-GM-EXT-1`);
-/// other providers keep no view. `SELECT` is needed for `STORE`; no flag changes.
+/// Add the device view to each applied event mail (docs/EMAIL_INTEGRATION.md, "Channel per device").
 pub async fn add_labels(
     server: &str,
     user: &str,
@@ -256,35 +288,61 @@ pub async fn add_labels(
     }
     tokio::time::timeout(TIMEOUT, async {
         let mut session = connect(server, user, password).await?;
-        if session
-            .capabilities()
-            .await
-            .map_err(err)?
-            .has_str("X-GM-EXT-1")
-        {
-            let folder = all_mail_folder(&mut session).await?;
-            let mailbox = session.select(&folder).await.map_err(err)?;
-            if mailbox.uid_validity != Some(uid_validity) {
-                return Err(MailError("UIDVALIDITY changed; labels skipped".into()));
-            }
-            for (device, uids) in labels {
-                let name = label(*device);
-                // Fails when the label exists; a real failure shows in the STORE below.
-                let _ = session.create(&name).await;
-                session
-                    .uid_store(uid_set(uids), format!("+X-GM-LABELS (\"{name}\")"))
-                    .await
-                    .map_err(err)?
-                    .try_collect::<Vec<_>>()
-                    .await
-                    .map_err(err)?;
-            }
-        }
+        add_views(&mut session, uid_validity, labels).await?;
         let _ = session.logout().await;
         Ok(())
     })
     .await
     .map_err(|_| MailError("timed out".into()))?
+}
+
+/// Gmail (`X-GM-EXT-1`): add the label `DeviceMesh/Devices/<DeviceId>` with `STORE +X-GM-LABELS`.
+/// Another server: create the folder `DeviceMesh<d>Devices<d><DeviceId>` and `UID COPY` the mail
+/// into it; the mail also stays where it is. A server that refuses to create a folder, or has a
+/// flat namespace, gets no view: routing uses only the verified Device ID (ADR 0005).
+/// `SELECT` is needed for `STORE`; no flag changes.
+pub async fn add_views<T: Stream>(
+    session: &mut async_imap::Session<T>,
+    uid_validity: u32,
+    labels: &Labels,
+) -> Result<(), MailError> {
+    if labels.is_empty() {
+        return Ok(());
+    }
+    let gmail = session
+        .capabilities()
+        .await
+        .map_err(err)?
+        .has_str("X-GM-EXT-1");
+    let found = folders(session).await?;
+    let mailbox = session.select(&found.all_mail).await.map_err(err)?;
+    if mailbox.uid_validity != Some(uid_validity) {
+        return Err(MailError("UIDVALIDITY changed; labels skipped".into()));
+    }
+    for (device, uids) in labels {
+        if gmail {
+            let name = label(*device);
+            // Fails when the label exists; a real failure shows in the STORE below.
+            let _ = session.create(&name).await;
+            session
+                .uid_store(uid_set(uids), format!("+X-GM-LABELS (\"{name}\")"))
+                .await
+                .map_err(err)?
+                .try_collect::<Vec<_>>()
+                .await
+                .map_err(err)?;
+            continue;
+        }
+        let Some(delimiter) = &found.delimiter else {
+            return Ok(());
+        };
+        let name = folder(*device, delimiter);
+        if session.create(&name).await.is_err() && !found.names.contains(&name) {
+            return Ok(());
+        }
+        session.uid_copy(uid_set(uids), &name).await.map_err(err)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -276,3 +276,185 @@ fn failed_labels_wait_for_the_next_poll_while_the_uids_stay_valid() {
     assert_eq!(pending.uid_validity, 8);
     assert_eq!(pending.labels, Labels::from([(b, vec![1])]));
 }
+
+/// A fake IMAP server on plain TCP. `answer` gets each command without its tag and returns the
+/// untagged lines and whether the command is `OK`. Returns the session and the commands it saw.
+async fn fake_imap(
+    answer: fn(&str) -> (Vec<String>, bool),
+) -> (
+    async_imap::Session<tokio::net::TcpStream>,
+    tokio::task::JoinHandle<Vec<String>>,
+) {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (s, _) = listener.accept().await.unwrap();
+        let (r, mut w) = s.into_split();
+        let mut lines = BufReader::new(r).lines();
+        w.write_all(b"* OK fake ready\r\n").await.unwrap();
+        let mut seen = Vec::new();
+        while let Ok(Some(line)) = lines.next_line().await {
+            let (tag, cmd) = line.split_once(' ').unwrap();
+            let (untagged, ok) = if cmd.starts_with("LOGIN") {
+                (Vec::new(), true)
+            } else {
+                seen.push(cmd.to_owned());
+                answer(cmd)
+            };
+            let mut out = String::new();
+            for u in untagged {
+                out.push_str(&format!("* {u}\r\n"));
+            }
+            out.push_str(&format!("{tag} {} done\r\n", if ok { "OK" } else { "NO" }));
+            w.write_all(out.as_bytes()).await.unwrap();
+            if cmd == "LOGOUT" {
+                break;
+            }
+        }
+        seen
+    });
+    let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let mut client = async_imap::Client::new(tcp);
+    client.read_response().await.unwrap().unwrap();
+    let session = client
+        .login("user", "pw")
+        .await
+        .map_err(|(e, _)| e)
+        .unwrap();
+    (session, server)
+}
+
+/// A server with the folder list of `list` and `UIDVALIDITY 7`.
+fn server(cmd: &str, list: &[&str], create_ok: bool) -> (Vec<String>, bool) {
+    match cmd.split_whitespace().next().unwrap() {
+        "CAPABILITY" => (vec!["CAPABILITY IMAP4rev1".into()], true),
+        "LIST" => (list.iter().map(|l| format!("LIST {l}")).collect(), true),
+        "SELECT" => (
+            vec!["3 EXISTS".into(), "OK [UIDVALIDITY 7] ok".into()],
+            true,
+        ),
+        "CREATE" => (Vec::new(), create_ok),
+        _ => (Vec::new(), true),
+    }
+}
+
+fn one_device() -> (DeviceId, Labels) {
+    let id: DeviceId = serde_json::from_str("\"00000000-0000-0000-0000-000000000001\"").unwrap();
+    (id, Labels::from([(id, vec![4, 9])]))
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn imap_with_folder_creation_gets_a_folder_per_device_and_a_copy_of_the_mail() {
+    let (mut session, seen) =
+        fake_imap(|cmd| server(cmd, &[r#"(\HasNoChildren) "." INBOX"#], true)).await;
+    let (id, labels) = one_device();
+    add_views(&mut session, 7, &labels).await.unwrap();
+    session.logout().await.unwrap();
+    let name = format!("DeviceMesh.Devices.{id}");
+    assert_eq!(folder(id, "."), name);
+    assert_eq!(
+        seen.await.unwrap(),
+        [
+            "CAPABILITY".to_owned(),
+            r#"LIST "" *"#.into(),
+            r#"SELECT "INBOX""#.into(),
+            format!(r#"CREATE "{name}""#),
+            format!(r#"UID COPY 4,9 "{name}""#),
+            "LOGOUT".into(),
+        ]
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_existing_folder_still_gets_the_copy() {
+    let (mut session, seen) = fake_imap(|cmd| {
+        server(
+            cmd,
+            &[
+                r#"(\HasNoChildren) "/" INBOX"#,
+                r#"(\HasNoChildren) "/" DeviceMesh/Devices/00000000-0000-0000-0000-000000000001"#,
+            ],
+            false,
+        )
+    })
+    .await;
+    let (_, labels) = one_device();
+    add_views(&mut session, 7, &labels).await.unwrap();
+    session.logout().await.unwrap();
+    let seen = seen.await.unwrap();
+    assert!(
+        seen.iter().any(|c| c.starts_with("UID COPY 4,9 ")),
+        "{seen:?}"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_server_without_folder_creation_gets_no_view_and_no_error() {
+    // CREATE refused and no such folder: no copy, and the labels do not wait for a retry.
+    let (mut session, seen) =
+        fake_imap(|cmd| server(cmd, &[r#"(\HasNoChildren) "/" INBOX"#], false)).await;
+    let (_, labels) = one_device();
+    add_views(&mut session, 7, &labels).await.unwrap();
+    session.logout().await.unwrap();
+    let seen = seen.await.unwrap();
+    assert!(seen.iter().any(|c| c.starts_with("CREATE ")), "{seen:?}");
+    assert!(!seen.iter().any(|c| c.contains("COPY")), "{seen:?}");
+
+    // A flat namespace (no delimiter): not even a CREATE.
+    let (mut session, seen) =
+        fake_imap(|cmd| server(cmd, &[r#"(\HasNoChildren) NIL INBOX"#], true)).await;
+    add_views(&mut session, 7, &labels).await.unwrap();
+    session.logout().await.unwrap();
+    let seen = seen.await.unwrap();
+    assert!(!seen.iter().any(|c| c.starts_with("CREATE")), "{seen:?}");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn gmail_gets_a_label_and_no_copy() {
+    let (mut session, seen) = fake_imap(|cmd| {
+        if cmd == "CAPABILITY" {
+            return (vec!["CAPABILITY IMAP4rev1 X-GM-EXT-1".into()], true);
+        }
+        server(
+            cmd,
+            &[
+                r#"(\HasNoChildren) "/" INBOX"#,
+                r#"(\All \HasNoChildren) "/" "[Gmail]/All Mail""#,
+            ],
+            true,
+        )
+    })
+    .await;
+    let (id, labels) = one_device();
+    add_views(&mut session, 7, &labels).await.unwrap();
+    session.logout().await.unwrap();
+    let seen = seen.await.unwrap();
+    assert!(
+        seen.contains(&r#"SELECT "[Gmail]/All Mail""#.to_owned()),
+        "{seen:?}"
+    );
+    assert!(
+        seen.contains(&format!(
+            r#"UID STORE 4,9 +X-GM-LABELS ("DeviceMesh/Devices/{id}")"#
+        )),
+        "{seen:?}"
+    );
+    assert!(!seen.iter().any(|c| c.contains("COPY")), "{seen:?}");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_changed_uidvalidity_copies_nothing() {
+    let (mut session, seen) =
+        fake_imap(|cmd| server(cmd, &[r#"(\HasNoChildren) "." INBOX"#], true)).await;
+    let (_, labels) = one_device();
+    assert!(add_views(&mut session, 8, &labels).await.is_err());
+    session.logout().await.unwrap();
+    let seen = seen.await.unwrap();
+    assert!(
+        !seen
+            .iter()
+            .any(|c| c.contains("COPY") || c.starts_with("CREATE")),
+        "{seen:?}"
+    );
+}
