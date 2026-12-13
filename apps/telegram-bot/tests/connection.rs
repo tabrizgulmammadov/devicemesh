@@ -2,8 +2,8 @@
 //! The agent crate is a test-only dependency here; the two binaries stay separate.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use devicemesh_agent::node::{Agent, bind as agent_bind, serve};
-use devicemesh_agent::{PairInput, Paths, load, now_ms, pair};
+use devicemesh_agent::node::{Agent, bind as agent_bind, serve, serve_keys};
+use devicemesh_agent::{PairInput, Paths, load, now_ms, pair, pending};
 use devicemesh_bot::dial::{self, Target};
 use devicemesh_protocol::*;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -36,6 +36,19 @@ async fn start_agent() -> Setup {
 }
 
 async fn start_agent_with(power: fn(Op) -> Result<(), String>, window_ms: u64) -> Setup {
+    let (controller, owner_id, paths) = paired();
+    let (target, agent) = run_agent_ep(&paths, power, window_ms).await;
+    Setup {
+        controller,
+        owner_id,
+        target,
+        paths,
+        agent: Some(agent),
+    }
+}
+
+/// A device identity paired to a new controller key, in a new directory.
+fn paired() -> (SigningKey, OwnerId, Paths) {
     let controller = generate_signing_key().unwrap();
     let owner_id = OwnerId::new();
     let code = PairingCode {
@@ -58,14 +71,7 @@ async fn start_agent_with(power: fn(Op) -> Result<(), String>, window_ms: u64) -
         },
     )
     .unwrap();
-    let (target, agent) = run_agent_ep(&paths, power, window_ms).await;
-    Setup {
-        controller,
-        owner_id,
-        target,
-        paths,
-        agent: Some(agent),
-    }
+    (controller, owner_id, paths)
 }
 
 /// Open an agent on `paths` and serve it on a free localhost port. A test never gets the real OS call.
@@ -759,4 +765,129 @@ async fn address_change_on_the_host_the_agent_and_the_bot_follow_it() {
         matches!(stale_fresh, Err(dial::DialError::Unreachable(_))),
         "{stale_fresh:?}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rotate_key_answers_with_a_proof_mails_it_and_the_agent_moves_to_the_new_key() {
+    let (controller, owner_id, paths) = paired();
+    let (secret, config) = load(&paths).unwrap();
+    let agent = Arc::new(Agent::open(&paths, &secret, &config).unwrap());
+    let old = agent.key().unwrap().verifying_key();
+    let endpoint = agent_bind(&agent.key().unwrap(), 0, None).await.unwrap();
+    let port = endpoint
+        .bound_sockets()
+        .into_iter()
+        .find(SocketAddr::is_ipv4)
+        .unwrap()
+        .port();
+    tokio::spawn(serve_keys(agent.clone(), endpoint, None, |_| {}));
+    let mut target = Target {
+        device_id: secret.device_id,
+        key: old,
+        addrs: vec![SocketAddr::from((Ipv4Addr::LOCALHOST, port))],
+        relay: None,
+    };
+    let ep = dial::bind(&controller, None).await.unwrap();
+    let id = CommandId::new();
+    let answer = dial::run(
+        &ep,
+        &controller,
+        owner_id,
+        &target,
+        Op::RotateKey,
+        id,
+        &[],
+        now_ms,
+    )
+    .await
+    .unwrap();
+    // The dial checked that the old key signed the result.
+    let OpState::KeyRotated { rotation } = answer.result.state else {
+        panic!("{:?}", answer.result)
+    };
+    let new = rotation.verify(secret.device_id, &old).unwrap();
+    assert_eq!(rotation.command_id, id);
+
+    // The new key is on disk, without the rotation mark, and the old key signs the mailed copy.
+    assert_eq!(
+        load(&paths)
+            .unwrap()
+            .0
+            .signing_key()
+            .unwrap()
+            .verifying_key(),
+        new
+    );
+    assert!(
+        !std::fs::read_to_string(paths.secret())
+            .unwrap()
+            .contains("rotating")
+    );
+    let mailed: Vec<Event> = pending(&paths)
+        .unwrap()
+        .iter()
+        .filter(|i| i.event_type == "KEY_ROTATED")
+        .map(|i| {
+            i.envelope
+                .open_from_device(Kind::Event, secret.device_id, &old)
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(mailed.len(), 1);
+    assert_eq!(mailed[0].data, EventData::KeyRotated { rotation });
+    assert!(mailed[0].seq < answer.result.seq);
+
+    // The endpoint is bound again with the new key on the same port; the old key is gone.
+    target.key = new;
+    let mut done = None;
+    for _ in 0..10 {
+        let r = dial::run(
+            &ep,
+            &controller,
+            owner_id,
+            &target,
+            Op::Uptime,
+            CommandId::new(),
+            &[],
+            now_ms,
+        )
+        .await;
+        if let Ok(a) = r {
+            done = Some(a);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    let done = done.expect("the agent answers with the new key");
+    assert!(
+        matches!(done.result.state, OpState::Completed { .. }),
+        "{:?}",
+        done.result
+    );
+    target.key = old;
+    assert!(
+        dial::run(
+            &ep,
+            &controller,
+            owner_id,
+            &target,
+            Op::Uptime,
+            CommandId::new(),
+            &[],
+            now_ms
+        )
+        .await
+        .is_err()
+    );
+    // A restart of the agent keeps the new key and mails nothing again.
+    drop(agent);
+    let (secret, config) = load(&paths).unwrap();
+    let again = Agent::open(&paths, &secret, &config).unwrap();
+    assert_eq!(again.key().unwrap().verifying_key(), new);
+    let count = pending(&paths)
+        .unwrap()
+        .iter()
+        .filter(|i| i.event_type == "KEY_ROTATED")
+        .count();
+    assert_eq!(count, 1);
 }

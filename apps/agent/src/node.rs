@@ -2,13 +2,15 @@
 //! Only the pinned controller key may connect. One signed message per QUIC stream.
 
 use crate::{
-    AGENT_VERSION, AgentError, Config, OutboxItem, Paths, Secret, ops, power, queue, stun,
+    AGENT_VERSION, AgentError, Config, OutboxItem, Paths, Rotating, Secret, load_secret, ops,
+    power, queue, stun,
 };
 use devicemesh_protocol::{
     ALPN, Ack, Addresses, Command, CommandId, DeviceId, Envelope, Event, EventData, EventId, Hello,
-    Kind, MAX_ENVELOPE_BYTES, Op, OpResult, OpState, OwnerId, RECOVERED_AGENT_CRASH,
+    KeyRotation, Kind, MAX_ENVELOPE_BYTES, Op, OpResult, OpState, OwnerId, RECOVERED_AGENT_CRASH,
     RECOVERED_NETWORK_OUTAGE, SECURITY_STATE_RESET, SigningKey, VerifyingKey, bytes_to_text,
-    check_command, key_from_text, next_seq, random_bytes,
+    check_command, generate_signing_key, key_from_text, next_seq, random_bytes,
+    secret_key_from_text,
 };
 use devicemesh_store::{Journal, Loaded, load_json, save_json};
 use iroh::endpoint::{BindOpts, Connection, IncomingAddr, presets};
@@ -19,6 +21,7 @@ use std::hash::Hash;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
+use tokio::sync::Notify;
 
 /// Default UDP port of the agent endpoint. Fixed, so the address in an email stays valid.
 pub const DEFAULT_PORT: u16 = 47100;
@@ -215,7 +218,6 @@ pub struct Agent {
     device_id: DeviceId,
     owner_id: OwnerId,
     alias: String,
-    key: SigningKey,
     controller: VerifyingKey,
     stun_servers: Vec<String>,
     /// The OS call for restart and shutdown. Tests replace it.
@@ -223,9 +225,15 @@ pub struct Agent {
     /// Time the OS gets before the agent reports `not_executed`.
     pub power_window_ms: u64,
     inner: Mutex<Inner>,
+    /// A key rotation sent its result: [`serve_keys`] binds the endpoint again (ADR 0019).
+    rotated: Notify,
 }
 
 struct Inner {
+    /// The device key. A rotation replaces it after the result went out.
+    key: SigningKey,
+    /// The new key of a rotation whose result is still on the way. A second rotation waits for it.
+    next_key: Option<SigningKey>,
     state: State,
     ops: Journal,
     /// Commands seen in the journal, with the result if one was written.
@@ -297,12 +305,14 @@ impl Agent {
             device_id: secret.device_id,
             owner_id: config.owner_id,
             alias: config.alias.clone(),
-            key: secret.signing_key()?,
             controller: key_from_text(&config.controller_key)?,
             stun_servers: config.stun_servers.clone(),
             power: power::request,
             power_window_ms: power::WINDOW_MS,
+            rotated: Notify::new(),
             inner: Mutex::new(Inner {
+                key: secret.signing_key()?,
+                next_key: None,
                 public_ipv4: state.sent_public_ipv4,
                 state,
                 ops,
@@ -323,9 +333,90 @@ impl Agent {
                 let done = agent.finish_power(&mut inner, &result, state)?;
                 inner.recovered.push(done);
             }
+            if let Some(r) = secret.rotating() {
+                agent.finish_rotation(&mut inner, secret, r, crate::now_ms())?;
+            }
             rotate_if_full(&mut inner, crate::now_ms())?;
         }
         Ok(agent)
+    }
+
+    /// The current device key.
+    pub fn key(&self) -> Result<SigningKey, AgentError> {
+        Ok(self.lock()?.key.clone())
+    }
+
+    /// Wait until a key rotation sent its result. The endpoint must then use [`Agent::key`].
+    pub async fn rotated(&self) {
+        self.rotated.notified().await;
+    }
+
+    /// Replace the device key (ADR 0019). The new key is on disk before the `KEY_ROTATED` event,
+    /// and the event before the journal record, so a crash at any point is finished by the next start.
+    fn rotate(
+        &self,
+        inner: &mut Inner,
+        command_id: CommandId,
+        now_ms: u64,
+    ) -> Result<OpState, AgentError> {
+        if inner.next_key.is_some() {
+            return Ok(OpState::Failed {
+                reason: "another key rotation is still sending its result".into(),
+            });
+        }
+        let secret = load_secret(&self.paths)?;
+        let old = inner.key.clone();
+        let new = generate_signing_key()?;
+        let rotating = Rotating {
+            old_key: devicemesh_protocol::secret_key_to_text(&old),
+            rotation: KeyRotation::new(self.device_id, command_id, &old.verifying_key(), &new),
+        };
+        let secret = secret.with_key(&new, Some(rotating.clone()));
+        save_json(&self.paths.secret(), &secret)?;
+        let state = self.finish_rotation(inner, &secret, &rotating, now_ms)?;
+        inner.next_key = Some(new);
+        Ok(state)
+    }
+
+    /// Queue `KEY_ROTATED` signed by the old key, journal the result, then clear the mark in the
+    /// secret file. A journal that already has the result means the event is queued too.
+    fn finish_rotation(
+        &self,
+        inner: &mut Inner,
+        secret: &Secret,
+        r: &Rotating,
+        now_ms: u64,
+    ) -> Result<OpState, AgentError> {
+        let id = r.rotation.command_id;
+        let state = OpState::KeyRotated {
+            rotation: r.rotation.clone(),
+        };
+        if !matches!(inner.known.get(&id), Some(Some(_))) {
+            let data = EventData::KeyRotated {
+                rotation: r.rotation.clone(),
+            };
+            self.queue_signed(inner, data, now_ms, &secret_key_from_text(&r.old_key)?)?;
+            let result = self.result(inner, id, Op::RotateKey, state.clone())?;
+            inner.ops.append(&OpRecord::Done {
+                result: Box::new(result.clone()),
+            })?;
+            inner.known.insert(id, Some(result));
+        }
+        save_json(
+            &self.paths.secret(),
+            &secret.with_key(&secret.signing_key()?, None),
+        )?;
+        Ok(state)
+    }
+
+    /// The rotation result went out (or its connection broke): use the new key from now on.
+    fn switch_key(&self) -> Result<(), AgentError> {
+        let mut inner = self.lock()?;
+        if let Some(key) = inner.next_key.take() {
+            inner.key = key;
+            self.rotated.notify_one();
+        }
+        Ok(())
     }
 
     fn lock(&self) -> Result<std::sync::MutexGuard<'_, Inner>, AgentError> {
@@ -497,6 +588,17 @@ impl Agent {
         data: EventData,
         now_ms: u64,
     ) -> Result<&'static str, AgentError> {
+        let key = inner.key.clone();
+        self.queue_signed(inner, data, now_ms, &key)
+    }
+
+    fn queue_signed(
+        &self,
+        inner: &mut Inner,
+        data: EventData,
+        now_ms: u64,
+        key: &SigningKey,
+    ) -> Result<&'static str, AgentError> {
         let event = Event {
             owner_id: self.owner_id,
             device_id: self.device_id,
@@ -514,7 +616,7 @@ impl Agent {
                 queued_at: now_ms,
                 event_type: event.data.type_name().into(),
                 device_id: self.device_id,
-                envelope: Envelope::seal(Kind::Event, &event, &self.key)?,
+                envelope: Envelope::seal(Kind::Event, &event, key)?,
             },
         )?;
         Ok(event.data.type_name())
@@ -534,9 +636,9 @@ impl Agent {
             ));
         }
         let nonce = bytes_to_text(&random_bytes::<16>()?);
-        let hello = {
+        let (hello, key) = {
             let mut inner = self.lock()?;
-            Hello {
+            let hello = Hello {
                 device_id: self.device_id,
                 seq: self.next_seq(&mut inner, crate::now_ms())?,
                 boot_id: power::boot_id(),
@@ -548,10 +650,11 @@ impl Agent {
                     list.truncate(MAX_UNACKED);
                     list
                 },
-            }
+            };
+            (hello, inner.key.clone())
         };
         let mut uni = conn.open_uni().await.map_err(|e| net(&e))?;
-        uni.write_all(&Envelope::seal(Kind::Hello, &hello, &self.key)?.to_bytes())
+        uni.write_all(&Envelope::seal(Kind::Hello, &hello, &key)?.to_bytes())
             .await
             .map_err(|e| net(&e))?;
         uni.finish().map_err(|e| net(&e))?;
@@ -567,16 +670,26 @@ impl Agent {
                 send.finish().map_err(|e| net(&e))?;
                 continue;
             }
-            let (result, power) = self.command(&env, &nonce, endpoint).await?;
-            send.write_all(&Envelope::seal(Kind::Result, &result, &self.key)?.to_bytes())
-                .await
-                .map_err(|e| net(&e))?;
-            send.finish().map_err(|e| net(&e))?;
-            if power {
-                // The `executing` answer must reach the controller before the OS stops the network.
-                let _ = tokio::time::timeout(Duration::from_secs(5), send.stopped()).await;
-                self.start_power(result);
+            let (result, after) = self.command(&env, &nonce, endpoint).await?;
+            // Sealed with the key of this connection: after a rotation, the old one (ADR 0019).
+            let sent = async {
+                let env = Envelope::seal(Kind::Result, &result, &key)?;
+                send.write_all(&env.to_bytes()).await.map_err(|e| net(&e))?;
+                send.finish().map_err(|e| net(&e))?;
+                // The answer must reach the controller before the OS stops the network or the endpoint closes.
+                if after != After::Nothing {
+                    let _ = tokio::time::timeout(Duration::from_secs(5), send.stopped()).await;
+                }
+                Ok::<(), AgentError>(())
             }
+            .await;
+            match after {
+                // The new key is on disk: switch even if the answer was lost; the email carries it.
+                After::Switch => self.switch_key()?,
+                After::Power if sent.is_ok() => self.start_power(result),
+                After::Power | After::Nothing => {}
+            }
+            sent?;
         }
         Ok(())
     }
@@ -656,13 +769,12 @@ impl Agent {
 
     /// Verify, journal, run and journal one command (ADR 0006, "Command flow").
     /// A message that does not verify as a controller command has no command ID to answer: the connection ends.
-    /// `true`: a power operation is journaled as `executing` and goes to the OS after the answer.
     async fn command(
         &self,
         env: &Envelope,
         nonce: &str,
         endpoint: &Endpoint,
-    ) -> Result<(OpResult, bool), AgentError> {
+    ) -> Result<(OpResult, After), AgentError> {
         let cmd: Command = env.open(Kind::Command, &self.controller)?;
         let now = crate::now_ms();
         let checked = check_command(&cmd, self.device_id, self.owner_id, nonce, now);
@@ -678,7 +790,7 @@ impl Agent {
                     .map_or(OpState::Uncertain, |r| r.state.clone());
                 return Ok((
                     self.result(&mut inner, cmd.command_id, cmd.op, state)?,
-                    false,
+                    After::Nothing,
                 ));
             }
             if let Err(reason) = checked {
@@ -688,7 +800,7 @@ impl Agent {
                 inner.ops.append(&OpRecord::Done {
                     result: Box::new(result.clone()),
                 })?;
-                return Ok((result, false));
+                return Ok((result, After::Nothing));
             }
             inner.ops.append(&OpRecord::Accepted {
                 command: Box::new(cmd.clone()),
@@ -703,7 +815,29 @@ impl Agent {
                     deadline: result.at.saturating_add(self.power_window_ms),
                 })?;
                 inner.known.insert(cmd.command_id, Some(result.clone()));
-                return Ok((result, true));
+                return Ok((result, After::Power));
+            }
+            if cmd.op == Op::RotateKey {
+                let state = self.rotate(&mut inner, cmd.command_id, now)?;
+                let switch = matches!(state, OpState::KeyRotated { .. });
+                let result = match inner.known.get(&cmd.command_id) {
+                    // Journaled by `finish_rotation`.
+                    Some(Some(r)) if switch => r.clone(),
+                    _ => {
+                        let r = self.result(&mut inner, cmd.command_id, cmd.op, state)?;
+                        inner.ops.append(&OpRecord::Done {
+                            result: Box::new(r.clone()),
+                        })?;
+                        inner.known.insert(cmd.command_id, Some(r.clone()));
+                        r
+                    }
+                };
+                let after = if switch {
+                    After::Switch
+                } else {
+                    After::Nothing
+                };
+                return Ok((result, after));
             }
         }
         let state = match cmd.op {
@@ -719,9 +853,9 @@ impl Agent {
                         reason: e.to_string(),
                     })
             }
-            // Returned above as `executing`; never runs here.
-            Op::Restart | Op::Shutdown => OpState::Failed {
-                reason: "power operation outside the power path".into(),
+            // Answered above; never runs here.
+            Op::Restart | Op::Shutdown | Op::RotateKey => OpState::Failed {
+                reason: "operation outside its own path".into(),
             },
         };
         let mut inner = self.lock()?;
@@ -730,7 +864,7 @@ impl Agent {
             result: Box::new(result.clone()),
         })?;
         inner.known.insert(cmd.command_id, Some(result.clone()));
-        Ok((result, false))
+        Ok((result, After::Nothing))
     }
 
     fn result(
@@ -750,6 +884,16 @@ impl Agent {
             at,
         })
     }
+}
+
+/// What the connection does after it sent a result.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum After {
+    Nothing,
+    /// A power operation is journaled as `executing` and goes to the OS.
+    Power,
+    /// A key rotation: switch to the new key, then [`serve_keys`] binds again.
+    Switch,
 }
 
 /// Rotate `ops.jsonl` at 1 MiB (ADR 0008). Not while a power operation waits for the OS:
@@ -865,6 +1009,55 @@ pub async fn serve(agent: Arc<Agent>, endpoint: Endpoint) {
     }
 }
 
+/// Bind with a new key on `port`. A session still running on the old endpoint holds its port for
+/// a moment, so try for a few seconds; then take any free port, which the next address event names.
+async fn rebind(
+    key: &SigningKey,
+    port: u16,
+    relay: Option<&RelayUrl>,
+) -> Result<Endpoint, AgentError> {
+    for _ in 0..30 {
+        match bind(key, port, relay).await {
+            Ok(endpoint) => return Ok(endpoint),
+            Err(_) if port != 0 => tokio::time::sleep(Duration::from_millis(100)).await,
+            Err(e) => return Err(e),
+        }
+    }
+    devicemesh_store::log_line!("Port {port} is still in use: listening on a new port");
+    bind(key, 0, relay).await
+}
+
+/// [`serve`], and after each key rotation close the endpoint and bind a new one with the new key
+/// on the same port (ADR 0019). `bound` gets each new endpoint. Ends when an endpoint closes otherwise.
+pub async fn serve_keys(
+    agent: Arc<Agent>,
+    mut endpoint: Endpoint,
+    relay: Option<RelayUrl>,
+    bound: impl Fn(&Endpoint),
+) -> Result<(), AgentError> {
+    loop {
+        tokio::select! {
+            () = serve(agent.clone(), endpoint.clone()) => return Ok(()),
+            () = agent.rotated() => {}
+        }
+        let port = endpoint
+            .bound_sockets()
+            .into_iter()
+            .find(SocketAddr::is_ipv4)
+            .map_or(0, |s| s.port());
+        // The sockets close only when the last handle drops: hold none while binding again.
+        let old = endpoint;
+        old.close().await;
+        drop(old);
+        endpoint = rebind(&agent.key()?, port, relay.as_ref()).await?;
+        devicemesh_store::log_line!(
+            "New device key: listening on {:?}",
+            endpoint.bound_sockets()
+        );
+        bound(&endpoint);
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -926,6 +1119,84 @@ mod tests {
         let (vpn, local) = split_vpn(&[cgnat, tailscale, lan], &vpn_ips);
         assert_eq!(vpn, vec![tailscale.ip()]);
         assert_eq!(local, vec![cgnat.ip(), lan.ip()]);
+    }
+
+    /// A crash after the new key reached the disk and before `KEY_ROTATED` was queued:
+    /// the next start queues it, signed by the old key, journals the result, and clears the mark.
+    #[test]
+    fn a_rotation_cut_before_its_event_is_finished_at_the_next_start() {
+        let dir = std::env::temp_dir().join(format!("dm-rotate-crash-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let paths = Paths::new(dir);
+        let controller = generate_signing_key().unwrap();
+        let code = devicemesh_protocol::PairingCode {
+            pairing_id: devicemesh_protocol::PairingId::new(),
+            secret: random_bytes().unwrap(),
+            owner_id: OwnerId::new(),
+            controller_key: controller.verifying_key(),
+            expires_at: crate::now_ms() + 60_000,
+        };
+        let input = crate::PairInput {
+            code: &code.encode(),
+            alias: "PC",
+            mail_address: "owner@example.com",
+            smtp_server: "smtp.example.com:465",
+            mail_password: "unused".into(),
+            now_ms: crate::now_ms(),
+        };
+        crate::pair(&paths, input).unwrap();
+        let secret = load_secret(&paths).unwrap();
+        let old = secret.signing_key().unwrap();
+        let new = generate_signing_key().unwrap();
+        let id = CommandId::new();
+        let rotating = Rotating {
+            old_key: devicemesh_protocol::secret_key_to_text(&old),
+            rotation: KeyRotation::new(secret.device_id, id, &old.verifying_key(), &new),
+        };
+        save_json(
+            &paths.secret(),
+            &secret.with_key(&new, Some(rotating.clone())),
+        )
+        .unwrap();
+
+        let (secret, config) = crate::load(&paths).unwrap();
+        let agent = Agent::open(&paths, &secret, &config).unwrap();
+        assert_eq!(agent.key().unwrap().verifying_key(), new.verifying_key());
+        assert!(load_secret(&paths).unwrap().rotating().is_none());
+        let mailed: Vec<Event> = crate::pending(&paths)
+            .unwrap()
+            .iter()
+            .filter(|i| i.event_type == "KEY_ROTATED")
+            .map(|i| {
+                i.envelope
+                    .open_from_device(Kind::Event, secret.device_id, &old.verifying_key())
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(mailed.len(), 1);
+        assert_eq!(
+            mailed[0].data,
+            EventData::KeyRotated {
+                rotation: rotating.rotation.clone()
+            }
+        );
+        assert!(matches!(
+            agent.lock().unwrap().known.get(&id),
+            Some(Some(r)) if matches!(r.state, OpState::KeyRotated { .. })
+        ));
+
+        // The same mark again (a crash before it was cleared): the journal has the result, no second mail.
+        save_json(&paths.secret(), &secret.with_key(&new, Some(rotating))).unwrap();
+        drop(agent);
+        let (secret, config) = crate::load(&paths).unwrap();
+        Agent::open(&paths, &secret, &config).unwrap();
+        let count = crate::pending(&paths)
+            .unwrap()
+            .iter()
+            .filter(|i| i.event_type == "KEY_ROTATED")
+            .count();
+        assert_eq!(count, 1);
+        assert!(load_secret(&paths).unwrap().rotating().is_none());
     }
 
     #[tokio::test(start_paused = true)]

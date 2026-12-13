@@ -1,5 +1,5 @@
 use devicemesh_agent::mail::{flush, send_loop, smtp_transport};
-use devicemesh_agent::node::{ADDR_QUIET, Agent, bind, serve, settle};
+use devicemesh_agent::node::{ADDR_QUIET, Agent, bind, serve_keys, settle};
 use devicemesh_agent::{PairInput, Paths, default_dir, load, now_ms, pair};
 use devicemesh_protocol::fingerprint;
 use std::process::ExitCode;
@@ -23,12 +23,7 @@ async fn run_agent(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (secret, config) = load(&paths)?;
     let agent = Arc::new(Agent::open(&paths, &secret, &config)?);
-    let endpoint = bind(
-        &secret.signing_key()?,
-        config.listen_port,
-        config.relay_url.as_ref(),
-    )
-    .await?;
+    let endpoint = bind(&agent.key()?, config.listen_port, config.relay_url.as_ref()).await?;
     devicemesh_store::log_line!("Listening on {:?}", endpoint.bound_sockets());
     if let Err(e) = agent.refresh_public_ipv4(now_ms()).await {
         devicemesh_store::log_line!("{e}");
@@ -37,11 +32,45 @@ async fn run_agent(
         devicemesh_store::log_line!("{event} queued.");
     }
     let wake = Arc::new(Notify::new());
-    // iroh follows the OS network changes; IP_CHANGED goes out once the new set is stable.
-    // The timer catches a new public IPv4 behind NAT, where no local address changes,
-    // and the end of a network outage. After a sleep it gives one ask.
+    watch_addresses(&agent, &endpoint, &wake);
+    // After a key rotation the endpoint is new: watch it, and send `KEY_ROTATED` now (ADR 0019).
+    let (a, w) = (agent.clone(), wake.clone());
+    let bound = move |e: &iroh::Endpoint| {
+        watch_addresses(&a, e, &w);
+        w.notify_one();
+    };
+    let relay = config.relay_url.clone();
+    // An unsent event stays in the outbox for the next try, start or `send`.
+    match smtp_transport(
+        &config.smtp_server,
+        &config.mail_address,
+        &secret.mail_password,
+    ) {
+        Ok(transport) => {
+            tokio::spawn(send_loop(
+                Arc::new(paths),
+                Arc::new(config),
+                transport,
+                wake,
+            ));
+        }
+        Err(e) => devicemesh_store::log_line!("Mail not sent: {e}"),
+    }
+    tokio::select! {
+        served = serve_keys(agent.clone(), endpoint, relay, bound) => served?,
+        () = stop => {}
+    }
+    agent.stopped()?;
+    Ok(())
+}
+
+/// iroh follows the OS network changes; IP_CHANGED goes out once the new set is stable.
+/// The timer catches a new public IPv4 behind NAT, where no local address changes,
+/// and the end of a network outage. After a sleep it gives one ask. Ends with the endpoint.
+fn watch_addresses(agent: &Arc<Agent>, endpoint: &iroh::Endpoint, wake: &Arc<Notify>) {
     let (a, e, w) = (agent.clone(), endpoint.clone(), wake.clone());
-    tokio::spawn(async move {
+    // It stops when its endpoint closes at a key rotation, so it does not hold the port.
+    tokio::spawn(endpoint.closed().run_until(async move {
         let mut watcher = e.watch_addr();
         loop {
             tokio::select! {
@@ -60,29 +89,7 @@ async fn run_agent(
                 Err(err) => devicemesh_store::log_line!("Address event not queued: {err}"),
             }
         }
-    });
-    // An unsent event stays in the outbox for the next try, start or `send`.
-    match smtp_transport(
-        &config.smtp_server,
-        &config.mail_address,
-        &secret.mail_password,
-    ) {
-        Ok(transport) => {
-            tokio::spawn(send_loop(
-                Arc::new(paths),
-                Arc::new(config),
-                transport,
-                wake,
-            ));
-        }
-        Err(e) => devicemesh_store::log_line!("Mail not sent: {e}"),
-    }
-    tokio::select! {
-        () = serve(agent.clone(), endpoint) => {}
-        () = stop => {}
-    }
-    agent.stopped()?;
-    Ok(())
+    }));
 }
 
 /// Ctrl+C, or SIGTERM from systemd or launchd at a service stop. A signal with no handler never comes.

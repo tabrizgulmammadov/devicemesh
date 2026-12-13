@@ -39,6 +39,7 @@ const DANGER = {
   authorized: [
     ["restart", "Restart", "i-restart"],
     ["shutdown", "Shut down", "i-power"],
+    ["rotatekey", "New key", "i-key"],
     ["revoke", "Revoke", "i-ban"],
   ],
   pending: [["revoke", "Reject", "i-ban"]],
@@ -56,10 +57,13 @@ const WARN = {
   shutdown: (d) =>
     `Shut down ${d.a} now? Open apps on it close without saving. ` +
     "It stays off until someone turns it on.",
+  rotatekey: (d) =>
+    `Give ${d.a} a new device key? It must be online now. ` +
+    "Its Device ID and history stay; its fingerprint changes.",
 };
 const STATE = { authorized: "Active", pending: "Pending", revoked: "Revoked" };
 const OS = { windows: ["Windows", "i-windows"], linux: ["Linux", "i-linux"], macos: ["macOS", "i-apple"] };
-const OP_NAME = { status: "Status", uptime: "Uptime", netdiag: "Network", publicip: "Public IP", restart: "Restart", shutdown: "Shut down" };
+const OP_NAME = { status: "Status", uptime: "Uptime", netdiag: "Network", publicip: "Public IP", restart: "Restart", shutdown: "Shut down", rotatekey: "New key" };
 const RESULT = { ok: "done", failed: "failed", rejected: "refused", unreachable: "not reached" };
 
 let snap = null;

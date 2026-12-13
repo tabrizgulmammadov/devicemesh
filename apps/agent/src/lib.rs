@@ -7,9 +7,9 @@ pub mod power;
 pub mod stun;
 
 use devicemesh_protocol::{
-    Addresses, DeviceId, Envelope, EventId, Kind, OwnerId, PairRequest, PairingCode, SigningKey,
-    fingerprint, generate_signing_key, key_from_text, key_to_text, pair_mac, secret_key_from_text,
-    secret_key_to_text,
+    Addresses, DeviceId, Envelope, EventId, KeyRotation, Kind, OwnerId, PairRequest, PairingCode,
+    SigningKey, fingerprint, generate_signing_key, key_from_text, key_to_text, pair_mac,
+    secret_key_from_text, secret_key_to_text,
 };
 use devicemesh_store::{Journal, Loaded, StoreError, load_json, save_json, write_atomic};
 use serde::{Deserialize, Serialize};
@@ -18,16 +18,40 @@ use std::path::{Path, PathBuf};
 pub const AGENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Secret file content (ADR 0008). Never logged, never sent.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Secret {
     pub device_id: DeviceId,
     device_key: String,
     pub mail_password: String,
+    /// A key rotation whose `KEY_ROTATED` event and journal record may be missing (ADR 0019).
+    /// The next start finishes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rotating: Option<Rotating>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct Rotating {
+    /// The old private key, base64url: it signs the `KEY_ROTATED` event.
+    pub old_key: String,
+    pub rotation: KeyRotation,
 }
 
 impl Secret {
     pub fn signing_key(&self) -> Result<SigningKey, AgentError> {
         Ok(secret_key_from_text(&self.device_key)?)
+    }
+
+    pub(crate) fn rotating(&self) -> Option<&Rotating> {
+        self.rotating.as_ref()
+    }
+
+    /// The same identity with `key` as the device key and `rotating` set or cleared.
+    pub(crate) fn with_key(&self, key: &SigningKey, rotating: Option<Rotating>) -> Self {
+        Self {
+            device_key: secret_key_to_text(key),
+            rotating,
+            ..self.clone()
+        }
     }
 }
 
@@ -218,6 +242,7 @@ pub fn pair(paths: &Paths, input: PairInput<'_>) -> Result<PairOutput, AgentErro
             device_id,
             device_key: secret_key_to_text(&key),
             mail_password: input.mail_password,
+            rotating: None,
         },
     )?;
 
@@ -308,9 +333,9 @@ pub fn pending(paths: &Paths) -> Result<Vec<OutboxItem>, AgentError> {
     Ok(read_outbox(paths)?.pending)
 }
 
-/// Read the identity and config. Used by every command after `pair`.
-pub fn load(paths: &Paths) -> Result<(Secret, Config), AgentError> {
-    let secret = match load_json::<Secret>(&paths.secret())? {
+/// Read the identity. A damaged file is an error, never a new identity.
+pub(crate) fn load_secret(paths: &Paths) -> Result<Secret, AgentError> {
+    Ok(match load_json::<Secret>(&paths.secret())? {
         Loaded::Primary(s) | Loaded::Backup(s) => s,
         Loaded::Missing => {
             return Err(AgentError::Usage(
@@ -324,7 +349,12 @@ pub fn load(paths: &Paths) -> Result<(Secret, Config), AgentError> {
                 paths.secret().display()
             )));
         }
-    };
+    })
+}
+
+/// Read the identity and config. Used by every command after `pair`.
+pub fn load(paths: &Paths) -> Result<(Secret, Config), AgentError> {
+    let secret = load_secret(paths)?;
     let text = std::fs::read_to_string(paths.config()).map_err(StoreError::Io)?;
     let config: Config = toml::from_str(&text).map_err(|e| AgentError::Usage(e.to_string()))?;
     key_from_text(&config.controller_key)?;

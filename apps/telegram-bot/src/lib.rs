@@ -7,8 +7,8 @@ pub mod registry;
 pub mod telegram;
 
 use devicemesh_protocol::{
-    CommandId, DeviceId, Envelope, Error as ProtocolError, Op, OpResult, OpState, OwnerId,
-    PairRequest, PairingCode, PairingId, Reject, SigningKey, VerifyingKey, bytes_to_text,
+    CommandId, DeviceId, Envelope, Error as ProtocolError, KeyRotation, Op, OpResult, OpState,
+    OwnerId, PairRequest, PairingCode, PairingId, Reject, SigningKey, VerifyingKey, bytes_to_text,
     fingerprint, generate_signing_key, key_from_text, key_to_text, random_bytes,
     secret_key_from_text, secret_key_to_text,
 };
@@ -36,6 +36,7 @@ Text commands also work:\n\
 /status NAME, /uptime NAME, /netdiag NAME, /publicip NAME: ask the device directly\n\
 /connect NAME: open a connection and show its path and round-trip time\n\
 /restart NAME, /shutdown NAME: the bot asks first, then you tap the confirm button\n\
+/rotatekey NAME: give a device a new key; the bot asks first\n\
 /revoke NAME: revoke a device\n\
 /help: show this text";
 
@@ -49,7 +50,7 @@ and go directly to the device.\n\n\
 This is a private bot. It answers only the Telegram account that set it up and ignores everyone else.";
 
 /// Command menu, shown only in the owner's chat. Every entry is a command that `handle` knows.
-pub const COMMANDS: [(&str, &str); 12] = [
+pub const COMMANDS: [(&str, &str); 13] = [
     ("devices", "List your devices"),
     ("status", "Status of a device: /status NAME"),
     ("uptime", "Uptime of a device: /uptime NAME"),
@@ -58,6 +59,7 @@ pub const COMMANDS: [(&str, &str); 12] = [
     ("connect", "Test the connection path: /connect NAME"),
     ("restart", "Restart a device (asks to confirm)"),
     ("shutdown", "Shut down a device (asks to confirm)"),
+    ("rotatekey", "Give a device a new key (asks to confirm)"),
     ("pair", "Create a code to pair one new device"),
     ("approve", "Approve a paired device: /approve DEVICE-ID"),
     ("revoke", "Revoke a device: /revoke NAME"),
@@ -205,6 +207,13 @@ enum Record {
     CommandDone {
         command_id: CommandId,
         result: Result<Box<OpResult>, String>,
+        at: u64,
+    },
+    /// A device key rotation that the bot checked (ADR 0019). The old key signs events up to `seq`.
+    KeyRotated {
+        device_id: DeviceId,
+        rotation: Box<KeyRotation>,
+        seq: u64,
         at: u64,
     },
 }
@@ -482,6 +491,8 @@ pub struct Bot {
     last: HashMap<DeviceId, LastResult>,
     /// Restart and shutdown without a final result: a later result from `Hello` or an email closes them.
     open_power: HashMap<CommandId, (DeviceId, Op)>,
+    /// Key rotations the bot sent and has not applied: only these may change a device key (ADR 0019).
+    rotations: HashMap<CommandId, DeviceId>,
     /// The message that shows each open restart or shutdown: `(chat, message ID)`. From the journal.
     op_messages: HashMap<CommandId, (i64, i64)>,
     /// Operation messages to edit with their final result. The caller takes them.
@@ -507,6 +518,7 @@ impl Bot {
         let mut start = None;
         let mut last_update_id: Option<i64> = None;
         let mut open_power = HashMap::new();
+        let mut rotations = HashMap::new();
         let mut op_messages = HashMap::new();
         let mut unfinished = Vec::new();
         for r in records {
@@ -539,6 +551,9 @@ impl Bot {
                     if op.is_power() {
                         open_power.insert(command_id, (device_id, op));
                     }
+                    if op == Op::RotateKey {
+                        rotations.insert(command_id, device_id);
+                    }
                     unfinished.push((command_id, device_id, op));
                 }
                 Record::OpMessage {
@@ -554,7 +569,12 @@ impl Bot {
                     unfinished.retain(|(id, ..)| *id != command_id);
                     if result.is_ok_and(|r| r.state.is_final()) {
                         open_power.remove(&command_id);
+                        rotations.remove(&command_id);
                     }
+                }
+                Record::KeyRotated { ref rotation, .. } => {
+                    rotations.remove(&rotation.command_id);
+                    decisions.push(r);
                 }
                 r => decisions.push(r),
             }
@@ -576,6 +596,12 @@ impl Bot {
                     registry.approve(device_id, at).map(drop)
                 }
                 Record::DeviceRevoked { device_id, .. } => registry.revoke(device_id),
+                Record::KeyRotated {
+                    device_id,
+                    rotation,
+                    seq,
+                    ..
+                } => registry.rotate_key(device_id, &rotation, seq).map(drop),
                 _ => Ok(()),
             };
         }
@@ -596,6 +622,7 @@ impl Bot {
             keys: Keys::App,
             last: HashMap::new(),
             open_power,
+            rotations,
             op_messages,
             edits: Vec::new(),
             to_ack: HashMap::new(),
@@ -743,6 +770,18 @@ impl Bot {
             self.open_power.remove(&dial.command_id);
             self.op_messages.remove(&dial.command_id);
         }
+        let text = match &result {
+            Ok(r) if r.op == Op::RotateKey => match &r.state {
+                OpState::KeyRotated { rotation } => self
+                    .key_rotated(device, rotation, r.seq, now_ms)?
+                    .unwrap_or(text),
+                _ => {
+                    self.rotations.remove(&dial.command_id);
+                    text
+                }
+            },
+            _ => text,
+        };
         self.journal.append(&Record::CommandDone {
             command_id: dial.command_id,
             result: result.map(Box::new),
@@ -761,6 +800,59 @@ impl Bot {
             lines.insert(1, path.to_owned());
         }
         Ok(lines.join("\n\n"))
+    }
+
+    /// A device reports a new key, in a result or a `KEY_ROTATED` email, signed by its current key.
+    /// It changes the key only if this bot journaled the `rotate_key` command and the proof of the
+    /// new key holds (ADR 0019). None: already applied.
+    pub fn key_rotated(
+        &mut self,
+        device: DeviceId,
+        rotation: &KeyRotation,
+        seq: u64,
+        now_ms: u64,
+    ) -> Result<Option<String>, BotError> {
+        let name = self.name(device);
+        let Some(rec) = self.state.registry.get(device) else {
+            return Ok(None);
+        };
+        if rec.public_key == rotation.new_key {
+            return Ok(None);
+        }
+        if self.rotations.get(&rotation.command_id) != Some(&device) {
+            return Ok(Some(format!(
+                "Security note: {name} reports a new key, but this bot did not ask for one. \
+                 Nothing changed. If you did not start a key rotation, revoke the device and pair it again."
+            )));
+        }
+        let checked = key_from_text(&rec.public_key)
+            .and_then(|old| rotation.verify(device, &old))
+            .map_err(|e| e.to_string());
+        let new = match checked {
+            Ok(new) => new,
+            Err(e) => {
+                return Ok(Some(format!(
+                    "Security note: {name} sent a new key that does not verify ({e}). Nothing changed."
+                )));
+            }
+        };
+        self.journal.append(&Record::KeyRotated {
+            device_id: device,
+            rotation: Box::new(rotation.clone()),
+            seq,
+            at: now_ms,
+        })?;
+        self.state
+            .registry
+            .rotate_key(device, rotation, seq)
+            .map_err(BotError::Usage)?;
+        self.rotations.remove(&rotation.command_id);
+        self.state.save(&self.paths)?;
+        Ok(Some(format!(
+            "{name} has a new key. Fingerprint: {}\n\
+             The Device ID and the history stay. To check, run `devicemesh-agent id` on the device.",
+            fingerprint(&new)
+        )))
     }
 
     /// Final results of earlier restarts and shutdowns, from an email event (ADR 0006).
@@ -935,6 +1027,7 @@ impl Bot {
         let power = match cmd {
             "/restart" => Some(Op::Restart),
             "/shutdown" => Some(Op::Shutdown),
+            "/rotatekey" => Some(Op::RotateKey),
             _ => None,
         };
         if let Some(op) = power {
@@ -1173,6 +1266,14 @@ impl Bot {
         self.confirm = Some((id, op, now_ms + CONFIRM_TTL_MS));
         let confirm = format!("{cmd} {id} confirm");
         self.keys = Keys::Commands(vec![confirm.clone()]);
+        if op == Op::RotateKey {
+            return format!(
+                "Give {} a new device key?\nDevice ID: {id}\n\n\
+                 The device must be online now. Its Device ID and history stay; its fingerprint changes.\n\
+                 To confirm in the next 2 minutes, tap or send:\n{confirm}",
+                self.name(id),
+            );
+        }
         let effect = match op {
             Op::Shutdown => "It stays off until someone turns it on.",
             _ => "I report the result after it starts again.",
@@ -1221,6 +1322,9 @@ impl Bot {
         })?;
         if op.is_power() {
             self.open_power.insert(command_id, (id, op));
+        }
+        if op == Op::RotateKey {
+            self.rotations.insert(command_id, id);
         }
         self.dials.push(Dial {
             chat_id,
@@ -1355,6 +1459,7 @@ impl AppAction {
             ("publicip", Some(id)) => Self::Run(Op::PublicIp, id),
             ("restart", Some(id)) => Self::Run(Op::Restart, id),
             ("shutdown", Some(id)) => Self::Run(Op::Shutdown, id),
+            ("rotatekey", Some(id)) => Self::Run(Op::RotateKey, id),
             _ => return None,
         })
     }
@@ -1411,7 +1516,8 @@ fn snapshot(records: Vec<Record>) -> Vec<Record> {
                 ..
             } => {
                 last_update = last_update.max(Some(*update_id));
-                if op.is_power() {
+                // A rotation stays open like a power operation: its email can still come (ADR 0019).
+                if op.is_power() || *op == Op::RotateKey {
                     power.insert(*command_id);
                 }
             }
@@ -1422,6 +1528,9 @@ fn snapshot(records: Vec<Record>) -> Vec<Record> {
                 if result.as_ref().is_ok_and(|r| r.state.is_final()) {
                     closed.insert(*command_id);
                 }
+            }
+            Record::KeyRotated { rotation, .. } => {
+                closed.insert(rotation.command_id);
             }
             _ => {}
         }
@@ -1466,6 +1575,9 @@ fn describe_no_answer(name: &str, op: Op, e: &dial::DialError) -> (&'static str,
         dial::DialError::NoResult(e) => {
             let next = if op.is_power() {
                 "If the device acts on it, I report the result after it starts again."
+            } else if op == Op::RotateKey {
+                "If the device changed its key, its email brings the new key. \
+                 An agent older than this bot cannot rotate keys: update it, then try again."
             } else {
                 "Send it again to see the result."
             };
@@ -1517,6 +1629,7 @@ fn describe(name: &str, r: &OpResult) -> (&'static str, String) {
             format!("{name} {op}: started. I report the result after the device starts again."),
         ),
         OpState::Accepted => ("executing", format!("{name} {op}: accepted.")),
+        OpState::KeyRotated { .. } => ("ok", format!("{name} {op}: done.")),
         OpState::Interrupted => (
             "failed",
             format!("{name} {op} failed: the agent restarted, the machine did not."),
@@ -1543,6 +1656,7 @@ fn op_name(op: Op) -> &'static str {
         Op::PublicIp => "publicip",
         Op::Restart => "restart",
         Op::Shutdown => "shutdown",
+        Op::RotateKey => "rotatekey",
     }
 }
 
