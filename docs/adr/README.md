@@ -25,3 +25,4 @@ Use the `adr` skill to add a record. Only the owner changes a status to `Accepte
 | [0019](0019-key-rotation.md) | Key rotation for the device key and the controller key | Accepted |
 | [0020](0020-tls-crypto-aws-lc-rs.md) | TLS crypto provider: aws-lc-rs in place of ring | Accepted |
 | [0021](0021-mini-app-live-link-free-tunnel.md) | A Mini App that stays open: the bot's own HTTPS endpoint through a free tunnel | Accepted |
+| [0022](0022-controller-backup-and-move.md) | Controller key backup and move to another host | Accepted |
