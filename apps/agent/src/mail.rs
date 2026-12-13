@@ -215,6 +215,7 @@ mod tests {
             send_budget_per_day: budget,
             listen_port: 0,
             stun_servers: Vec::new(),
+            relay_url: None,
         };
         let device_id = DeviceId::new();
         let ids = types

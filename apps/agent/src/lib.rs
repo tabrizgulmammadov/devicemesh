@@ -49,6 +49,9 @@ pub struct Config {
     /// STUN servers for `public_ip`, `host:port`. Third-party, best effort (docs/NETWORKING.md).
     #[serde(default = "default_stun")]
     pub stun_servers: Vec<String>,
+    /// Opt-in relay, the same URL as in the bot config (ADR 0003 point 4). None: relay off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay_url: Option<iroh::RelayUrl>,
 }
 
 fn default_port() -> u16 {
@@ -227,6 +230,7 @@ pub fn pair(paths: &Paths, input: PairInput<'_>) -> Result<PairOutput, AgentErro
         send_budget_per_day: 20,
         listen_port: default_port(),
         stun_servers: default_stun(),
+        relay_url: None,
     };
     let toml = toml::to_string(&config).map_err(|e| AgentError::Usage(e.to_string()))?;
     write_atomic(&paths.config(), toml.as_bytes())?;

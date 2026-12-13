@@ -32,7 +32,7 @@ Done when: all Phase 1 cases in `docs/TESTING.md` pass on all three OSes, or the
 ## Phase 2: P2P connectivity
 
 - Public IPv6 and port-mapped IPv4 paths.
-- Opt-in relay (self-hosted `iroh-relay` or n0 public for tests), path type shown.
+- Opt-in relay (self-hosted `iroh-relay` or n0 public for tests), path type shown. Status: code and a local relay test done 2026-12-13 (Linux); a real NAT: not checked.
 - Connection recovery after network change and resume.
 - Network lab tests: CGNAT, symmetric NAT, UDP blocked.
 - `/connect`.

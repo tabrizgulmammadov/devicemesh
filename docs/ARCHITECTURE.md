@@ -194,7 +194,7 @@ For shutdown, `Executing` shows "device offline as expected" until the next boot
 
 | File | Agent keys | Bot keys |
 |------|-----------|----------|
-| `config.toml` | `owner_id`, `controller_key`, `alias`, mailbox host, port, user, `relay` (off), `listen_port`, `stun_servers`, `send_budget_per_day` | `owner_id`, mailbox host, port, user, mailbox folder, `relay` (off), `confirm_power_ops` (on) |
+| `config.toml` | `owner_id`, `controller_key`, `alias`, mailbox host, port, user, `relay_url` (not set: relay off), `listen_port`, `stun_servers`, `send_budget_per_day` | `owner_id`, mailbox host, port, user, mailbox folder, `relay_url` (not set: relay off), `confirm_power_ops` (on) |
 | `secret` | `DeviceId`, device key, app password | Controller key, bot token, app password |
 
 The paths are in ADR 0008.

@@ -66,6 +66,7 @@ Every path uses the same authentication: the bot dials the device `EndpointId`, 
 - Public IPv4 (2026-12-11): STUN only (own RFC 5389 client, `apps/agent/src/stun.rs`), no portmapper address. The agent asks the STUN servers at start, after each settled network change and every 30 minutes (`node::PUBLIC_IPV4_EVERY`; after a sleep, one ask). While no server gives a public IPv4, it asks every 60 seconds (`node::PUBLIC_IPV4_RETRY`). That time counts as a network outage, from the first failed ask: if it lasts 30 minutes or more, the next address event is `RECOVERED` (reason `network_outage`, with the outage length) in place of `IP_CHANGED` (2026-12-11). Limits: the outage starts at the first failed ask, so it can be up to 30 minutes longer than reported; with no STUN servers there is no outage detection; a STUN outage while the network works also counts. The first server that answers with a public IPv4 wins; a private, loopback, link-local, multicast or broadcast answer is dropped. `IP_CHANGED` goes out when the address set or the public IPv4 differs from the last sent one (`state.json` keeps both). If every server fails, the agent keeps the last known value, also across a restart, so a short STUN outage does not erase the address at the bot. The value can then be stale until the next answer. The port in the event stays the listen port, not the NAT port that the STUN answer shows. Tested: loopback STUN server on Windows (`apps/agent/tests/addr_change.rs`). Linux and macOS: CI. Real NAT: not checked.
 - `/publicip` uses the same STUN path and the same filter.
 - The bot dials with the controller key, relay off, no address lookup. It passes the registry addresses directly in `EndpointAddr`, in the order VPN, local, public IPv6, public IPv4, with the reported port. Timeout: 30 seconds.
+- Opt-in relay (2026-12-13, ADR 0003 point 4): `relay_url` in the bot `config.toml` and in each agent `config.toml`, the same URL in all of them. It is a self-hosted `iroh-relay` or, for tests, one n0 public relay URL. Not set: `RelayMode::Disabled`, as before. Set: both sides bind with `RelayMode::Custom` and that one relay, and the bot adds the URL to `EndpointAddr`. A device with no known address can then still be dialed. iroh starts on the relay and moves to a direct path when a hole punch works. The relay URL is not in any event: the owner sets it on each side. With a relay set, each command reply ends with `Path: relay.` or `Path: direct.`: the path iroh had selected when the result came. Tested: a local relay server over plain HTTP on Linux (`apps/telegram-bot/tests/relay.rs`): a device with no address answers over the relay, and without the relay the same dial is `unreachable`. On one host iroh moves to the direct path at once. A real NAT and a TLS relay: not checked.
 - The agent accepts at most 8 connections at one time and closes any peer that is not the controller key.
 - Tested: loopback on Windows only. LAN, IPv6, port mapping and NAT cases: not checked.
 
@@ -79,8 +80,8 @@ On resume, the agent runs discovery again. If the addresses changed, it sends `I
 |------------|----------|---------|-------|
 | Public STUN servers | Public IPv4 | On | Best effort, no terms |
 | Router UPnP, NAT-PMP, PCP | Port mapping | On | Many routers disable it. Exposes the UDP port. |
-| n0 public relays | Hole punching and fallback | Off | "development and testing", rate-limited, no uptime guarantee ([n0](https://docs.iroh.computer/concepts/relays)) |
-| Self-hosted `iroh-relay` | Same | Off | The owner runs and pays for it |
+| n0 public relays | Hole punching and fallback | Off; one URL in `relay_url` | "development and testing", rate-limited, no uptime guarantee ([n0](https://docs.iroh.computer/concepts/relays)) |
+| Self-hosted `iroh-relay` | Same | Off; its URL in `relay_url` | The owner runs and pays for it |
 | Existing VPN | Stable addresses | Used if present | Tailscale free plan is non-commercial ([pricing](https://tailscale.com/pricing)) |
 
 ## Phase 2 tests to confirm the design
@@ -88,4 +89,4 @@ On resume, the agent runs discovery again. If the addresses changed, it sends `I
 - iroh 1.6 with `RelayMode::Disabled` and `MemoryLookup`: LAN, IPv6, port-mapped IPv4, Tailscale.
 - Bind a fixed UDP port (API not verified).
 - Re-connect after a network change and after resume.
-- Path type (direct or relayed) visible in the bot.
+- Path type (direct or relayed) visible in the bot. Done 2026-12-13 on a local relay; a real NAT: not checked.

@@ -276,7 +276,8 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
     }
     send_all(&tg, &config, &mut bot, &mut outbox).await?;
     let controller = secret.controller_key()?;
-    let endpoint = dial::bind(&controller).await?;
+    bot.relay = config.relay_url.clone();
+    let endpoint = dial::bind(&controller, config.relay_url.as_ref()).await?;
     let (done_tx, mut done_rx) = tokio::sync::mpsc::unbounded_channel();
     let mut mail_tick = tokio::time::interval(MAIL_POLL);
     let new_mail = Arc::new(Notify::new());
