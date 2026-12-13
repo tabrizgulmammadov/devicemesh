@@ -26,6 +26,8 @@ struct Setup {
     owner_id: OwnerId,
     target: Target,
     paths: Paths,
+    /// The agent endpoint, so a test can close it or read its addresses. None for a fake agent.
+    agent: Option<iroh::Endpoint>,
 }
 
 /// A paired agent listening on a free localhost port. Its OS call always fails.
@@ -56,17 +58,27 @@ async fn start_agent_with(power: fn(Op) -> Result<(), String>, window_ms: u64) -
         },
     )
     .unwrap();
-    let target = run_agent(&paths, power, window_ms).await;
+    let (target, agent) = run_agent_ep(&paths, power, window_ms).await;
     Setup {
         controller,
         owner_id,
         target,
         paths,
+        agent: Some(agent),
     }
 }
 
 /// Open an agent on `paths` and serve it on a free localhost port. A test never gets the real OS call.
 async fn run_agent(paths: &Paths, power: fn(Op) -> Result<(), String>, window_ms: u64) -> Target {
+    run_agent_ep(paths, power, window_ms).await.0
+}
+
+/// [`run_agent`], with the agent endpoint, so a test can close it or read its addresses.
+async fn run_agent_ep(
+    paths: &Paths,
+    power: fn(Op) -> Result<(), String>,
+    window_ms: u64,
+) -> (Target, iroh::Endpoint) {
     let (secret, config) = load(paths).unwrap();
     let mut agent = Agent::open(paths, &secret, &config).unwrap();
     agent.power = power;
@@ -81,13 +93,14 @@ async fn run_agent(paths: &Paths, power: fn(Op) -> Result<(), String>, window_ms
         .find(SocketAddr::is_ipv4)
         .unwrap()
         .port();
-    tokio::spawn(serve(Arc::new(agent), endpoint));
-    Target {
+    tokio::spawn(serve(Arc::new(agent), endpoint.clone()));
+    let target = Target {
         device_id: secret.device_id,
         key: secret.signing_key().unwrap().verifying_key(),
         addrs: vec![SocketAddr::from((Ipv4Addr::LOCALHOST, port))],
         relay: None,
-    }
+    };
+    (target, endpoint)
 }
 
 async fn ask(
@@ -515,6 +528,7 @@ async fn agent_that_stops_after_the_command() -> (Setup, tokio::task::JoinHandle
             relay: None,
         },
         paths: Paths::new(temp_dir()),
+        agent: None,
     };
     (setup, task)
 }
@@ -610,4 +624,139 @@ async fn the_answer_names_the_direct_address_that_carried_the_command() {
     let a = ask(&s, &s.target, &ep, Op::Uptime, CommandId::new(), &[]).await;
     assert_eq!(a.path, dial::Path::Direct(s.target.addrs[0]));
     assert!(a.rtt_ms < 5_000);
+}
+
+/// Recovery after the device address changed (docs/NETWORKING.md): the bot keeps its endpoint.
+/// A dial to the old address is `unreachable`; once the new address is known, the same
+/// endpoint reaches the device at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn after_the_device_moves_the_same_bot_endpoint_reaches_the_new_address() {
+    let s = start_agent().await;
+    let ep = dial::bind(&s.controller, None).await.unwrap();
+    ask(&s, &s.target, &ep, Op::Uptime, CommandId::new(), &[]).await;
+
+    // The agent stops and comes back on another port, as after a network change that moved
+    // its address. The bot still has the old address until the next IP_CHANGED event.
+    s.agent.as_ref().unwrap().close().await;
+    let (moved, _agent) = run_agent_ep(&s.paths, |_| Err("test: no OS call".into()), 60_000).await;
+    assert_ne!(moved.addrs, s.target.addrs);
+    let stale = dial::run(
+        &ep,
+        &s.controller,
+        s.owner_id,
+        &s.target,
+        Op::Uptime,
+        CommandId::new(),
+        &[],
+        now_ms,
+    )
+    .await;
+    assert!(
+        matches!(stale, Err(dial::DialError::Unreachable(_))),
+        "{stale:?}"
+    );
+
+    let started = std::time::Instant::now();
+    let a = ask(&s, &moved, &ep, Op::Uptime, CommandId::new(), &[]).await;
+    assert_eq!(a.path, dial::Path::Direct(moved.addrs[0]));
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+}
+
+/// The agent follows a host address change without a restart, and the same bot endpoint
+/// reaches it on the new address only. Changes a host address, so it needs root and `ip`:
+/// `sudo -E cargo test -p devicemesh-bot --test connection -- --ignored address_change`.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs root and the ip tool: adds and removes host addresses"]
+async fn address_change_on_the_host_the_agent_and_the_bot_follow_it() {
+    let ip = |args: &[&str]| {
+        let out = std::process::Command::new("ip")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "ip {args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    // The interface of the default route: iroh leaves loopback interfaces out of its addresses.
+    let route = ip(&["-o", "route", "show", "default"]);
+    let words: Vec<&str> = route.split_whitespace().collect();
+    let dev = words[words.iter().position(|w| *w == "dev").unwrap() + 1].to_owned();
+    let dev = dev.as_str();
+    let (old, new) = ("10.99.0.2", "10.99.0.3");
+    ip(&["addr", "add", &format!("{old}/32"), "dev", dev]);
+    let s = start_agent().await;
+    let agent = s.agent.clone().unwrap();
+    let port = s.target.addrs[0].port();
+    let at = |a: &str| Target {
+        addrs: vec![SocketAddr::new(a.parse().unwrap(), port)],
+        relay: None,
+        ..s.target
+    };
+    let has = |a: &str| {
+        let want = SocketAddr::new(a.parse().unwrap(), port);
+        agent.addr().ip_addrs().any(|x| *x == want)
+    };
+    let ep = dial::bind(&s.controller, None).await.unwrap();
+    let a = ask(&s, &at(old), &ep, Op::Uptime, CommandId::new(), &[]).await;
+    assert_eq!(a.path, dial::Path::Direct(at(old).addrs[0]));
+
+    // The network changes: the old address goes, a new one comes.
+    ip(&["addr", "del", &format!("{old}/32"), "dev", dev]);
+    ip(&["addr", "add", &format!("{new}/32"), "dev", dev]);
+    let mut seen = false;
+    for _ in 0..100 {
+        if has(new) && !has(old) {
+            seen = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let dial_at = |ep: &iroh::Endpoint, a: &str| {
+        let (ep, target) = (ep.clone(), at(a));
+        let (controller, owner_id) = (s.controller.clone(), s.owner_id);
+        async move {
+            let r = dial::run(
+                &ep,
+                &controller,
+                owner_id,
+                &target,
+                Op::Uptime,
+                CommandId::new(),
+                &[],
+                now_ms,
+            )
+            .await;
+            r.map(|a| a.path)
+        }
+    };
+    // The bot that talked to the device before: iroh learned the device's other addresses
+    // during that connection, so even the stale address in the registry still reaches it.
+    let stale_known = dial_at(&ep, old).await;
+    let new_known = dial_at(&ep, new).await;
+    // A new bot endpoint, as after a bot restart: only the given address can work.
+    let fresh = dial::bind(&s.controller, None).await.unwrap();
+    let started = std::time::Instant::now();
+    let new_fresh = dial_at(&fresh, new).await;
+    let took = started.elapsed();
+    let fresh = dial::bind(&s.controller, None).await.unwrap();
+    let stale_fresh = dial_at(&fresh, old).await;
+    ip(&["addr", "del", &format!("{new}/32"), "dev", dev]);
+    assert!(
+        seen,
+        "the agent endpoint did not report the address change in 10 s"
+    );
+    let old_addr = dial::Path::Direct(at(old).addrs[0]);
+    assert!(
+        matches!(&stale_known, Ok(p) if *p != old_addr),
+        "{stale_known:?}"
+    );
+    assert!(
+        matches!(&new_known, Ok(p) if *p != old_addr),
+        "{new_known:?}"
+    );
+    assert_eq!(new_fresh, Ok(dial::Path::Direct(at(new).addrs[0])));
+    assert!(took < std::time::Duration::from_secs(5), "{took:?}");
+    assert!(
+        matches!(stale_fresh, Err(dial::DialError::Unreachable(_))),
+        "{stale_fresh:?}"
+    );
 }

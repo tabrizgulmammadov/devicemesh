@@ -88,5 +88,5 @@ On resume, the agent runs discovery again. If the addresses changed, it sends `I
 
 - iroh 1.6 with `RelayMode::Disabled` and `MemoryLookup`: LAN, IPv6, port-mapped IPv4, Tailscale.
 - Bind a fixed UDP port (API not verified).
-- Re-connect after a network change and after resume.
+- Re-connect after a network change and after resume. Network change: done 2026-12-13 on one Linux host (docs/TESTING.md); resume: not checked.
 - Path type (direct or relayed) visible in the bot. Done 2026-12-13 on a local relay; a real NAT: not checked.
