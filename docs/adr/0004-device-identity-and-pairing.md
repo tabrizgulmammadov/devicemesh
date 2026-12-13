@@ -76,10 +76,7 @@ What each step proves:
 
 ### Key rotation
 
-ADR 0019 (Proposed, 2026-12-13) gives the detailed design. Until the owner accepts it, the two lines below stand.
-
-- Device key: the agent creates a new key and sends `KEY_ROTATED`, signed by the old key, that contains the new public key. The bot shows it and asks the owner to approve. Phase 3.
-- Controller key: the bot connects to each agent and sends the new key, signed by the old key. Offline agents get it on their next connection. Phase 3.
+ADR 0019 (Accepted 2026-12-13) replaces the two lines that stood here: the owner starts a device key change from the bot (`/rotatekey`, or "New key" in the Mini App), and a controller key change with `devicemesh-bot rotate-controller-key` on the controller host. Both are implemented.
 
 ### Recovery
 

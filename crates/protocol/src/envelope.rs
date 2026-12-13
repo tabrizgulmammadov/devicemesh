@@ -23,6 +23,8 @@ pub enum Kind {
     Pair,
     Hello,
     Ack,
+    /// The controller moves every device to a new controller key (ADR 0019).
+    ControllerKey,
 }
 
 impl Kind {
@@ -34,6 +36,7 @@ impl Kind {
             Kind::Pair => "pair",
             Kind::Hello => "hello",
             Kind::Ack => "ack",
+            Kind::ControllerKey => "controller_key",
         }
     }
 }

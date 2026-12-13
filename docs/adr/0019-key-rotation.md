@@ -1,6 +1,6 @@
 # 0019. Key rotation for the device key and the controller key
 
-- Status: Accepted (2026-12-13, the owner accepted it in the task chat). Device key: implemented. Controller key: see the status line in that section.
+- Status: Accepted (2026-12-13, the owner accepted it in the task chat). Device key and controller key: implemented.
 - Date: 2026-12-13
 
 ## Context
@@ -45,6 +45,15 @@ sequenceDiagram
 
 ### Controller key
 
+Status: implemented 2026-12-13 as below, with these details:
+
+- The secret file holds both keys; the journal says which one is current (`controller_rotation_started`, `controller_key_switched`, `controller_rotation_finished`). A crash between the two files leaves both keys, and the next command puts each in the role the journal gives it.
+- The device moves at the first command the bot sends it: one extra connection with the old key carries `ControllerKey`, then the command goes with the new key. The agent finishes the stream only after `config.toml` holds the new key; only the key text changes in the file, so the owner's comments stay.
+- A device that cannot move (agent too old, connection lost) gets the command with the old key, and the owner gets one note per bot run.
+- The running bot deletes the old key itself after the last device moved. Pending devices count; revoked devices do not.
+- `rotate-controller-key` without `--finish` while a change is open lists the devices on the old key. After `--finish` the registry keeps their old key, and a command to them says that the device must pair again.
+- A running bot reads a change started by the command at its next start: the command says to restart it.
+
 1. The owner runs `devicemesh-bot rotate-controller-key` on the controller host (local admin, like `rebind-owner`). The bot creates the new key and keeps both keys in the secret file. New pairing codes carry the new key at once.
 2. On the next connection to each authorized device, the bot sends a new envelope kind `ControllerKey`, on its own stream like `Ack`: the new public key and a proof by the new key, signed by the old key.
 3. The agent checks both signatures, writes the new `controller_key` to `config.toml` atomically, answers, and from then on accepts only the new key.
@@ -77,6 +86,7 @@ sequenceDiagram
 
 - Rotation does not help when a key is already in the hands of an attacker: the attacker can rotate first, or keep using the stolen key until the rotation. For a known compromise, ADR 0004 Recovery stays: revoke and pair again. For the controller key (T19): pair every device again.
 - Crash between the switch and the bot reading the result: the email carries the change. If the mailbox is also unavailable, the device is unreachable until the mail comes. Not tested; it is a design point.
+- Controller key change, tested with real endpoints in `apps/telegram-bot/tests/connection.rs`: the agent stores the new key, only the new key connects after it, and a new agent process reads it from `config.toml`.
 - Rebind with a new `SecretKey` (iroh 1.6): checked in `apps/telegram-bot/tests/connection.rs`. The UDP port is free only after `Endpoint::close` and after every handle to the old endpoint is dropped. The agent closes the endpoint after the result is sent, drops its handles, tries the same port for 3 s, then takes a free port, which its next address event names.
 - Whether a `retired_key` limited by `seq` covers every in-flight email: Not verified.
 - Device key: `/rotatekey NAME` (asks to confirm, ADR 0013) and the Mini App action "New key" (confirms in the page, ADR 0018).

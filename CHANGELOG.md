@@ -12,6 +12,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 - `devicemesh-bot profile`: sets the bot name, descriptions, owner command menu and photo.
 - Brand assets in `assets/brand/`.
 - Device key rotation (ADR 0019): `/rotatekey NAME` and the Mini App action "New key". The Device ID and the history stay.
+- Controller key change (ADR 0019): `devicemesh-bot rotate-controller-key [--finish]`. Each device moves to the new key at its next command.
 
 ### Changed
 

@@ -891,3 +891,88 @@ async fn rotate_key_answers_with_a_proof_mails_it_and_the_agent_moves_to_the_new
         .count();
     assert_eq!(count, 1);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn controller_key_change_is_stored_by_the_agent_and_only_the_new_key_connects_after_it() {
+    let (old, owner_id, paths) = paired();
+    let (secret, config) = load(&paths).unwrap();
+    let agent = Arc::new(Agent::open(&paths, &secret, &config).unwrap());
+    let endpoint = agent_bind(&agent.key().unwrap(), 0, None).await.unwrap();
+    let port = endpoint
+        .bound_sockets()
+        .into_iter()
+        .find(SocketAddr::is_ipv4)
+        .unwrap()
+        .port();
+    tokio::spawn(serve(agent.clone(), endpoint));
+    let target = Target {
+        device_id: secret.device_id,
+        key: agent.key().unwrap().verifying_key(),
+        addrs: vec![SocketAddr::from((Ipv4Addr::LOCALHOST, port))],
+        relay: None,
+    };
+    let new = generate_signing_key().unwrap();
+    let (old_ep, new_ep) = (
+        dial::bind(&old, None).await.unwrap(),
+        dial::bind(&new, None).await.unwrap(),
+    );
+    // Before the change only the old key connects.
+    let uptime = |ep: iroh::Endpoint, key: SigningKey| {
+        let target = clone_target(&target);
+        async move {
+            dial::run(
+                &ep,
+                &key,
+                owner_id,
+                &target,
+                Op::Uptime,
+                CommandId::new(),
+                &[],
+                now_ms,
+            )
+            .await
+        }
+    };
+    assert!(uptime(new_ep.clone(), new.clone()).await.is_err());
+    // A key the device does not pin cannot send a change.
+    let stranger = generate_signing_key().unwrap();
+    assert!(
+        dial::switch_controller(&new_ep, &new, &target, &stranger)
+            .await
+            .is_err()
+    );
+    dial::switch_controller(&old_ep, &old, &target, &new)
+        .await
+        .unwrap();
+    assert_eq!(agent.controller().unwrap(), new.verifying_key());
+    let text = std::fs::read_to_string(paths.config()).unwrap();
+    assert!(text.contains(&key_to_text(&new.verifying_key())));
+    assert!(!text.contains(&key_to_text(&old.verifying_key())));
+    assert_eq!(
+        load(&paths).unwrap().1.controller_key,
+        key_to_text(&new.verifying_key())
+    );
+
+    let done = uptime(new_ep.clone(), new.clone()).await.unwrap();
+    assert!(matches!(done.result.state, OpState::Completed { .. }));
+    assert!(uptime(old_ep.clone(), old.clone()).await.is_err());
+    // A repeat with the old key is refused: the device no longer accepts it.
+    assert!(
+        dial::switch_controller(&old_ep, &old, &target, &new)
+            .await
+            .is_err()
+    );
+    // A new agent process reads the new key from config.toml.
+    let (secret, config) = load(&paths).unwrap();
+    let again = Agent::open(&paths, &secret, &config).unwrap();
+    assert_eq!(again.controller().unwrap(), new.verifying_key());
+}
+
+fn clone_target(t: &Target) -> Target {
+    Target {
+        device_id: t.device_id,
+        key: t.key,
+        addrs: t.addrs.clone(),
+        relay: t.relay.clone(),
+    }
+}

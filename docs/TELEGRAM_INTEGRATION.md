@@ -13,6 +13,8 @@ If Gmail rejects the mail app password (for example after an account password ch
 
 If the owner loses the Telegram account: run `devicemesh-bot rebind-owner`, restart `run`, and open the new link from the new account.
 
+To replace the controller key (ADR 0019): run `devicemesh-bot rotate-controller-key` and restart `run`. New pairing codes carry the new key, and each device moves to it at its next command. The bot deletes the old key after the last device moved. Run the command again to list the devices on the old key; `--finish` deletes the old key at once, and those devices must pair again.
+
 ## Run the bot as a service
 
 Run the install script once on the controller host (ADR 0016, ADR 0007 accounts). On the first run it asks for the bot token and the mailbox app password without echo, runs `init`, starts the service and shows the one-time link.
@@ -24,7 +26,7 @@ Run the install script once on the controller host (ADR 0016, ADR 0007 accounts)
 | macOS | `sudo sh install-bot.sh devicemesh-bot --bot <bot username> --mail <address>` | LaunchDaemon `devicemesh.bot` as `_devicemeshbot` | `/Library/Application Support/DeviceMesh/bot` |
 
 - The scripts are in `scripts/install/<os>/`. The agent packages (ADR 0017) do not contain the bot.
-- `rebind-owner` and `set-mail-password` with the service: stop the service, run the command as an administrator or root with `--config <data folder>`, then run the script again without the binary argument. On Linux and macOS this gives the new files to the service user.
+- `rebind-owner`, `set-mail-password` and `rotate-controller-key` with the service: stop the service, run the command as an administrator or root with `--config <data folder>`, then run the script again without the binary argument. On Linux and macOS this gives the new files to the service user.
 - Stop a console `run` before you start the service. Telegram allows one update consumer per token: two pollers take updates from each other.
 - Not handled: move of a console bot folder into the service folder. A new `init` makes a new controller identity, and each device must pair again.
 - `-Uninstall` (Windows) and `--uninstall` remove the service and the binary. The data folder stays.
