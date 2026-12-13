@@ -227,6 +227,46 @@ impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug +
 {
 }
 
+/// One IDLE runs this long, then it is renewed: RFC 2177 asks clients to renew before 29 minutes.
+pub const IDLE_RENEW: Duration = Duration::from_secs(25 * 60);
+
+/// Watch the folder that holds all mail with IMAP IDLE (RFC 2177) and call `on_mail` when the
+/// server reports a new message (`EXISTS`). Other changes, such as flags, are ignored.
+/// Ok: the server has no IDLE, and the caller keeps the timed reads. An error ends the session.
+pub async fn watch<T: Stream>(
+    mut session: async_imap::Session<T>,
+    renew: Duration,
+    on_mail: impl Fn(),
+) -> Result<(), MailError> {
+    use async_imap::extensions::idle::IdleResponse;
+    use async_imap::imap_proto::{MailboxDatum, Response};
+    if !session.capabilities().await.map_err(err)?.has_str("IDLE") {
+        let _ = session.logout().await;
+        return Ok(());
+    }
+    let folder = all_mail_folder(&mut session).await?;
+    session.examine(&folder).await.map_err(err)?;
+    loop {
+        let mut idle = session.idle();
+        idle.init().await.map_err(err)?;
+        loop {
+            let (wait, _stop) = idle.wait_with_timeout(renew);
+            match wait.await.map_err(err)? {
+                IdleResponse::NewData(d) => {
+                    if matches!(d.parsed(), Response::MailboxData(MailboxDatum::Exists(_))) {
+                        on_mail();
+                    }
+                }
+                IdleResponse::Timeout => break,
+                IdleResponse::ManualInterrupt => {
+                    return Err(MailError("IDLE: connection closed".into()));
+                }
+            }
+        }
+        session = idle.done().await.map_err(err)?;
+    }
+}
+
 /// Read DeviceMesh messages after `pos`. Read-only: `EXAMINE` and `BODY.PEEK` change no flags.
 pub async fn fetch_new(
     server: &str,
