@@ -90,6 +90,9 @@ pub struct Config {
     /// HTTPS address of the Mini App page (ADR 0011). None: no keyboard button.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub miniapp_url: Option<String>,
+    /// Opt-in relay, the same URL as in each agent config (ADR 0003 point 4). None: relay off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay_url: Option<iroh::RelayUrl>,
 }
 
 fn gmail_imap() -> String {
@@ -380,6 +383,7 @@ pub fn init(paths: &Paths, input: InitInput<'_>) -> Result<InitOutput, BotError>
         mail_address: input.mail_address.to_owned(),
         imap_server: gmail_imap(),
         miniapp_url: None,
+        relay_url: None,
     };
     let toml = toml::to_string(&config).map_err(|e| BotError::Usage(e.to_string()))?;
     write_atomic(&paths.config(), toml.as_bytes())?;
@@ -486,6 +490,8 @@ pub struct Bot {
     unfinished: Vec<(CommandId, DeviceId, Op)>,
     /// The last restart or shutdown question and its expiry. In memory: a bot restart asks again.
     confirm: Option<(DeviceId, Op, u64)>,
+    /// The owner's opt-in relay from the config. Set: each reply names the path, direct or relay.
+    pub relay: Option<iroh::RelayUrl>,
 }
 
 impl Bot {
@@ -593,6 +599,7 @@ impl Bot {
             to_ack: HashMap::new(),
             unfinished,
             confirm: None,
+            relay: None,
         };
         bot.rotate_if_full()?;
         Ok(bot)
@@ -688,12 +695,20 @@ impl Bot {
     ) -> Result<String, BotError> {
         let device = dial.target.device_id;
         let name = self.name(device);
+        let mut path = None;
         let (result, mut lines, (outcome, text)) = match answer {
             Err(e) => {
                 let said = describe_no_answer(&name, dial.op, &e);
                 (Err(e.to_string()), Vec::new(), said)
             }
             Ok(a) => {
+                if self.relay.is_some() {
+                    path = Some(if a.relayed {
+                        "Path: relay."
+                    } else {
+                        "Path: direct."
+                    });
+                }
                 self.state
                     .registry
                     .accept_hello(device, a.seq, &a.agent_version);
@@ -729,6 +744,9 @@ impl Bot {
             },
         );
         lines.insert(0, text);
+        if let Some(path) = path {
+            lines.insert(1, path.to_owned());
+        }
         Ok(lines.join("\n\n"))
     }
 
@@ -1175,6 +1193,7 @@ impl Bot {
                 .addresses
                 .as_ref()
                 .map_or_else(Vec::new, |f| dial::socket_addrs(&f.value)),
+            relay: self.relay.clone(),
         };
         let command_id = CommandId::new();
         self.journal.append(&Record::CommandSent {

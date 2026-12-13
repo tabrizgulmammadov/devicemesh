@@ -71,7 +71,9 @@ async fn run_agent(paths: &Paths, power: fn(Op) -> Result<(), String>, window_ms
     let mut agent = Agent::open(paths, &secret, &config).unwrap();
     agent.power = power;
     agent.power_window_ms = window_ms;
-    let endpoint = agent_bind(&secret.signing_key().unwrap(), 0).await.unwrap();
+    let endpoint = agent_bind(&secret.signing_key().unwrap(), 0, None)
+        .await
+        .unwrap();
     agent.queue_start(&endpoint, now_ms()).unwrap();
     let port = endpoint
         .bound_sockets()
@@ -84,6 +86,7 @@ async fn run_agent(paths: &Paths, power: fn(Op) -> Result<(), String>, window_ms
         device_id: secret.device_id,
         key: secret.signing_key().unwrap().verifying_key(),
         addrs: vec![SocketAddr::from((Ipv4Addr::LOCALHOST, port))],
+        relay: None,
     }
 }
 
@@ -125,7 +128,7 @@ async fn restart_answers_executing_and_the_final_result_waits_until_acked() {
         300,
     )
     .await;
-    let ep = dial::bind(&s.controller).await.unwrap();
+    let ep = dial::bind(&s.controller, None).await.unwrap();
     let id = CommandId::new();
     let first = ask(&s, &s.target, &ep, Op::Restart, id, &[]).await;
     assert_eq!(first.result.state, OpState::Executing);
@@ -162,7 +165,7 @@ async fn restart_answers_executing_and_the_final_result_waits_until_acked() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_os_refusal_is_the_final_result() {
     let s = start_agent_with(|_| Err("polkit: not authorized".into()), 60_000).await;
-    let ep = dial::bind(&s.controller).await.unwrap();
+    let ep = dial::bind(&s.controller, None).await.unwrap();
     let id = CommandId::new();
     let first = ask(&s, &s.target, &ep, Op::Shutdown, id, &[]).await;
     assert_eq!(first.result.state, OpState::Executing);
@@ -178,7 +181,7 @@ async fn an_os_refusal_is_the_final_result() {
 #[tokio::test(flavor = "multi_thread")]
 async fn agent_restart_during_a_restart_is_interrupted_not_completed() {
     let s = start_agent_with(|_| Ok(()), 600_000).await;
-    let ep = dial::bind(&s.controller).await.unwrap();
+    let ep = dial::bind(&s.controller, None).await.unwrap();
     let id = CommandId::new();
     let first = ask(&s, &s.target, &ep, Op::Restart, id, &[]).await;
     assert_eq!(first.result.state, OpState::Executing);
@@ -186,7 +189,7 @@ async fn agent_restart_during_a_restart_is_interrupted_not_completed() {
     // A new agent process on the same files, in the same boot.
     let target = run_agent(&s.paths, |_| Err("test: no OS call".into()), 60_000).await;
     // A new controller endpoint: the old agent process still runs under the same key in this test.
-    let ep = dial::bind(&s.controller).await.unwrap();
+    let ep = dial::bind(&s.controller, None).await.unwrap();
     let r = wait_unacked(&s, &target, &ep, id).await;
     assert_eq!(r.state, OpState::Interrupted);
     let events: Vec<String> = devicemesh_agent::pending(&s.paths)
@@ -205,7 +208,7 @@ async fn agent_restart_during_a_restart_is_interrupted_not_completed() {
 #[tokio::test(flavor = "multi_thread")]
 async fn command_runs_once_and_is_journaled_before_it_runs() {
     let s = start_agent().await;
-    let ep = dial::bind(&s.controller).await.unwrap();
+    let ep = dial::bind(&s.controller, None).await.unwrap();
     let id = CommandId::new();
     let first = dial::run(
         &ep,
@@ -255,7 +258,7 @@ async fn command_runs_once_and_is_journaled_before_it_runs() {
 #[tokio::test(flavor = "multi_thread")]
 async fn status_and_net_diag_answer() {
     let s = start_agent().await;
-    let ep = dial::bind(&s.controller).await.unwrap();
+    let ep = dial::bind(&s.controller, None).await.unwrap();
     for op in [Op::Status, Op::NetDiag] {
         let r = dial::run(
             &ep,
@@ -281,7 +284,7 @@ async fn status_and_net_diag_answer() {
 async fn another_key_cannot_get_a_result() {
     let s = start_agent().await;
     let stranger = generate_signing_key().unwrap();
-    let ep = dial::bind(&stranger).await.unwrap();
+    let ep = dial::bind(&stranger, None).await.unwrap();
     let r = dial::run(
         &ep,
         &stranger,
@@ -299,7 +302,7 @@ async fn another_key_cannot_get_a_result() {
 #[tokio::test(flavor = "multi_thread")]
 async fn agent_clock_five_minutes_off_rejects_the_command() {
     let s = start_agent().await;
-    let ep = dial::bind(&s.controller).await.unwrap();
+    let ep = dial::bind(&s.controller, None).await.unwrap();
     // The agent clock 5 minutes ahead finds the command expired; 5 minutes behind, from the future.
     for (bot_clock, reason) in [
         (now_ms() - 300_000, Reject::Expired),
@@ -325,7 +328,7 @@ async fn agent_clock_five_minutes_off_rejects_the_command() {
 #[tokio::test(flavor = "multi_thread")]
 async fn wrong_device_key_is_unreachable() {
     let s = start_agent().await;
-    let ep = dial::bind(&s.controller).await.unwrap();
+    let ep = dial::bind(&s.controller, None).await.unwrap();
     let wrong = Target {
         key: generate_signing_key().unwrap().verifying_key(),
         ..s.target
@@ -347,7 +350,7 @@ async fn wrong_device_key_is_unreachable() {
 #[tokio::test(flavor = "multi_thread")]
 async fn connections_past_the_limit_are_refused() {
     let s = start_agent().await;
-    let ep = dial::bind(&s.controller).await.unwrap();
+    let ep = dial::bind(&s.controller, None).await.unwrap();
     let id = iroh::PublicKey::from_bytes(s.target.key.as_bytes()).unwrap();
     let addr = iroh::EndpointAddr::new(id).with_ip_addr(s.target.addrs[0]);
     let mut held = Vec::new();
@@ -422,7 +425,7 @@ fn addresses_are_tried_vpn_first_and_need_a_port() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_full_ops_journal_rotates_and_keeps_what_the_agent_needs() {
     let s = start_agent_with(|_| Err("polkit: not authorized".into()), 60_000).await;
-    let ep = dial::bind(&s.controller).await.unwrap();
+    let ep = dial::bind(&s.controller, None).await.unwrap();
     let recent = CommandId::new();
     let first = ask(&s, &s.target, &ep, Op::Uptime, recent, &[])
         .await
@@ -462,7 +465,7 @@ async fn a_full_ops_journal_rotates_and_keeps_what_the_agent_needs() {
 
     // A new agent process reads only the new file and still knows both commands.
     let target = run_agent(&s.paths, |_| Err("test: no OS call".into()), 60_000).await;
-    let ep = dial::bind(&s.controller).await.unwrap();
+    let ep = dial::bind(&s.controller, None).await.unwrap();
     let again = ask(&s, &target, &ep, Op::Uptime, recent, &[]).await;
     assert_eq!(again.result.state, first.state);
     assert!(
@@ -476,7 +479,7 @@ async fn a_full_ops_journal_rotates_and_keeps_what_the_agent_needs() {
 async fn agent_that_stops_after_the_command() -> (Setup, tokio::task::JoinHandle<()>) {
     let device = generate_signing_key().unwrap();
     let device_id = DeviceId::new();
-    let endpoint = agent_bind(&device, 0).await.unwrap();
+    let endpoint = agent_bind(&device, 0, None).await.unwrap();
     let port = endpoint
         .bound_sockets()
         .into_iter()
@@ -509,6 +512,7 @@ async fn agent_that_stops_after_the_command() -> (Setup, tokio::task::JoinHandle
             device_id,
             key: device.verifying_key(),
             addrs: vec![SocketAddr::from((Ipv4Addr::LOCALHOST, port))],
+            relay: None,
         },
         paths: Paths::new(temp_dir()),
     };
@@ -518,7 +522,7 @@ async fn agent_that_stops_after_the_command() -> (Setup, tokio::task::JoinHandle
 #[tokio::test(flavor = "multi_thread")]
 async fn agent_stopped_after_the_command_gives_no_result_not_unreachable() {
     let (s, agent) = agent_that_stops_after_the_command().await;
-    let ep = dial::bind(&s.controller).await.unwrap();
+    let ep = dial::bind(&s.controller, None).await.unwrap();
     let r = dial::run(
         &ep,
         &s.controller,
@@ -555,11 +559,12 @@ async fn udp_blocked_gives_unreachable_without_a_busy_loop_and_the_bot_still_dia
         })
     };
     let s = start_agent().await;
-    let ep = dial::bind(&s.controller).await.unwrap();
+    let ep = dial::bind(&s.controller, None).await.unwrap();
     let blocked = Target {
         device_id: s.target.device_id,
         key: s.target.key,
         addrs: vec![hole_addr],
+        relay: None,
     };
     let started = std::time::Instant::now();
     let r = dial::run(

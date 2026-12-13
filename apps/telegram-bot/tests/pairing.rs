@@ -592,6 +592,7 @@ fn device_command_is_journaled_then_dialed_with_the_registry_address() {
                 unacked: Vec::new(),
                 seq: 0,
                 agent_version: String::new(),
+                relayed: false,
             }),
             NOW,
         )
@@ -734,6 +735,7 @@ fn restart_result_comes_late_once_and_only_from_that_device() {
                 unacked: Vec::new(),
                 seq: 0,
                 agent_version: String::new(),
+                relayed: false,
             }),
             NOW,
         )
@@ -795,6 +797,7 @@ fn a_result_from_hello_is_shown_once_and_acked_on_the_next_dial() {
             unacked: Vec::new(),
             seq: 0,
             agent_version: String::new(),
+            relayed: false,
         }),
         NOW,
     )
@@ -814,6 +817,7 @@ fn a_result_from_hello_is_shown_once_and_acked_on_the_next_dial() {
         unacked: vec![done.clone()],
         seq: 0,
         agent_version: String::new(),
+        relayed: false,
     };
     assert_eq!(
         bot.finish_dial(&uptime, Ok(answer()), NOW).unwrap(),
@@ -925,6 +929,7 @@ fn a_full_journal_rotates_and_keeps_every_decision_and_open_command() {
             unacked: Vec::new(),
             seq: 0,
             agent_version: String::new(),
+            relayed: false,
         }),
         NOW,
     )
@@ -1030,6 +1035,7 @@ fn rejected_command_names_the_reason_in_plain_words() {
             unacked: Vec::new(),
             seq: 0,
             agent_version: String::new(),
+            relayed: false,
         };
         assert_eq!(bot.finish_dial(&d, Ok(answer), NOW).unwrap(), text);
     }
@@ -1088,6 +1094,7 @@ fn a_dial_applies_the_hello_version_only_when_its_seq_is_newer() {
             unacked: Vec::new(),
             seq,
             agent_version: sent.into(),
+            relayed: false,
         };
         bot.finish_dial(&d, Ok(answer), NOW).unwrap();
         assert_eq!(version(&bot).as_deref(), Some(kept));
@@ -1109,6 +1116,7 @@ fn a_late_result_edits_the_restart_message_also_after_a_bot_restart() {
                 unacked: Vec::new(),
                 seq: 0,
                 agent_version: String::new(),
+                relayed: false,
             }),
             NOW,
         )
@@ -1162,10 +1170,45 @@ fn a_restart_that_fails_at_once_needs_no_edit() {
             unacked: Vec::new(),
             seq: 0,
             agent_version: String::new(),
+            relayed: false,
         }),
         NOW,
     )
     .unwrap();
     assert!(!bot.awaits_result(restart.command_id));
     assert!(bot.take_edits().is_empty());
+}
+
+#[test]
+fn with_a_relay_set_each_reply_names_the_path_and_the_dial_carries_the_relay() {
+    let (_, mut bot) = setup();
+    let mut n = Next(1);
+    approved(&mut bot, &mut n, "OFFICE-PC");
+    let url: iroh::RelayUrl = "https://relay.example.com".parse().unwrap();
+    let plain = n.dial(&mut bot, "/uptime office-pc");
+    assert!(plain.target.relay.is_none());
+    bot.relay = Some(url.clone());
+    let uptime = n.dial(&mut bot, "/uptime office-pc");
+    assert_eq!(uptime.target.relay, Some(url));
+    let up = restart_result(
+        &uptime,
+        OpState::Completed {
+            output: Some("up 1 h".into()),
+        },
+    );
+    let answer = |relayed| dial::Answer {
+        result: up.clone(),
+        unacked: Vec::new(),
+        seq: 0,
+        agent_version: String::new(),
+        relayed,
+    };
+    assert_eq!(
+        bot.finish_dial(&uptime, Ok(answer(true)), NOW).unwrap(),
+        "OFFICE-PC uptime:\nup 1 h\n\nPath: relay."
+    );
+    assert_eq!(
+        bot.finish_dial(&uptime, Ok(answer(false)), NOW).unwrap(),
+        "OFFICE-PC uptime:\nup 1 h\n\nPath: direct."
+    );
 }

@@ -1,12 +1,12 @@
 //! Controller side of the bot-to-agent connection (ADR 0003, ADR 0006).
-//! The bot dials the device key; iroh proves the peer holds it. Relay off.
+//! The bot dials the device key; iroh proves the peer holds it. Relay off unless the owner set one.
 
 use devicemesh_protocol::{
     ALPN, Ack, Addresses, Command, CommandId, DeviceId, Envelope, Hello, Kind, MAX_COMMAND_TTL_MS,
     MAX_ENVELOPE_BYTES, Op, OpResult, OwnerId, SigningKey, VerifyingKey,
 };
 use iroh::endpoint::presets;
-use iroh::{Endpoint, EndpointAddr, PublicKey, RelayMode, SecretKey};
+use iroh::{Endpoint, EndpointAddr, PublicKey, RelayMap, RelayMode, RelayUrl, SecretKey};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -45,6 +45,8 @@ pub struct Answer {
     /// From `Hello`: the agent `seq` and version, for the registry (newer `seq` wins).
     pub seq: u64,
     pub agent_version: String,
+    /// The connection ended on the relay path, not a direct one (ADR 0003 point 4).
+    pub relayed: bool,
 }
 
 /// One device to dial, from the registry.
@@ -52,6 +54,8 @@ pub struct Target {
     pub device_id: DeviceId,
     pub key: VerifyingKey,
     pub addrs: Vec<SocketAddr>,
+    /// The owner's opt-in relay, the same URL the agents use. None: direct only.
+    pub relay: Option<RelayUrl>,
 }
 
 /// Socket addresses to try, in the order of docs/NETWORKING.md: VPN, local, public IPv6, public IPv4.
@@ -73,10 +77,17 @@ pub fn socket_addrs(a: &Addresses) -> Vec<SocketAddr> {
     out
 }
 
-/// The controller endpoint: controller key, relay off, no address lookup, accepts nothing.
-pub async fn bind(controller: &SigningKey) -> Result<Endpoint, DialError> {
+/// The controller endpoint: controller key, no address lookup, accepts nothing.
+/// `relay`: the owner's opt-in relay (ADR 0003 point 4). None: relay off.
+pub async fn bind(
+    controller: &SigningKey,
+    relay: Option<&RelayUrl>,
+) -> Result<Endpoint, DialError> {
+    let mode = relay.map_or(RelayMode::Disabled, |url| {
+        RelayMode::Custom(RelayMap::from(url.clone()))
+    });
     Endpoint::builder(presets::Minimal)
-        .relay_mode(RelayMode::Disabled)
+        .relay_mode(mode)
         .secret_key(SecretKey::from_bytes(&controller.to_bytes()))
         .bind()
         .await
@@ -96,17 +107,20 @@ pub async fn run(
     ack: &[CommandId],
     now_ms: impl Fn() -> u64,
 ) -> Result<Answer, DialError> {
-    if target.addrs.is_empty() {
+    if target.addrs.is_empty() && target.relay.is_none() {
         return Err(DialError::Unreachable(
             "no address known yet; the device reports it by email when its agent starts".into(),
         ));
     }
     let id = PublicKey::from_bytes(target.key.as_bytes())
         .map_err(|e| DialError::Unreachable(err("device key")(&e)))?;
-    let addr = target
+    let mut addr = target
         .addrs
         .iter()
         .fold(EndpointAddr::new(id), |a, s| a.with_ip_addr(*s));
+    if let Some(url) = &target.relay {
+        addr = addr.with_relay_url(url.clone());
+    }
     let sent = AtomicBool::new(false);
     let outcome = tokio::time::timeout(TIMEOUT, async {
         let conn = endpoint
@@ -158,6 +172,11 @@ pub async fn run(
         let result: OpResult = Envelope::from_bytes(&bytes)
             .and_then(|env| env.open_from_device(Kind::Result, target.device_id, &target.key))
             .map_err(|e| err("result")(&e))?;
+        let relayed = conn
+            .paths()
+            .iter()
+            .find(|p| p.is_selected())
+            .is_some_and(|p| p.is_relay());
         conn.close(0u32.into(), b"done");
         if result.command_id != command_id || result.op != op {
             return Err("result: answers another command".to_owned());
@@ -169,6 +188,7 @@ pub async fn run(
             unacked,
             seq: hello.seq,
             agent_version: hello.agent_version,
+            relayed,
         })
     })
     .await;
