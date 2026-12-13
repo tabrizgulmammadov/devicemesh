@@ -45,7 +45,7 @@ Run the install script once on the controller host (ADR 0016, ADR 0007 accounts)
 | `/pair` | Create a pairing code: 10 minutes, one use, closed by a bot restart. If a request with a correct MAC is refused (it came after the code expired, or the device is already known), the bot tells the owner once and closes the code. A request without a correct MAC is only logged. | No |
 | `/approve <Device ID>` | Approve a pending device after the fingerprint comparison. Needs the full Device ID | No |
 | `/revoke <name>` | Revoke a device. A name or a prefix answers with the full Device ID to send; the full Device ID revokes | No |
-| `/connect <name>` | Phase 2: open and test a P2P path | Yes |
+| `/connect <name>` | Open a connection and test it: sends a read-only `uptime`, then shows the path (direct with the address, or through the relay) and the round-trip time of the path iroh had selected. Status: implemented 2026-12-13 (Linux tests); a real network: not checked | Yes |
 | `/sessions <name>` | Phase 4: remote desktop sessions | Yes |
 
 Without `<name>`, the bot shows a keyboard with all authorized devices.

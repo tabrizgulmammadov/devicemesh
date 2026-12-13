@@ -592,7 +592,8 @@ fn device_command_is_journaled_then_dialed_with_the_registry_address() {
                 unacked: Vec::new(),
                 seq: 0,
                 agent_version: String::new(),
-                relayed: false,
+                path: dial::Path::Unknown,
+                rtt_ms: 0,
             }),
             NOW,
         )
@@ -735,7 +736,8 @@ fn restart_result_comes_late_once_and_only_from_that_device() {
                 unacked: Vec::new(),
                 seq: 0,
                 agent_version: String::new(),
-                relayed: false,
+                path: dial::Path::Unknown,
+                rtt_ms: 0,
             }),
             NOW,
         )
@@ -797,7 +799,8 @@ fn a_result_from_hello_is_shown_once_and_acked_on_the_next_dial() {
             unacked: Vec::new(),
             seq: 0,
             agent_version: String::new(),
-            relayed: false,
+            path: dial::Path::Unknown,
+            rtt_ms: 0,
         }),
         NOW,
     )
@@ -817,7 +820,8 @@ fn a_result_from_hello_is_shown_once_and_acked_on_the_next_dial() {
         unacked: vec![done.clone()],
         seq: 0,
         agent_version: String::new(),
-        relayed: false,
+        path: dial::Path::Unknown,
+        rtt_ms: 0,
     };
     assert_eq!(
         bot.finish_dial(&uptime, Ok(answer()), NOW).unwrap(),
@@ -929,7 +933,8 @@ fn a_full_journal_rotates_and_keeps_every_decision_and_open_command() {
             unacked: Vec::new(),
             seq: 0,
             agent_version: String::new(),
-            relayed: false,
+            path: dial::Path::Unknown,
+            rtt_ms: 0,
         }),
         NOW,
     )
@@ -1035,7 +1040,8 @@ fn rejected_command_names_the_reason_in_plain_words() {
             unacked: Vec::new(),
             seq: 0,
             agent_version: String::new(),
-            relayed: false,
+            path: dial::Path::Unknown,
+            rtt_ms: 0,
         };
         assert_eq!(bot.finish_dial(&d, Ok(answer), NOW).unwrap(), text);
     }
@@ -1094,7 +1100,8 @@ fn a_dial_applies_the_hello_version_only_when_its_seq_is_newer() {
             unacked: Vec::new(),
             seq,
             agent_version: sent.into(),
-            relayed: false,
+            path: dial::Path::Unknown,
+            rtt_ms: 0,
         };
         bot.finish_dial(&d, Ok(answer), NOW).unwrap();
         assert_eq!(version(&bot).as_deref(), Some(kept));
@@ -1116,7 +1123,8 @@ fn a_late_result_edits_the_restart_message_also_after_a_bot_restart() {
                 unacked: Vec::new(),
                 seq: 0,
                 agent_version: String::new(),
-                relayed: false,
+                path: dial::Path::Unknown,
+                rtt_ms: 0,
             }),
             NOW,
         )
@@ -1170,7 +1178,8 @@ fn a_restart_that_fails_at_once_needs_no_edit() {
             unacked: Vec::new(),
             seq: 0,
             agent_version: String::new(),
-            relayed: false,
+            path: dial::Path::Unknown,
+            rtt_ms: 0,
         }),
         NOW,
     )
@@ -1196,19 +1205,80 @@ fn with_a_relay_set_each_reply_names_the_path_and_the_dial_carries_the_relay() {
             output: Some("up 1 h".into()),
         },
     );
-    let answer = |relayed| dial::Answer {
+    let answer = |path| dial::Answer {
         result: up.clone(),
         unacked: Vec::new(),
         seq: 0,
         agent_version: String::new(),
-        relayed,
+        path,
+        rtt_ms: 3,
     };
     assert_eq!(
-        bot.finish_dial(&uptime, Ok(answer(true)), NOW).unwrap(),
+        bot.finish_dial(&uptime, Ok(answer(dial::Path::Relay)), NOW)
+            .unwrap(),
         "OFFICE-PC uptime:\nup 1 h\n\nPath: relay."
     );
+    let lan = "192.168.1.5:47100".parse().unwrap();
     assert_eq!(
-        bot.finish_dial(&uptime, Ok(answer(false)), NOW).unwrap(),
+        bot.finish_dial(&uptime, Ok(answer(dial::Path::Direct(lan))), NOW)
+            .unwrap(),
         "OFFICE-PC uptime:\nup 1 h\n\nPath: direct."
+    );
+}
+
+#[test]
+fn connect_dials_a_read_only_command_and_the_reply_shows_the_path_and_the_round_trip() {
+    let (_, mut bot) = setup();
+    let mut n = Next(1);
+    approved(&mut bot, &mut n, "OFFICE-PC");
+    let probe = n.dial(&mut bot, "/connect office-pc");
+    assert!(probe.probe);
+    assert_eq!(probe.op, Op::Uptime);
+    assert!(!n.dial(&mut bot, "/uptime office-pc").probe);
+    let up = restart_result(
+        &probe,
+        OpState::Completed {
+            output: Some("up 1 h".into()),
+        },
+    );
+    let answer = |path| dial::Answer {
+        result: up.clone(),
+        unacked: Vec::new(),
+        seq: 0,
+        agent_version: String::new(),
+        path,
+        rtt_ms: 12,
+    };
+    let lan = "192.168.1.5:47100".parse().unwrap();
+    assert_eq!(
+        bot.finish_dial(&probe, Ok(answer(dial::Path::Direct(lan))), NOW)
+            .unwrap(),
+        "OFFICE-PC: connected directly to 192.168.1.5:47100. Round trip: 12 ms."
+    );
+    // A relay set in the config adds no second path line to /connect.
+    bot.relay = Some("https://relay.example.com".parse().unwrap());
+    assert_eq!(
+        bot.finish_dial(&probe, Ok(answer(dial::Path::Relay)), NOW)
+            .unwrap(),
+        "OFFICE-PC: connected through the relay. Round trip: 12 ms. \
+         No direct path was found during this connection."
+    );
+    assert_eq!(
+        bot.finish_dial(
+            &probe,
+            Err(dial::DialError::NoResult("result: closed".into())),
+            NOW
+        )
+        .unwrap(),
+        "OFFICE-PC: connected, then no answer came (result: closed). Send /connect again."
+    );
+    assert_eq!(
+        bot.finish_dial(
+            &probe,
+            Err(dial::DialError::Unreachable("connect: timed out".into())),
+            NOW
+        )
+        .unwrap(),
+        "OFFICE-PC is unreachable: connect: timed out"
     );
 }
