@@ -231,3 +231,24 @@ b { font-weight: 650; }
   .sheet { left: 50%; right: auto; width: 640px; transform: translateX(-50%); }
   @keyframes rise { from { transform: translate(-50%, 100%); } }
 }
+
+/* Live mode (ADR 0021): the page stays open and shows answers. */
+.hint-live { display: none; }
+body.live .hint-live { display: block; }
+body.live .hint-send { display: none; }
+body.busy .btn, body.busy .op { opacity: .6; pointer-events: none; }
+.toast {
+  position: fixed; left: 16px; right: 16px; z-index: 30;
+  bottom: calc(var(--bottom) + 84px);
+  padding: 12px 14px; border-radius: 12px;
+  background: var(--surface); color: var(--text);
+  border: 1px solid var(--line);
+  box-shadow: 0 8px 24px rgb(0 0 0 / .18);
+  font-size: 14px; line-height: 1.4; white-space: pre-line;
+  animation: toast-in .2s var(--ease);
+}
+body.native-buttons .toast { bottom: calc(var(--bottom) + 16px); }
+.toast.ok { border-color: color-mix(in srgb, var(--ok) 45%, transparent); }
+.toast.error { border-color: color-mix(in srgb, var(--bad) 55%, transparent); }
+@keyframes toast-in { from { opacity: 0; transform: translateY(8px); } }
+@media (prefers-reduced-motion: reduce) { .toast { animation: none; } }

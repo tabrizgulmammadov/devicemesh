@@ -1,0 +1,333 @@
+//! Live Mini App (ADR 0021): the initData check, the owner check and the loopback endpoint.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use devicemesh_bot::live::{self, InitDataError};
+use devicemesh_bot::telegram::Update;
+use devicemesh_bot::*;
+use hmac::{KeyInit, Mac};
+use std::sync::atomic::{AtomicU32, Ordering};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+type HmacSha256 = hmac::Hmac<sha2::Sha256>;
+
+const NOW: u64 = 1_800_000_000_000;
+const OWNER: i64 = 111;
+const TOKEN: &str = "123:token";
+
+/// initData as Telegram builds it: the fields, then `hash` over the sorted `key=value` lines.
+fn init_data(token: &str, fields: &[(&str, &str)]) -> String {
+    let mut sorted = fields.to_vec();
+    sorted.sort();
+    let check = sorted
+        .iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut key = <HmacSha256 as KeyInit>::new_from_slice(b"WebAppData").unwrap();
+    key.update(token.as_bytes());
+    let key = key.finalize().into_bytes();
+    let mut mac = <HmacSha256 as KeyInit>::new_from_slice(&key).unwrap();
+    mac.update(check.as_bytes());
+    let hash: String = mac
+        .finalize()
+        .into_bytes()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let mut s = form_urlencoded::Serializer::new(String::new());
+    for (k, v) in fields {
+        s.append_pair(k, v);
+    }
+    s.append_pair("hash", &hash);
+    s.finish()
+}
+
+fn user(id: i64) -> String {
+    format!(r#"{{"id":{id},"first_name":"Tabriz","language_code":"az"}}"#)
+}
+
+fn fields(user: &str, auth_secs: u64) -> Vec<(&'static str, String)> {
+    vec![
+        ("query_id", "AAH".into()),
+        ("user", user.into()),
+        ("auth_date", auth_secs.to_string()),
+        ("signature", "c2lnbmF0dXJl".into()),
+    ]
+}
+
+fn signed(token: &str, f: &[(&'static str, String)]) -> String {
+    let pairs: Vec<(&str, &str)> = f.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    init_data(token, &pairs)
+}
+
+#[test]
+fn init_data_signed_with_the_bot_token_names_its_user() {
+    let data = signed(TOKEN, &fields(&user(OWNER), NOW / 1000 - 30));
+    assert_eq!(live::verify_init_data(&data, TOKEN, NOW), Ok(OWNER));
+}
+
+#[test]
+fn init_data_with_another_token_or_a_changed_field_is_refused() {
+    let data = signed("999:other", &fields(&user(OWNER), NOW / 1000));
+    assert_eq!(
+        live::verify_init_data(&data, TOKEN, NOW),
+        Err(InitDataError::BadSignature)
+    );
+    // Same signature, another user ID.
+    let good = signed(TOKEN, &fields(&user(OWNER), NOW / 1000));
+    let forged = good.replace("%3A111%2C", "%3A222%2C");
+    assert_ne!(forged, good);
+    assert_eq!(
+        live::verify_init_data(&forged, TOKEN, NOW),
+        Err(InitDataError::BadSignature)
+    );
+}
+
+#[test]
+fn old_future_and_malformed_init_data_is_refused() {
+    let old = signed(
+        TOKEN,
+        &fields(&user(OWNER), NOW / 1000 - live::MAX_AGE_SECS - 1),
+    );
+    assert_eq!(
+        live::verify_init_data(&old, TOKEN, NOW),
+        Err(InitDataError::Expired)
+    );
+    let future = signed(TOKEN, &fields(&user(OWNER), NOW / 1000 + 120));
+    assert_eq!(
+        live::verify_init_data(&future, TOKEN, NOW),
+        Err(InitDataError::Expired)
+    );
+    let good = signed(TOKEN, &fields(&user(OWNER), NOW / 1000));
+    let no_hash = good.split("&hash=").next().unwrap();
+    assert_eq!(
+        live::verify_init_data(no_hash, TOKEN, NOW),
+        Err(InitDataError::Malformed)
+    );
+    let twice = format!("auth_date=1&{good}");
+    assert_eq!(
+        live::verify_init_data(&twice, TOKEN, NOW),
+        Err(InitDataError::Malformed)
+    );
+    assert_eq!(
+        live::verify_init_data(&"a".repeat(live::MAX_INIT_DATA + 1), TOKEN, NOW),
+        Err(InitDataError::TooLong)
+    );
+    let no_user = signed(TOKEN, &[("auth_date", (NOW / 1000).to_string())]);
+    assert_eq!(
+        live::verify_init_data(&no_user, TOKEN, NOW),
+        Err(InitDataError::NoUser)
+    );
+}
+
+fn bot_with_owner() -> Bot {
+    static N: AtomicU32 = AtomicU32::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "dm-live-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::SeqCst)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let paths = Paths::new(dir);
+    let out = init(
+        &paths,
+        InitInput {
+            bot_username: "devicemesh_test_bot",
+            mail_address: "owner@example.com",
+            bot_token: TOKEN.into(),
+            mail_password: "app-password".into(),
+            now_ms: NOW,
+        },
+    )
+    .unwrap();
+    let token = out.start_link.rsplit_once("?start=").unwrap().1.to_owned();
+    let mut bot = Bot::open(&paths).unwrap();
+    let u: Update = serde_json::from_value(serde_json::json!({
+        "update_id": 1,
+        "message": {
+            "message_id": 1,
+            "from": { "id": OWNER },
+            "chat": { "id": OWNER, "type": "private" },
+            "text": format!("/start {token}"),
+        }
+    }))
+    .unwrap();
+    bot.handle(&u, NOW).unwrap();
+    bot
+}
+
+#[test]
+fn the_owner_gets_a_fresh_list_and_a_pairing_code_from_the_live_page() {
+    let mut bot = bot_with_owner();
+    let data = signed(TOKEN, &fields(&user(OWNER), NOW / 1000));
+    let Live::Done {
+        text,
+        chat,
+        snapshot,
+    } = bot
+        .live(TOKEN, &data, r#"{"v":2,"op":"devices"}"#, NOW)
+        .unwrap()
+    else {
+        panic!("the owner was refused");
+    };
+    // The list refresh stays in the page.
+    assert!(chat.is_none());
+    assert!(text.is_some());
+    assert_eq!(snapshot["d"], serde_json::json!([]));
+    assert_eq!(snapshot["p"], serde_json::Value::Null);
+
+    let Live::Done { chat, snapshot, .. } = bot
+        .live(TOKEN, &data, r#"{"v":2,"op":"pair"}"#, NOW)
+        .unwrap()
+    else {
+        panic!("the owner was refused");
+    };
+    let (to, code) = chat.unwrap();
+    assert_eq!(to, OWNER);
+    assert!(code.contains("dm1-"));
+    assert!(snapshot["p"].as_u64().unwrap() > NOW);
+    assert!(matches!(bot.take_keys(), Keys::Copy(_)));
+}
+
+#[test]
+fn another_telegram_user_and_a_bad_signature_are_refused() {
+    let mut bot = bot_with_owner();
+    let other = signed(TOKEN, &fields(&user(222), NOW / 1000));
+    assert!(matches!(
+        bot.live(TOKEN, &other, r#"{"v":2,"op":"pair"}"#, NOW)
+            .unwrap(),
+        Live::Denied(403, _)
+    ));
+    let forged = signed("999:other", &fields(&user(OWNER), NOW / 1000));
+    assert!(matches!(
+        bot.live(TOKEN, &forged, r#"{"v":2,"op":"pair"}"#, NOW)
+            .unwrap(),
+        Live::Denied(401, _)
+    ));
+}
+
+const ORIGIN: &str = "https://owner.github.io";
+
+/// One raw HTTP/1.1 request; the endpoint closes the connection after the answer.
+async fn http(addr: std::net::SocketAddr, request: String) -> String {
+    let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+    s.write_all(request.as_bytes()).await.unwrap();
+    let mut out = String::new();
+    s.read_to_string(&mut out).await.unwrap();
+    out
+}
+
+fn post(origin: &str, path: &str, body: &str) -> String {
+    format!(
+        "POST {path} HTTP/1.1\r\nHost: localhost\r\nOrigin: {origin}\r\n\
+         Content-Type: text/plain\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+#[tokio::test]
+async fn the_endpoint_passes_page_requests_to_the_bot_and_refuses_the_rest() {
+    let listener = live::bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<live::Call>(4);
+    tokio::spawn(live::serve(listener, ORIGIN.into(), tx));
+    tokio::spawn(async move {
+        while let Some(call) = rx.recv().await {
+            let body =
+                serde_json::json!({ "ok": true, "seen": call.action, "n": call.init_data.len() });
+            let _ = call.answer.send((200, body.to_string()));
+        }
+    });
+
+    let ok = http(
+        addr,
+        post(ORIGIN, "/v1", r#"{"init_data":"abc","action":"x"}"#),
+    )
+    .await;
+    assert!(ok.starts_with("HTTP/1.1 200"), "{ok}");
+    assert!(
+        ok.contains("access-control-allow-origin: https://owner.github.io"),
+        "{ok}"
+    );
+    assert!(ok.contains(r#""seen":"x""#), "{ok}");
+
+    let other = http(addr, post("https://evil.example", "/v1", "{}")).await;
+    assert!(other.starts_with("HTTP/1.1 403"), "{other}");
+    let path = http(addr, post(ORIGIN, "/admin", "{}")).await;
+    assert!(path.starts_with("HTTP/1.1 404"), "{path}");
+    let get = http(
+        addr,
+        format!("GET /v1 HTTP/1.1\r\nHost: localhost\r\nOrigin: {ORIGIN}\r\n\r\n"),
+    )
+    .await;
+    assert!(get.starts_with("HTTP/1.1 404"), "{get}");
+    let bad = http(
+        addr,
+        post(ORIGIN, "/v1", r#"{"init_data":"a","action":"b","x":1}"#),
+    )
+    .await;
+    assert!(bad.starts_with("HTTP/1.1 400"), "{bad}");
+    let big = format!(
+        r#"{{"init_data":"{}","action":"x"}}"#,
+        "a".repeat(live::MAX_BODY)
+    );
+    let too_big = http(addr, post(ORIGIN, "/v1", &big)).await;
+    assert!(too_big.starts_with("HTTP/1.1 413"), "{too_big}");
+}
+
+#[tokio::test]
+async fn the_endpoint_binds_only_loopback() {
+    let err = live::bind("0.0.0.0:0".parse().unwrap()).await.unwrap_err();
+    assert!(err.to_string().contains("loopback"));
+}
+
+#[test]
+fn load_checks_the_live_settings() {
+    static N: AtomicU32 = AtomicU32::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "dm-live-cfg-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::SeqCst)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let paths = Paths::new(dir);
+    init(
+        &paths,
+        InitInput {
+            bot_username: "devicemesh_test_bot",
+            mail_address: "owner@example.com",
+            bot_token: TOKEN.into(),
+            mail_password: "app-password".into(),
+            now_ms: NOW,
+        },
+    )
+    .unwrap();
+    let base = std::fs::read_to_string(paths.config()).unwrap();
+    let with = |extra: &str| {
+        // Top-level keys go before any table.
+        std::fs::write(paths.config(), format!("{extra}\n{base}")).unwrap();
+        load(&paths).map(|(_, c)| c)
+    };
+    let page = r#"miniapp_url = "https://owner.github.io/devicemesh-miniapp/""#;
+    let c = with(&format!(
+        "{page}\napi_listen = \"127.0.0.1:8787\"\napi_url = \"https://home.tail1.ts.net\""
+    ))
+    .unwrap();
+    assert_eq!(c.api_listen, Some("127.0.0.1:8787".parse().unwrap()));
+    assert!(with(&format!("{page}\napi_listen = \"127.0.0.1:8787\"")).is_err());
+    assert!(
+        with(&format!(
+            "{page}\napi_listen = \"0.0.0.0:8787\"\napi_url = \"https://home.tail1.ts.net\""
+        ))
+        .is_err()
+    );
+    assert!(
+        with(&format!(
+            "{page}\napi_listen = \"127.0.0.1:8787\"\napi_url = \"https://evil.example\""
+        ))
+        .is_err()
+    );
+    assert!(
+        with("api_listen = \"127.0.0.1:8787\"\napi_url = \"https://home.tail1.ts.net\"").is_err()
+    );
+}

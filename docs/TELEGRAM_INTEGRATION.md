@@ -83,13 +83,46 @@ The snapshot also has `p` (expiry of the open pairing code) and, per device, `l`
 
 Page layout since 2026-12-13 (owner request, redesign): a header with the snapshot age, filter tiles (All, Active, Pending, Revoked), one card per device with its OS icon, state and "seen" time, Approve and Reject on pending cards, and a bottom sheet with the device details and its actions. Refresh and Pair a device are Telegram's own bottom buttons on Bot API 7.10 and later, and page buttons before that. The page uses Telegram's theme colors, back button and haptic feedback.
 
-Launch check: Telegram leaves `initData` empty only for a keyboard-button launch, and only that launch can use `sendData`. A page opened from the menu button, the bot profile or a link shows "Open DeviceMesh from the chat button" with the steps, and sends nothing. A Mini App that works from every launch and stays open needs a live link to the bot: ADR 0021 (Proposed).
+Launch check: Telegram leaves `initData` empty only for a keyboard-button launch, and only that launch can use `sendData`. A page opened from the menu button, the bot profile or a link shows "Open DeviceMesh from the chat button" with the steps, and sends nothing. A Mini App that works from every launch and stays open needs a live link to the bot: ADR 0021 (Accepted), below.
 
 - The bot opens it only from a reply keyboard button. The bot puts a display snapshot in the URL fragment `#s=...`.
 - The page sends one action with `sendData` (up to 4096 bytes) and closes. The bot gets it as `web_app_data` in a normal message.
 - The bot treats the page as untrusted input and checks the registry state again. An altered page can act in the owner's name (T24, risk accepted by the owner in ADR 0018). The pairing request message points to the app and has no confirm buttons. Typed `/restart` and `/shutdown` keep the chat confirm step.
 - Remote desktop never runs in the Mini App (browser iroh is relay-only).
 - Spike results inside Telegram (fragment kept, URL length, CSP, delivery with long polling): not yet tested. The URL is 11141 characters for 50 pending devices with 32-character aliases (2026-12-13, with `f` and `w`) (test `mini_app_snapshot_is_in_the_fragment_with_plain_aliases`). If a send with the button fails, the bot sends the reply again without the button.
+
+## Live Mini App with Tailscale Funnel (ADR 0021, optional)
+
+Off by default. With live mode on, the page opens from the chat menu button, the bot profile, a link and the keyboard button alike. It stays open after an action and shows the answer and the outcome of an operation. The full command output stays in the chat. Code done 2026-12-13 with tests in the cloud workspace; not yet tested with a real Funnel host or inside Telegram.
+
+```mermaid
+flowchart LR
+    P[Mini App page<br>static host] -- "HTTPS POST /v1<br>initData + action" --> F[Tailscale Funnel<br>NAME.TAILNET.ts.net]
+    F -- "HTTP, 127.0.0.1" --> B[devicemesh-bot<br>api_listen]
+    B -- "signed command, iroh" --> A[devicemesh-agent]
+```
+
+The bot checks each request: the `Origin` must be the `miniapp_url` origin, the `initData` signature must match the bot token, `auth_date` must be at most 1 hour old, and the Telegram user must be the bound owner. Other requests get 401, 403, 404, 413 or 429 and change nothing.
+
+Setup on the bot host (the owner's steps; they need a Tailscale account):
+
+1. Install Tailscale 1.38.3 or later and sign in ([Tailscale Funnel](https://tailscale.com/docs/features/tailscale-funnel)).
+2. In the Tailscale admin console, turn on MagicDNS and HTTPS certificates. The first `tailscale funnel` command asks to add the `funnel` node attribute to the policy if it is missing.
+3. Publish the bot port in the background, so it stays on after a restart:
+   ```
+   tailscale funnel --bg 8787
+   ```
+   The command prints the public address, for example `https://home-pc.tail1234.ts.net`.
+4. Add to the top of the bot `config.toml`, next to `miniapp_url`:
+   ```toml
+   api_listen = "127.0.0.1:8787"
+   api_url = "https://home-pc.tail1234.ts.net"
+   ```
+   `api_listen` must be a loopback address with the same port as step 3. `api_url` is the address from step 3 with no path and no `/` at the end.
+5. Restart `devicemesh-bot run` or the service. The log shows "Live Mini App endpoint on http://127.0.0.1:8787". The bot sets the chat menu button to DeviceMesh.
+6. In Telegram, open the bot chat and tap the menu button. Open "Diagnostics": "live link" shows the address.
+
+To turn live mode off: remove `api_listen` and `api_url`, restart the bot (the menu button goes back to the command list), then run `tailscale funnel reset`.
 
 ## Name resolution
 

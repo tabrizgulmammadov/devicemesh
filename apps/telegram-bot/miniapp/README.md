@@ -8,15 +8,16 @@ This is the Telegram Mini App of DeviceMesh. DeviceMesh lets one owner manage th
 
 The page is a static user interface of the owner's own `devicemesh-bot`. It shows the device list that the bot puts in the link. It sends button actions back to the bot through Telegram.
 
-## Open it from the chat button
+## Two modes
 
-Open the page with the **Open DeviceMesh** button under the message field of the bot chat. Only this launch can send actions back to the bot (Telegram `sendData`). Opened from the menu, the bot profile or a link, the page shows how to open it the right way.
+- **Chat button (default).** Open the page with the **Open DeviceMesh** button under the message field of the bot chat. Only this launch can send actions back to the bot (Telegram `sendData`). The page closes after each action, and the answer comes in the chat.
+- **Live (optional, ADR 0021).** The owner publishes the bot's local endpoint with Tailscale Funnel and sets `api_listen` and `api_url` in the bot `config.toml`. The bot then adds `?api=https://NAME.TAILNET.ts.net` to the page address and sets the chat menu button. The page works from every launch, stays open, and shows the answers. The bot checks the Telegram `initData` signature of each request and acts only for the owner.
 
 ## What the page does not do
 
 - It has no server code and stores no data.
-- It makes no network calls. Its Content Security Policy allows only the Telegram bridge script.
-- It holds no secret. The bot checks the Telegram user ID of each action. The page shows a warning and asks for confirmation before approve, reject, revoke, restart and shut down (ADR 0018).
+- Its Content Security Policy allows the Telegram bridge script and, for live mode, calls to `https://*.ts.net` only. The page calls only an address of the form `https://NAME.TAILNET.ts.net` from its own `?api=` value.
+- It holds no secret. The bot checks the Telegram user ID of each action, and in live mode the `initData` signature too. The page shows a warning and asks for confirmation before approve, reject, revoke, restart and shut down (ADR 0018).
 
 ## Files
 
@@ -24,7 +25,7 @@ Open the page with the **Open DeviceMesh** button under the message field of the
 |------|---------|
 | `index.html` | Page and Content Security Policy |
 | `app.css` | Styles, with Telegram theme colors |
-| `app.js` | Reads the snapshot, sends actions |
+| `app.js` | Reads the snapshot, sends actions, live mode |
 | `icon.svg` | Logo and favicon |
 | `.nojekyll` | Serves the files as they are on GitHub Pages |
 
