@@ -54,7 +54,7 @@ Rules:
 - [ ] Symmetric NAT, no relay: same.
 - [ ] Symmetric NAT with an opt-in relay: bot shows the path type.
 - [ ] Existing VPN (Tailscale or WireGuard): connects over the VPN address.
-- [ ] UDP blocked: `unreachable`, no crash, no busy loop.
+- [x] UDP blocked: `unreachable`, no crash, no busy loop. 2026-12-13, Linux (cloud): `tests/connection.rs` `udp_blocked_gives_unreachable_without_a_busy_loop_and_the_bot_still_dials` dials a UDP socket that drops every datagram, which is what a firewall that blocks UDP without ICMP gives. Result: `unreachable: no answer in 30 s` after 30.0 s, 16 datagrams sent in that time, and the same bot endpoint then reaches a real agent. A real firewall: not checked.
 - [x] Connection flood: more than 8 connections at one time are refused, and one source (IP address, or peer key through a relay) holds at most 4; a closed one frees its slot. (`tests/connection.rs`, `apps/agent/src/node.rs` unit test, Windows)
 - [x] STUN: foreign packets do not extend the timeout. (`apps/agent/src/stun.rs`, Windows)
 - [x] Multiple interfaces: all addresses reported. The agent set (`node::addresses`) was compared with the OS list: Windows, three IPv4 interfaces (Ethernet and two Hyper-V switches), all three present; Linux in WSL, `eth0` and a second (dummy) interface, both present. Link-local IPv6 (`fe80::/10`) is not in the set: iroh leaves it out. (Manual run, 2026-12-11. macOS: not checked.)
