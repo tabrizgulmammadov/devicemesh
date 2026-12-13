@@ -602,3 +602,12 @@ async fn udp_blocked_gives_unreachable_without_a_busy_loop_and_the_bot_still_dia
     .await;
     assert!(ok.is_ok(), "{ok:?}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_answer_names_the_direct_address_that_carried_the_command() {
+    let s = start_agent().await;
+    let ep = dial::bind(&s.controller, None).await.unwrap();
+    let a = ask(&s, &s.target, &ep, Op::Uptime, CommandId::new(), &[]).await;
+    assert_eq!(a.path, dial::Path::Direct(s.target.addrs[0]));
+    assert!(a.rtt_ms < 5_000);
+}

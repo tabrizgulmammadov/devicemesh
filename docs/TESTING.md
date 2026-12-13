@@ -54,6 +54,7 @@ Rules:
 - [ ] CGNAT, no relay: bot shows `unreachable` with a reason.
 - [ ] Symmetric NAT, no relay: same.
 - [ ] Symmetric NAT with an opt-in relay: bot shows the path type.
+- [x] `/connect`: a read-only `uptime` whose reply shows the path and the round-trip time; a direct dial names the address that carried it; `result uncertain` and `unreachable` keep their meaning. 2026-12-13, Linux (cloud): `tests/pairing.rs` `connect_dials_a_read_only_command_and_the_reply_shows_the_path_and_the_round_trip`, `tests/connection.rs` `the_answer_names_the_direct_address_that_carried_the_command`. A real LAN or NAT: not checked.
 - [x] Opt-in relay on one host: a device with no known address answers over a local relay (plain HTTP), the reply names the path, and with no relay the same dial is `unreachable`. 2026-12-13, Linux (cloud): `apps/telegram-bot/tests/relay.rs`, `tests/pairing.rs` `with_a_relay_set_each_reply_names_the_path_and_the_dial_carries_the_relay`. A TLS relay and a real NAT: not checked.
 - [ ] Existing VPN (Tailscale or WireGuard): connects over the VPN address.
 - [x] UDP blocked: `unreachable`, no crash, no busy loop. 2026-12-13, Linux (cloud): `tests/connection.rs` `udp_blocked_gives_unreachable_without_a_busy_loop_and_the_bot_still_dials` dials a UDP socket that drops every datagram, which is what a firewall that blocks UDP without ICMP gives. Result: `unreachable: no answer in 30 s` after 30.0 s, 16 datagrams sent in that time, and the same bot endpoint then reaches a real agent. A real firewall: not checked.

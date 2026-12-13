@@ -6,7 +6,9 @@ use devicemesh_protocol::{
     MAX_ENVELOPE_BYTES, Op, OpResult, OwnerId, SigningKey, VerifyingKey,
 };
 use iroh::endpoint::presets;
-use iroh::{Endpoint, EndpointAddr, PublicKey, RelayMap, RelayMode, RelayUrl, SecretKey};
+use iroh::{
+    Endpoint, EndpointAddr, PublicKey, RelayMap, RelayMode, RelayUrl, SecretKey, TransportAddr,
+};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -45,8 +47,17 @@ pub struct Answer {
     /// From `Hello`: the agent `seq` and version, for the registry (newer `seq` wins).
     pub seq: u64,
     pub agent_version: String,
-    /// The connection ended on the relay path, not a direct one (ADR 0003 point 4).
-    pub relayed: bool,
+    /// The path iroh had selected when the result came, and its round-trip time.
+    pub path: Path,
+    pub rtt_ms: u64,
+}
+
+/// Where the connection to the device went (ADR 0003 point 4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Path {
+    Direct(SocketAddr),
+    Relay,
+    Unknown,
 }
 
 /// One device to dial, from the registry.
@@ -172,11 +183,18 @@ pub async fn run(
         let result: OpResult = Envelope::from_bytes(&bytes)
             .and_then(|env| env.open_from_device(Kind::Result, target.device_id, &target.key))
             .map_err(|e| err("result")(&e))?;
-        let relayed = conn
-            .paths()
-            .iter()
-            .find(|p| p.is_selected())
-            .is_some_and(|p| p.is_relay());
+        let (path, rtt_ms) =
+            conn.paths()
+                .iter()
+                .find(|p| p.is_selected())
+                .map_or((Path::Unknown, 0), |p| {
+                    let path = match p.remote_addr() {
+                        TransportAddr::Ip(a) => Path::Direct(*a),
+                        TransportAddr::Relay(_) => Path::Relay,
+                        _ => Path::Unknown,
+                    };
+                    (path, u64::try_from(p.rtt().as_millis()).unwrap_or(u64::MAX))
+                });
         conn.close(0u32.into(), b"done");
         if result.command_id != command_id || result.op != op {
             return Err("result: answers another command".to_owned());
@@ -188,7 +206,8 @@ pub async fn run(
             unacked,
             seq: hello.seq,
             agent_version: hello.agent_version,
-            relayed,
+            path,
+            rtt_ms,
         })
     })
     .await;
