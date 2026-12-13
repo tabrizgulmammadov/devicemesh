@@ -1,5 +1,5 @@
 use crate::envelope::FromDevice;
-use crate::{CommandId, DeviceId, EventId, OwnerId, PairingId};
+use crate::{CommandId, DeviceId, EventId, KeyRotation, OwnerId, PairingId};
 use serde::{Deserialize, Serialize};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
@@ -74,6 +74,10 @@ pub enum EventData {
     OperationResult {
         results: Vec<OpResult>,
     },
+    /// The device key changed (ADR 0019). Signed by the old key.
+    KeyRotated {
+        rotation: KeyRotation,
+    },
 }
 
 impl EventData {
@@ -87,6 +91,7 @@ impl EventData {
             EventData::AgentUpdated { .. } => "AGENT_UPDATED",
             EventData::Security { .. } => "SECURITY",
             EventData::OperationResult { .. } => "OPERATION_RESULT",
+            EventData::KeyRotated { .. } => "KEY_ROTATED",
         }
     }
 
@@ -131,6 +136,8 @@ pub enum Op {
     PublicIp,
     Restart,
     Shutdown,
+    /// Replace the device key (ADR 0019). An older agent fails to parse it and closes the connection.
+    RotateKey,
 }
 
 impl Op {
@@ -169,11 +176,21 @@ pub enum Reject {
 pub enum OpState {
     Accepted,
     Executing,
-    Completed { output: Option<String> },
-    Failed { reason: String },
+    Completed {
+        output: Option<String>,
+    },
+    Failed {
+        reason: String,
+    },
     Interrupted,
     Uncertain,
-    Rejected { reason: Reject },
+    Rejected {
+        reason: Reject,
+    },
+    /// Final state of `rotate_key`. The old key signs the result that carries it (ADR 0019).
+    KeyRotated {
+        rotation: KeyRotation,
+    },
 }
 
 impl OpState {

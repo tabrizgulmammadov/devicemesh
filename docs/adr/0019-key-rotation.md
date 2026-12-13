@@ -1,6 +1,6 @@
 # 0019. Key rotation for the device key and the controller key
 
-- Status: Proposed (2026-12-13). Only the owner changes it to Accepted.
+- Status: Accepted (2026-12-13, the owner accepted it in the task chat). Device key: implemented. Controller key: see the status line in that section.
 - Date: 2026-12-13
 
 ## Context
@@ -15,7 +15,7 @@ Facts from the code (2026-12-13):
 - `Op` is a list of plain values with no data (`crates/protocol/src/msg.rs`). A new key cannot ride inside an `Op`.
 - `Ack` is its own envelope kind on its own stream (ADR 0006). This is the pattern for a new message.
 
-## Decision (proposed)
+## Decision
 
 ### Device key
 
@@ -37,7 +37,7 @@ sequenceDiagram
 ```
 
 1. Only the owner starts it, from the bot: a Mini App action with a warning (ADR 0018) and the text command `/rotatekey NAME`. The bot journals `CommandSent` with a new `Op::RotateKey` before the dial (ADR 0006).
-2. The agent creates the new key and, in one atomic write, stores it and queues a `KEY_ROTATED` event. The event carries the `command_id`, the old and the new public key, and a proof: a signature by the new key over `devicemesh/v1/rotate`, the `DeviceId`, both public keys and the `command_id`. The old key signs the event.
+2. The agent creates the new key and stores it in the secret file together with a rotation mark (one atomic write). It then queues a `KEY_ROTATED` event, journals the result and clears the mark. At the next start a mark that is still there finishes these steps, so a crash at any point leaves either the old key with no change, or the new key with the event and the result. The event carries the `command_id`, the old and the new public key, and a proof: a signature by the new key over `devicemesh/v1/rotate`, the `DeviceId`, both public keys and the `command_id`. The old key signs the event.
 3. The agent answers with the same content in the result, then switches to the new key and binds its endpoint again.
 4. The bot accepts the change, from the result or from the email, whichever comes first, only if both signatures verify and the `command_id` is a `RotateKey` that the bot journaled for that device. A `KEY_ROTATED` without a matching command is logged and shown to the owner as a warning. It changes nothing.
 5. The bot journals `KeyRotated`, sets the new key in the registry and keeps the old key as `retired_key` only to verify email events with a `seq` lower than the `seq` of `KEY_ROTATED`. Newer events signed by the old key are rejected.
@@ -77,9 +77,9 @@ sequenceDiagram
 
 - Rotation does not help when a key is already in the hands of an attacker: the attacker can rotate first, or keep using the stolen key until the rotation. For a known compromise, ADR 0004 Recovery stays: revoke and pair again. For the controller key (T19): pair every device again.
 - Crash between the switch and the bot reading the result: the email carries the change. If the mailbox is also unavailable, the device is unreachable until the mail comes. Not tested; it is a design point.
-- Whether iroh allows a clean rebind of an endpoint with a new `SecretKey` while a connection is open: Not verified.
+- Rebind with a new `SecretKey` (iroh 1.6): checked in `apps/telegram-bot/tests/connection.rs`. The UDP port is free only after `Endpoint::close` and after every handle to the old endpoint is dropped. The agent closes the endpoint after the result is sent, drops its handles, tries the same port for 3 s, then takes a free port, which its next address event names.
 - Whether a `retired_key` limited by `seq` covers every in-flight email: Not verified.
-- The commands, the Mini App action and the wording of the warning are not designed yet.
+- Device key: `/rotatekey NAME` (asks to confirm, ADR 0013) and the Mini App action "New key" (confirms in the page, ADR 0018).
 
 ## Sources
 
