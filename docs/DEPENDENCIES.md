@@ -15,7 +15,7 @@ Status: Phase 1. The "In use" table lists what is in a `Cargo.toml` now. The oth
 | thiserror | 2.0.21 | MIT OR Apache-2.0 | protocol | Error type |
 | uuid | 1.29.3 (v4, v7, serde) | MIT OR Apache-2.0 | protocol | `DeviceId`, `CommandId`, `EventId` |
 | toml | 1.2.3 | MIT OR Apache-2.0 | agent, bot | `config.toml` |
-| lettre | 0.11.25, no default features; `smtp-transport`, `builder`, `rustls`, `aws-lc-rs`, `rustls-native-certs` | MIT | agent | SMTP send with TLS. Roots from the OS certificate store. |
+| lettre | 0.11.26, no default features; `smtp-transport`, `builder`, `rustls`, `aws-lc-rs`, `rustls-native-certs` | MIT | agent | SMTP send with TLS. Roots from the OS certificate store. |
 | reqwest | 0.13.5, no default features; `rustls-no-provider`, `json` | MIT OR Apache-2.0 | bot | Telegram Bot API over HTTPS (ADR 0009). Certificates checked by `rustls-platform-verifier` (OS verifier). |
 | rustls | 0.23.48, no default features; `aws_lc_rs`, `std` | Apache-2.0 OR ISC OR MIT | bot | Crypto provider for reqwest. |
 | windows-services | 0.101.0 (2026-11-30), Windows only; brings `windows-link` 0.101.0 | MIT OR Apache-2.0 | agent, bot | SCM protocol for `devicemesh-agent service` and `devicemesh-bot service` (ADR 0016). Microsoft `windows-rs` repository, one dependency, about 350 lines. |
