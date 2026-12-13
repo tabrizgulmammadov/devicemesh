@@ -56,6 +56,18 @@ Windows local test of both programs: `powershell -ExecutionPolicy Bypass -File s
 - Put test secrets only in the `secret` file of the development config directory.
 - `.gitignore` excludes `*.secret`, `*.key`, `.env` and state directories. Check `git status` before each commit.
 
+## Release
+
+The `release` workflow (ADR 0017) runs on a `v*` tag. It signs each package and `SHA256SUMS` with minisign (ADR 0010). One time, the owner makes the release key on their own computer, so the only copy of the private key is theirs and the CI secret:
+
+1. Install minisign 2 (`winget install jedisct1.minisign`, `brew install minisign` or `apt install minisign`).
+2. Make the key pair with no password, because CI signs without a prompt: `minisign -G -W -p minisign.pub -s minisign.key`.
+3. Copy `minisign.pub` to `docs/minisign.pub` and commit it.
+4. Add the whole content of `minisign.key` as the repository secret `MINISIGN_KEY` (Settings, Secrets and variables, Actions).
+5. Keep a backup of `minisign.key` offline. Never commit it: `.gitignore` excludes `*.key`.
+
+Then a tag `vX.Y.Z` on `main` builds, signs and publishes the GitHub release. The release fails at the signing step if the secret or `docs/minisign.pub` is missing.
+
 ## Commits
 
 - One topic per commit.
