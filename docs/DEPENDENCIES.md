@@ -31,6 +31,8 @@ Status: Phase 1. The "In use" table lists what is in a `Cargo.toml` now. The oth
 | tokio-rustls | 0.26.6, no default features | MIT OR Apache-2.0 | bot | TLS for IMAP (implicit TLS, port 993). Already in the tree through reqwest. |
 | rustls-platform-verifier | 0.7.1 | MIT OR Apache-2.0 | bot | OS certificate check for IMAP. Already in the tree through reqwest. |
 | futures-util | 0.3.34, no default features | MIT OR Apache-2.0 | bot | Collect the async-imap result streams. Already in the tree. |
+| hyper, hyper-util, http-body-util | 1.13.0 (`server`, `http1`), 0.1.21 (`tokio`), 0.1.5 | MIT | bot | Live Mini App endpoint on loopback (ADR 0021): HTTP/1.1 server, header timeout, body size limit. All three were already in the tree through reqwest and iroh, so `Cargo.lock` gets no new package (checked 2026-12-13). |
+| hmac (bot), form_urlencoded | 0.13.0, 1.2.3 | MIT OR Apache-2.0 | bot | Telegram `initData` check (ADR 0021): HMAC-SHA256 with a constant-time compare, URL decoding of the fields. Both already in the tree. |
 
 lettre transitive licenses: `quoted_printable` 0.5.2 is `0BSD` (BSD family, allowed in `deny.toml`). `rustls-platform-verifier` 0.7.1 depends on `webpki-root-certs` (`CDLA-Permissive-2.0`) only for `wasm32` (its `Cargo.toml`). `deny.toml` now checks only the shipped targets, so it passes. The earlier rejection for lettre was based on the all-targets check.
 TLS provider: `aws-lc-rs` in rustls, iroh and lettre (ADR 0020, 2026-12-13). `ring` was deprecated in rustls 0.23.48 because it has no post-quantum key exchange. `aws-lc-rs` 1.20.0 and `aws-lc-sys` 0.48.0 add about 2.2 MB per binary and need a C compiler. `ring` stays only in test builds, through the `iroh-relay` `server` dev-dependency.

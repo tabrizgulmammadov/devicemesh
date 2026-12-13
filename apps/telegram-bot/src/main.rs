@@ -1,12 +1,13 @@
 use devicemesh_bot::dial;
+use devicemesh_bot::live;
 use devicemesh_bot::mail::{self, MailOutcome};
 use devicemesh_bot::outbox::{self, Outbox};
 use devicemesh_bot::registry::Outcome;
 use devicemesh_bot::telegram::{self, Telegram};
 use devicemesh_bot::{
-    Bot, BotError, Config, InitInput, Keys, Paths, Secret, default_dir, finish_controller_key,
-    finish_controller_key_in_run, init, load, rebind_owner, rotate_controller_key,
-    set_mail_password,
+    Bot, BotError, Config, InitInput, Keys, Live, Paths, Secret, default_dir,
+    finish_controller_key, finish_controller_key_in_run, init, load, rebind_owner,
+    rotate_controller_key, set_mail_password,
 };
 use devicemesh_protocol::{SigningKey, VerifyingKey};
 use std::process::ExitCode;
@@ -47,8 +48,92 @@ fn buttons(config: &Config, bot: &Bot, keys: &Keys) -> Option<serde_json::Value>
     let url = config
         .miniapp_url
         .as_deref()
-        .map(|base| bot.app_url(base, now_ms()));
+        .map(|base| bot.app_url(&live::app_base(base, config.api_url.as_deref()), now_ms()));
     telegram::markup(keys, url.as_deref())
+}
+
+/// The owner's chat menu button: the live Mini App when it is set, else the command list.
+async fn set_menu(tg: &Telegram, config: &Config, owner: i64) {
+    let url = config
+        .miniapp_url
+        .as_deref()
+        .filter(|_| config.api_url.is_some())
+        .map(|base| live::app_base(base, config.api_url.as_deref()));
+    if let Err(e) = tg.set_chat_menu_button(owner, url.as_deref()).await {
+        devicemesh_store::log_line!("{e}; the chat menu button is not set");
+    }
+}
+
+/// Queue a reply. A pairing code is sent at once and not kept for later: it expires,
+/// and the owner can ask again.
+async fn queue_reply(
+    tg: &Telegram,
+    config: &Config,
+    bot: &mut Bot,
+    outbox: &mut Outbox,
+    (chat, text): (i64, String),
+    keys: Keys,
+) {
+    if matches!(keys, Keys::Copy(_)) {
+        match outbox::deliver(tg, chat, &text, buttons(config, bot, &keys)).await {
+            Ok(id) => bot.code_sent(chat, id),
+            Err(e) => devicemesh_store::log_line!("{e}; pairing code not sent"),
+        }
+    } else {
+        outbox.push(chat, text, keys);
+    }
+}
+
+type Done = tokio::sync::mpsc::UnboundedSender<(
+    devicemesh_bot::Dial,
+    Option<Result<(), dial::DialError>>,
+    Result<dial::Answer, dial::DialError>,
+)>;
+
+/// A dial can take dial::TIMEOUT, so each runs beside the main loop.
+fn start_dials(bot: &mut Bot, controllers: &Controllers, done: &Done) {
+    for d in bot.take_dials() {
+        let (c, tx) = (controllers.clone(), done.clone());
+        let owner_id = bot.owner_id;
+        tokio::spawn(async move {
+            let (switched, r) = dial_one(c, owner_id, &d).await;
+            let _ = tx.send((d, switched, r));
+        });
+    }
+}
+
+/// Answer one live page request (ADR 0021) and queue its chat reply.
+async fn answer_live(
+    tg: &Telegram,
+    config: &Config,
+    secret: &Secret,
+    bot: &mut Bot,
+    outbox: &mut Outbox,
+    call: live::Call,
+) -> Result<(), BotError> {
+    let (status, body) =
+        match bot.live(&secret.bot_token, &call.init_data, &call.action, now_ms())? {
+            Live::Denied(status, why) => {
+                devicemesh_store::log_line!("Mini App request refused: {why}");
+                (status, serde_json::json!({ "ok": false, "error": why }))
+            }
+            Live::Done {
+                text,
+                chat,
+                snapshot,
+            } => {
+                let keys = bot.take_keys();
+                if let Some(reply) = chat {
+                    queue_reply(tg, config, bot, outbox, reply, keys).await;
+                }
+                (
+                    200,
+                    serde_json::json!({ "ok": true, "text": text, "s": snapshot }),
+                )
+            }
+        };
+    let _ = call.answer.send((status, body.to_string()));
+    Ok(())
 }
 
 /// Send what waits, journal the operation messages it sent, and edit those whose
@@ -362,11 +447,22 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
     send_all(&tg, &config, &mut bot, &mut outbox).await?;
     bot.relay = config.relay_url.clone();
     let mut controllers = bind_controllers(&bot, &secret, config.relay_url.as_ref()).await?;
-    let (done_tx, mut done_rx) = tokio::sync::mpsc::unbounded_channel::<(
-        devicemesh_bot::Dial,
-        Option<Result<(), dial::DialError>>,
-        Result<dial::Answer, dial::DialError>,
-    )>();
+    let (done_tx, mut done_rx) = tokio::sync::mpsc::unbounded_channel();
+    let done_tx: Done = done_tx;
+    let (api_tx, mut api_rx) = tokio::sync::mpsc::channel::<live::Call>(16);
+    if let (Some(addr), Some(base)) = (config.api_listen, config.miniapp_url.as_deref()) {
+        let listener = live::bind(addr)
+            .await
+            .map_err(|e| format!("Mini App endpoint on {addr}: {e}"))?;
+        let origin = live::origin_of(base).ok_or("miniapp_url has no origin")?;
+        tokio::spawn(live::serve(listener, origin, api_tx.clone()));
+        devicemesh_store::log_line!(
+            "Live Mini App endpoint on http://{addr}; Tailscale Funnel publishes it."
+        );
+    }
+    if let Some(owner) = bot.owner_user {
+        set_menu(&tg, &config, owner).await;
+    }
     let mut mail_tick = tokio::time::interval(MAIL_POLL);
     let new_mail = Arc::new(Notify::new());
     tokio::spawn(watch_mail(
@@ -384,6 +480,13 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
                 poll_mail(paths, &config, &secret, &mut bot, &mut outbox, &mut labels).await?;
                 send_all(&tg, &config, &mut bot, &mut outbox).await?;
                 delete_closed_codes(&tg, &mut bot).await;
+                continue;
+            }
+            Some(call) = api_rx.recv() => {
+                answer_live(&tg, &config, &secret, &mut bot, &mut outbox, call).await?;
+                send_all(&tg, &config, &mut bot, &mut outbox).await?;
+                delete_closed_codes(&tg, &mut bot).await;
+                start_dials(&mut bot, &controllers, &done_tx);
                 continue;
             }
             Some((d, switched, result)) = done_rx.recv() => {
@@ -445,31 +548,16 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
                 devicemesh_store::log_line!(
                     "Owner bound: Telegram user ID {id}. If the bot did not answer you, run `rebind-owner`."
                 );
+                set_menu(&tg, &config, id).await;
             }
             let keys = bot.take_keys();
-            match reply {
-                // A code is not kept for later: it expires, and the owner can send /pair again.
-                Some((chat, text)) if matches!(keys, Keys::Copy(_)) => {
-                    match outbox::deliver(&tg, chat, &text, buttons(&config, &bot, &keys)).await {
-                        Ok(id) => bot.code_sent(chat, id),
-                        Err(e) => devicemesh_store::log_line!("{e}; pairing code not sent"),
-                    }
-                }
-                Some((chat, text)) => outbox.push(chat, text, keys),
-                None => {}
+            if let Some(reply) = reply {
+                queue_reply(&tg, &config, &mut bot, &mut outbox, reply, keys).await;
             }
         }
         send_all(&tg, &config, &mut bot, &mut outbox).await?;
         delete_closed_codes(&tg, &mut bot).await;
-        // A dial can take dial::TIMEOUT, so it runs beside the Telegram poll.
-        for d in bot.take_dials() {
-            let (c, tx) = (controllers.clone(), done_tx.clone());
-            let owner_id = bot.owner_id;
-            tokio::spawn(async move {
-                let (switched, r) = dial_one(c, owner_id, &d).await;
-                let _ = tx.send((d, switched, r));
-            });
-        }
+        start_dials(&mut bot, &controllers, &done_tx);
         if bot.ignored > ignored {
             devicemesh_store::log_line!("Ignored updates: {}", bot.ignored);
         }

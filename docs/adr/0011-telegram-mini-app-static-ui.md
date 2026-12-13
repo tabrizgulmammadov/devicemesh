@@ -29,7 +29,7 @@ Hard constraints that apply: two applications only; no custom backend; no paid s
 4. Bot to page: the bot puts a display snapshot in the URL fragment: `#s=<base64url(JSON)>`. A browser does not send the fragment to the host in the HTTP request ([RFC 3986 §3.5](https://www.rfc-editor.org/rfc/rfc3986#section-3.5)). The snapshot holds only display fields: alias, Device ID, OS, state, last seen, the snapshot time. The page shows "as of HH:MM".
 5. Page to bot: only `sendData`, with a small JSON value: `{"v":1,"op":"<op>","dev":"<Device ID>"}`. The bot parses it at the boundary into typed values, looks up the Device ID in the registry, and rejects unknown values. A `web_app_data` message passes the same owner-only filter as a text command.
 6. The bot treats the page as untrusted input, like typed text. For `restart` and `shutdown`, the bot sends its own confirm step in the chat with the alias and the full Device ID from the registry. The page cannot confirm a power operation.
-7. The page has a Content Security Policy: scripts only from itself and `telegram.org`, `connect-src 'none'`. The page cannot send data to any server.
+7. The page has a Content Security Policy: scripts only from itself and `telegram.org`, `connect-src 'none'`. The page cannot send data to any server. Changed by ADR 0021 (2026-12-13): `connect-src https://*.ts.net`, for the optional live mode to the owner's own bot.
 8. Text commands stay. The Mini App is an extra view, not a replacement.
 9. Remote desktop (Phase 4) does not use the Mini App. It needs a direct iroh path, and a browser has only a relay path.
 
