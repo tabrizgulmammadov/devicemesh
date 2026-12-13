@@ -239,8 +239,8 @@ pub fn pair(paths: &Paths, input: PairInput<'_>) -> Result<PairOutput, AgentErro
         device_public_key: key_to_text(&public),
         alias: config.alias.clone(),
         os: std::env::consts::OS.to_owned(),
-        // shortcut: OS version and addresses are empty until network discovery exists (phase 1 step 7).
-        os_version: String::new(),
+        // Addresses are empty: the endpoint is not bound at pairing. The start event after `run` reports them.
+        os_version: sysinfo::System::long_os_version().unwrap_or_default(),
         agent_version: AGENT_VERSION.to_owned(),
         addresses: Addresses::default(),
         created_at: input.now_ms,
