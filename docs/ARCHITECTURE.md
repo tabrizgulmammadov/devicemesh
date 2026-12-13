@@ -105,7 +105,7 @@ Every signed message from an agent carries `seq` from one counter on that agent:
 
 | Field | Source | Rule |
 |-------|--------|------|
-| `alias`, `os`, `os_version`, `agent_version` | `PAIR_REQUEST`, `BOOT`, `AGENT_UPDATED`, `Hello` | Newer `seq` wins |
+| `alias`, `os`, `os_version`, `agent_version` | `PAIR_REQUEST`, `BOOT`, `AGENT_UPDATED`, `Hello` | Newer `seq` wins. Now (2026-12-13): only `PAIR_REQUEST` carries `os` and `os_version`; `Hello` carries `agent_version`. An OS upgrade after pairing is not seen yet. |
 | `registered_at` | Owner approval | Set once |
 | `public_ipv4`, `public_ipv6`, `local_addrs`, `vpn_addrs` | `PAIR_REQUEST`, `BOOT`, `IP_CHANGED`, `VPN_CHANGED`, live status | Newer `seq` wins |
 | `last_boot_at` | `BOOT`, `Hello` | Newer `seq` wins |
