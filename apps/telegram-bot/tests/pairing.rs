@@ -451,6 +451,8 @@ fn mini_app_runs_an_operation_and_the_snapshot_shows_its_outcome() {
         dev["l"],
         serde_json::json!({ "op": "uptime", "r": "unreachable", "t": NOW + 5 })
     );
+    // The page shows when the bot last heard from the device.
+    assert_eq!(dev["w"], NOW);
     // Device output stays out of the page.
     assert!(!String::from_utf8(json).unwrap().contains("timed out"));
 }

@@ -8,6 +8,10 @@ This is the Telegram Mini App of DeviceMesh. DeviceMesh lets one owner manage th
 
 The page is a static user interface of the owner's own `devicemesh-bot`. It shows the device list that the bot puts in the link. It sends button actions back to the bot through Telegram.
 
+## Open it from the chat button
+
+Open the page with the **Open DeviceMesh** button under the message field of the bot chat. Only this launch can send actions back to the bot (Telegram `sendData`). Opened from the menu, the bot profile or a link, the page shows how to open it the right way.
+
 ## What the page does not do
 
 - It has no server code and stores no data.

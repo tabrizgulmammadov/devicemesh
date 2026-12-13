@@ -25,7 +25,8 @@ Scope: bot-to-agent connections over LAN and VPN paths only. No NAT traversal an
 8. Restart and shutdown with the journal and boot detection. Status: code, unit and loopback tests done 2026-12-08 (Windows). Linux and macOS: not checked. A real restart and shutdown on each OS: not done. ADR 0015 (Windows `shutdown.exe`) is Accepted.
 9. Service install on Windows, Linux, macOS. Status 2026-12-08: agent scripts in `scripts/install/<os>/` and the Windows `service` subcommand (ADR 0016, Proposed). Linux: tested in WSL Ubuntu 26.04. Windows and macOS: not run. Bot service 2026-12-09: `install-bot.*` scripts and the bot `service` subcommand; Linux tested in WSL; Windows, Linux and macOS: CI workflow `bot-service.yml` passed (CI run 48292209960); not run on a real machine.
 10. Resource measurement gate (ADR 0002). Status 2026-12-09: passed on Windows and Linux (WSL2): idle memory under 20 MiB, idle CPU near 0. macOS: not checked.
-11. Telegram Mini App UI (owner request 2026-12-08, ADR 0011 accepted 2026-12-08): spike, bot side, page.
+11. Telegram Mini App UI (owner request 2026-12-08, ADR 0011 accepted 2026-12-08): spike, bot side, page. Status 2026-12-13: page redesigned (owner request): filter tiles, device cards, a details sheet, Telegram bottom buttons, a launch check. Inside Telegram: not checked.
+12. Next: a Mini App that works from every launch and stays open (owner request 2026-12-13, ADR 0021 Proposed). Free path: the bot listens on 127.0.0.1, Tailscale Funnel publishes it with HTTPS, the page sends the Telegram `initData` and the bot checks it. Needs the owner to accept ADR 0021 (a new third party and a public endpoint), then the spike, threat model T25, the HTTP dependency decision, bot and page code.
 
 Done when: all Phase 1 cases in `docs/TESTING.md` pass on all three OSes, or the gap is written down.
 
