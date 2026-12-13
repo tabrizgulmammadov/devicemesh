@@ -40,7 +40,7 @@ Done when: all Phase 1 cases in `docs/TESTING.md` pass on all three OSes, or the
 
 ## Phase 3: advanced management
 
-- Key rotation for devices and the controller (ADR 0019). Status: device key done 2026-12-13 (Linux tests); controller key: open.
+- Key rotation for devices and the controller (ADR 0019). Status: device key and controller key done 2026-12-13 (Linux tests); real devices: not checked.
 - Controller key backup and move to another host.
 - Event payload encryption, if not done in Phase 1.
 - More operations, each with its own ADR and threat review.

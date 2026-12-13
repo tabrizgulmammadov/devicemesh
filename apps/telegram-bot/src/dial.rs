@@ -2,8 +2,8 @@
 //! The bot dials the device key; iroh proves the peer holds it. Relay off unless the owner set one.
 
 use devicemesh_protocol::{
-    ALPN, Ack, Addresses, Command, CommandId, DeviceId, Envelope, Hello, Kind, MAX_COMMAND_TTL_MS,
-    MAX_ENVELOPE_BYTES, Op, OpResult, OwnerId, SigningKey, VerifyingKey,
+    ALPN, Ack, Addresses, Command, CommandId, ControllerKeyChange, DeviceId, Envelope, Hello, Kind,
+    MAX_COMMAND_TTL_MS, MAX_ENVELOPE_BYTES, Op, OpResult, OwnerId, SigningKey, VerifyingKey,
 };
 use iroh::endpoint::presets;
 use iroh::{
@@ -105,19 +105,7 @@ pub async fn bind(
         .map_err(|e| DialError::Unreachable(err("bind")(&e)))
 }
 
-/// Run one command on one device (ADR 0006, "Command flow"). `ack`: results the bot journal
-/// already holds, so the device drops them from `Hello`.
-#[allow(clippy::too_many_arguments)]
-pub async fn run(
-    endpoint: &Endpoint,
-    controller: &SigningKey,
-    owner_id: OwnerId,
-    target: &Target,
-    op: Op,
-    command_id: CommandId,
-    ack: &[CommandId],
-    now_ms: impl Fn() -> u64,
-) -> Result<Answer, DialError> {
+fn endpoint_addr(target: &Target) -> Result<EndpointAddr, DialError> {
     if target.addrs.is_empty() && target.relay.is_none() {
         return Err(DialError::Unreachable(
             "no address known yet; the device reports it by email when its agent starts".into(),
@@ -132,6 +120,69 @@ pub async fn run(
     if let Some(url) = &target.relay {
         addr = addr.with_relay_url(url.clone());
     }
+    Ok(addr)
+}
+
+/// Move one device to a new controller key (ADR 0019). `endpoint` and `controller` are the old
+/// key, which the device pins now. Ok: the device stored the new key and accepts only it.
+pub async fn switch_controller(
+    endpoint: &Endpoint,
+    controller: &SigningKey,
+    target: &Target,
+    new: &SigningKey,
+) -> Result<(), DialError> {
+    let addr = endpoint_addr(target)?;
+    let change = ControllerKeyChange::new(target.device_id, &controller.verifying_key(), new);
+    let env = Envelope::seal(Kind::ControllerKey, &change, controller)
+        .map_err(|e| DialError::Unreachable(err("sign")(&e)))?;
+    let outcome = tokio::time::timeout(TIMEOUT, async {
+        let conn = endpoint
+            .connect(addr, ALPN)
+            .await
+            .map_err(|e| err("connect")(&e))?;
+        let mut uni = conn.accept_uni().await.map_err(|e| err("hello")(&e))?;
+        let bytes = uni
+            .read_to_end(MAX_ENVELOPE_BYTES)
+            .await
+            .map_err(|e| err("hello")(&e))?;
+        Envelope::from_bytes(&bytes)
+            .and_then(|e| e.open_from_device::<Hello>(Kind::Hello, target.device_id, &target.key))
+            .map_err(|e| err("hello")(&e))?;
+        let (mut send, mut recv) = conn.open_bi().await.map_err(|e| err("send")(&e))?;
+        send.write_all(&env.to_bytes())
+            .await
+            .map_err(|e| err("send")(&e))?;
+        send.finish().map_err(|e| err("send")(&e))?;
+        // The device finishes the stream only after the new key is on its disk.
+        let done = recv.read_to_end(0).await.map_err(|e| err("answer")(&e));
+        conn.close(0u32.into(), b"done");
+        done.map(drop)
+    })
+    .await;
+    match outcome {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(text)) => Err(DialError::NoResult(text)),
+        Err(_) => Err(DialError::NoResult(format!(
+            "no answer in {} s",
+            TIMEOUT.as_secs()
+        ))),
+    }
+}
+
+/// Run one command on one device (ADR 0006, "Command flow"). `ack`: results the bot journal
+/// already holds, so the device drops them from `Hello`.
+#[allow(clippy::too_many_arguments)]
+pub async fn run(
+    endpoint: &Endpoint,
+    controller: &SigningKey,
+    owner_id: OwnerId,
+    target: &Target,
+    op: Op,
+    command_id: CommandId,
+    ack: &[CommandId],
+    now_ms: impl Fn() -> u64,
+) -> Result<Answer, DialError> {
+    let addr = endpoint_addr(target)?;
     let sent = AtomicBool::new(false);
     let outcome = tokio::time::timeout(TIMEOUT, async {
         let conn = endpoint

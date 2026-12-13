@@ -70,6 +70,9 @@ pub const COMMANDS: [(&str, &str); 13] = [
 #[derive(Serialize, Deserialize)]
 pub struct Secret {
     controller_key: String,
+    /// The new controller key while a controller key change is open (ADR 0019).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    new_controller_key: Option<String>,
     pub bot_token: String,
     pub mail_password: String,
 }
@@ -77,6 +80,18 @@ pub struct Secret {
 impl Secret {
     pub fn controller_key(&self) -> Result<SigningKey, BotError> {
         Ok(secret_key_from_text(&self.controller_key)?)
+    }
+
+    /// The controller key whose public key is `public`. The journal says which key has which
+    /// role, so a crash between the journal and this file cannot swap them (ADR 0019).
+    pub fn signing_key_for(&self, public: &VerifyingKey) -> Result<Option<SigningKey>, BotError> {
+        for text in std::iter::once(&self.controller_key).chain(&self.new_controller_key) {
+            let key = secret_key_from_text(text)?;
+            if key.verifying_key() == *public {
+                return Ok(Some(key));
+            }
+        }
+        Ok(None)
     }
 }
 
@@ -216,6 +231,25 @@ enum Record {
         seq: u64,
         at: u64,
     },
+    /// `rotate-controller-key`: new pairing codes carry this key; each device moves to it
+    /// at its next dial (ADR 0019).
+    ControllerRotationStarted {
+        new_public_key: String,
+        at: u64,
+    },
+    /// `device_id` pins `public_key` as its controller key now.
+    ControllerKeySwitched {
+        device_id: DeviceId,
+        public_key: String,
+        at: u64,
+    },
+    /// The old controller key is gone. `stranded` devices still pinned it: they must pair again.
+    ControllerRotationFinished {
+        old_public_key: String,
+        new_public_key: String,
+        stranded: Vec<DeviceId>,
+        at: u64,
+    },
 }
 
 /// One command to send after [`Bot::handle`]: the dial is async and can take
@@ -229,6 +263,11 @@ pub struct Dial {
     pub ack: Vec<CommandId>,
     /// From `/connect`: a read-only `uptime` whose reply shows the path, not the uptime.
     pub probe: bool,
+    /// The controller key the device pins: the caller dials with this key.
+    pub controller: VerifyingKey,
+    /// Some: a controller key change is open and the device still pins `controller`. The caller
+    /// first moves it to this key, then dials with it (ADR 0019).
+    pub switch_to: Option<VerifyingKey>,
 }
 
 /// A new text for an operation message, after [`Bot::finish_dial`] or [`Bot::late_results`].
@@ -384,6 +423,7 @@ pub fn init(paths: &Paths, input: InitInput<'_>) -> Result<InitOutput, BotError>
         &paths.secret(),
         &Secret {
             controller_key: secret_key_to_text(&key),
+            new_controller_key: None,
             bot_token: input.bot_token,
             mail_password: input.mail_password,
         },
@@ -420,6 +460,104 @@ pub fn rebind_owner(paths: &Paths, now_ms: u64) -> Result<String, BotError> {
         ));
     }
     new_start_link(&mut journal, &config.bot_username, now_ms)
+}
+
+/// What `rotate-controller-key` did or found (ADR 0019).
+pub struct ControllerChange {
+    /// Fingerprint of the new controller key.
+    pub fingerprint: String,
+    /// True: this call started the change. False: it was open already.
+    pub started: bool,
+    /// Devices, by name, that still pin the old key.
+    pub waiting: Vec<String>,
+}
+
+/// Put each controller key of the secret file in the role the journal gives it, and drop a key
+/// the journal no longer names. A crash between the journal and the secret file leaves both keys.
+fn tidy_secret(secret: &mut Secret, bot: &Bot) -> Result<bool, BotError> {
+    let (current, new) = bot.controller_keys();
+    let Some(current_key) = secret.signing_key_for(&current)? else {
+        return Err(BotError::Usage(
+            "the secret file does not hold the controller key of the journal; restore it from a backup"
+                .into(),
+        ));
+    };
+    let new_key = match new {
+        Some(n) => secret.signing_key_for(&n)?.map(|k| secret_key_to_text(&k)),
+        None => None,
+    };
+    let tidy = Secret {
+        controller_key: secret_key_to_text(&current_key),
+        new_controller_key: new_key,
+        bot_token: secret.bot_token.clone(),
+        mail_password: secret.mail_password.clone(),
+    };
+    let changed = tidy.controller_key != secret.controller_key
+        || tidy.new_controller_key != secret.new_controller_key;
+    *secret = tidy;
+    Ok(changed)
+}
+
+/// `devicemesh-bot rotate-controller-key`: create a new controller key, or show the open change.
+/// The new key goes into the secret file first, then the journal (ADR 0019).
+pub fn rotate_controller_key(paths: &Paths, now_ms: u64) -> Result<ControllerChange, BotError> {
+    let (mut secret, _) = load(paths)?;
+    let mut bot = Bot::open(paths)?;
+    // A key from a cut earlier call is used again: the journal does not name it yet.
+    let (current, _) = bot.controller_keys();
+    let cut = match &secret.new_controller_key {
+        Some(text) => Some(secret_key_from_text(text)?).filter(|k| k.verifying_key() != current),
+        None => None,
+    };
+    tidy_secret(&mut secret, &bot)?;
+    let started = if let (_, Some(_)) = bot.controller_keys() {
+        false
+    } else {
+        let key = match cut {
+            Some(key) => key,
+            None => generate_signing_key()?,
+        };
+        secret.new_controller_key = Some(secret_key_to_text(&key));
+        save_json(&paths.secret(), &secret)?;
+        bot.start_controller_change(&key.verifying_key(), now_ms)?;
+        true
+    };
+    let (_, Some(new)) = bot.controller_keys() else {
+        return Err(BotError::Usage("no controller key change is open".into()));
+    };
+    Ok(ControllerChange {
+        fingerprint: fingerprint(&new),
+        started,
+        waiting: bot
+            .on_old_controller_key()
+            .into_iter()
+            .map(|id| bot.name(id))
+            .collect(),
+    })
+}
+
+/// `devicemesh-bot rotate-controller-key --finish`: the new key becomes the controller key and
+/// the old key leaves the secret file. Returns the devices, by name, that must pair again.
+pub fn finish_controller_key(paths: &Paths, now_ms: u64) -> Result<Vec<String>, BotError> {
+    let (mut secret, _) = load(paths)?;
+    let mut bot = Bot::open(paths)?;
+    tidy_secret(&mut secret, &bot)?;
+    let stranded = bot.finish_controller_change(now_ms)?;
+    tidy_secret(&mut secret, &bot)?;
+    save_json(&paths.secret(), &secret)?;
+    Ok(stranded.into_iter().map(|id| bot.name(id)).collect())
+}
+
+/// The running bot ends a change once every device has the new key (ADR 0019).
+pub fn finish_controller_key_in_run(
+    paths: &Paths,
+    bot: &mut Bot,
+    now_ms: u64,
+) -> Result<(), BotError> {
+    let (mut secret, _) = load(paths)?;
+    bot.finish_controller_change(now_ms)?;
+    tidy_secret(&mut secret, bot)?;
+    Ok(save_json(&paths.secret(), &secret)?)
 }
 
 /// `devicemesh-bot set-mail-password`: replace the mailbox app password, for
@@ -470,6 +608,10 @@ pub struct Bot {
     journal: Journal,
     paths: Paths,
     controller_key: VerifyingKey,
+    /// The new controller key while a change is open (ADR 0019).
+    new_controller: Option<VerifyingKey>,
+    /// Devices that could not take the new controller key at this bot run: told once.
+    switch_failed: HashSet<DeviceId>,
     pub owner_id: OwnerId,
     pub owner_user: Option<i64>,
     /// Hash and expiry of the open `/start` token.
@@ -513,6 +655,7 @@ impl Bot {
         let (journal, records) = Journal::open::<Record>(&paths.journal())?;
         let mut owner_id = None;
         let mut controller = None;
+        let mut new_controller = None;
         let mut decisions = Vec::new();
         let mut owner_user = None;
         let mut start = None;
@@ -576,6 +719,16 @@ impl Bot {
                     rotations.remove(&rotation.command_id);
                     decisions.push(r);
                 }
+                Record::ControllerRotationStarted { new_public_key, .. } => {
+                    new_controller = Some(new_public_key);
+                }
+                Record::ControllerRotationFinished {
+                    ref new_public_key, ..
+                } => {
+                    controller = Some(new_public_key.clone());
+                    new_controller = None;
+                    decisions.push(r);
+                }
                 r => decisions.push(r),
             }
         }
@@ -602,6 +755,21 @@ impl Bot {
                     seq,
                     ..
                 } => registry.rotate_key(device_id, &rotation, seq).map(drop),
+                Record::ControllerKeySwitched {
+                    device_id,
+                    public_key,
+                    ..
+                } => registry.set_controller_key(device_id, &public_key),
+                Record::ControllerRotationFinished {
+                    old_public_key,
+                    stranded,
+                    ..
+                } => {
+                    for id in stranded {
+                        let _ = registry.set_controller_key(id, &old_public_key);
+                    }
+                    Ok(())
+                }
                 _ => Ok(()),
             };
         }
@@ -609,6 +777,8 @@ impl Bot {
             journal,
             paths: Paths::new(paths.dir.clone()),
             controller_key: key_from_text(&controller)?,
+            new_controller: new_controller.as_deref().map(key_from_text).transpose()?,
+            switch_failed: HashSet::new(),
             owner_id,
             owner_user,
             start,
@@ -1084,7 +1254,8 @@ impl Bot {
             pairing_id: PairingId::new(),
             secret: random_bytes()?,
             owner_id: self.owner_id,
-            controller_key: self.controller_key,
+            // A new device gets the new key at once while a change is open (ADR 0019).
+            controller_key: self.new_controller.unwrap_or(self.controller_key),
             expires_at: now_ms + PAIRING_TTL_MS,
         };
         let encoded = code.encode();
@@ -1120,7 +1291,7 @@ impl Bot {
                     .into(),
             ));
         };
-        self.pairing.remove(i);
+        let code_key = self.pairing.remove(i).controller_key;
         self.keys = Keys::App;
         let Some(req) = checked else {
             return Ok(Ok(
@@ -1146,6 +1317,9 @@ impl Bot {
             request: Box::new(req.clone()),
             at: now_ms,
         })?;
+        if code_key != self.controller_key {
+            self.controller_switched_to(req.device_id, &code_key, now_ms)?;
+        }
         let id = req.device_id;
         Ok(Ok(format!(
             "Pairing request\nDevice: {} ({})\nDevice ID: {id}\nFingerprint: {print}\n\n\
@@ -1312,6 +1486,11 @@ impl Bot {
                 .map_or_else(Vec::new, |f| dial::socket_addrs(&f.value)),
             relay: self.relay.clone(),
         };
+        let pinned = rec
+            .controller_key
+            .as_deref()
+            .map_or(Ok(self.controller_key), key_from_text)?;
+        let switch_to = self.new_controller.filter(|n| *n != pinned);
         let command_id = CommandId::new();
         self.journal.append(&Record::CommandSent {
             update_id,
@@ -1333,8 +1512,126 @@ impl Bot {
             target,
             ack: self.to_ack.remove(&id).unwrap_or_default(),
             probe,
+            controller: pinned,
+            switch_to,
         });
         Ok(())
+    }
+
+    /// The controller keys: the current one, and the new one while a change is open (ADR 0019).
+    pub fn controller_keys(&self) -> (VerifyingKey, Option<VerifyingKey>) {
+        (self.controller_key, self.new_controller)
+    }
+
+    fn controller_switched_to(
+        &mut self,
+        device_id: DeviceId,
+        key: &VerifyingKey,
+        now_ms: u64,
+    ) -> Result<(), BotError> {
+        let public_key = key_to_text(key);
+        self.journal.append(&Record::ControllerKeySwitched {
+            device_id,
+            public_key: public_key.clone(),
+            at: now_ms,
+        })?;
+        self.state
+            .registry
+            .set_controller_key(device_id, &public_key)
+            .map_err(BotError::Usage)?;
+        self.state.save(&self.paths)
+    }
+
+    /// The outcome of moving `device` to the new controller key before its dial (ADR 0019).
+    /// A note for the owner the first time a device fails at this bot run.
+    pub fn controller_switched(
+        &mut self,
+        device: DeviceId,
+        outcome: Result<(), dial::DialError>,
+        now_ms: u64,
+    ) -> Result<Option<String>, BotError> {
+        let Some(new) = self.new_controller else {
+            return Ok(None);
+        };
+        match outcome {
+            Ok(()) => {
+                self.switch_failed.remove(&device);
+                self.controller_switched_to(device, &new, now_ms)?;
+                Ok(None)
+            }
+            Err(e) if self.switch_failed.insert(device) => Ok(Some(format!(
+                "{} did not take the new controller key ({e}). The command used the old key. \
+                 An agent older than this bot cannot change it: update the agent.",
+                self.name(device)
+            ))),
+            Err(_) => Ok(None),
+        }
+    }
+
+    /// Devices that still pin the old controller key while a change is open: pending and active.
+    pub fn on_old_controller_key(&self) -> Vec<DeviceId> {
+        let Some(new) = self.new_controller else {
+            return Vec::new();
+        };
+        let new = key_to_text(&new);
+        self.state
+            .registry
+            .devices()
+            .filter(|d| d.auth != AuthState::Revoked && d.controller_key.as_ref() != Some(&new))
+            .map(|d| d.device_id)
+            .collect()
+    }
+
+    /// True while a controller key change is open and no device pins the old key.
+    pub fn controller_change_complete(&self) -> bool {
+        self.new_controller.is_some() && self.on_old_controller_key().is_empty()
+    }
+
+    /// `rotate-controller-key`: journal the new key (ADR 0019). The secret file holds it already.
+    pub fn start_controller_change(
+        &mut self,
+        new: &VerifyingKey,
+        now_ms: u64,
+    ) -> Result<(), BotError> {
+        if self.new_controller.is_some() {
+            return Err(BotError::Usage(
+                "a controller key change is already open; run `rotate-controller-key --finish` to end it"
+                    .into(),
+            ));
+        }
+        self.journal.append(&Record::ControllerRotationStarted {
+            new_public_key: key_to_text(new),
+            at: now_ms,
+        })?;
+        self.new_controller = Some(*new);
+        Ok(())
+    }
+
+    /// End the change: the new key becomes the controller key. Devices that still pin the old
+    /// key are listed in the journal and returned: the bot can no longer reach them.
+    /// The caller then drops the old key from the secret file.
+    pub fn finish_controller_change(&mut self, now_ms: u64) -> Result<Vec<DeviceId>, BotError> {
+        let Some(new) = self.new_controller else {
+            return Err(BotError::Usage("no controller key change is open".into()));
+        };
+        let stranded = self.on_old_controller_key();
+        let old_public_key = key_to_text(&self.controller_key);
+        self.journal.append(&Record::ControllerRotationFinished {
+            old_public_key: old_public_key.clone(),
+            new_public_key: key_to_text(&new),
+            stranded: stranded.clone(),
+            at: now_ms,
+        })?;
+        for id in &stranded {
+            self.state
+                .registry
+                .set_controller_key(*id, &old_public_key)
+                .map_err(BotError::Usage)?;
+        }
+        self.state.save(&self.paths)?;
+        self.controller_key = new;
+        self.new_controller = None;
+        Ok(stranded)
     }
 
     fn device_list(&self) -> String {
@@ -1394,7 +1691,7 @@ impl Bot {
         format!("{base}#s={}", bytes_to_text(snap.to_string().as_bytes()))
     }
 
-    fn name(&self, id: DeviceId) -> String {
+    pub fn name(&self, id: DeviceId) -> String {
         self.state
             .registry
             .get(id)

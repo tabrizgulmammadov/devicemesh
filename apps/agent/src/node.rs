@@ -6,13 +6,13 @@ use crate::{
     power, queue, stun,
 };
 use devicemesh_protocol::{
-    ALPN, Ack, Addresses, Command, CommandId, DeviceId, Envelope, Event, EventData, EventId, Hello,
-    KeyRotation, Kind, MAX_ENVELOPE_BYTES, Op, OpResult, OpState, OwnerId, RECOVERED_AGENT_CRASH,
-    RECOVERED_NETWORK_OUTAGE, SECURITY_STATE_RESET, SigningKey, VerifyingKey, bytes_to_text,
-    check_command, generate_signing_key, key_from_text, next_seq, random_bytes,
-    secret_key_from_text,
+    ALPN, Ack, Addresses, Command, CommandId, ControllerKeyChange, DeviceId, Envelope, Event,
+    EventData, EventId, Hello, KeyRotation, Kind, MAX_ENVELOPE_BYTES, Op, OpResult, OpState,
+    OwnerId, RECOVERED_AGENT_CRASH, RECOVERED_NETWORK_OUTAGE, SECURITY_STATE_RESET, SigningKey,
+    VerifyingKey, bytes_to_text, check_command, fingerprint, generate_signing_key, key_from_text,
+    key_to_text, next_seq, random_bytes, secret_key_from_text,
 };
-use devicemesh_store::{Journal, Loaded, load_json, save_json};
+use devicemesh_store::{Journal, Loaded, StoreError, load_json, save_json, write_atomic};
 use iroh::endpoint::{BindOpts, Connection, IncomingAddr, presets};
 use iroh::{Endpoint, RelayMap, RelayMode, RelayUrl, SecretKey, Watcher};
 use serde::{Deserialize, Serialize};
@@ -218,7 +218,6 @@ pub struct Agent {
     device_id: DeviceId,
     owner_id: OwnerId,
     alias: String,
-    controller: VerifyingKey,
     stun_servers: Vec<String>,
     /// The OS call for restart and shutdown. Tests replace it.
     pub power: fn(Op) -> Result<(), String>,
@@ -230,6 +229,8 @@ pub struct Agent {
 }
 
 struct Inner {
+    /// The pinned controller key. A `ControllerKey` message replaces it (ADR 0019).
+    controller: VerifyingKey,
     /// The device key. A rotation replaces it after the result went out.
     key: SigningKey,
     /// The new key of a rotation whose result is still on the way. A second rotation waits for it.
@@ -305,12 +306,12 @@ impl Agent {
             device_id: secret.device_id,
             owner_id: config.owner_id,
             alias: config.alias.clone(),
-            controller: key_from_text(&config.controller_key)?,
             stun_servers: config.stun_servers.clone(),
             power: power::request,
             power_window_ms: power::WINDOW_MS,
             rotated: Notify::new(),
             inner: Mutex::new(Inner {
+                controller: key_from_text(&config.controller_key)?,
                 key: secret.signing_key()?,
                 next_key: None,
                 public_ipv4: state.sent_public_ipv4,
@@ -410,6 +411,43 @@ impl Agent {
     }
 
     /// The rotation result went out (or its connection broke): use the new key from now on.
+    /// The pinned controller key.
+    pub fn controller(&self) -> Result<VerifyingKey, AgentError> {
+        Ok(self.lock()?.controller)
+    }
+
+    /// The controller moves this device to a new controller key (ADR 0019). The old key signed
+    /// the message and the new key signed the proof. `config.toml` gets the new key in one
+    /// atomic write before the agent uses it; only the key text changes in the file.
+    fn controller_change(&self, env: &Envelope) -> Result<(), AgentError> {
+        let mut inner = self.lock()?;
+        let old = inner.controller;
+        let change: ControllerKeyChange = env.open(Kind::ControllerKey, &old)?;
+        let new = change.verify(self.device_id, &old)?;
+        let path = self.paths.config();
+        let text = std::fs::read_to_string(&path).map_err(StoreError::Io)?;
+        let (old_text, new_text) = (key_to_text(&old), key_to_text(&new));
+        if text.matches(old_text.as_str()).count() != 1 {
+            return Err(AgentError::Usage(format!(
+                "{} does not hold the controller key once",
+                path.display()
+            )));
+        }
+        let changed = text.replace(&old_text, &new_text);
+        let config: Config =
+            toml::from_str(&changed).map_err(|e| AgentError::Usage(e.to_string()))?;
+        if config.controller_key != new_text {
+            return Err(AgentError::Usage(format!(
+                "{}: the controller key did not change",
+                path.display()
+            )));
+        }
+        write_atomic(&path, changed.as_bytes())?;
+        inner.controller = new;
+        devicemesh_store::log_line!("New controller key: {}", fingerprint(&new));
+        Ok(())
+    }
+
     fn switch_key(&self) -> Result<(), AgentError> {
         let mut inner = self.lock()?;
         if let Some(key) = inner.next_key.take() {
@@ -629,7 +667,7 @@ impl Agent {
         endpoint: &Endpoint,
     ) -> Result<(), AgentError> {
         let net = |e: &dyn std::fmt::Display| AgentError::Net(e.to_string());
-        if conn.remote_id().as_bytes() != self.controller.as_bytes() {
+        if conn.remote_id().as_bytes() != self.controller()?.as_bytes() {
             conn.close(1u32.into(), b"not the controller");
             return Err(AgentError::Net(
                 "connection from a key that is not the controller".into(),
@@ -668,6 +706,13 @@ impl Agent {
             if env.kind == Kind::Ack {
                 self.ack(&env)?;
                 send.finish().map_err(|e| net(&e))?;
+                continue;
+            }
+            if env.kind == Kind::ControllerKey {
+                // From now on only the new key may connect; the bot closes this connection.
+                self.controller_change(&env)?;
+                send.finish().map_err(|e| net(&e))?;
+                let _ = tokio::time::timeout(Duration::from_secs(5), send.stopped()).await;
                 continue;
             }
             let (result, after) = self.command(&env, &nonce, endpoint).await?;
@@ -745,7 +790,7 @@ impl Agent {
 
     /// The controller stored these results. A copied `Ack` only removes results it already has.
     fn ack(&self, env: &Envelope) -> Result<(), AgentError> {
-        let ack: Ack = env.open(Kind::Ack, &self.controller)?;
+        let ack: Ack = env.open(Kind::Ack, &self.controller()?)?;
         if ack.target != self.device_id {
             return Err(AgentError::Net("acknowledgement for another device".into()));
         }
@@ -775,7 +820,7 @@ impl Agent {
         nonce: &str,
         endpoint: &Endpoint,
     ) -> Result<(OpResult, After), AgentError> {
-        let cmd: Command = env.open(Kind::Command, &self.controller)?;
+        let cmd: Command = env.open(Kind::Command, &self.controller()?)?;
         let now = crate::now_ms();
         let checked = check_command(&cmd, self.device_id, self.owner_id, nonce, now);
         {

@@ -1,4 +1,4 @@
-//! Device key rotation (ADR 0019).
+//! Device key and controller key rotation (ADR 0019).
 
 use crate::{CommandId, DeviceId, Error, b64, key_from_text, key_to_text};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
@@ -62,6 +62,61 @@ impl KeyRotation {
         }
         let sig = Signature::from_bytes(&b64::decode_array::<64>(&self.proof)?);
         new.verify_strict(&proof_bytes(device, old, &new, self.command_id), &sig)
+            .map_err(|_| Error::BadSignature)?;
+        Ok(new)
+    }
+}
+
+/// Signature domain of the controller key proof.
+const CONTROLLER_DOMAIN: &[u8] = b"devicemesh/v1/controller\0";
+
+/// The controller moves one device to a new controller key. The old controller key signs
+/// the `ControllerKey` envelope that carries this; the new key signs `proof`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ControllerKeyChange {
+    pub target: DeviceId,
+    /// Public keys, base64url.
+    pub old_key: String,
+    pub new_key: String,
+    /// Ed25519 signature by the new key, base64url.
+    pub proof: String,
+}
+
+fn controller_bytes(target: DeviceId, old: &VerifyingKey, new: &VerifyingKey) -> Vec<u8> {
+    let mut out = CONTROLLER_DOMAIN.to_vec();
+    out.extend_from_slice(target.as_bytes());
+    out.extend_from_slice(old.as_bytes());
+    out.extend_from_slice(new.as_bytes());
+    out
+}
+
+impl ControllerKeyChange {
+    pub fn new(target: DeviceId, old: &VerifyingKey, new: &SigningKey) -> Self {
+        let new_public = new.verifying_key();
+        let sig = new.sign(&controller_bytes(target, old, &new_public));
+        Self {
+            target,
+            old_key: key_to_text(old),
+            new_key: key_to_text(&new_public),
+            proof: b64::encode(&sig.to_bytes()),
+        }
+    }
+
+    /// The new controller key, if the proof holds for `device` moving away from `old`.
+    /// The caller must also check that `old` signed the envelope that carried this.
+    pub fn verify(&self, device: DeviceId, old: &VerifyingKey) -> Result<VerifyingKey, Error> {
+        if self.target != device {
+            return Err(Error::DeviceMismatch);
+        }
+        if key_from_text(&self.old_key)? != *old {
+            return Err(Error::SignerMismatch);
+        }
+        let new = key_from_text(&self.new_key)?;
+        if new == *old {
+            return Err(Error::Malformed("new key equals the old key".into()));
+        }
+        let sig = Signature::from_bytes(&b64::decode_array::<64>(&self.proof)?);
+        new.verify_strict(&controller_bytes(device, old, &new), &sig)
             .map_err(|_| Error::BadSignature)?;
         Ok(new)
     }

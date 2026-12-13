@@ -469,3 +469,60 @@ fn key_rotation_travels_in_a_result_and_an_event() {
     assert_eq!(data.type_name(), "KEY_ROTATED");
     assert!(!EventData::is_replaceable_type(data.type_name()));
 }
+
+#[test]
+fn controller_key_change_needs_the_new_key_names_the_device_and_travels_signed_by_the_old_key() {
+    let (old, new) = (
+        generate_signing_key().unwrap(),
+        generate_signing_key().unwrap(),
+    );
+    let device = DeviceId::new();
+    let c = ControllerKeyChange::new(device, &old.verifying_key(), &new);
+    let env = Envelope::seal(Kind::ControllerKey, &c, &old).unwrap();
+    let opened: ControllerKeyChange = Envelope::from_bytes(&env.to_bytes())
+        .unwrap()
+        .open(Kind::ControllerKey, &old.verifying_key())
+        .unwrap();
+    assert_eq!(
+        opened.verify(device, &old.verifying_key()).unwrap(),
+        new.verifying_key()
+    );
+    // The new key alone cannot sign the envelope, and an Ack cannot pass as one.
+    let by_new = Envelope::seal(Kind::ControllerKey, &c, &new).unwrap();
+    assert!(
+        by_new
+            .open::<ControllerKeyChange>(Kind::ControllerKey, &old.verifying_key())
+            .is_err()
+    );
+    assert!(
+        env.open::<ControllerKeyChange>(Kind::Ack, &old.verifying_key())
+            .is_err()
+    );
+    assert_eq!(
+        c.verify(DeviceId::new(), &old.verifying_key()),
+        Err(Error::DeviceMismatch)
+    );
+    let stranger = generate_signing_key().unwrap();
+    assert_eq!(
+        c.verify(device, &stranger.verifying_key()),
+        Err(Error::SignerMismatch)
+    );
+    let swapped = ControllerKeyChange {
+        new_key: key_to_text(&stranger.verifying_key()),
+        ..c.clone()
+    };
+    assert_eq!(
+        swapped.verify(device, &old.verifying_key()),
+        Err(Error::BadSignature)
+    );
+    // A device key proof for the same keys is not a controller key proof.
+    let device_proof = KeyRotation::new(device, CommandId::new(), &old.verifying_key(), &new);
+    let mixed = ControllerKeyChange {
+        proof: device_proof.proof,
+        ..c
+    };
+    assert_eq!(
+        mixed.verify(device, &old.verifying_key()),
+        Err(Error::BadSignature)
+    );
+}
