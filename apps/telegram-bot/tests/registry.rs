@@ -292,3 +292,49 @@ fn security_event_of_a_device_is_a_note_that_names_only_a_known_kind() {
         "the device reports a security event of a kind this bot does not know; count 2"
     );
 }
+
+fn version_of(reg: &Registry, id: DeviceId) -> Option<String> {
+    Some(reg.get(id)?.agent_version.as_ref()?.value.clone())
+}
+
+#[test]
+fn hello_with_a_lower_seq_than_an_applied_email_does_not_overwrite_newer_fields() {
+    let mut reg = Registry::new(OwnerId::new());
+    let a = device(&mut reg, "A", true);
+    let ev = Event {
+        owner_id: reg.owner_id.unwrap(),
+        device_id: a.id,
+        event_id: EventId::new(),
+        seq: NOW + 10,
+        boot_id: "b".into(),
+        created_at: NOW + 10,
+        agent_version: "0.3.0".into(),
+        data: EventData::IpChanged {
+            addresses: public("1.1.1.1"),
+        },
+    };
+    let env = Envelope::seal(Kind::Event, &ev, &a.key).unwrap();
+    assert!(matches!(
+        reg.accept_event(&env),
+        Outcome::Applied { changed: true, .. }
+    ));
+
+    // A live Hello sent before that email: the email value stays.
+    assert!(!reg.accept_hello(a.id, NOW + 5, "0.2.0"));
+    assert_eq!(version_of(&reg, a.id).as_deref(), Some("0.3.0"));
+    // A newer Hello wins.
+    assert!(reg.accept_hello(a.id, NOW + 20, "0.4.0"));
+    assert_eq!(version_of(&reg, a.id).as_deref(), Some("0.4.0"));
+    // An email that was delayed past that Hello changes no field the Hello set.
+    reg.accept_event(&ip_event(&reg, &a, a.id, NOW + 15, "2.2.2.2"));
+    assert_eq!(version_of(&reg, a.id).as_deref(), Some("0.4.0"));
+    assert_eq!(ip_of(&reg, a.id).as_deref(), Some("2.2.2.2"));
+
+    // Only an authorized device: a pending or revoked one keeps its record.
+    let p = device(&mut reg, "P", false);
+    assert!(!reg.accept_hello(p.id, NOW + 30, "9.9.9"));
+    assert_eq!(version_of(&reg, p.id).as_deref(), Some("0.1.0"));
+    reg.revoke(a.id).unwrap();
+    assert!(!reg.accept_hello(a.id, NOW + 40, "9.9.9"));
+    assert_eq!(version_of(&reg, a.id).as_deref(), Some("0.4.0"));
+}
