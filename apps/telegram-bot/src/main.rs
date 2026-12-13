@@ -45,6 +45,25 @@ fn buttons(config: &Config, bot: &Bot, keys: &Keys) -> Option<serde_json::Value>
     telegram::markup(keys, url.as_deref())
 }
 
+/// Send what waits, journal the operation messages it sent, and edit those whose
+/// restart or shutdown got its final result. A failed edit keeps the old text: the note has the result.
+async fn send_all(
+    tg: &Telegram,
+    config: &Config,
+    bot: &mut Bot,
+    outbox: &mut Outbox,
+) -> Result<(), BotError> {
+    for (command, chat, id) in outbox.flush(tg, |k| buttons(config, bot, k)).await {
+        bot.op_message(command, chat, id)?;
+    }
+    for e in bot.take_edits() {
+        if let Err(err) = tg.edit_message_text(e.chat_id, e.message_id, &e.text).await {
+            eprintln!("{err}; the operation message keeps its old text");
+        }
+    }
+    Ok(())
+}
+
 /// Delete the messages that show a pairing code that no longer works (TELEGRAM_INTEGRATION.md).
 async fn delete_closed_codes(tg: &Telegram, bot: &mut Bot) {
     for (chat, message_id) in bot.take_closed_codes(now_ms()) {
@@ -211,7 +230,7 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
             outbox.push(chat, note, Keys::App);
         }
     }
-    outbox.flush(&tg, |k| buttons(&config, &bot, k)).await;
+    send_all(&tg, &config, &mut bot, &mut outbox).await?;
     let controller = secret.controller_key()?;
     let endpoint = dial::bind(&controller).await?;
     let (done_tx, mut done_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -223,14 +242,18 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
             r = tg.get_updates(bot.offset()) => r,
             _ = mail_tick.tick() => {
                 poll_mail(paths, &config, &secret, &mut bot, &mut outbox, &mut labels).await?;
-                outbox.flush(&tg, |k| buttons(&config, &bot, k)).await;
+                send_all(&tg, &config, &mut bot, &mut outbox).await?;
                 delete_closed_codes(&tg, &mut bot).await;
                 continue;
             }
             Some((d, result)) = done_rx.recv() => {
                 let text = bot.finish_dial(&d, result, now_ms())?;
-                outbox.push(d.chat_id, text, Keys::App);
-                outbox.flush(&tg, |k| buttons(&config, &bot, k)).await;
+                if bot.awaits_result(d.command_id) {
+                    outbox.push_op(d.chat_id, text, Keys::App, d.command_id);
+                } else {
+                    outbox.push(d.chat_id, text, Keys::App);
+                }
+                send_all(&tg, &config, &mut bot, &mut outbox).await?;
                 continue;
             }
         };
@@ -269,7 +292,7 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
                 None => {}
             }
         }
-        outbox.flush(&tg, |k| buttons(&config, &bot, k)).await;
+        send_all(&tg, &config, &mut bot, &mut outbox).await?;
         delete_closed_codes(&tg, &mut bot).await;
         // A dial can take dial::TIMEOUT, so it runs beside the Telegram poll.
         for d in bot.take_dials() {
