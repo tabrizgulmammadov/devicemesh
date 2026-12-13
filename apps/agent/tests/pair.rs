@@ -64,6 +64,8 @@ fn pair_queues_a_request_that_the_bot_side_accepts() {
     let req = code.verify_request(&items[0].envelope, NOW + 1).unwrap();
     assert_eq!(req.device_id, out.device_id);
     assert_eq!(req.alias, "OFFICE-PC");
+    assert_eq!(req.os, std::env::consts::OS);
+    assert!(!req.os_version.is_empty(), "OS version missing");
     assert_eq!(
         fingerprint(&key_from_text(&req.device_public_key).unwrap()),
         out.fingerprint
