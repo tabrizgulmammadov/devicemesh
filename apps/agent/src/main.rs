@@ -24,12 +24,12 @@ async fn run_agent(
     let (secret, config) = load(&paths)?;
     let agent = Arc::new(Agent::open(&paths, &secret, &config)?);
     let endpoint = bind(&secret.signing_key()?, config.listen_port).await?;
-    println!("Listening on {:?}", endpoint.bound_sockets());
+    devicemesh_store::log_line!("Listening on {:?}", endpoint.bound_sockets());
     if let Err(e) = agent.refresh_public_ipv4(now_ms()).await {
-        eprintln!("{e}");
+        devicemesh_store::log_line!("{e}");
     }
     for event in agent.queue_start(&endpoint, now_ms())? {
-        println!("{event} queued.");
+        devicemesh_store::log_line!("{event} queued.");
     }
     let wake = Arc::new(Notify::new());
     // iroh follows the OS network changes; IP_CHANGED goes out once the new set is stable.
@@ -44,15 +44,15 @@ async fn run_agent(
                 _ = tokio::time::sleep(a.next_public_ipv4_ask()) => {}
             }
             if let Err(err) = a.refresh_public_ipv4(now_ms()).await {
-                eprintln!("{err}");
+                devicemesh_store::log_line!("{err}");
             }
             match a.queue_addr_change(&e, now_ms()) {
                 Ok(true) => {
-                    println!("Address event queued.");
+                    devicemesh_store::log_line!("Address event queued.");
                     w.notify_one();
                 }
                 Ok(false) => {}
-                Err(err) => eprintln!("Address event not queued: {err}"),
+                Err(err) => devicemesh_store::log_line!("Address event not queued: {err}"),
             }
         }
     });
@@ -70,7 +70,7 @@ async fn run_agent(
                 wake,
             ));
         }
-        Err(e) => eprintln!("Mail not sent: {e}"),
+        Err(e) => devicemesh_store::log_line!("Mail not sent: {e}"),
     }
     tokio::select! {
         () = serve(agent.clone(), endpoint) => {}
@@ -117,7 +117,13 @@ fn run_service(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
             Command::Start => {
                 let (stop, dir) = (stop.clone(), paths.dir.clone());
                 worker = Some(std::thread::spawn(move || {
+                    // stderr is lost in service mode: log lines go to a capped file (ADR 0016).
                     let log = dir.join("service.log");
+                    if let Err(e) =
+                        devicemesh_store::log::to_file(log, devicemesh_store::log::MAX_LOG_BYTES)
+                    {
+                        devicemesh_store::log_line!("service log not opened: {e}");
+                    }
                     let result = runtime().map_err(Into::into).and_then(|rt| {
                         let r = rt.block_on(run_agent(Paths::new(dir), stop.notified()));
                         // A mail send still in progress must not hold the stop past the SCM wait.
@@ -125,13 +131,7 @@ fn run_service(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
                         r
                     });
                     if let Err(e) = result {
-                        use std::io::Write;
-                        // shortcut: only the fatal start error is logged in service mode; a log file with rotation comes later.
-                        let _ = std::fs::OpenOptions::new()
-                            .create(true)
-                            .append(true)
-                            .open(log)
-                            .and_then(|mut f| writeln!(f, "{} {e}", now_ms()));
+                        devicemesh_store::log_line!("{e}");
                         // The SCM records an unexpected exit and applies the failure actions.
                         std::process::exit(1);
                     }
@@ -229,7 +229,7 @@ fn main() -> ExitCode {
     match run(std::env::args().skip(1).collect()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("{e}");
+            devicemesh_store::log_line!("{e}");
             ExitCode::FAILURE
         }
     }

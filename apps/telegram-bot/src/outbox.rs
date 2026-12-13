@@ -26,7 +26,7 @@ pub async fn deliver(
 ) -> Result<i64, TelegramError> {
     match tg.send_message(chat, text, markup.as_ref()).await {
         Err(e) if markup.is_some() && !e.later() => {
-            eprintln!("{e}; sending without buttons");
+            devicemesh_store::log_line!("{e}; sending without buttons");
             tg.send_message(chat, text, None).await
         }
         r => r,
@@ -55,7 +55,7 @@ impl Outbox {
     fn add(&mut self, chat: i64, text: String, keys: Keys, command: Option<CommandId>) {
         if self.0.len() == MAX_WAITING {
             self.0.pop_front();
-            eprintln!("Outbox full: the oldest unsent message is dropped.");
+            devicemesh_store::log_line!("Outbox full: the oldest unsent message is dropped.");
         }
         self.0.push_back((chat, text, keys, command));
     }
@@ -72,10 +72,10 @@ impl Outbox {
             match deliver(tg, *chat, text, markup(keys)).await {
                 Ok(id) => sent.extend(command.map(|c| (c, *chat, id))),
                 Err(e) if e.later() => {
-                    eprintln!("{e}; {} message(s) wait", self.0.len());
+                    devicemesh_store::log_line!("{e}; {} message(s) wait", self.0.len());
                     return sent;
                 }
-                Err(e) => eprintln!("{e}; message dropped"),
+                Err(e) => devicemesh_store::log_line!("{e}; message dropped"),
             }
             self.0.pop_front();
         }

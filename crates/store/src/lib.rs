@@ -1,6 +1,8 @@
 //! Local persistence shared by the agent and the bot (ADR 0008):
 //! atomic JSON state files with a `.bak` fallback, and an append-only
-//! JSON-lines journal with a CRC32 per line.
+//! JSON-lines journal with a CRC32 per line. `log` holds the log lines of both programs.
+
+pub mod log;
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
