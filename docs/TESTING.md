@@ -101,6 +101,11 @@ Rules:
 - [ ] Device key rotation on a real device on Windows and macOS. (Not checked)
 - [ ] Controller key change with a running service bot and real devices. (Not checked)
 
+### Email privacy (ADR 0023)
+
+- [x] The agent's mail body is sealed to the pinned controller key: the addresses are not in the mail, the bot opens it with that key and the signature still verifies. Another controller key cannot open it. During a key change the bot opens mail to the old or the new key. A changed body, a low-order ephemeral key and a body to another key are rejected. A plain body from an older agent is still read. (`crates/protocol/tests/protocol.rs`, `src/sealed.rs`, `apps/agent/tests/pair.rs`, `apps/telegram-bot/tests/mail.rs`, Linux, 2026-12-13)
+- [ ] A sealed event through real Gmail reaches the bot and updates the registry.
+
 ### Telegram
 
 - [x] Update from a user who is not the owner: ignored, counter increases. (`apps/telegram-bot/tests/bot.rs`, Windows)

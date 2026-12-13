@@ -9,6 +9,7 @@ mod msg;
 mod pairing;
 mod rotate;
 mod rules;
+mod sealed;
 
 pub use ed25519_dalek::{SigningKey, VerifyingKey};
 pub use envelope::{
@@ -22,6 +23,7 @@ pub use msg::{
 pub use pairing::{PairingCode, pair_mac};
 pub use rotate::{ControllerKeyChange, KeyRotation};
 pub use rules::{CLOCK_SKEW_MS, MAX_COMMAND_TTL_MS, check_command, next_seq};
+pub use sealed::{SEALED_BEGIN, SEALED_END};
 
 /// iroh ALPN of the bot-to-agent connection. A new wire format gets a new value.
 pub const ALPN: &[u8] = b"devicemesh/1";
@@ -49,6 +51,8 @@ pub enum Error {
     PairingExpired,
     #[error("random number generator failed")]
     Rng,
+    #[error("sealed mail body is not for a controller key of this bot, or was changed")]
+    Sealed,
 }
 
 /// Create a new Ed25519 key from the operating system random number generator.

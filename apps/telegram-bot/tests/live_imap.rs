@@ -8,7 +8,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use devicemesh_bot::mail::*;
-use devicemesh_protocol::Envelope;
+use devicemesh_protocol::{Envelope, SEALED_BEGIN};
 use futures_util::TryStreamExt;
 
 #[tokio::test(flavor = "current_thread")]
@@ -89,9 +89,13 @@ async fn gmail_open_checks() {
             if kept { "kept" } else { "missing" }
         );
     }
-    match Envelope::from_armor(&raw) {
-        Ok(env) => println!("Envelope: parsed, kind {:?}", env.kind),
-        Err(e) => println!("Envelope: NOT parsed: {e}"),
+    if raw.contains(SEALED_BEGIN) {
+        println!("Envelope: sealed to the controller key (ADR 0023), not opened here");
+    } else {
+        match Envelope::from_armor(&raw) {
+            Ok(env) => println!("Envelope: parsed, kind {:?}", env.kind),
+            Err(e) => println!("Envelope: NOT parsed: {e}"),
+        }
     }
     let _ = session.logout().await;
 }

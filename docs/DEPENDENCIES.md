@@ -33,6 +33,7 @@ Status: Phase 1. The "In use" table lists what is in a `Cargo.toml` now. The oth
 | futures-util | 0.3.34, no default features | MIT OR Apache-2.0 | bot | Collect the async-imap result streams. Already in the tree. |
 | hyper, hyper-util, http-body-util | 1.13.0 (`server`, `http1`), 0.1.21 (`tokio`), 0.1.5 | MIT | bot | Live Mini App endpoint on loopback (ADR 0021): HTTP/1.1 server, header timeout, body size limit. All three were already in the tree through reqwest and iroh, so `Cargo.lock` gets no new package (checked 2026-12-13). |
 | argon2 | 0.6.0, no default features; `alloc` | MIT OR Apache-2.0 | bot | Key from the backup passphrase, Argon2id (ADR 0022). New in `Cargo.lock` with `blake2` 0.11.0, `password-hash` 0.6.1, `phc` 0.6.1 (RustCrypto, MIT OR Apache-2.0). Released 2026-08-27 (crates.io, read 2026-12-13). |
+| aes-gcm, curve25519-dalek (protocol) | 0.10.3 (`aes`, `alloc`), 5.1.0 (no default features) | MIT OR Apache-2.0, BSD-3-Clause | protocol | Event mail sealed to the controller key: X25519 and AES-256-GCM (ADR 0023). Both already in `Cargo.lock` through iroh and `ed25519-dalek`; no new package. |
 | aes-gcm, getrandom (bot) | 0.10.3 (`aes`, `alloc`), 0.4.3 | MIT OR Apache-2.0 | bot | Backup encryption, AES-256-GCM with a random salt and nonce (ADR 0022). Both already in the tree through iroh and the protocol crate. |
 | hmac (bot), form_urlencoded | 0.13.0, 1.2.3 | MIT OR Apache-2.0 | bot | Telegram `initData` check (ADR 0021): HMAC-SHA256 with a constant-time compare, URL decoding of the fields. Both already in the tree. |
 
@@ -75,7 +76,6 @@ Maintenance: "active" means a release or a push in the last 3 months on 2026-12-
 | STUN client | Small own code (one binding request, RFC 8489), or a crate | Not researched. |
 | Uptime, OS name | Direct OS calls, or `sysinfo` 0.40.5 (MIT) | `sysinfo` is large for two values. |
 | Network change | `netwatch` 0.20.3 (MIT OR Apache-2.0) | iroh already depends on it. |
-| Sealed-box event encryption | Not researched | Only if the owner accepts the ADR 0005 open point. |
 
 ## Rejected
 
