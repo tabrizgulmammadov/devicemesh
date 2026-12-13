@@ -23,3 +23,4 @@ Use the `adr` skill to add a record. Only the owner changes a status to `Accepte
 | [0017](0017-agent-release-packages-per-os.md) | Agent release packages: one native installer per OS, pairing is one command after install | Accepted |
 | [0018](0018-mini-app-confirm-in-the-page.md) | Every operation from the Mini App, warning and confirm in the page | Accepted |
 | [0019](0019-key-rotation.md) | Key rotation for the device key and the controller key | Proposed |
+| [0020](0020-tls-crypto-aws-lc-rs.md) | TLS crypto provider: aws-lc-rs in place of ring | Accepted |
