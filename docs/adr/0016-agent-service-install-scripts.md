@@ -28,7 +28,7 @@ A Windows service process must talk to the Service Control Manager (SCM) through
 | Privilege | `sc privs`: `SeShutdownPrivilege/SeChangeNotifyPrivilege`. `sc sidtype unrestricted`. User right "Shut down the system" for the service SID through a `secedit` template with only that line | polkit rule `/etc/polkit-1/rules.d/50-devicemesh-agent.rules`: 4 logind actions of ADR 0007 | `/etc/sudoers.d/devicemesh`: the two command lines of ADR 0007, checked with `visudo -cf` first |
 | Secret protection | The script refuses a `DeviceMesh` or `agent` folder that is a link or is not owned by Administrators, SYSTEM or the installing user (T26). `DeviceMesh` ACL: SYSTEM and Administrators full, the service SID read. Data directory ACL: no inheritance; SYSTEM and Administrators full; the service SID Modify; `OWNER RIGHTS` Modify (removes the owner's implicit `WRITE_DAC`). ACEs use the SID from `sc showsid` and are set after `sc create`: `icacls` rejects a service SID before the service exists (error 1332, checked 2026-12-09) | Directory 0700, owner `_devicemesh`, `UMask=0077` | Directory 0700, owner `_devicemesh`, umask 077 |
 | Crash policy | `sc failure`: restart after 60 s twice, then none; reset after 1 day | `RestartSec=60` | `ThrottleInterval` 60 |
-| Logs | Only a fatal start error, in `<data>\service.log`. SCM event in the System log | journald | `/Library/Logs/DeviceMesh/agent.log` |
+| Logs | All log lines in `<data>\service.log`; moved to `service.log.1` before it passes 1 MiB (2026-12-13). SCM event in the System log | journald | `/Library/Logs/DeviceMesh/agent.log` |
 
 ## Facts behind the decision
 
@@ -59,7 +59,7 @@ A Windows service process must talk to the Service Control Manager (SCM) through
 - The agent binary stays free of `unsafe` and of administrator code.
 - One new Windows-only dependency: `windows-services` and its `windows-link` 0.101.0.
 - The scripts are not tested by `cargo test`. Each needs a run on a real machine of its OS.
-- In Windows service mode, normal output is lost. Only a fatal start error is written. A log with rotation is later work.
+- In Windows service mode, stderr is lost. Since 2026-12-13 both programs write their log lines to `<data>\service.log` instead, at most 1 MiB plus one old file `service.log.1` (`devicemesh_store::log`). Console output of the CLI commands is unchanged.
 
 ## Limits and open points
 

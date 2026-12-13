@@ -163,7 +163,7 @@ pub async fn send_loop(
         let wait = match tokio::task::spawn_blocking(move || flush(&p, &c, &t, now_ms())).await {
             Ok(Ok(f)) => {
                 failures = 0;
-                println!("Mail sent: {}. Waiting: {}.", f.sent, f.waiting);
+                devicemesh_store::log_line!("Mail sent: {}. Waiting: {}.", f.sent, f.waiting);
                 match f.budget_free_at {
                     Some(at) => Duration::from_millis(at.saturating_sub(now_ms())),
                     None => {
@@ -175,11 +175,14 @@ pub async fn send_loop(
             Ok(Err(e)) => {
                 failures += 1;
                 let wait = backoff(failures, random_bytes::<1>().map_or(128, |b| b[0]));
-                eprintln!("Mail not sent: {e}. Next try in {} s.", wait.as_secs());
+                devicemesh_store::log_line!(
+                    "Mail not sent: {e}. Next try in {} s.",
+                    wait.as_secs()
+                );
                 wait
             }
             Err(e) => {
-                eprintln!("Mail task: {e}");
+                devicemesh_store::log_line!("Mail task: {e}");
                 return;
             }
         };

@@ -597,7 +597,7 @@ impl Agent {
                 Ok(())
             });
             if let Err(e) = done {
-                eprintln!("power result not written: {e}");
+                devicemesh_store::log_line!("power result not written: {e}");
             }
         });
     }
@@ -846,7 +846,7 @@ pub async fn serve(agent: Arc<Agent>, endpoint: Endpoint) {
                 Err(e) => Err(AgentError::Net(e.to_string())),
             };
             if let Err(e) = outcome {
-                eprintln!("connection: {e}");
+                devicemesh_store::log_line!("connection: {e}");
             }
             drop(slot);
         });
