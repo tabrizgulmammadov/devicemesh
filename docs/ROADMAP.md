@@ -56,7 +56,7 @@ Done when: all Phase 1 cases in `docs/TESTING.md` pass on all three OSes, or the
 ## Phase 5: hardening
 
 - External security review.
-- Signed self-update with rollback.
+- Signed self-update with rollback (ADR 0024, Proposed 2026-12-13). Waits for the owner: the update source (the bot pushes it, or a public download) and the release key. The repository is private, so devices cannot download releases from it.
 - Recovery tests, performance, resource use.
 - Release signing: decided 2026-12-08, free path on every OS (ADR 0017). Later: SignPath Foundation for Windows after the first public release.
 - Release packages per OS (ADR 0017, Accepted 2026-12-08): release workflow, NSIS setup `.exe`, nFPM `.deb` and `.rpm`, macOS `.pkg`, `devicemesh-pair` script. Status 2026-12-13: the workflow builds and install-tests every package. CI run 48292209710 on a pull request (2026-12-09, commit 3a374e6) passed Windows NSIS, macOS `.pkg` (arm64 and x86_64), Linux `.deb` and `.rpm` (x86_64 and arm64) and the signing job with a throwaway key. Not done: the first `v*` tag. It needs the release key (`docs/minisign.pub` and the `MINISIGN_KEY` secret, steps in docs/DEVELOPMENT.md, Release) and working CI (stopped by billing as of 2026-12-13). The attestation runs only in a public repository; this one is private. Not rechecked since ADR 0020 (aws-lc-rs needs a C compiler on each runner).
