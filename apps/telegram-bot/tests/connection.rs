@@ -533,3 +533,67 @@ async fn agent_stopped_after_the_command_gives_no_result_not_unreachable() {
     assert!(matches!(r, Err(dial::DialError::NoResult(_))), "{r:?}");
     agent.await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn udp_blocked_gives_unreachable_without_a_busy_loop_and_the_bot_still_dials() {
+    // A UDP socket that drops every datagram: the dialer sees what a firewall that blocks UDP gives.
+    let hole = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let hole_addr = hole.local_addr().unwrap();
+    hole.set_read_timeout(Some(std::time::Duration::from_millis(200)))
+        .unwrap();
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let counter = {
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            let (mut n, mut buf) = (0u32, [0u8; 2048]);
+            while !stop.load(Ordering::Relaxed) {
+                if hole.recv_from(&mut buf).is_ok() {
+                    n += 1;
+                }
+            }
+            n
+        })
+    };
+    let s = start_agent().await;
+    let ep = dial::bind(&s.controller).await.unwrap();
+    let blocked = Target {
+        device_id: s.target.device_id,
+        key: s.target.key,
+        addrs: vec![hole_addr],
+    };
+    let started = std::time::Instant::now();
+    let r = dial::run(
+        &ep,
+        &s.controller,
+        s.owner_id,
+        &blocked,
+        Op::Uptime,
+        CommandId::new(),
+        &[],
+        now_ms,
+    )
+    .await;
+    let took = started.elapsed();
+    stop.store(true, Ordering::Relaxed);
+    let packets = counter.join().unwrap();
+    eprintln!("blocked dial: {r:?} after {took:?}, {packets} datagrams");
+    assert!(matches!(r, Err(dial::DialError::Unreachable(_))), "{r:?}");
+    assert!(
+        took <= dial::TIMEOUT + std::time::Duration::from_secs(2),
+        "{took:?}"
+    );
+    assert!(packets < 100, "{packets} datagrams in {took:?}");
+    // The same endpoint still reaches a device that answers.
+    let ok = dial::run(
+        &ep,
+        &s.controller,
+        s.owner_id,
+        &s.target,
+        Op::Uptime,
+        CommandId::new(),
+        &[],
+        now_ms,
+    )
+    .await;
+    assert!(ok.is_ok(), "{ok:?}");
+}
