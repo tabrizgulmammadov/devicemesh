@@ -19,12 +19,17 @@ fn temp_dir() -> PathBuf {
     dir
 }
 
+/// The controller key in these tests, so a test can open the sealed mail.
+fn code_key() -> SigningKey {
+    SigningKey::from_bytes(&[5u8; 32])
+}
+
 fn code() -> PairingCode {
     PairingCode {
         pairing_id: PairingId::new(),
         secret: random_bytes().unwrap(),
         owner_id: OwnerId::new(),
-        controller_key: generate_signing_key().unwrap().verifying_key(),
+        controller_key: code_key().verifying_key(),
         expires_at: NOW + 600_000,
     }
 }
@@ -161,7 +166,12 @@ fn send_delivers_the_pair_request_once_in_the_documented_format() {
         !raw.contains("app-password"),
         "secret leaked into the email"
     );
-    let envelope = Envelope::from_armor(&raw).unwrap();
+    let controller = code_key();
+    assert!(
+        raw.contains(SEALED_BEGIN),
+        "the body is sealed to the controller key"
+    );
+    let envelope = Envelope::from_mail(&raw, &[&controller]).unwrap();
     assert_eq!(envelope, queued[0].envelope);
     code.verify_request(&envelope, NOW + 1).unwrap();
 }

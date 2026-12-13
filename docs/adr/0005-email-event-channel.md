@@ -45,11 +45,11 @@ Message format and state rules are in `docs/EMAIL_INTEGRATION.md`.
 
 - Each agent holds a credential with full access to the mailbox. A compromised device can read and delete all DeviceMesh mail and send mail. It cannot forge events of other devices, because it does not have their keys.
 - Revoking that credential means a new app password on each remaining device. A provider with scoped app passwords (Fastmail allows this, [docs](https://www.fastmail.help/hc/en-us/articles/360058752854-App-passwords)) can limit agents to SMTP.
-- Event payloads are signed, not encrypted, in the MVP. The mail provider and anyone with the mailbox password can read device addresses. See the open point.
+- Event payloads are signed, not encrypted, in the MVP. The mail provider and anyone with the mailbox password can read device addresses. See the open point. Update 2026-12-13: ADR 0023 seals the body to the controller key.
 
 ## Limits and open points
 
-- Encrypt event payloads to the controller key (sealed box) so that a stolen agent credential does not reveal the other devices' addresses. Recommended for Phase 1 if the dependency cost is small. Owner decision.
+- Encrypt event payloads to the controller key (sealed box) so that a stolen agent credential does not reveal the other devices' addresses. Recommended for Phase 1 if the dependency cost is small. Owner decision. Closed 2026-12-13 by ADR 0023.
 - Not verified on Gmail: arbitrary `X-` headers are kept, `SEARCH HEADER` on `X-` headers works, self-sent mail lands in the Inbox. Test these in Phase 1 with the development mailbox.
 - Nested labels with `/` over IMAP are not verified.
 - Providers without app passwords (Outlook.com) are not supported in the MVP.

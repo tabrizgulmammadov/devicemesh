@@ -260,8 +260,10 @@ async fn poll_mail(
     let mut applied = 0;
     let mut notes = Vec::new();
     let mut new_labels = mail::Labels::new();
+    let keys = secret.controller_keys()?;
+    let keys: Vec<_> = keys.iter().collect();
     for (uid, raw) in &batch.messages {
-        match mail::apply(&mut bot.state.registry, raw) {
+        match mail::apply(&mut bot.state.registry, raw, &keys) {
             MailOutcome::Event(Outcome::Applied {
                 device, results, ..
             }) => {
