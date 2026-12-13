@@ -5,6 +5,7 @@ use devicemesh_bot::registry::{Outcome, Registry};
 use devicemesh_bot::{Paths, STATE_SCHEMA_VERSION, State};
 use devicemesh_protocol::*;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
 
 const NOW: u64 = 1_800_000_000_000;
 
@@ -457,4 +458,113 @@ async fn a_changed_uidvalidity_copies_nothing() {
             .any(|c| c.contains("COPY") || c.starts_with("CREATE")),
         "{seen:?}"
     );
+}
+
+/// An IMAP server for `watch`: IDLE in its capabilities if `idle`. The first IDLE gets a flag change
+/// and then a new message; the second gets nothing; the third closes the connection.
+async fn idle_server(
+    idle: bool,
+) -> (
+    async_imap::Session<tokio::net::TcpStream>,
+    tokio::task::JoinHandle<Vec<String>>,
+) {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (s, _) = listener.accept().await.unwrap();
+        let (r, mut w) = s.into_split();
+        let mut lines = BufReader::new(r).lines();
+        w.write_all(b"* OK fake ready\r\n").await.unwrap();
+        let (mut seen, mut idles, mut idle_tag) = (Vec::new(), 0, String::new());
+        while let Ok(Some(line)) = lines.next_line().await {
+            if line == "DONE" {
+                seen.push(line);
+                w.write_all(format!("{idle_tag} OK idle done\r\n").as_bytes())
+                    .await
+                    .unwrap();
+                continue;
+            }
+            let (tag, cmd) = line.split_once(' ').unwrap();
+            if !cmd.starts_with("LOGIN") {
+                seen.push(cmd.to_owned());
+            }
+            let untagged = match cmd.split_whitespace().next().unwrap() {
+                "CAPABILITY" if idle => "* CAPABILITY IMAP4rev1 IDLE\r\n",
+                "CAPABILITY" => "* CAPABILITY IMAP4rev1\r\n",
+                "LIST" => "* LIST (\\HasNoChildren) \".\" INBOX\r\n",
+                "EXAMINE" => "* 3 EXISTS\r\n* OK [UIDVALIDITY 7] ok\r\n",
+                "IDLE" => {
+                    idles += 1;
+                    idle_tag = tag.to_owned();
+                    match idles {
+                        1 => {
+                            w.write_all(b"+ idling\r\n* 2 FETCH (FLAGS (\\Seen))\r\n")
+                                .await
+                                .unwrap();
+                            tokio::time::sleep(Duration::from_millis(50)).await;
+                            w.write_all(b"* 4 EXISTS\r\n").await.unwrap();
+                        }
+                        2 => w.write_all(b"+ idling\r\n").await.unwrap(),
+                        _ => break,
+                    }
+                    continue;
+                }
+                _ => "",
+            };
+            w.write_all(format!("{untagged}{tag} OK done\r\n").as_bytes())
+                .await
+                .unwrap();
+            if cmd == "LOGOUT" {
+                break;
+            }
+        }
+        seen
+    });
+    let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let mut client = async_imap::Client::new(tcp);
+    client.read_response().await.unwrap().unwrap();
+    let session = client
+        .login("user", "pw")
+        .await
+        .map_err(|(e, _)| e)
+        .unwrap();
+    (session, server)
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn idle_reports_only_new_mail_renews_and_ends_with_an_error_when_the_server_goes() {
+    let (session, seen) = idle_server(true).await;
+    let calls = std::sync::atomic::AtomicU32::new(0);
+    let r = watch(session, Duration::from_millis(300), || {
+        calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    })
+    .await;
+    assert!(r.is_err(), "{r:?}");
+    // The flag change is not new mail; the EXISTS is.
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(
+        seen.await.unwrap(),
+        [
+            "CAPABILITY",
+            "LIST \"\" *",
+            "EXAMINE \"INBOX\"",
+            "IDLE",
+            "DONE",
+            "IDLE",
+            "DONE",
+            "IDLE"
+        ]
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_server_without_idle_ends_the_watch_without_an_error() {
+    let (session, seen) = idle_server(false).await;
+    watch(session, Duration::from_secs(60), || {
+        panic!("no IDLE, no call")
+    })
+    .await
+    .unwrap();
+    assert_eq!(seen.await.unwrap(), ["CAPABILITY", "LOGOUT"]);
 }
