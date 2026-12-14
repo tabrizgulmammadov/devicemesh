@@ -30,6 +30,9 @@ contents:
   - src: target/pkg/devicemesh-agent.service
     dst: /usr/lib/systemd/system/devicemesh-agent.service
     file_info: {mode: 0644}
+  - src: scripts/package/linux/devicemesh-update.service
+    dst: /usr/lib/systemd/system/devicemesh-update.service
+    file_info: {mode: 0644}
   - src: scripts/install/linux/50-devicemesh-agent.rules
     dst: /usr/share/polkit-1/rules.d/50-devicemesh-agent.rules
     file_info: {mode: 0644}

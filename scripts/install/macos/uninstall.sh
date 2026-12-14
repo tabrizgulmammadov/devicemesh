@@ -7,7 +7,9 @@ data="/Library/Application Support/DeviceMesh/agent"
 
 [ "$(id -u)" -eq 0 ] || { echo "Run as root (sudo)." >&2; exit 1; }
 launchctl bootout system/$label 2>/dev/null || true
-rm -f /Library/LaunchDaemons/$label.plist /etc/sudoers.d/devicemesh \
+launchctl bootout system/devicemesh.update 2>/dev/null || true
+rm -rf "/Library/Application Support/DeviceMesh/update"
+rm -f /Library/LaunchDaemons/$label.plist /Library/LaunchDaemons/devicemesh.update.plist /etc/sudoers.d/devicemesh \
     /usr/local/bin/devicemesh-agent /usr/local/bin/devicemesh-pair /usr/local/bin/devicemesh-uninstall
 rm -rf /usr/local/share/devicemesh /usr/local/share/doc/devicemesh-agent
 pkgutil --forget io.github.tabrizgulmammadov.devicemesh.agent >/dev/null 2>&1 || true
