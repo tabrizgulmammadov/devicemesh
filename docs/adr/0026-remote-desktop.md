@@ -102,7 +102,7 @@ flowchart LR
 3. Agent: grant check, the session and the pipe server. Grant check and session done on 2026-12-14 (`apps/agent/src/desktop.rs`): `remote_desktop = true` in `config.toml` turns it on; grants live in memory only, at most 4 wait, each is used once, and a viewer with another key does not use one up; one session at a time; the session ends on `desktop_stop`, the helper's `End`, 30 minutes without input or the viewer leaving; in `view` mode input is dropped in the agent. The pipe server waits for ADR 0027 (Proposed), so the agent answers a granted viewer with `End(HelperGone)` until it exists.
 4. Helper: capture, tiles, input, the consent dialog and the indicator. Windows first, then macOS and Linux.
 5. Viewer: adding the viewer, the link, the window and input.
-6. Bot: `/viewer`, `/desktop`, and the Desktop button.
+6. Bot: `/viewer`, `/desktop`, and the Desktop button. Done on 2026-12-14 (`apps/telegram-bot/src/desktop.rs`): viewers are stored after a Yes, a grant names only a stored viewer, `control` asks first, the reply carries the link in a code block, and the menu button grants view with the only viewer.
 7. Packages, the install option, docs and the threat model.
 
 ## Spike results (2026-12-14, Linux X11 only)
