@@ -36,6 +36,14 @@ use std::sync::{Arc, OnceLock, mpsc};
 /// Wheel points that make one notch, for touchpads that report points.
 const POINTS_PER_NOTCH: f32 = 50.0;
 
+/// The DeviceMesh icon (docs/BRANDING.md) for the title bar, the taskbar and the Dock.
+const ICON_PNG: &[u8] = include_bytes!("../../../assets/brand/devicemesh-256.png");
+
+/// The window icon, decoded with eframe's own PNG reader. `None` keeps eframe's default.
+fn icon() -> Option<egui::IconData> {
+    eframe::icon_data::from_png_bytes(ICON_PNG).ok()
+}
+
 fn main() -> ExitCode {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let dir = match args.iter().position(|a| a == "--config") {
@@ -69,10 +77,14 @@ fn main() -> ExitCode {
         println!("Add code: /viewer add {}", add.code);
         println!("Fingerprint: {}", add.fingerprint);
     }
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("DeviceMesh viewer")
+        .with_inner_size([960.0, 640.0]);
+    if let Some(icon) = icon() {
+        viewport = viewport.with_icon(icon);
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("DeviceMesh viewer")
-            .with_inner_size([960.0, 640.0]),
+        viewport,
         ..Default::default()
     };
     let result = eframe::run_native(
@@ -760,6 +772,16 @@ mod tests {
         }
         .sign(signer)
         .to_url()
+    }
+
+    #[test]
+    fn the_window_icon_is_the_brand_icon() {
+        let icon = icon().unwrap();
+        assert_eq!((icon.width, icon.height), (256, 256));
+        assert_eq!(icon.rgba.len(), 256 * 256 * 4);
+        // Not blank: the corners are transparent, the center is drawn.
+        assert!(icon.rgba.chunks(4).any(|p| p[3] == 0));
+        assert!(icon.rgba.chunks(4).any(|p| p[3] == 255));
     }
 
     #[test]
