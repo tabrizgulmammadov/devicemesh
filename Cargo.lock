@@ -809,7 +809,7 @@ dependencies = [
 
 [[package]]
 name = "devicemesh-agent"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "devicemesh-protocol",
  "devicemesh-release",
@@ -829,7 +829,7 @@ dependencies = [
 
 [[package]]
 name = "devicemesh-bot"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -862,7 +862,7 @@ dependencies = [
 
 [[package]]
 name = "devicemesh-protocol"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aes-gcm",
  "base64 0.23.1",
@@ -880,7 +880,7 @@ dependencies = [
 
 [[package]]
 name = "devicemesh-release"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "minisign-verify",
  "serde",
@@ -888,7 +888,7 @@ dependencies = [
 
 [[package]]
 name = "devicemesh-store"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
