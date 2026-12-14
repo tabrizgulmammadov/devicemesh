@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [0.1.1] - 2026-12-14
 
+### Changed
+
+- `devicemesh-pair` shows its steps (mail sign-in and identity, service start, device mail) and waits for the first mail result, so a wrong password or a stopped service shows at once and not only in the agent log.
+
 ### Fixed
 
 - Windows `devicemesh-pair.ps1` gives a removed agent data folder its service rights again before pairing, and says so when the service stops right after it starts. Before, the service could not read its identity and stopped with no log.

@@ -36,6 +36,7 @@ try {
     }
     if (-not (Test-Path (Join-Path $DataDir "secret"))) {
         Write-Host "Pair this device. In Telegram, send /pair to your bot and copy the dm1-... code."
+        Write-Host "Mailbox: the address that the bot reads (mail_address in its config.toml), with its app password."
         if (-not $Alias) { $Alias = Read-Host "Device name (alias)" }
         if (-not $Mail) { $Mail = Read-Host "Owner mailbox address" }
         if (-not $Smtp) { $Smtp = Read-Host "SMTP server (HOST:PORT, for example smtp.gmail.com:465)" }
@@ -43,6 +44,7 @@ try {
         $secure = Read-Host "Mailbox app password" -AsSecureString
         $env:DEVICEMESH_MAIL_PASSWORD = [Net.NetworkCredential]::new("", $secure).Password
         $env:DEVICEMESH_PAIR_CODE = $code
+        Write-Host "[1/3] Checking the mail sign-in and saving the device identity..."
         try {
             & $Exe --config $DataDir pair --alias $Alias --mail $Mail --smtp $Smtp
             if ($LASTEXITCODE -ne 0) { throw "Pairing failed. Run devicemesh-pair.ps1 again with a new code." }
@@ -51,14 +53,43 @@ try {
             Remove-Item Env:DEVICEMESH_PAIR_CODE -ErrorAction SilentlyContinue
         }
     }
+    Write-Host "[2/3] Starting $Name..."
     & sc.exe config $Name start= auto | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "sc.exe config failed ($LASTEXITCODE)." }
-    if ((Get-Service -Name $Name).Status -ne "Running") { Start-Service -Name $Name }
+    $since = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    $wasRunning = (Get-Service -Name $Name).Status -eq "Running"
+    if (-not $wasRunning) { Start-Service -Name $Name }
     Start-Sleep -Seconds 5
     if ((Get-Service -Name $Name).Status -eq "Stopped") {
         throw "$Name stopped right after it started. Run install-agent.ps1 -NoPair in this folder, then this script again."
     }
-    Write-Host "$Name started. Approve the device in Telegram if it is new."
+    Write-Host "      $Name is running."
+
+    if ($wasRunning) {
+        Write-Host "[3/3] $Name was already running; no new mail. Approve the device in Telegram if it is new."
+    } else {
+        # The service sends the queued mail at start: for a new device, the signed pairing request.
+        Write-Host "[3/3] Sending the device mail..."
+        $log = Join-Path $DataDir "service.log"
+        $result = $null
+        for ($i = 0; $i -lt 45 -and -not $result; $i++) {
+            Start-Sleep -Seconds 2
+            if (-not (Test-Path $log)) { continue }
+            $result = Get-Content $log -Tail 50 | Where-Object {
+                $at = 0L
+                $_ -match '^(\d+) (Mail sent|Mail not sent)' -and [long]::TryParse($Matches[1], [ref]$at) -and $at -ge $since
+            } | Select-Object -First 1
+        }
+        if (-not $result) {
+            Write-Host "      No mail result after 90 seconds. Check $log." -ForegroundColor Yellow
+        } elseif ($result -match 'Mail not sent: (.*)') {
+            throw "The mail was not sent: $($Matches[1])"
+        } else {
+            Write-Host "      Mail sent."
+            Write-Host "Next, in Telegram: the bot checks the mailbox about every 2 minutes, then asks you to approve."
+            Write-Host "Compare the fingerprint above with the one the bot shows before you approve."
+        }
+    }
     $status = 0
 } catch {
     Write-Host $_ -ForegroundColor Red
