@@ -1,0 +1,164 @@
+//! Release file check shared by the agent and the update helper (ADR 0024).
+//!
+//! The download host is not trusted. A file is accepted only when the release key signed it, the
+//! signed file name is the exact name this device asked for, and its version is higher than the
+//! running one. The release workflow signs with minisign's default trusted comment, which holds the
+//! file name (`timestamp:N<TAB>file:NAME<TAB>hashed`); the name carries the version and the target.
+
+use std::fmt;
+
+/// `MAJOR.MINOR.PATCH`, digits only. No pre-release or build part: release tags are `vX.Y.Z`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Version {
+    pub major: u32,
+    pub minor: u32,
+    pub patch: u32,
+}
+
+impl Version {
+    pub fn parse(text: &str) -> Option<Version> {
+        let mut parts = text.split('.');
+        let mut next = || {
+            let part = parts.next()?;
+            let digits = !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+            // No leading zero, so one version has one spelling.
+            if !digits || (part.len() > 1 && part.starts_with('0')) {
+                return None;
+            }
+            part.parse().ok()
+        };
+        let version = Version {
+            major: next()?,
+            minor: next()?,
+            patch: next()?,
+        };
+        parts.next().is_none().then_some(version)
+    }
+}
+
+impl fmt::Display for Version {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{}.{}", self.major, self.minor, self.patch)
+    }
+}
+
+/// Package kind of a release file (ADR 0017).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Deb,
+    Rpm,
+    MacPkg,
+    WindowsSetup,
+}
+
+/// File name the release workflow gives the package of `kind` for `arch`
+/// (`std::env::consts::ARCH`). `None`: no such package is built.
+/// Names checked against nFPM 2.49.0 output and release.yml on 2026-12-14.
+pub fn asset_name(version: Version, kind: Kind, arch: &str) -> Option<String> {
+    let deb_arch = match arch {
+        "x86_64" => "amd64",
+        "aarch64" => "arm64",
+        _ => return None,
+    };
+    Some(match kind {
+        Kind::Deb => format!("devicemesh-agent_{version}_{deb_arch}.deb"),
+        Kind::Rpm => format!("devicemesh-agent-{version}-1.{arch}.rpm"),
+        Kind::MacPkg => {
+            let mac_arch = if arch == "aarch64" { "arm64" } else { arch };
+            format!("devicemesh-agent-{version}-macos-{mac_arch}.pkg")
+        }
+        Kind::WindowsSetup if arch == "x86_64" => format!("devicemesh-agent-{version}-setup.exe"),
+        Kind::WindowsSetup => return None,
+    })
+}
+
+/// Signature file names to try, in order: minisign 2 (SLH-DSA) writes `.minisig2`, an Ed25519
+/// key writes `.minisig`.
+pub fn signature_names(asset: &str) -> [String; 2] {
+    [format!("{asset}.minisig2"), format!("{asset}.minisig")]
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Error {
+    /// The release public key cannot be read.
+    Key,
+    /// The signature file cannot be read, or the signature does not match the file and key.
+    Signature,
+    /// The trusted comment names no file, or more than one.
+    Comment,
+    /// The key signed another file name than the one asked for.
+    Name { signed: String, wanted: String },
+    /// The file is not newer than the running program (no downgrade, no reinstall).
+    NotNewer { running: Version, offered: Version },
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::Key => f.write_str("release key cannot be read"),
+            Error::Signature => f.write_str("release signature does not match"),
+            Error::Comment => f.write_str("signature names no single file"),
+            Error::Name { signed, wanted } => {
+                write!(f, "signature is for {signed}, not {wanted}")
+            }
+            Error::NotNewer { running, offered } => {
+                write!(f, "version {offered} is not newer than {running}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// Check a downloaded release file. `public_key` and `signature` are the text of `minisign.pub` and
+/// of the signature file. `wanted` is [`asset_name`] for the offered version on this device.
+pub fn accept(
+    public_key: &str,
+    file: &[u8],
+    signature: &str,
+    wanted: &str,
+    offered: Version,
+    running: Version,
+) -> Result<(), Error> {
+    let key = minisign_verify::PublicKey::decode(public_key)
+        .or_else(|_| minisign_verify::PublicKey::from_base64(public_key.trim()))
+        .map_err(|_| Error::Key)?;
+    let signature = minisign_verify::Signature::decode(signature).map_err(|_| Error::Signature)?;
+    key.verify(file, &signature, false)
+        .map_err(|_| Error::Signature)?;
+    let signed = signed_file(signature.trusted_comment()).ok_or(Error::Comment)?;
+    if signed != wanted {
+        return Err(Error::Name {
+            signed: signed.to_owned(),
+            wanted: wanted.to_owned(),
+        });
+    }
+    if offered <= running {
+        return Err(Error::NotNewer { running, offered });
+    }
+    Ok(())
+}
+
+/// The one `file:` field of a minisign trusted comment.
+fn signed_file(comment: &str) -> Option<&str> {
+    let mut names = comment.split('\t').filter_map(|f| f.strip_prefix("file:"));
+    let name = names.next()?;
+    names.next().is_none().then_some(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_trusted_comment_names_one_file() {
+        assert_eq!(
+            signed_file("timestamp:1\tfile:a.deb\thashed"),
+            Some("a.deb")
+        );
+        assert_eq!(signed_file("timestamp:1\tfile:a.deb"), Some("a.deb"));
+        assert_eq!(signed_file("timestamp:1\thashed"), None);
+        assert_eq!(signed_file("file:a.deb\tfile:b.deb"), None);
+        assert_eq!(signed_file("timestamp:1 file:a.deb"), None);
+    }
+}

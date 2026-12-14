@@ -1,0 +1,16 @@
+[package]
+name = "devicemesh-release"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Release file check shared by the DeviceMesh agent and its update helper: minisign signature, file name, version."
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+minisign-verify = "0.3.2"
+
+[lints]
+workspace = true
