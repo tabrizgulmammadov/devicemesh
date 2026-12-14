@@ -15,6 +15,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 - Controller key change (ADR 0019): `devicemesh-bot rotate-controller-key [--finish]`. Each device moves to the new key at its next command.
 - Event mail is encrypted to the controller key (ADR 0023). The bot still reads plain mail from older agents.
 - Encrypted bot backup and move (ADR 0022): `devicemesh-bot backup --out FILE` and `restore --from FILE`, passphrase from `DEVICEMESH_BACKUP_PASSPHRASE`.
+- Button menu in the chat (ADR 0025): `/menu` and `/start` show inline buttons for every device and action. Restart, shutdown, a new key, approve and revoke ask first. No endpoint needed.
 - Live Mini App, optional (ADR 0021): `api_listen` and `api_url` in the bot `config.toml`. With Tailscale Funnel, the page opens from the chat menu button too, stays open and shows answers. The bot checks the Telegram `initData` signature and the owner.
 
 ### Changed

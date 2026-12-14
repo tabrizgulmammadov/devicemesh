@@ -37,6 +37,7 @@ Run the install script once on the controller host (ADR 0016, ADR 0007 accounts)
 
 | Command | Does | Needs a connection to the agent |
 |---------|------|---------------------------------|
+| `/menu` | The button menu (ADR 0025). `/start` from the owner does the same. Status: implemented 2026-12-14 (Linux tests) | No |
 | `/devices` | List all devices. Now: alias, Device ID prefix, OS, authorization state. Status: planned | No (uses the registry) |
 | `/device <name>` | Details of one device | No |
 | `/status <name>` | Live status: alias, OS, agent version, uptime, addresses. Status: implemented (step 7) | Yes |
@@ -54,6 +55,26 @@ Run the install script once on the controller host (ADR 0016, ADR 0007 accounts)
 | `/sessions <name>` | Phase 4: remote desktop sessions | Yes |
 
 Without `<name>`, the bot shows a keyboard with all authorized devices.
+
+## Button menu (ADR 0025)
+
+Every action works by taps in the chat, with no Mini App, no endpoint and no tunnel. Send `/menu`, or tap Start.
+
+```mermaid
+flowchart LR
+    H[List: one button per device<br>Pair a device, Refresh] -- device --> D[Device: details<br>buttons for its state]
+    D -- Status, Uptime, Net diag,<br>Public IP, Connection test --> R[Answer as a new message]
+    D -- Restart, Shut down, New key,<br>Approve, Reject, Revoke --> Q[Question: Yes or Cancel]
+    Q -- Yes within 2 minutes --> D
+    Q -- Cancel --> D
+    D -- All devices --> H
+```
+
+- The buttons change one message in place. Answers and pairing codes come as new messages.
+- Yes acts only for the last question, the same device and step, within 2 minutes. A late Yes only says so.
+- Approve shows the fingerprint to compare with the one the device printed.
+- Only the owner's private chat counts. A press from anyone else is ignored.
+- The list shows the first 30 devices; `/devices` lists all.
 
 ## Mini App (ADR 0011, spike in progress)
 

@@ -382,7 +382,7 @@ async fn profile_sets_texts_owner_menu_and_photo() {
         serde_json::json!({ "type": "chat", "chat_id": OWNER })
     );
     assert_eq!(menu["commands"].as_array().unwrap().len(), COMMANDS.len());
-    assert_eq!(menu["commands"][0]["command"], "devices");
+    assert_eq!(menu["commands"][0]["command"], "menu");
     let photo = String::from_utf8_lossy(&seen[4]);
     assert!(photo.contains("multipart/form-data; boundary=devicemesh-form-boundary-"));
     assert!(
@@ -467,7 +467,7 @@ async fn flush_returns_the_id_of_an_operation_message_and_edit_replaces_its_text
     outbox.push_op(OWNER, "restart: executing".into(), Keys::App, command);
     // Only the operation message comes back.
     assert_eq!(outbox.flush(&tg, |_| None).await, [(command, OWNER, 500)]);
-    tg.edit_message_text(OWNER, 500, "restart: done")
+    tg.edit_message_text(OWNER, 500, "restart: done", None)
         .await
         .unwrap();
     let seen = server.await.unwrap();
@@ -476,5 +476,34 @@ async fn flush_returns_the_id_of_an_operation_message_and_edit_replaces_its_text
     assert!(
         last.ends_with(r#"{"chat_id":111,"message_id":500,"text":"restart: done"}"#),
         "{last}"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_menu_press_is_answered_and_its_message_edited_with_inline_buttons() {
+    let (url, server) = fake_telegram(&[TRUE, TRUE]).await;
+    let tg = Telegram::with_api(&url, "123:TOKEN").unwrap();
+    tg.answer_callback("42", Some("Asking OFFICE-PC."))
+        .await
+        .unwrap();
+    let keys = Keys::Inline(vec![vec![("Refresh".into(), "m".into())]]);
+    let markup = devicemesh_bot::telegram::markup(&keys, Some("https://example.com/app"));
+    tg.edit_message_text(OWNER, 7, "menu", markup.as_ref())
+        .await
+        .unwrap();
+    let seen = server.await.unwrap();
+    let first = String::from_utf8_lossy(&seen[0]);
+    assert!(first.contains("/answerCallbackQuery "), "{first}");
+    assert!(
+        first.ends_with(r#"{"callback_query_id":"42","text":"Asking OFFICE-PC."}"#),
+        "{first}"
+    );
+    let second = String::from_utf8_lossy(&seen[1]);
+    // Inline buttons replace the Mini App keyboard for that message.
+    assert!(
+        second.ends_with(
+            r#""reply_markup":{"inline_keyboard":[[{"callback_data":"m","text":"Refresh"}]]},"text":"menu"}"#
+        ),
+        "{second}"
     );
 }
