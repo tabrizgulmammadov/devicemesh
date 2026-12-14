@@ -43,7 +43,7 @@ Each decision only needs your answer in the chat.
    - Settings, Code security: turn on "Private vulnerability reporting". Its `SECURITY.md` points to it.
    - Check: send "done"; the settings that can be read are checked again from here.
 3. ✅ **Release key.** Public key done on 2026-12-14: `docs/minisign.pub`, minisign 2 SLH-DSA, key ID `CBA80A1DE11D3C70`. The secret `MINISIGN_KEY` holds the private key of this pair, and an offline backup exists. The first pair of the same day was replaced before any release, because its private key had no backup. Follow [RELEASE_KEY.md](RELEASE_KEY.md) for your OS. Then send the content of `minisign.pub` (the public key only, never `minisign.key`). It goes into `docs/minisign.pub` and the README of `devicemesh-releases`.
-4. **First release** (after 2.1 and 2.3). In progress on 2026-12-14: the first `v0.1.0` tag ran the `release` workflow (run 49228681220); the Windows upgrade install failed, fixed in #96. Move the tag to the fixed `main`: `gh api -X DELETE repos/tabrizgulmammadov/devicemesh/git/refs/tags/v0.1.0`, then `gh api repos/tabrizgulmammadov/devicemesh/git/refs -f ref=refs/tags/v0.1.0 -f sha=<main commit>`. Check: the `release` workflow is green and the release has five packages, their signature files (`.minisig2`, or `.minisig` with an Ed25519 key), `SHA256SUMS` and its signature. Then publish them in `devicemesh-releases` as decision 1.2 says.
+4. ✅ **First release.** Done on 2026-12-14. The `release` workflow for tag `v0.1.0` was green on all 7 jobs (run 49232843210), after the Windows upgrade install fix in #96. The owner published it with `scripts/release/publish-release.ps1 0.1.0`: [devicemesh-releases v0.1.0](https://github.com/tabrizgulmammadov/devicemesh-releases/releases/tag/v0.1.0), marked latest. Checked from here: 16 files (7 packages, 7 `.minisig2`, `SHA256SUMS` and its `.minisig2`), every signature verifies with `docs/minisign.pub`, and `sha256sum -c SHA256SUMS` passes.
 
 ## 3. Bot host
 
@@ -55,15 +55,13 @@ Each decision only needs your answer in the chat.
 
 ## 4. One device per OS
 
-On each OS, until the packages exist:
+On each OS:
 
-1. Build: `cargo build --release -p devicemesh-agent`.
-2. Install with the script in [README.md](../README.md), Install.
+1. Download the package for the OS from [devicemesh-releases](https://github.com/tabrizgulmammadov/devicemesh-releases/releases/latest) with its `.minisig2` file, and check it as its README says.
+2. Install it: `.exe` on Windows, `.deb` or `.rpm` on Linux, `.pkg` on macOS. (From source instead: `cargo build --release -p devicemesh-agent`, then the script in [README.md](../README.md), Install.)
 3. In Telegram, send `/pair` (or tap Pair a device in the Mini App). On the device, run `devicemesh-pair` and type the code.
 4. In Telegram, compare the fingerprint with the one the device printed, then approve.
 5. Check: `/devices` shows the device as `authorized`.
-
-After the first release, repeat once with the package instead of the script: `.exe` on Windows, `.deb` or `.rpm` on Linux, `.pkg` on macOS.
 
 ## 5. Telegram checks
 
@@ -131,5 +129,5 @@ After section 7 works: on a second computer, `devicemesh-bot restore --from FILE
 ## 11. Later
 
 1. **External security review** (ROADMAP Phase 5). Choose a reviewer. Give them [THREAT_MODEL.md](THREAT_MODEL.md), [SECURITY.md](SECURITY.md) and read access to the source.
-2. **Windows code signing.** SignPath Foundation is free only for a public source repository with a first release (ADR 0017). The source repository is public since 2026-12-14, so this waits only for the first release.
+2. **Windows code signing.** SignPath Foundation is free only for a public source repository with a first release (ADR 0017). The source repository is public and the first release exists since 2026-12-14, so you can apply now.
 3. **Remote desktop** (ROADMAP Phase 4). It starts only after your separate approval.
