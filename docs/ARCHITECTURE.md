@@ -199,4 +199,4 @@ For shutdown, `Executing` shows "device offline as expected" until the next boot
 
 The paths are in ADR 0008.
 
-With `remote_desktop` on, the agent on Linux listens on `/run/devicemesh/desktop.sock` and on macOS on `/var/run/devicemesh/desktop.sock` for the desktop helpers (directory 0755, socket 0666, ADR 0027). It removes an old socket file at start.
+With `remote_desktop` on, the agent on Linux listens on `/run/devicemesh/desktop.sock` and on macOS on `/var/run/devicemesh/desktop.sock` for the desktop helpers (directory 0755, socket 0666, ADR 0027). It removes an old socket file at start. On Windows it creates `\\.\pipe\devicemesh-desktop` (LocalSystem only) and starts `devicemesh-desktop.exe --session N` in each session itself; the service then runs as LocalSystem (ADR 0027).

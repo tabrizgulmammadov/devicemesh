@@ -14,5 +14,5 @@ mod win;
 
 #[cfg(windows)]
 pub use win::{
-    Child, SessionInfo, client_session_and_pid, pipe_server, sessions, spawn_in_session,
+    Child, Job, SessionInfo, client_session_and_pid, pipe_server, sessions, spawn_in_session,
 };

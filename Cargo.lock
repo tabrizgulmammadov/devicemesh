@@ -1174,6 +1174,7 @@ dependencies = [
  "devicemesh-protocol",
  "devicemesh-release",
  "devicemesh-store",
+ "devicemesh-winsession",
  "iroh",
  "lettre",
  "n0-watcher",
