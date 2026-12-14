@@ -7,6 +7,7 @@ use devicemesh_release::{Error, Kind, Version, accept, asset_name, signature_nam
 
 const FILE: &[u8] = include_bytes!("fixtures/devicemesh-agent_0.2.0_amd64.deb");
 const NAME: &str = "devicemesh-agent_0.2.0_amd64.deb";
+const X86: &str = "x86_64";
 const PQ_KEY: &str = include_str!("fixtures/slh-dsa.pub");
 const PQ_SIG: &str = include_str!("fixtures/devicemesh-agent_0.2.0_amd64.deb.minisig2");
 const ED_KEY: &str = include_str!("fixtures/ed25519.pub");
@@ -18,26 +19,45 @@ fn v(text: &str) -> Version {
 
 #[test]
 fn both_key_kinds_are_accepted() {
-    accept(PQ_KEY, FILE, PQ_SIG, NAME, v("0.2.0"), v("0.1.0")).unwrap();
-    accept(ED_KEY, FILE, ED_SIG, NAME, v("0.2.0"), v("0.1.0")).unwrap();
+    let ok = accept(PQ_KEY, FILE, PQ_SIG, v("0.2.0"), Kind::Deb, X86, v("0.1.0"));
+    assert_eq!(ok.as_deref(), Ok(NAME));
+    let ok = accept(ED_KEY, FILE, ED_SIG, v("0.2.0"), Kind::Deb, X86, v("0.1.0"));
+    assert_eq!(ok.as_deref(), Ok(NAME));
 }
 
 #[test]
 fn a_changed_file_or_another_key_fails() {
     let mut changed = FILE.to_vec();
     changed[0] ^= 1;
-    let r = accept(PQ_KEY, &changed, PQ_SIG, NAME, v("0.2.0"), v("0.1.0"));
+    let r = accept(
+        PQ_KEY,
+        &changed,
+        PQ_SIG,
+        v("0.2.0"),
+        Kind::Deb,
+        X86,
+        v("0.1.0"),
+    );
     assert_eq!(r, Err(Error::Signature));
-    let r = accept(ED_KEY, FILE, PQ_SIG, NAME, v("0.2.0"), v("0.1.0"));
+    let r = accept(ED_KEY, FILE, PQ_SIG, v("0.2.0"), Kind::Deb, X86, v("0.1.0"));
     assert_eq!(r, Err(Error::Signature));
-    let r = accept("not a key", FILE, PQ_SIG, NAME, v("0.2.0"), v("0.1.0"));
+    let r = accept(
+        "not a key",
+        FILE,
+        PQ_SIG,
+        v("0.2.0"),
+        Kind::Deb,
+        X86,
+        v("0.1.0"),
+    );
     assert_eq!(r, Err(Error::Key));
     let r = accept(
         PQ_KEY,
         FILE,
         "not a signature",
-        NAME,
         v("0.2.0"),
+        Kind::Deb,
+        X86,
         v("0.1.0"),
     );
     assert_eq!(r, Err(Error::Signature));
@@ -45,21 +65,49 @@ fn a_changed_file_or_another_key_fails() {
 
 #[test]
 fn the_signed_name_must_be_the_one_asked_for() {
-    let arm = "devicemesh-agent_0.2.0_arm64.deb";
-    let r = accept(PQ_KEY, FILE, PQ_SIG, arm, v("0.2.0"), v("0.1.0"));
+    // Another CPU.
+    let r = accept(
+        PQ_KEY,
+        FILE,
+        PQ_SIG,
+        v("0.2.0"),
+        Kind::Deb,
+        "aarch64",
+        v("0.1.0"),
+    );
     assert_eq!(
         r,
         Err(Error::Name {
             signed: NAME.into(),
-            wanted: arm.into()
+            wanted: "devicemesh-agent_0.2.0_arm64.deb".into()
         })
     );
+    // A signed 0.2.0 file offered as 0.3.0 (docs/SECURITY_AUDIT.md, L9).
+    let r = accept(PQ_KEY, FILE, PQ_SIG, v("0.3.0"), Kind::Deb, X86, v("0.1.0"));
+    assert_eq!(
+        r,
+        Err(Error::Name {
+            signed: NAME.into(),
+            wanted: "devicemesh-agent_0.3.0_amd64.deb".into()
+        })
+    );
+    // No such package.
+    let r = accept(
+        PQ_KEY,
+        FILE,
+        PQ_SIG,
+        v("0.2.0"),
+        Kind::WindowsSetup,
+        "aarch64",
+        v("0.1.0"),
+    );
+    assert_eq!(r, Err(Error::NoAsset));
 }
 
 #[test]
 fn no_downgrade_and_no_reinstall() {
     for running in ["0.2.0", "0.3.0", "1.0.0"] {
-        let r = accept(PQ_KEY, FILE, PQ_SIG, NAME, v("0.2.0"), v(running));
+        let r = accept(PQ_KEY, FILE, PQ_SIG, v("0.2.0"), Kind::Deb, X86, v(running));
         assert_eq!(
             r,
             Err(Error::NotNewer {
