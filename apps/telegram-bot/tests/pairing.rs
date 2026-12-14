@@ -738,6 +738,130 @@ fn update_names_a_version_asks_first_and_runs_only_that_version() {
     assert_eq!(d.target.device_id, a);
 }
 
+fn answer(d: &Dial, state: OpState, agent_version: &str) -> Result<dial::Answer, dial::DialError> {
+    Ok(dial::Answer {
+        result: OpResult {
+            command_id: d.command_id,
+            device_id: d.target.device_id,
+            op: d.op,
+            seq: 0,
+            state,
+            at: NOW,
+        },
+        unacked: Vec::new(),
+        seq: 0,
+        agent_version: agent_version.into(),
+        path: dial::Path::Unknown,
+        rtt_ms: 0,
+    })
+}
+
+#[test]
+fn after_an_update_the_bot_checks_the_version_quietly_and_reports_it() {
+    let (_, mut bot) = setup();
+    let mut n = Next(1);
+    let a = approved(&mut bot, &mut n, "OFFICE-PC");
+    let confirm = format!("/update {a} 0.3.0 confirm");
+    n.say(&mut bot, "/update office-pc 0.3.0");
+    let d = n.dial(&mut bot, &confirm);
+    let installing = OpState::Completed {
+        output: Some("installing 0.3.0".into()),
+    };
+    let reply = bot
+        .finish_dial(&d, answer(&d, installing, "0.2.0"), NOW)
+        .unwrap();
+    assert!(reply.ends_with("tell you when it runs 0.3.0."), "{reply}");
+
+    // Nothing is due yet.
+    assert!(bot.update_checks(NOW).unwrap().is_empty());
+    assert!(bot.take_dials().is_empty());
+
+    // A due check is one quiet uptime; a failed one says nothing and waits again.
+    let t = NOW + UPDATE_CHECK_MS;
+    assert!(bot.update_checks(t).unwrap().is_empty());
+    let check = only_dial(&mut bot);
+    assert_eq!((check.op, check.version_check), (Op::Uptime, true));
+    assert!(bot.update_checks(t).unwrap().is_empty());
+    assert!(bot.take_dials().is_empty());
+    let gone = Err(dial::DialError::Unreachable("restarting".into()));
+    assert_eq!(bot.finish_dial(&check, gone, t).unwrap(), "");
+    assert!(bot.update_checks(t + 1).unwrap().is_empty());
+    assert!(bot.take_dials().is_empty());
+
+    // The old version answers: still quiet.
+    let t = t + UPDATE_CHECK_MS;
+    bot.update_checks(t).unwrap();
+    let check = only_dial(&mut bot);
+    let up = OpState::Completed {
+        output: Some("up 1 min".into()),
+    };
+    assert_eq!(
+        bot.finish_dial(&check, answer(&check, up.clone(), "0.2.0"), t)
+            .unwrap(),
+        ""
+    );
+
+    // The new version answers: one note, and no more checks.
+    let t = t + UPDATE_CHECK_MS;
+    bot.update_checks(t).unwrap();
+    let check = only_dial(&mut bot);
+    let reply = bot
+        .finish_dial(&check, answer(&check, up, "0.3.0"), t)
+        .unwrap();
+    assert_eq!(reply, "OFFICE-PC now runs 0.3.0.");
+    assert!(bot.update_checks(t + UPDATE_WAIT_MS).unwrap().is_empty());
+    assert!(bot.take_dials().is_empty());
+}
+
+#[test]
+fn an_update_without_a_result_is_checked_and_a_silent_device_is_reported() {
+    let (_, mut bot) = setup();
+    let mut n = Next(1);
+    let a = approved(&mut bot, &mut n, "OFFICE-PC");
+    let confirm = format!("/update {a} 0.3.0 confirm");
+
+    // A failed update starts no checks.
+    n.say(&mut bot, "/update office-pc 0.3.0");
+    let d = n.dial(&mut bot, &confirm);
+    let failed = OpState::Failed {
+        reason: "no signature".into(),
+    };
+    bot.finish_dial(&d, answer(&d, failed, "0.2.0"), NOW)
+        .unwrap();
+    assert!(bot.update_checks(NOW + UPDATE_WAIT_MS).unwrap().is_empty());
+    assert!(bot.take_dials().is_empty());
+
+    // The installer stopped the agent before the result: the bot checks anyway.
+    n.say(&mut bot, "/update office-pc 0.3.0");
+    let d = n.dial(&mut bot, &confirm);
+    let cut = Err(dial::DialError::NoResult("connection lost".into()));
+    let reply = bot.finish_dial(&d, cut, NOW).unwrap();
+    assert!(reply.contains("result uncertain"), "{reply}");
+    assert!(reply.ends_with("tell you when it runs 0.3.0."), "{reply}");
+    bot.update_checks(NOW + UPDATE_CHECK_MS).unwrap();
+    let check = only_dial(&mut bot);
+    let gone = Err(dial::DialError::Unreachable("offline".into()));
+    bot.finish_dial(&check, gone, NOW + UPDATE_CHECK_MS)
+        .unwrap();
+
+    let notes = bot.update_checks(NOW + UPDATE_WAIT_MS).unwrap();
+    assert!(bot.take_dials().is_empty());
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].0, OWNER);
+    assert!(
+        notes[0]
+            .1
+            .starts_with("OFFICE-PC did not answer with 0.3.0 in 20 minutes."),
+        "{}",
+        notes[0].1
+    );
+    assert!(
+        bot.update_checks(NOW + 2 * UPDATE_WAIT_MS)
+            .unwrap()
+            .is_empty()
+    );
+}
+
 #[test]
 fn restart_asks_first_and_only_a_fresh_confirm_for_that_device_runs_it() {
     let (_, mut bot) = setup();
