@@ -175,6 +175,9 @@ pub fn enigo_key(key: Key) -> Option<enigo::Key> {
         Key::Meta(Side::Left) => E::Meta,
         #[cfg(target_os = "macos")]
         Key::Meta(Side::Right) => E::RCommand,
+        // Keys that enigo has only on some systems (on macOS: PrintScreen, ScrollLock, ...).
+        #[allow(unreachable_patterns)]
+        _ => return None,
     })
 }
 
