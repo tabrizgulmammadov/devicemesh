@@ -1,5 +1,5 @@
-//! Rules without system calls: the session mapping, the command line and the
-//! helper's privileges.
+//! Rules without system calls: the session mapping, the command line, the
+//! helper's privileges and the input desktop.
 
 use std::io;
 
@@ -125,6 +125,47 @@ pub(crate) fn privileges_to_remove<T: Copy>(held: &[(T, Option<String>)]) -> Vec
         .filter(|(_, name)| !helper_keeps(name.as_deref()))
         .map(|&(id, _)| id)
         .collect()
+}
+
+/// The desktop of the signed-in user's programs in every window station.
+/// Others in `winsta0`: `Winlogon`, the secure desktop (sign-in, lock screen,
+/// UAC prompts, Ctrl+Alt+Del), `Screen-saver` on older Windows, and desktops
+/// that programs create for themselves.
+pub(crate) const USER_DESKTOP: &str = "Default";
+
+/// Whether two desktop names name the same desktop. Windows compares object
+/// names without case.
+pub(crate) fn same_desktop(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b)
+}
+
+/// Whether `name` is the signed-in user's desktop, [`USER_DESKTOP`].
+pub(crate) fn is_user_desktop(name: &str) -> bool {
+    same_desktop(name, USER_DESKTOP)
+}
+
+/// What `InputDesktop::follow` does with the thread.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Step {
+    /// The thread is on the input desktop already.
+    Stay,
+    /// The input desktop is the thread's first desktop again: set that handle
+    /// back and close the one opened for the other desktop.
+    BackToFirst,
+    /// Set the newly opened input desktop on the thread.
+    Switch,
+}
+
+/// The step for a thread on desktop `current`, whose first desktop was
+/// `first`, when the input desktop is `input`.
+pub(crate) fn step(input: &str, current: &str, first: &str) -> Step {
+    if same_desktop(input, current) {
+        Step::Stay
+    } else if same_desktop(input, first) {
+        Step::BackToFirst
+    } else {
+        Step::Switch
+    }
 }
 
 #[cfg(test)]
@@ -297,5 +338,44 @@ mod tests {
     #[test]
     fn nothing_held_nothing_to_remove() {
         assert!(privileges_to_remove::<u32>(&[]).is_empty());
+    }
+
+    #[test]
+    fn desktop_names_compare_without_case() {
+        assert!(same_desktop("Default", "default"));
+        assert!(same_desktop("WINLOGON", "Winlogon"));
+        assert!(!same_desktop("Default", "Winlogon"));
+        assert!(!same_desktop("Default", "Default "));
+        assert!(is_user_desktop("Default"));
+        assert!(is_user_desktop("DEFAULT"));
+        for other in [
+            "Winlogon",
+            "Screen-saver",
+            "Disconnect",
+            "KeePass-Secure",
+            "",
+        ] {
+            assert!(!is_user_desktop(other), "{other}");
+        }
+    }
+
+    #[test]
+    fn follow_steps_through_a_lock_and_back() {
+        // The helper starts on Default; the screen locks, then unlocks.
+        assert_eq!(step("Default", "Default", "Default"), Step::Stay);
+        assert_eq!(step("Winlogon", "Default", "Default"), Step::Switch);
+        assert_eq!(step("Winlogon", "Winlogon", "Default"), Step::Stay);
+        assert_eq!(step("winlogon", "Winlogon", "Default"), Step::Stay);
+        assert_eq!(step("Default", "Winlogon", "Default"), Step::BackToFirst);
+        // From one other desktop to another: a new handle, not the first one.
+        assert_eq!(step("Screen-saver", "Winlogon", "Default"), Step::Switch);
+    }
+
+    #[test]
+    fn a_helper_that_started_on_winlogon_switches_to_default() {
+        // Started at the sign-in screen with `winsta0\default`, the first
+        // desktop is still Default; were it Winlogon, Default is a switch.
+        assert_eq!(step("Default", "Winlogon", "Winlogon"), Step::Switch);
+        assert_eq!(step("Winlogon", "Default", "Winlogon"), Step::BackToFirst);
     }
 }

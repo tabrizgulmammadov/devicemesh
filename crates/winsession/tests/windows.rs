@@ -7,7 +7,10 @@
 
 use std::io::ErrorKind;
 
-use devicemesh_winsession::{client_session_and_pid, pipe_server, sessions, spawn_in_session};
+use devicemesh_winsession::{
+    InputDesktop, client_session_and_pid, input_desktop_name, pipe_server, sessions,
+    spawn_in_session,
+};
 use tokio::net::windows::named_pipe::ClientOptions;
 
 fn is_local_system() -> bool {
@@ -111,5 +114,48 @@ fn process_in_a_session_has_no_tcb_privilege() {
         "SeImpersonatePrivilege",
     ] {
         assert!(!text.contains(gone), "{gone} left:\n{text}");
+    }
+}
+
+// The input desktop of the runner's session: `Default` when the tests run in
+// an interactive session (nothing is locked, no UAC prompt shows). In session
+// 0, or a service's own window station, `OpenInputDesktop` fails with access
+// denied; then the check is skipped, because there is no input desktop to
+// follow.
+#[test]
+fn a_thread_follows_the_input_desktop() {
+    let input = match input_desktop_name() {
+        Ok(name) => name,
+        Err(e) if e.kind() == ErrorKind::PermissionDenied => {
+            eprintln!("skipped: no input desktop for this process ({e})");
+            return;
+        }
+        Err(e) => panic!("input desktop: {e}"),
+    };
+    assert!(!input.is_empty());
+    // A new thread owns no window, so SetThreadDesktop may move it.
+    let worker = std::thread::spawn(move || {
+        let mut desktop = match InputDesktop::new() {
+            Ok(desktop) => desktop,
+            Err(e) => panic!("thread desktop: {e}"),
+        };
+        let first = desktop.name().to_owned();
+        let moved = match desktop.follow() {
+            Ok(moved) => moved,
+            Err(e) => panic!("follow from {first} to {input}: {e}"),
+        };
+        assert!(desktop.name().eq_ignore_ascii_case(&input));
+        assert_eq!(moved, !first.eq_ignore_ascii_case(&input));
+        // Nothing changed since: the second call stays and leaks no handle.
+        for _ in 0..100 {
+            assert!(matches!(desktop.follow(), Ok(false)));
+        }
+        assert_eq!(
+            desktop.is_user_desktop(),
+            input.eq_ignore_ascii_case("Default")
+        );
+    });
+    if worker.join().is_err() {
+        panic!("the worker thread failed");
     }
 }

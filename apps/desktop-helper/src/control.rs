@@ -8,6 +8,7 @@
 
 use crate::capture::Capturer;
 use crate::consent::Ui;
+use crate::desktop::{Desktop, Fixed};
 use crate::framing::{Bodies, write_body};
 use crate::input::InputSink;
 use crate::keys::Key;
@@ -37,6 +38,11 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
 pub trait Backend: Send + Sync {
     fn capturer(&self) -> Result<Box<dyn Capturer>, String>;
     fn input(&self) -> Result<Box<dyn InputSink>, String>;
+    /// Keeps the stream thread on the desktop that takes input (Windows); one fixed desktop
+    /// elsewhere.
+    fn desktop(&self) -> Result<Box<dyn Desktop>, String> {
+        Ok(Box::new(Fixed))
+    }
 }
 
 /// Where the agent listens.
@@ -279,6 +285,12 @@ async fn stream(
     write_body(&mut io, &body)
         .await
         .map_err(|e| format!("stream: {e}"))?;
+    // Without it the thread stays on its first desktop (Windows `Default`): the secure desktop
+    // then shows as a black or old screen, and is never captured.
+    let mut desktop = backend.desktop().unwrap_or_else(|e| {
+        log(&format!("desktop: {e}"));
+        Box::new(Fixed)
+    });
     let mut capturer = match backend.capturer() {
         Ok(c) => c,
         Err(e) => {
@@ -295,7 +307,7 @@ async fn stream(
         log(&format!("input: {e}"));
         Box::new(NoInput(e))
     });
-    run_stream(io, capturer.as_mut(), sink.as_mut(), ui).await
+    run_stream(io, desktop.as_mut(), capturer.as_mut(), sink.as_mut(), ui).await
 }
 
 /// Input that cannot be applied, with the reason.

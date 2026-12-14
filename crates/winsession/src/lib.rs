@@ -2,7 +2,8 @@
 //!
 //! The agent uses this crate to create the helper pipe, to list the sessions of
 //! the device, to find the session and process of a pipe client, and to start
-//! the helper in a session. Every call into Windows is here, behind a safe API.
+//! the helper in a session; the helper uses it to follow the input desktop.
+//! Every call into Windows is here, behind a safe API.
 //! On other systems the crate is empty.
 
 // The rules are plain functions, so their tests also run on Linux and macOS.
@@ -14,5 +15,6 @@ mod win;
 
 #[cfg(windows)]
 pub use win::{
-    Child, Job, SessionInfo, client_session_and_pid, pipe_server, sessions, spawn_in_session,
+    Child, InputDesktop, Job, SessionInfo, client_session_and_pid, input_desktop_name, pipe_server,
+    sessions, spawn_in_session,
 };

@@ -9,9 +9,16 @@
 //! `End(NotAnswered)`. Input that comes while the dialog is open is dropped. With either setting
 //! the indicator is shown before the first frame and stays while the stream runs; Stop ends the
 //! stream with `End(StoppedAtDevice)`.
+//!
+//! The input desktop (ADR 0027, Decisions 2 and 8, see [`crate::desktop`]): before the dialog,
+//! before each capture and before each input event the stream thread follows the desktop that
+//! takes input. With `ask`, a desktop other than the user's (the Windows secure desktop: lock
+//! screen, UAC prompt, Ctrl+Alt+Del) ends the stream with `End(SignInNotAllowed)` before anything
+//! is captured from it or sent to it, as the agent does for the sign-in screen.
 
 use crate::capture::Capturer;
 use crate::consent::{ASK_WAIT, Answer, SHOW_WAIT, Showing, Ui};
+use crate::desktop::{Desktop, may_share};
 use crate::framing::{Bodies, write_body};
 use crate::input::{InputSink, Shown, apply};
 use crate::log;
@@ -37,6 +44,7 @@ type Incoming = std::io::Result<Option<Vec<u8>>>;
 /// Run one stream until the agent closes it. `Err` says why it stopped otherwise.
 pub async fn run_stream<S: AsyncRead + AsyncWrite>(
     io: S,
+    desktop: &mut dyn Desktop,
     capturer: &mut dyn Capturer,
     sink: &mut dyn InputSink,
     ui: &Ui,
@@ -58,6 +66,12 @@ pub async fn run_stream<S: AsyncRead + AsyncWrite>(
         ToHelper::Start { mode, monitor, .. } => (mode, monitor),
         _ => return Err("the second stream body is not Start".into()),
     };
+    let mut follow = Follow::new(desktop, consent);
+    // A locked screen or a UAC prompt now: with `ask` nobody there could see the dialog.
+    if let Err(why) = follow.check() {
+        let _ = send(&mut w, &ToViewer::End(EndReason::SignInNotAllowed)).await;
+        return Err(why);
+    }
     if consent == Consent::Ask {
         match ask(ui, mode, &mut bodies, &mut monitor).await {
             Asked::Answer(Answer::Allow) => {}
@@ -109,16 +123,27 @@ pub async fn run_stream<S: AsyncRead + AsyncWrite>(
         }
         std::future::pending::<()>().await;
     };
-    let main = serve(&mut w, rx, capturer, sink, mode, monitor, showing);
+    let main = serve(
+        &mut w,
+        rx,
+        &mut follow,
+        capturer,
+        sink,
+        mode,
+        monitor,
+        showing,
+    );
     tokio::select! {
         () = reader => Ok(()),
         result = main => result,
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn serve(
     w: &mut (impl AsyncWrite + Unpin),
     mut rx: mpsc::Receiver<Incoming>,
+    follow: &mut Follow<'_>,
     capturer: &mut dyn Capturer,
     sink: &mut dyn InputSink,
     mode: DesktopMode,
@@ -169,11 +194,19 @@ async fn serve(
                 let Ok(msg) = ToAgent::decode(&body) else {
                     return Err("bad input body from the agent".into());
                 };
+                if let Err(why) = follow.check() {
+                    let _ = send(w, &ToViewer::End(EndReason::SignInNotAllowed)).await;
+                    return Err(why);
+                }
                 if let Err(e) = apply(sink, mode, &shown, &msg) {
                     log(&format!("input: {e}"));
                 }
             }
             _ = tick.tick() => {
+                if let Err(why) = follow.check() {
+                    let _ = send(w, &ToViewer::End(EndReason::SignInNotAllowed)).await;
+                    return Err(why);
+                }
                 let frame = match capturer.capture(shown.monitor.id) {
                     Ok(frame) => frame,
                     Err(e) => {
@@ -196,6 +229,56 @@ async fn serve(
                 for msg in tiler.frame(frame)? {
                     send(w, &msg).await?;
                 }
+            }
+        }
+    }
+}
+
+/// Follows the input desktop for one stream and applies the consent rule to it.
+struct Follow<'a> {
+    desktop: &'a mut dyn Desktop,
+    consent: Consent,
+    /// The last follow failed; logged once until it works again.
+    failing: bool,
+}
+
+impl<'a> Follow<'a> {
+    fn new(desktop: &'a mut dyn Desktop, consent: Consent) -> Self {
+        Self {
+            desktop,
+            consent,
+            failing: false,
+        }
+    }
+
+    /// Put the thread on the input desktop. `Err` says why the stream must end: the desktop is
+    /// not shared with this consent setting. When the desktop cannot be followed the thread stays
+    /// where it is, which never shows another desktop, so the stream goes on.
+    fn check(&mut self) -> Result<(), String> {
+        match self.desktop.follow() {
+            Ok(kind) => {
+                if self.failing {
+                    log("the input desktop can be followed again");
+                    self.failing = false;
+                }
+                if may_share(self.consent, kind) {
+                    Ok(())
+                } else {
+                    Err(
+                        "the secure desktop (lock screen, UAC prompt or sign-in) shows, and the \
+                         device asks before each session"
+                            .into(),
+                    )
+                }
+            }
+            Err(e) => {
+                if !self.failing {
+                    log(&format!(
+                        "input desktop: {e}; capture and input stay on the current desktop"
+                    ));
+                    self.failing = true;
+                }
+                Ok(())
             }
         }
     }
@@ -281,6 +364,8 @@ mod tests {
     use super::*;
     use crate::capture::testing::FakeScreen;
     use crate::consent::testing::{FakeIndicator, Script, ui};
+    use crate::desktop::testing::FakeDesktop;
+    use crate::desktop::{DesktopKind, Fixed};
     use crate::input::testing::{Call, FakeSink};
     use crate::keys::Key;
     use devicemesh_protocol::{Button, Uuid};
@@ -334,6 +419,11 @@ mod tests {
         )
     }
 
+    /// One desktop, as on Linux and macOS.
+    fn fixed() -> &'static mut Fixed {
+        Box::leak(Box::new(Fixed))
+    }
+
     /// A dialog that would deny, so a test sees when it is asked by mistake, and an indicator.
     fn allow_ui() -> &'static Ui {
         Box::leak(Box::new(ui(Script::Answer(Answer::Deny)).0))
@@ -364,7 +454,10 @@ mod tests {
             assert_eq!(tile_count(&agent.next().await), 4);
             drop(agent);
         };
-        let (result, ()) = tokio::join!(run_stream(io, &mut screen, &mut sink, allow_ui()), test);
+        let (result, ()) = tokio::join!(
+            run_stream(io, fixed(), &mut screen, &mut sink, allow_ui()),
+            test
+        );
         assert_eq!(result, Ok(()));
     }
 
@@ -394,7 +487,10 @@ mod tests {
             assert_eq!(tile_count(&agent.next().await), 4);
             drop(agent);
         };
-        let (result, ()) = tokio::join!(run_stream(io, &mut screen, &mut sink, allow_ui()), test);
+        let (result, ()) = tokio::join!(
+            run_stream(io, fixed(), &mut screen, &mut sink, allow_ui()),
+            test
+        );
         assert_eq!(result, Ok(()));
         assert_eq!(screen.captured(), vec![1, 2, 1]);
     }
@@ -429,7 +525,7 @@ mod tests {
             drop(agent);
         };
         let (result, ()) = tokio::join!(
-            run_stream(io, &mut screen, &mut helper_sink, allow_ui()),
+            run_stream(io, fixed(), &mut screen, &mut helper_sink, allow_ui()),
             test
         );
         assert_eq!(result, Ok(()));
@@ -460,7 +556,7 @@ mod tests {
             drop(agent);
         };
         let (result, ()) = tokio::join!(
-            run_stream(io, &mut screen, &mut helper_sink, allow_ui()),
+            run_stream(io, fixed(), &mut screen, &mut helper_sink, allow_ui()),
             test
         );
         assert_eq!(result, Ok(()));
@@ -479,7 +575,10 @@ mod tests {
             assert!(matches!(agent.next().await, ToViewer::Frame { .. }));
             assert_eq!(agent.next().await, ToViewer::End(EndReason::HelperGone));
         };
-        let (result, ()) = tokio::join!(run_stream(io, &mut screen, &mut sink, allow_ui()), test);
+        let (result, ()) = tokio::join!(
+            run_stream(io, fixed(), &mut screen, &mut sink, allow_ui()),
+            test
+        );
         assert!(result.unwrap_err().contains("capture"));
     }
 
@@ -492,7 +591,10 @@ mod tests {
             agent.start(DesktopMode::View, 7).await;
             assert_eq!(agent.next().await, ToViewer::End(EndReason::HelperGone));
         };
-        let (result, ()) = tokio::join!(run_stream(io, &mut screen, &mut sink, allow_ui()), test);
+        let (result, ()) = tokio::join!(
+            run_stream(io, fixed(), &mut screen, &mut sink, allow_ui()),
+            test
+        );
         assert!(result.is_err());
     }
 
@@ -502,7 +604,7 @@ mod tests {
         let mut screen = FakeScreen::two_monitors();
         let mut sink = FakeSink::default();
         agent.send(&ToHelper::Monitor { id: 1 }.encode()).await;
-        let result = run_stream(io, &mut screen, &mut sink, allow_ui()).await;
+        let result = run_stream(io, fixed(), &mut screen, &mut sink, allow_ui()).await;
         assert!(result.unwrap_err().contains("not the consent setting"));
 
         // An agent from before the consent setting sends Start first: a clear error.
@@ -513,14 +615,14 @@ mod tests {
             monitor: 1,
         };
         agent.send(&start.encode()).await;
-        let result = run_stream(io, &mut screen, &mut sink, allow_ui()).await;
+        let result = run_stream(io, fixed(), &mut screen, &mut sink, allow_ui()).await;
         assert!(result.unwrap_err().contains("agent is older"));
 
         // The setting, then something else than Start.
         let (mut agent, io) = pair();
         agent.send(&ToHelper::Consent(Consent::Ask).encode()).await;
         agent.send(&ToHelper::Monitor { id: 1 }.encode()).await;
-        let result = run_stream(io, &mut screen, &mut sink, allow_ui()).await;
+        let result = run_stream(io, fixed(), &mut screen, &mut sink, allow_ui()).await;
         assert!(result.unwrap_err().contains("not Start"));
     }
 
@@ -541,7 +643,10 @@ mod tests {
             assert_eq!(tile_count(&agent.next().await), 1);
             drop(agent);
         };
-        let (result, ()) = tokio::join!(run_stream(io, &mut screen, &mut sink, allow_ui()), test);
+        let (result, ()) = tokio::join!(
+            run_stream(io, fixed(), &mut screen, &mut sink, allow_ui()),
+            test
+        );
         assert_eq!(result, Ok(()));
     }
 
@@ -558,7 +663,8 @@ mod tests {
                 assert!(indicator.visible(), "the indicator shows before frames");
                 drop(agent);
             };
-            let (result, ()) = tokio::join!(run_stream(io, &mut screen, &mut sink, &ui), test);
+            let (result, ()) =
+                tokio::join!(run_stream(io, fixed(), &mut screen, &mut sink, &ui), test);
             assert_eq!(result, Ok(()));
             assert_eq!(dialog.asked(), vec![mode]);
             assert_eq!(indicator.shown(), vec![mode]);
@@ -578,7 +684,7 @@ mod tests {
                 .await;
             assert_eq!(agent.next().await, ToViewer::End(EndReason::DeniedAtDevice));
         };
-        let (result, ()) = tokio::join!(run_stream(io, &mut screen, &mut sink, &ui), test);
+        let (result, ()) = tokio::join!(run_stream(io, fixed(), &mut screen, &mut sink, &ui), test);
         assert!(result.unwrap_err().contains("Deny"));
         assert_eq!(dialog.asked(), vec![DesktopMode::Control]);
         assert!(indicator.shown().is_empty());
@@ -602,7 +708,7 @@ mod tests {
             );
             assert!(started.elapsed() >= ASK_WAIT);
         };
-        let (result, ()) = tokio::join!(run_stream(io, &mut screen, &mut sink, &ui), test);
+        let (result, ()) = tokio::join!(run_stream(io, fixed(), &mut screen, &mut sink, &ui), test);
         assert!(result.unwrap_err().contains("30 s"));
         assert_eq!(dialog.open(), 0, "the dialog closed");
         assert!(indicator.shown().is_empty());
@@ -618,7 +724,7 @@ mod tests {
             agent.start_with(Consent::Ask, DesktopMode::View, 1).await;
             assert_eq!(agent.next().await, ToViewer::End(EndReason::NotAnswered));
         };
-        let (result, ()) = tokio::join!(run_stream(io, &mut screen, &mut sink, &ui), test);
+        let (result, ()) = tokio::join!(run_stream(io, fixed(), &mut screen, &mut sink, &ui), test);
         assert!(result.unwrap_err().contains("no display"));
     }
 
@@ -641,7 +747,10 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
             drop(agent);
         };
-        let (result, ()) = tokio::join!(run_stream(io, &mut screen, &mut helper_sink, &ui), test);
+        let (result, ()) = tokio::join!(
+            run_stream(io, fixed(), &mut screen, &mut helper_sink, &ui),
+            test
+        );
         assert_eq!(result, Ok(()));
         assert!(sink.calls().is_empty());
         assert_eq!(dialog.open(), 0);
@@ -660,7 +769,7 @@ mod tests {
             assert!(matches!(agent.next().await, ToViewer::Screen { .. }));
             drop(agent);
         };
-        let (result, ()) = tokio::join!(run_stream(io, &mut screen, &mut sink, &ui), test);
+        let (result, ()) = tokio::join!(run_stream(io, fixed(), &mut screen, &mut sink, &ui), test);
         assert_eq!(result, Ok(()));
         assert_eq!(screen.captured().first(), Some(&2));
     }
@@ -677,7 +786,7 @@ mod tests {
             assert!(indicator.visible());
             drop(agent);
         };
-        let (result, ()) = tokio::join!(run_stream(io, &mut screen, &mut sink, &ui), test);
+        let (result, ()) = tokio::join!(run_stream(io, fixed(), &mut screen, &mut sink, &ui), test);
         assert_eq!(result, Ok(()));
         assert!(
             dialog.asked().is_empty(),
@@ -708,7 +817,7 @@ mod tests {
                 }
             }
         };
-        let (result, ()) = tokio::join!(run_stream(io, &mut screen, &mut sink, &ui), test);
+        let (result, ()) = tokio::join!(run_stream(io, fixed(), &mut screen, &mut sink, &ui), test);
         assert!(result.unwrap_err().contains("Stop"));
         assert!(!indicator.visible());
     }
@@ -727,8 +836,140 @@ mod tests {
             agent.start_with(Consent::Allow, DesktopMode::View, 1).await;
             assert_eq!(agent.next().await, ToViewer::End(EndReason::HelperGone));
         };
-        let (result, ()) = tokio::join!(run_stream(io, &mut screen, &mut sink, &ui), test);
+        let (result, ()) = tokio::join!(run_stream(io, fixed(), &mut screen, &mut sink, &ui), test);
         assert!(result.unwrap_err().contains("indicator"));
         assert!(screen.captured().is_empty());
+    }
+
+    #[tokio::test]
+    async fn ask_on_the_secure_desktop_ends_before_the_dialog() {
+        let (mut agent, io) = pair();
+        let mut screen = FakeScreen::two_monitors();
+        let mut sink = FakeSink::default();
+        let mut desktop = FakeDesktop::new(Ok(DesktopKind::Other));
+        let (ui, dialog, indicator) = ui(Script::Answer(Answer::Allow));
+        let test = async {
+            agent.start_with(Consent::Ask, DesktopMode::View, 1).await;
+            assert_eq!(
+                agent.next().await,
+                ToViewer::End(EndReason::SignInNotAllowed)
+            );
+        };
+        let (result, ()) = tokio::join!(
+            run_stream(io, &mut desktop, &mut screen, &mut sink, &ui),
+            test
+        );
+        assert!(result.unwrap_err().contains("secure desktop"));
+        assert!(dialog.asked().is_empty(), "nobody there could answer");
+        assert!(indicator.shown().is_empty());
+        assert!(screen.captured().is_empty());
+    }
+
+    #[tokio::test]
+    async fn ask_ends_when_the_screen_locks_during_the_stream() {
+        let (mut agent, io) = pair();
+        let mut screen = FakeScreen::two_monitors();
+        let mut sink = FakeSink::default();
+        let mut desktop = FakeDesktop::new(Ok(DesktopKind::User));
+        let lock = desktop.clone();
+        let (ui, _, indicator) = ui(Script::Answer(Answer::Allow));
+        let test = async {
+            agent.start_with(Consent::Ask, DesktopMode::View, 1).await;
+            assert!(matches!(agent.next().await, ToViewer::Screen { .. }));
+            assert!(matches!(agent.next().await, ToViewer::Frame { .. }));
+            lock.set(Ok(DesktopKind::Other));
+            assert_eq!(
+                agent.next().await,
+                ToViewer::End(EndReason::SignInNotAllowed)
+            );
+        };
+        let (result, ()) = tokio::join!(
+            run_stream(io, &mut desktop, &mut screen, &mut sink, &ui),
+            test
+        );
+        assert!(result.unwrap_err().contains("secure desktop"));
+        assert!(!indicator.visible());
+    }
+
+    #[tokio::test]
+    async fn ask_sends_no_input_to_the_secure_desktop() {
+        let (mut agent, io) = pair();
+        let mut screen = FakeScreen::two_monitors();
+        let sink = FakeSink::default();
+        let mut helper_sink = sink.clone();
+        let mut desktop = FakeDesktop::new(Ok(DesktopKind::User));
+        let uac = desktop.clone();
+        let (ui, _, _) = ui(Script::Answer(Answer::Allow));
+        let test = async {
+            agent
+                .start_with(Consent::Ask, DesktopMode::Control, 1)
+                .await;
+            assert!(matches!(agent.next().await, ToViewer::Screen { .. }));
+            assert!(matches!(agent.next().await, ToViewer::Frame { .. }));
+            uac.set(Ok(DesktopKind::Other));
+            agent
+                .send(&ToAgent::MouseMove { x: 5, y: 6 }.encode())
+                .await;
+            assert_eq!(
+                agent.next().await,
+                ToViewer::End(EndReason::SignInNotAllowed)
+            );
+        };
+        let (result, ()) = tokio::join!(
+            run_stream(io, &mut desktop, &mut screen, &mut helper_sink, &ui),
+            test
+        );
+        assert!(result.is_err());
+        assert!(sink.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn allow_shares_the_secure_desktop_and_follows_it_before_each_capture() {
+        let (mut agent, io) = pair();
+        let mut screen = FakeScreen::two_monitors();
+        let pixels = screen.pixels();
+        let mut sink = FakeSink::default();
+        let mut desktop = FakeDesktop::new(Ok(DesktopKind::Other));
+        let seen = desktop.clone();
+        let (ui, dialog, indicator) = ui(Script::Answer(Answer::Deny));
+        let test = async {
+            agent.start_with(Consent::Allow, DesktopMode::View, 1).await;
+            assert!(matches!(agent.next().await, ToViewer::Screen { .. }));
+            assert!(matches!(agent.next().await, ToViewer::Frame { .. }));
+            // Back on the user's desktop, and a change there is sent.
+            seen.set(Ok(DesktopKind::User));
+            pixels.lock().unwrap()[0] ^= 0xFF;
+            assert_eq!(tile_count(&agent.next().await), 1);
+            drop(agent);
+        };
+        let (result, ()) = tokio::join!(
+            run_stream(io, &mut desktop, &mut screen, &mut sink, &ui),
+            test
+        );
+        assert_eq!(result, Ok(()));
+        assert!(dialog.asked().is_empty());
+        assert_eq!(indicator.shown(), vec![DesktopMode::View]);
+        // Once before the stream and once before each of at least two captures.
+        assert!(desktop.follows() >= 3, "{}", desktop.follows());
+    }
+
+    #[tokio::test]
+    async fn a_desktop_that_cannot_be_followed_keeps_the_stream() {
+        let (mut agent, io) = pair();
+        let mut screen = FakeScreen::two_monitors();
+        let mut sink = FakeSink::default();
+        let mut desktop = FakeDesktop::new(Err("access denied".into()));
+        let (ui, _, _) = ui(Script::Answer(Answer::Allow));
+        let test = async {
+            agent.start_with(Consent::Ask, DesktopMode::View, 1).await;
+            assert!(matches!(agent.next().await, ToViewer::Screen { .. }));
+            assert!(matches!(agent.next().await, ToViewer::Frame { .. }));
+            drop(agent);
+        };
+        let (result, ()) = tokio::join!(
+            run_stream(io, &mut desktop, &mut screen, &mut sink, &ui),
+            test
+        );
+        assert_eq!(result, Ok(()));
     }
 }
