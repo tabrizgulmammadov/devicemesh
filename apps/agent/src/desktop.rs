@@ -59,6 +59,46 @@ pub async fn read_body(r: &mut (impl AsyncRead + Unpin)) -> std::io::Result<Opti
     Ok(Some(body))
 }
 
+/// Reads length-prefixed bodies like [`read_body`], but keeps bytes read so
+/// far in its own buffer. So it is safe in `tokio::select!`: a cancelled read
+/// loses nothing.
+struct Bodies<R> {
+    r: R,
+    buf: Vec<u8>,
+}
+
+impl<R: AsyncRead + Unpin> Bodies<R> {
+    fn new(r: R) -> Self {
+        Self { r, buf: Vec::new() }
+    }
+
+    async fn next(&mut self) -> std::io::Result<Option<Vec<u8>>> {
+        loop {
+            let mut want = 4;
+            if let Some(len) = self.buf.get(..4) {
+                let len = u32::from_be_bytes([len[0], len[1], len[2], len[3]]) as usize;
+                if len > MAX_DESKTOP_MESSAGE {
+                    return Err(std::io::Error::other("desktop message too large"));
+                }
+                want = 4 + len;
+                if self.buf.len() >= want {
+                    let body = self.buf[4..want].to_vec();
+                    self.buf.drain(..want);
+                    return Ok(Some(body));
+                }
+            }
+            self.buf.reserve(want - self.buf.len());
+            if self.r.read_buf(&mut self.buf).await? == 0 {
+                return if self.buf.is_empty() {
+                    Ok(None)
+                } else {
+                    Err(std::io::ErrorKind::UnexpectedEof.into())
+                };
+            }
+        }
+    }
+}
+
 pub async fn write_body(w: &mut (impl AsyncWrite + Unpin), body: &[u8]) -> std::io::Result<()> {
     let len = u32::try_from(body.len()).map_err(|_| std::io::Error::other("too large"))?;
     w.write_all(&len.to_be_bytes()).await?;
@@ -210,7 +250,9 @@ impl Desktop {
         let Some(helper) = helper else {
             return Outcome::end(EndReason::HelperGone);
         };
-        let (mut from_helper, mut to_helper) = tokio::io::split(helper);
+        let (from_helper, mut to_helper) = tokio::io::split(helper);
+        let mut from_helper = Bodies::new(from_helper);
+        let mut from_viewer = Bodies::new(from_viewer);
         if write_body(&mut to_helper, &start_body(grant.session_id, grant.mode))
             .await
             .is_err()
@@ -225,7 +267,7 @@ impl Desktop {
             tokio::select! {
                 _ = stop.changed() => return Outcome::end(EndReason::StoppedByOwner),
                 () = &mut idle => return Outcome::end(EndReason::Idle),
-                body = read_body(from_viewer) => {
+                body = from_viewer.next() => {
                     let body = match body {
                         Ok(Some(body)) => body,
                         // The viewer left.
@@ -245,7 +287,7 @@ impl Desktop {
                         return Outcome::end(EndReason::HelperGone);
                     }
                 }
-                body = read_body(&mut from_helper) => {
+                body = from_helper.next() => {
                     let body = match body {
                         Ok(Some(body)) => body,
                         Ok(None) | Err(_) => return Outcome::end(EndReason::HelperGone),
@@ -565,5 +607,50 @@ mod tests {
             .await
             .unwrap();
         assert!(read_body(&mut b).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn input_during_a_large_frame_does_not_break_the_stream() {
+        let (d, mut rx) = with_helper();
+        let d = Arc::new(d);
+        d.grant(grant(DesktopMode::Control, 1), NOW).unwrap();
+        let (mut v, task) = connect(&d, VIEWER, 1).await;
+        let mut h = helper_start(&mut rx).await;
+        let tiles = (0..200)
+            .map(|i| devicemesh_protocol::Tile {
+                x: i,
+                y: 0,
+                w: 64,
+                h: 64,
+                zstd: vec![u8::try_from(i % 251).unwrap(); 16_000],
+            })
+            .collect();
+        let frame = ToViewer::Frame { number: 1, tiles };
+        let body = frame.encode().unwrap();
+        let mut bytes = u32::try_from(body.len()).unwrap().to_be_bytes().to_vec();
+        bytes.extend(&body);
+        let helper = tokio::spawn(async move {
+            for chunk in bytes.chunks(4096) {
+                h.write_all(chunk).await.unwrap();
+                tokio::task::yield_now().await;
+            }
+            h
+        });
+        let mut to_agent = v.to_agent;
+        let mover = tokio::spawn(async move {
+            for x in 0..300 {
+                write_body(&mut to_agent, &ToAgent::MouseMove { x, y: 0 }.encode())
+                    .await
+                    .unwrap();
+                tokio::task::yield_now().await;
+            }
+            to_agent
+        });
+        let got = read_body(&mut v.from_agent).await.unwrap().unwrap();
+        let same = ToViewer::decode(&got).unwrap() == frame;
+        assert!(same, "the frame reached the viewer broken");
+        let _h = helper.await.unwrap();
+        drop(mover.await.unwrap());
+        task.await.unwrap().unwrap();
     }
 }
