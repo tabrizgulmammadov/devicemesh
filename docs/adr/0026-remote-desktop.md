@@ -1,0 +1,112 @@
+# 0026. Remote desktop: a helper in the user's session, a viewer app, iroh only
+
+- Status: Proposed
+- Date: 2026-12-14
+- Related: ROADMAP Phase 4, ADR 0001 (owner-hosted controller), ADR 0003 (iroh), ADR 0006 (signed commands), ADR 0007 (least privilege), ADR 0010 (supply chain), ADR 0016 (service accounts), threats T1, T11, T19, T24
+
+## Context
+
+The owner wants a remote desktop like AnyDesk (task chat, 2026-12-14: "anydeks kimi funksionalliq"). This message is the owner's approval to start Phase 4, which needs its own approval. This ADR is the design for that phase. Code starts after the owner accepts it.
+
+The parts of the project that matter here:
+
+- **Agent account.** The agent runs as a service with almost no rights: `NT SERVICE\DeviceMeshAgent` on Windows, `_devicemesh` on Linux and macOS (ADR 0007, ADR 0016). A Windows service runs in Session 0 and cannot see the signed-in user's desktop. On macOS, a daemon that is not in the user's GUI session cannot capture that session.
+- **Controller.** The controller key exists only on the bot host (ADR 0001). The bot dials and listens for nothing (ADR 0003, `dial::bind`).
+- **Telegram.** Telegram carries requests, never secrets that act without the controller key. A captured Telegram session can already send commands (T1), but it cannot sign one.
+- **Mini App.** "Remote desktop never runs in the Mini App" (TELEGRAM_INTEGRATION.md). A browser has no direct iroh path, and video through the bot would need the optional public endpoint of ADR 0021.
+- **Licenses.** The project is MIT OR Apache-2.0, and `deny.toml` allows only permissive licenses.
+
+What each OS allows (ROADMAP Phase 4, known limits):
+
+| OS | Screen and input | Permission |
+|----|------------------|------------|
+| Windows | A process in the user's session can capture the screen and send input. The sign-in screen, the lock screen and UAC prompts are on the secure desktop. Only a SYSTEM process can see the secure desktop. | None for a normal process. Input to a program that runs as administrator needs a helper with the same level or higher (UIPI). |
+| macOS | ScreenCaptureKit or CoreGraphics capture, CGEvent input. | Screen Recording and Accessibility, granted by the user in System Settings. They cannot be granted silently. |
+| Linux X11 | Any client of the X server. | None. |
+| Linux Wayland | Only through the xdg-desktop-portal ScreenCast and RemoteDesktop portals. | The compositor asks the user. A restore token can skip later prompts on some desktops. |
+
+Libraries checked on 2026-12-14 (crates.io and the projects' license files):
+
+| Name | License | Use | Fits `deny.toml` |
+|------|---------|-----|------------------|
+| RustDesk | AGPL-3.0 | Whole product | No: copyleft over the whole program |
+| TigerVNC | GPL-2.0 | VNC server | No |
+| FreeRDP | Apache-2.0 | RDP client and server library, C | Yes, but it is C. Its server side does not capture the desktop by itself |
+| noVNC | MPL-2.0 (core) | Browser VNC client | Not as a crate. It would be page code, and the page is ruled out |
+| `xcap` 0.10.1 | Apache-2.0 | Screen capture: Windows, macOS, Linux X11 and Wayland | Yes |
+| `enigo` 0.6.1 | MIT | Keyboard and mouse input | Yes |
+| `ashpd` 0.14.3 | MIT | Linux portals (ScreenCast, RemoteDesktop) | Yes |
+| `zstd` 0.14.5 | BSD-3-Clause | Frame compression (C library, built like aws-lc) | Yes |
+| `openh264` 0.9.10 | BSD-2-Clause | H.264 encoder | Yes, but H.264 patents: Cisco's patent cover applies only to Cisco's own binaries. Not for the first version |
+| `jpeg-encoder` 0.7.1 | (MIT OR Apache-2.0) AND IJG | JPEG | No: IJG is not allowed |
+| `eframe` 0.38.0 | MIT OR Apache-2.0 | Viewer window | Yes |
+
+Not checked: how well `xcap` performs for video, and whether it uses ScreenCaptureKit on current macOS. A spike measures this first (Plan, step 1).
+
+## Options
+
+1. **Tunnel the OS's own server.** RDP on Windows, Screen Sharing (VNC) on macOS, a VNC server on Linux. The agent forwards one TCP port over iroh, and the owner uses any RDP or VNC client.
+   - Windows Home has no RDP server. RDP opens a new session and does not show the screen the user sees. macOS Screen Sharing needs a setting and a password. The owner needs another program on every OS.
+   - Rejected as the main path. It can come later as "port forward" in its own ADR.
+2. **Reuse RustDesk.** It does not fit the license (AGPL-3.0). Rejected.
+3. **Our own capture and input, viewed in the Mini App through the bot.** Video would go through the bot and Tailscale Funnel, Telegram's web view, and a browser with no direct path. Rejected (TELEGRAM_INTEGRATION.md).
+4. **Our own capture and input, viewed in a small viewer app, over iroh only.** Chosen, below.
+
+## Decision
+
+### Parts
+
+```mermaid
+flowchart LR
+  T[Telegram: /desktop NAME] --> B[Bot: signs DESKTOP_GRANT]
+  B -- iroh, signed command --> A[Agent service]
+  V[Viewer app on the owner's computer] -- iroh, ALPN devicemesh/desktop/1, own key --> A
+  A -- local pipe, per-session token --> H[Desktop helper in the user's session]
+  H -- consent prompt and indicator --> U[Person at the device]
+```
+
+1. **Desktop helper** (`devicemesh-desktop`). A new program in the agent package. It starts at user sign-in in that user's session, with that user's rights: a Run key on Windows, a LaunchAgent on macOS, an XDG autostart entry on Linux. It captures the screen, applies input, shows the consent prompt and a visible indicator, and talks only to the local agent. It never opens a network socket. It is off until the installer or the person turns it on (install option "Allow remote desktop", default off).
+2. **Agent.** It gets a second ALPN, `devicemesh/desktop/1`, and a local pipe to the helper: a named pipe on Windows, a Unix socket on Linux and macOS. The pipe has an ACL for the agent's account and the signed-in user. The agent sends the helper a random token per session. The agent keeps its rights. It gets no SYSTEM rights and no new privilege.
+3. **Viewer** (`devicemesh-view`). A desktop app for Windows, Linux and macOS (`eframe`), on any computer of the owner. It has its own key. The owner adds it once: the viewer shows a code, the owner sends `/viewer add CODE`, and the bot shows the viewer's fingerprint to compare and asks Yes or Cancel (the same check as device pairing, ADR 0004). `/viewer revoke` removes it.
+4. **Grant.** `/desktop NAME [view|control]`, or a Desktop button in `/menu`, makes the bot send a signed command `DESKTOP_GRANT { viewer_key, mode, expires_at (now + 10 min), session_id }` over the existing channel (ADR 0006). Then the bot sends the owner a `devicemesh-view://` link in the chat with the Device ID, the device key and its addresses. The link holds no secret.
+5. **Session.** The viewer dials the device with its own key. The agent accepts it only when an unexpired, unused grant names that key. The grant is used once, and one session runs at a time per device. The session ends when the viewer disconnects, after 30 minutes without input, after a `/desktop NAME stop`, or when the person at the device presses Stop on the indicator.
+6. **Consent.** The default is **ask each time**: a dialog on the device, "The owner wants to view this screen / control this computer", with Allow and Deny, and Deny after 30 s. A setting on the device itself, set at install time or by an administrator, can allow the owner without a prompt ("unattended", for the owner's own computers). It cannot be changed remotely. With either setting, the indicator always shows while a session runs (a tray or menu bar icon and a screen-edge border), and it always has Stop.
+7. **Stream.** The first version sends tiles of 64×64 pixels that changed since the last frame, as raw BGRA compressed with zstd, at up to 15 frames a second. Input events go the other way: mouse position, buttons, wheel and keys. A codec (H.264 or AV1) comes later, after a patent and license review.
+8. **Scope of version 1.** One monitor at a time, the signed-in user's desktop only, view and control. No file transfer, clipboard, audio or sign-in screen. Each of these needs its own ADR and threat review.
+9. **What it does not cover** (written in SECURITY.md and shown by `/desktop`):
+   - The sign-in screen and the lock screen on Windows (secure desktop, Session 0).
+   - Programs that run as administrator on Windows: they can be viewed but take no input (UIPI).
+   - macOS before the person grants Screen Recording and Accessibility.
+   - Wayland before the portal prompt is accepted.
+
+### Threats to add to THREAT_MODEL.md
+
+- **Viewer key theft.** Someone gets the viewer key, for example from a stolen laptop. They also need a grant, which only the controller signs, so they cannot open a session alone. The owner runs `/viewer revoke`.
+- **Grant replay.** A grant is used once, is bound to one viewer key, and lasts 10 minutes. The agent journals it (ADR 0006).
+- **Hidden viewing.** The helper does not run without the indicator. The unattended setting is only local. The Stop button works without the network.
+- **Local abuse of the pipe.** Another local user or process connects to the helper's pipe. The ACL and the per-session token stop it, and the helper ignores everything except the agent.
+- **Captured Telegram session (T1).** Such a session can ask for a grant, but only for a viewer that the owner has added, and the device asks the person unless the setting there says not to.
+
+## Consequences
+
+- The project keeps its rules: no SYSTEM service, no capture without a visible sign, permissive licenses only, iroh only, nothing through Telegram but requests.
+- There are two new programs: the helper, in each agent package, and the viewer, as a new release file per OS. ADR 0017 packages and ADR 0024 updates must cover the helper.
+- Without SYSTEM, the sign-in screen is never reachable. An owner who needs that would have to accept a SYSTEM launcher in a later ADR.
+- The viewer does not run on a phone. A phone viewer would be a separate decision: it could be a mobile app with iroh, but no Mini App.
+- Bandwidth: zstd tiles are fine on a LAN and on direct paths. On a relay, and with full-screen video, the speed is low until a codec comes.
+
+## Plan (each step one or more PRs, with tests where the OS allows them in CI)
+
+1. Spike: `xcap` capture speed and CPU on each OS, `enigo` input, and the portal on Wayland. Results go into this ADR.
+2. Protocol: `DESKTOP_GRANT`, the desktop ALPN and its frame and input messages, with the `protocol-change` tests.
+3. Agent: grant check, the session and the pipe server.
+4. Helper: capture, tiles, input, the consent dialog and the indicator. Windows first, then macOS and Linux.
+5. Viewer: adding the viewer, the link, the window and input.
+6. Bot: `/viewer`, `/desktop`, and the Desktop button.
+7. Packages, the install option, docs and the threat model.
+
+## Open questions for the owner
+
+1. Is the default "ask each time", with "unattended" allowed only as a local setting on the device, right?
+2. Is a desktop viewer app enough for now, so no phone viewer yet?
+3. Is it right that the sign-in screen is out of scope, because the agent would need SYSTEM?

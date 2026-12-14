@@ -49,6 +49,8 @@ Done when: all Phase 1 cases in `docs/TESTING.md` pass on all three OSes, or the
 
 ## Phase 4: remote desktop (needs a separate approval)
 
+Status 2026-12-14: the owner asked to start (task chat: "anydeks kimi funksionalliq"). Design: ADR 0026, Proposed, waits for the owner's acceptance before any code.
+
 - Evaluate FreeRDP (Apache-2.0) and noVNC (MPL-2.0) first. RustDesk is AGPL-3.0 and TigerVNC is GPL-2.0, so their reuse needs a license decision.
 - Visible session indicator, explicit consent, no hidden capture, no bypass of OS privacy permissions.
 - Known limits: Windows secure desktop and Session 0, Wayland portal permissions, macOS Screen Recording permission that cannot be granted silently.
