@@ -299,3 +299,68 @@ fn the_desktop_alpn_differs_from_the_command_alpn() {
     assert_ne!(DESKTOP_ALPN, ALPN);
     assert_eq!(DESKTOP_ALPN, b"devicemesh/desktop/1");
 }
+
+fn link() -> ViewerLink {
+    ViewerLink {
+        device_id: DeviceId(Uuid::from_u128(5)),
+        device_key: ViewerKeyless::key(),
+        session_id: Uuid::from_u128(6),
+        mode: DesktopMode::Control,
+        addrs: vec![
+            "10.0.0.2:47100".parse().unwrap(),
+            "[2001:db8::1]:47100".parse().unwrap(),
+        ],
+        relay: Some("https://relay.example.com/".into()),
+    }
+}
+
+struct ViewerKeyless;
+impl ViewerKeyless {
+    fn key() -> VerifyingKey {
+        SigningKey::from_bytes(&[9; 32]).verifying_key()
+    }
+}
+
+#[test]
+fn viewer_link_round_trips_and_has_a_stable_form() {
+    let l = link();
+    let url = l.to_url();
+    assert!(url.starts_with("devicemesh-view://connect?d=00000000-0000-0000-0000-000000000005&k="));
+    assert!(url.contains("&s=00000000-0000-0000-0000-000000000006&m=control&a=10.0.0.2:47100&a=[2001:db8::1]:47100&r="));
+    assert_eq!(ViewerLink::parse(&url).unwrap(), l);
+    // A newer bot may add fields.
+    assert_eq!(ViewerLink::parse(&format!("{url}&x=1")).unwrap(), l);
+    let no_relay = ViewerLink { relay: None, ..l };
+    assert_eq!(ViewerLink::parse(&no_relay.to_url()).unwrap(), no_relay);
+}
+
+#[test]
+fn bad_viewer_links_are_refused() {
+    let url = link().to_url();
+    let bad = [
+        url.replace("devicemesh-view://", "https://"),
+        url.replace("m=control", "m=admin"),
+        url.replace("&s=", "&s=x&s="),
+        url.replace("a=10.0.0.2:47100", "a=10.0.0.2"),
+        format!("{url}&d=00000000-0000-0000-0000-000000000005"),
+        ViewerLink {
+            addrs: vec![],
+            relay: None,
+            ..link()
+        }
+        .to_url(),
+        format!("{url}{}", "&a=10.0.0.9:1".repeat(MAX_LINK_ADDRS)),
+        format!("{url}&y={}", "z".repeat(MAX_LINK_LEN)),
+    ];
+    for b in bad {
+        assert!(ViewerLink::parse(&b).is_err(), "{b}");
+    }
+}
+
+#[test]
+fn the_add_code_is_the_viewer_key_text() {
+    let viewer = SigningKey::from_bytes(&[3; 32]).verifying_key();
+    let code = key_to_text(&viewer);
+    assert_eq!(code.len(), 43);
+    assert_eq!(key_from_text(&code).unwrap(), viewer);
+}

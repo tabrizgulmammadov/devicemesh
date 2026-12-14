@@ -11,6 +11,7 @@ mod pairing;
 mod rotate;
 mod rules;
 mod sealed;
+mod viewer_link;
 
 pub use desktop::{
     Button, DESKTOP_ALPN, DesktopGrant, DesktopMode, EndReason, GRANT_TTL_MS, GrantRefusal,
@@ -31,6 +32,7 @@ pub use rules::{CLOCK_SKEW_MS, MAX_COMMAND_TTL_MS, check_command, next_seq};
 pub use sealed::{SEALED_BEGIN, SEALED_END};
 /// The session id type of [`DesktopGrant`].
 pub use uuid::Uuid;
+pub use viewer_link::{MAX_LINK_ADDRS, MAX_LINK_LEN, VIEWER_SCHEME, ViewerLink};
 
 /// iroh ALPN of the bot-to-agent connection. A new wire format gets a new value.
 pub const ALPN: &[u8] = b"devicemesh/1";
