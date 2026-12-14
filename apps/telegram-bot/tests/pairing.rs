@@ -1479,3 +1479,18 @@ fn connect_dials_a_read_only_command_and_the_reply_shows_the_path_and_the_round_
         "OFFICE-PC is unreachable: connect: timed out"
     );
 }
+
+#[test]
+fn pairing_code_message_names_the_mailbox_and_the_page_shows_the_last_mail_check() {
+    let (_paths, mut bot) = setup();
+    bot.mailbox = Some("devicemesh.app@example.com".into());
+    let mut n = Next(10);
+    let reply = n.say(&mut bot, "/pair");
+    // The owner types this address in devicemesh-pair; a wrong one is never read by the bot.
+    assert!(reply.contains("devicemesh.app@example.com"), "{reply}");
+    assert!(reply.contains("devicemesh-pair"), "{reply}");
+
+    assert_eq!(bot.app_snapshot(NOW)["m"], serde_json::Value::Null);
+    bot.mail_checked_at = Some(NOW - 30_000);
+    assert_eq!(bot.app_snapshot(NOW)["m"], NOW - 30_000);
+}
