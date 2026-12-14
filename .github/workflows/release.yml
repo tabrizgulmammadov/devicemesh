@@ -1,6 +1,7 @@
 name: release
 
 # ADR 0017: agent packages for Windows, Linux and macOS, signed with minisign (ADR 0010).
+# Each package also holds the desktop helper devicemesh-desktop and the viewer devicemesh-view (ADR 0026 step 7).
 # A v* tag builds, install-tests, signs and publishes a GitHub release.
 # A pull request that touches the packaging does the same with a throwaway signing key and publishes nothing.
 on:
@@ -36,10 +37,22 @@ jobs:
       - name: Third-party license notice (ADR 0012 point 2)
         run: |
           cargo install --locked --features cli cargo-about@0.9.3
-          cargo about generate --locked --fail -c scripts/package/about.toml -m apps/agent/Cargo.toml \
-            -o THIRD_PARTY_LICENSES.txt scripts/package/third-party.hbs
+          # One part per program in the packages, each with the crates of that program only.
+          {
+            printf '%s\n\n%s\n%s\n' "DeviceMesh: third-party licenses" \
+              "Each part below lists the Rust crates in one DeviceMesh program. Each block in a part gives a" \
+              "license, the crates that use it, and the full license text."
+            for app in agent:devicemesh-agent desktop-helper:devicemesh-desktop viewer:devicemesh-view; do
+              printf '\n\n%s\n%s contains these crates\n%s\n' "################################################################################" \
+                "${app#*:}" "################################################################################"
+              cargo about generate --locked --fail -c scripts/package/about.toml -m "apps/${app%%:*}/Cargo.toml" \
+                scripts/package/third-party.hbs
+            done
+          } > THIRD_PARTY_LICENSES.txt
           grep -q '(CDLA-Permissive-2.0)' THIRD_PARTY_LICENSES.txt
           grep -q '^  webpki-roots ' THIRD_PARTY_LICENSES.txt
+          for p in devicemesh-agent devicemesh-desktop devicemesh-view; do grep -q "^$p contains these crates$" THIRD_PARTY_LICENSES.txt; done
+          grep -q '^  eframe ' THIRD_PARTY_LICENSES.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: notice
@@ -67,7 +80,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch, 2026-12-14
-      - run: cargo build --release --locked -p devicemesh-agent
+      - run: cargo build --release --locked -p devicemesh-agent -p devicemesh-desktop -p devicemesh-view
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: notice
@@ -82,12 +95,26 @@ jobs:
       - name: Stage files
         run: |
           mkdir -p dist
-          cp target/release/devicemesh-agent target/pkg/
+          cp target/release/devicemesh-agent target/release/devicemesh-desktop target/release/devicemesh-view target/pkg/
           sed 's#/usr/local/bin/devicemesh-agent#/usr/bin/devicemesh-agent#' \
             scripts/install/linux/devicemesh-agent.service > target/pkg/devicemesh-agent.service
           grep -q '^ExecStart=/usr/bin/devicemesh-agent ' target/pkg/devicemesh-agent.service
-          glibc=$(objdump -T target/release/devicemesh-agent | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -n 1)
-          echo "Linux $NFPM_ARCH binary needs $glibc or newer." >> "$GITHUB_STEP_SUMMARY"
+          for b in devicemesh-agent devicemesh-desktop devicemesh-view; do
+            glibc=$(objdump -T "target/release/$b" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -n 1)
+            echo "Linux $NFPM_ARCH $b needs $glibc or newer." >> "$GITHUB_STEP_SUMMARY"
+          done
+          # The helper and the viewer load the window libraries at run time (nfpm.yaml: recommends, suggests).
+          # A new link-time library would need a package dependency, so only these may be NEEDED.
+          for b in devicemesh-desktop devicemesh-view; do
+            needed=$(readelf -d "target/release/$b" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' | sort | tr '\n' ' ')
+            echo "$b NEEDED: $needed"
+            for lib in $needed; do
+              case $lib in
+                libc.so.6 | libm.so.6 | libgcc_s.so.1 | ld-linux-*.so.*) ;;
+                *) echo "$b links $lib: add it to nfpm.yaml depends." >&2; exit 1 ;;
+              esac
+            done
+          done
 
       - run: ./nfpm package --config scripts/package/linux/nfpm.yaml --packager deb --target dist/
       - run: ./nfpm package --config scripts/package/linux/nfpm.yaml --packager rpm --target dist/
@@ -95,6 +122,8 @@ jobs:
       - name: Install test (.deb on Ubuntu 24.04)
         run: |
           set -x
+          # Not on the runner image: it checks the .desktop files and runs the postinstall's cache update.
+          sudo apt-get install -y desktop-file-utils
           sudo apt-get install -y ./dist/*.deb
           id _devicemesh
           test "$(sudo stat -c %a:%U /var/lib/devicemesh)" = 700:_devicemesh
@@ -105,6 +134,35 @@ jobs:
           # bash set -e ignores a command that starts with !, so each negative check uses if.
           if systemctl is-active --quiet devicemesh-agent.service; then exit 1; fi
           (devicemesh-agent 2>&1 || true) | grep -q '^usage:'
+          # Remote desktop files (ADR 0026 step 7).
+          # --version also prints the usage, so read it whole before grep.
+          out=$(devicemesh-desktop --version)
+          grep -qx "devicemesh-desktop $VERSION" <<<"$out"
+          test -x /usr/bin/devicemesh-view
+          grep -qx 'Exec=/usr/libexec/devicemesh/desktop-autostart' /etc/xdg/autostart/devicemesh-desktop.desktop
+          grep -qx 'MimeType=x-scheme-handler/devicemesh-view;' /usr/share/applications/devicemesh-view.desktop
+          test -f /usr/share/icons/hicolor/scalable/apps/devicemesh.svg
+          desktop-file-validate /etc/xdg/autostart/devicemesh-desktop.desktop /usr/share/applications/devicemesh-view.desktop
+          grep -q '^x-scheme-handler/devicemesh-view=devicemesh-view.desktop;' /usr/share/applications/mimeinfo.cache
+          systemctl cat devicemesh-agent.service | grep -q '^RuntimeDirectory=devicemesh$'
+          # The autostart entry starts the helper only when the agent's helper socket exists.
+          auto=/usr/libexec/devicemesh/desktop-autostart
+          XDG_SESSION_TYPE=wayland timeout 5 $auto
+          sudo install -d -m 0755 /run/devicemesh
+          # Agent folder without a socket: remote desktop is off, the script ends after 30 s.
+          XDG_SESSION_TYPE=x11 timeout 60 $auto
+          if pgrep -f '^/usr/bin/devicemesh-desktop' >/dev/null; then exit 1; fi
+          # With the socket the helper starts and keeps running.
+          sudo python3 -c 'import socket, time; s = socket.socket(socket.AF_UNIX); s.bind("/run/devicemesh/desktop.sock"); s.listen(); time.sleep(20)' &
+          sleep 2
+          test -S /run/devicemesh/desktop.sock
+          rc=0
+          XDG_SESSION_TYPE=x11 XDG_SESSION_ID=1 timeout 8 $auto 2> "$RUNNER_TEMP/helper.log" || rc=$?
+          cat "$RUNNER_TEMP/helper.log"
+          test "$rc" = 124
+          grep -q '^devicemesh-desktop: serving ' "$RUNNER_TEMP/helper.log"
+          wait
+          sudo rm -rf /run/devicemesh
           # Without a pairing and without arguments, devicemesh-pair refuses and starts nothing.
           if sudo devicemesh-pair </dev/null; then exit 1; fi
           if systemctl is-active --quiet devicemesh-agent.service; then exit 1; fi
@@ -113,6 +171,16 @@ jobs:
           sudo apt-get remove -y devicemesh-agent
           test ! -e /usr/bin/devicemesh-agent
           test ! -e /usr/lib/systemd/system/devicemesh-agent.service
+          test ! -e /usr/bin/devicemesh-desktop
+          test ! -e /usr/bin/devicemesh-view
+          test ! -e /usr/libexec/devicemesh/desktop-autostart
+          test ! -e /usr/share/applications/devicemesh-view.desktop
+          if grep -q 'devicemesh-view' /usr/share/applications/mimeinfo.cache; then exit 1; fi
+          sudo test -d /var/lib/devicemesh
+          # The autostart entry is a conffile: it stays after remove (inert: TryExec names the removed helper)
+          # and goes with purge.
+          sudo apt-get purge -y devicemesh-agent
+          test ! -e /etc/xdg/autostart/devicemesh-desktop.desktop
           sudo test -d /var/lib/devicemesh
 
       - name: Install test (.rpm on Fedora, container without systemd)
@@ -125,9 +193,19 @@ jobs:
             test -f /usr/lib/systemd/system/devicemesh-agent.service
             test -f /usr/share/polkit-1/rules.d/50-devicemesh-agent.rules
             test -f /usr/share/doc/devicemesh-agent/THIRD_PARTY_LICENSES.txt
+            test -x /usr/bin/devicemesh-desktop
+            test -x /usr/bin/devicemesh-view
+            test -x /usr/libexec/devicemesh/desktop-autostart
+            test -f /etc/xdg/autostart/devicemesh-desktop.desktop
+            test -f /usr/share/applications/devicemesh-view.desktop
+            rpm -q --recommends devicemesh-agent | grep -qx libxkbcommon-x11
             dnf reinstall -y /dist/*.rpm
             dnf remove -y devicemesh-agent
             test ! -e /usr/bin/devicemesh-agent
+            test ! -e /usr/bin/devicemesh-desktop
+            test ! -e /usr/bin/devicemesh-view
+            test ! -e /etc/xdg/autostart/devicemesh-desktop.desktop
+            test ! -e /usr/share/applications/devicemesh-view.desktop
             test -d /var/lib/devicemesh'
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -156,7 +234,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch, 2026-12-14
         with:
           targets: ${{ matrix.target }}
-      - run: cargo build --release --locked -p devicemesh-agent --target ${{ matrix.target }}
+      - run: >-
+          cargo build --release --locked -p devicemesh-agent -p devicemesh-desktop -p devicemesh-view
+          --target ${{ matrix.target }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: notice
@@ -166,9 +246,14 @@ jobs:
         run: |
           root=target/pkgroot scripts=target/pkgscripts res=target/pkgres
           mkdir -p dist "$res" "$scripts" "$root/usr/local/bin" "$root/usr/local/share/devicemesh" \
-            "$root/usr/local/share/doc/devicemesh-agent"
-          install -m 0755 target/${{ matrix.target }}/release/devicemesh-agent "$root/usr/local/bin/"
-          test "$(lipo -archs "$root/usr/local/bin/devicemesh-agent")" = ${{ matrix.arch }}
+            "$root/usr/local/share/doc/devicemesh-agent" "$root/Library/LaunchAgents"
+          for b in devicemesh-agent devicemesh-desktop devicemesh-view; do
+            install -m 0755 "target/${{ matrix.target }}/release/$b" "$root/usr/local/bin/"
+            test "$(lipo -archs "$root/usr/local/bin/$b")" = ${{ matrix.arch }}
+          done
+          # The desktop helper for each session (ADR 0027); it runs only while the agent's helper socket exists.
+          plutil -lint scripts/install/macos/devicemesh.desktop.plist
+          install -m 0644 scripts/install/macos/devicemesh.desktop.plist "$root/Library/LaunchAgents/"
           install -m 0755 scripts/install/macos/devicemesh-pair.sh "$root/usr/local/bin/devicemesh-pair"
           install -m 0755 scripts/install/macos/uninstall.sh "$root/usr/local/bin/devicemesh-uninstall"
           install -m 0644 scripts/install/macos/devicemesh.agent.plist "$root/usr/local/share/devicemesh/"
@@ -179,7 +264,7 @@ jobs:
             --install-location / --ownership recommended target/devicemesh-agent.pkg
 
           printf '%s\n\n%s\n\n%s\n\n%s\n' "Manage your own Windows, Linux and macOS devices from Telegram." \
-            "This package installs the DeviceMesh agent as the LaunchDaemon devicemesh.agent. It starts after you pair this device:" \
+            "This package installs the DeviceMesh agent as the LaunchDaemon devicemesh.agent, the desktop helper (it runs only when remote desktop is on) and the viewer devicemesh-view. The agent starts after you pair this device:" \
             "sudo devicemesh-pair --alias NAME --mail ADDRESS --smtp HOST:PORT" \
             "https://github.com/tabrizgulmammadov/devicemesh" > "$res/welcome.txt"
           cat LICENSE-MIT LICENSE-APACHE > "$res/license.txt"
@@ -202,6 +287,15 @@ jobs:
           sudo visudo -cf /etc/sudoers.d/devicemesh
           test -f /usr/local/share/devicemesh/devicemesh.agent.plist
           test -f /usr/local/share/doc/devicemesh-agent/THIRD_PARTY_LICENSES.txt
+          # Remote desktop files (ADR 0026 step 7): the helper is not running, because there is no helper socket.
+          out=$(/usr/local/bin/devicemesh-desktop --version)
+          grep -qx "devicemesh-desktop $VERSION" <<<"$out"
+          test -x /usr/local/bin/devicemesh-view
+          plutil -lint /Library/LaunchAgents/devicemesh.desktop.plist
+          test "$(stat -f %Su:%Lp /Library/LaunchAgents/devicemesh.desktop.plist)" = root:644
+          test "$(stat -f %Su:%Lp /var/run/devicemesh)" = _devicemesh:755
+          test ! -e /var/run/devicemesh/desktop.sock
+          if pgrep -f '^/usr/local/bin/devicemesh-desktop' >/dev/null; then exit 1; fi
           # Registered, not started: no daemon file in /Library/LaunchDaemons until devicemesh-pair (ADR 0017).
           test ! -e /Library/LaunchDaemons/devicemesh.agent.plist
           if sudo launchctl print system/devicemesh.agent >/dev/null 2>&1; then exit 1; fi
@@ -211,6 +305,10 @@ jobs:
           sudo installer -pkg "$pkg" -target /
           sudo devicemesh-uninstall
           test ! -e /usr/local/bin/devicemesh-agent
+          test ! -e /usr/local/bin/devicemesh-desktop
+          test ! -e /usr/local/bin/devicemesh-view
+          test ! -e /Library/LaunchAgents/devicemesh.desktop.plist
+          test ! -e /var/run/devicemesh
           test ! -e /etc/sudoers.d/devicemesh
           if pkgutil --pkg-info "$PKG_ID" >/dev/null 2>&1; then exit 1; fi
           sudo test -d "$data"
@@ -234,7 +332,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch, 2026-12-14
-      - run: cargo build --release --locked -p devicemesh-agent
+      - run: cargo build --release --locked -p devicemesh-agent -p devicemesh-desktop -p devicemesh-view
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: notice
@@ -250,7 +348,7 @@ jobs:
       - name: Build the setup .exe
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item target\release\devicemesh-agent.exe target\pkg\
+          Copy-Item target\release\devicemesh-agent.exe, target\release\devicemesh-desktop.exe, target\release\devicemesh-view.exe target\pkg\
           Get-Content LICENSE-MIT, LICENSE-APACHE | Set-Content -Encoding utf8 target\pkg\LICENSE.txt
           & "$env:RUNNER_TEMP\nsis-3.13\makensis.exe" /V3 "/DROOT=$PWD" "/DVERSION=$env:VERSION" `
             "/DOUT=$PWD\dist\devicemesh-agent-$env:VERSION-setup.exe" scripts\package\windows\installer.nsi
@@ -262,6 +360,8 @@ jobs:
           $dir = Join-Path $env:ProgramFiles "DeviceMesh"
           $key = "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\DeviceMeshAgent"
           $data = Join-Path $env:ProgramData "DeviceMesh\agent"
+          $scheme = "HKLM:\Software\Classes\devicemesh-view"
+          $viewerLink = Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\Programs\DeviceMesh Viewer.lnk"
           function Test-Right([string]$Sid) {
             secedit.exe /export /cfg "$env:RUNNER_TEMP\rights.inf" /areas USER_RIGHTS | Out-Null
             [bool](Select-String -Path "$env:RUNNER_TEMP\rights.inf" -Pattern "^SeShutdownPrivilege\s*=.*(\*$Sid|DeviceMeshAgent)")
@@ -291,6 +391,17 @@ jobs:
           if (-not (icacls.exe $data | Select-String "DeviceMeshAgent:\(OI\)\(CI\)\(M\)")) { throw "Data folder ACL is wrong." }
           if (-not (Test-Path $key)) { throw "No uninstall entry." }
           if (-not (Test-Path "$dir\THIRD_PARTY_LICENSES.txt")) { throw "No license notice." }
+          # Remote desktop files (ADR 0026 step 7). Remote desktop is off, so the service keeps the virtual
+          # account (checked above) and no helper runs.
+          if (-not (Test-Path "$dir\devicemesh-view.exe")) { throw "No viewer." }
+          # --version also prints the usage: look for the version line.
+          $version = @(& "$dir\devicemesh-desktop.exe" --version)
+          if ($version -notcontains "devicemesh-desktop $env:VERSION") { throw "Helper version is '$($version[0])'." }
+          if (Get-Process -Name devicemesh-desktop -ErrorAction SilentlyContinue) { throw "A desktop helper runs." }
+          if ((Get-Item $scheme).GetValue("URL Protocol") -ne "") { throw "No URL Protocol value." }
+          $command = (Get-Item "$scheme\shell\open\command").GetValue("")
+          if ($command -ne "`"$dir\devicemesh-view.exe`" `"%1`"") { throw "Link command is '$command'." }
+          if (-not (Test-Path $viewerLink)) { throw "No Start menu entry for the viewer." }
 
           # Install again (upgrade path), then uninstall: the identity folder stays.
           Invoke-Setup $setup @("/S")
@@ -299,6 +410,11 @@ jobs:
           if (Test-Right $sid) { throw "The shutdown right is still granted." }
           if (Test-Path $key) { throw "Uninstall entry still exists." }
           if (Test-Path "$dir\devicemesh-agent.exe") { throw "Binary still exists." }
+          foreach ($f in "devicemesh-desktop.exe", "devicemesh-view.exe") {
+            if (Test-Path "$dir\$f") { throw "$f still exists." }
+          }
+          if (Test-Path $scheme) { throw "The devicemesh-view link scheme is still registered." }
+          if (Test-Path $viewerLink) { throw "The viewer's Start menu entry still exists." }
           if (-not (Test-Path $data)) { throw "The identity folder was removed." }
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

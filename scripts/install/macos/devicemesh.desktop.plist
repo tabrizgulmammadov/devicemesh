@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Desktop helper (ADR 0026 point 1, ADR 0027 Decision 2), installed by the .pkg as /Library/LaunchAgents/devicemesh.desktop.plist.
+  One helper for each signed-in user (Aqua) and one for the sign-in window (LoginWindow).
+  It does not start at load. launchd starts it while the agent's helper socket exists, which is only with
+  remote_desktop = true in the agent's config.toml (KeepAlive PathState), and again after it exits.
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>devicemesh.desktop</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/local/bin/devicemesh-desktop</string>
+    </array>
+    <key>LimitLoadToSessionType</key>
+    <array>
+        <string>Aqua</string>
+        <string>LoginWindow</string>
+    </array>
+    <key>RunAtLoad</key>
+    <false/>
+    <key>KeepAlive</key>
+    <dict>
+        <key>PathState</key>
+        <dict>
+            <key>/var/run/devicemesh/desktop.sock</key>
+            <true/>
+        </dict>
+    </dict>
+    <key>ThrottleInterval</key>
+    <integer>30</integer>
+    <key>ProcessType</key>
+    <string>Interactive</string>
+</dict>
+</plist>

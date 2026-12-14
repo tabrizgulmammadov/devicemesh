@@ -1,4 +1,5 @@
-# cargo-about config (ADR 0012 point 2, ADR 0017): third-party license notice shipped in every agent package.
+# cargo-about config (ADR 0012 point 2, ADR 0017): third-party license notice shipped in every package,
+# one part per program (agent, desktop helper, viewer; release.yml joins them).
 # Same license policy and targets as deny.toml; cargo deny keeps CDLA-Permissive-2.0 limited to webpki-roots.
 accepted = [
     "Apache-2.0",

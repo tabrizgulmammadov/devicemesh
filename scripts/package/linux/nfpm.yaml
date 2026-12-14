@@ -1,5 +1,7 @@
 # Linux packages of devicemesh-agent (ADR 0017), built by .github/workflows/release.yml from the repository root.
-# The workflow sets VERSION and NFPM_ARCH (amd64, arm64) and stages target/pkg/ (binary, unit, license notice).
+# The workflow sets VERSION and NFPM_ARCH (amd64, arm64) and stages target/pkg/ (binaries, unit, license notice).
+# Remote desktop (ADR 0026, ADR 0027): the desktop helper and the viewer are in the same package. The helper
+# starts at sign-in only when the agent's helper socket exists (devicemesh-desktop-autostart.sh).
 name: devicemesh-agent
 arch: ${NFPM_ARCH}
 version: ${VERSION}
@@ -17,12 +19,26 @@ overrides:
   deb:
     # polkit 0.105 (Ubuntu 22.04) has no JavaScript rules; the restart rule needs 121 or later.
     depends: [systemd, "polkitd (>= 121)", passwd]
+    # The helper and the viewer load these with dlopen (eframe/glow, winit): readelf -d shows only libc,
+    # libm and libgcc_s. Every graphical session has them; a server without one never runs either program.
+    # The small X11 libraries are recommended. OpenGL is only suggested: libegl1 and libgl1 pull Mesa and
+    # LLVM (about 150 MB) onto servers, which install Recommends by default.
+    recommends: [libx11-6, libx11-xcb1, libxcursor1, libxi6, libxkbcommon-x11-0, libfontconfig1]
+    suggests: [libegl1, libgl1]
   rpm:
     depends: [systemd, "polkit >= 121", shadow-utils]
+    recommends: [libX11, libX11-xcb, libXcursor, libXi, libxkbcommon-x11, fontconfig]
+    suggests: [libglvnd-egl, libglvnd-glx]
 
 contents:
   - src: target/pkg/devicemesh-agent
     dst: /usr/bin/devicemesh-agent
+    file_info: {mode: 0755}
+  - src: target/pkg/devicemesh-desktop
+    dst: /usr/bin/devicemesh-desktop
+    file_info: {mode: 0755}
+  - src: target/pkg/devicemesh-view
+    dst: /usr/bin/devicemesh-view
     file_info: {mode: 0755}
   - src: scripts/install/linux/devicemesh-pair.sh
     dst: /usr/bin/devicemesh-pair
@@ -35,6 +51,22 @@ contents:
     file_info: {mode: 0644}
   - src: scripts/install/linux/50-devicemesh-agent.rules
     dst: /usr/share/polkit-1/rules.d/50-devicemesh-agent.rules
+    file_info: {mode: 0644}
+  - src: scripts/package/linux/devicemesh-desktop-autostart.sh
+    dst: /usr/libexec/devicemesh/desktop-autostart
+    file_info: {mode: 0755}
+  - src: scripts/package/linux/devicemesh-desktop.desktop
+    dst: /etc/xdg/autostart/devicemesh-desktop.desktop
+    type: config
+    file_info: {mode: 0644}
+  - src: scripts/package/linux/devicemesh-view.desktop
+    dst: /usr/share/applications/devicemesh-view.desktop
+    file_info: {mode: 0644}
+  - src: assets/brand/devicemesh.svg
+    dst: /usr/share/icons/hicolor/scalable/apps/devicemesh.svg
+    file_info: {mode: 0644}
+  - src: assets/brand/devicemesh-256.png
+    dst: /usr/share/icons/hicolor/256x256/apps/devicemesh.png
     file_info: {mode: 0644}
   - src: LICENSE-MIT
     dst: /usr/share/doc/devicemesh-agent/LICENSE-MIT

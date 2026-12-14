@@ -12,6 +12,10 @@ RestartSec=60
 UMask=0077
 StateDirectory=devicemesh
 StateDirectoryMode=0700
+# The desktop helper socket /run/devicemesh/desktop.sock (ADR 0027): /run is read-only here and root's.
+# The folder is the agent's, 0755, and goes when the agent stops.
+RuntimeDirectory=devicemesh
+RuntimeDirectoryMode=0755
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes

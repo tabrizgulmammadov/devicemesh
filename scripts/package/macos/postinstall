@@ -11,3 +11,13 @@ if [ -f $plist ]; then
     launchctl bootout system/devicemesh.agent 2>/dev/null || true
     launchctl bootstrap system $plist
 fi
+
+# Desktop helper (ADR 0027): a new LaunchAgent loads at the next sign-in. Load it now for the user at the
+# screen, and restart a running helper so it runs the new program (the agent and the helper go together).
+# It starts only while the agent's helper socket exists (devicemesh.desktop.plist). Best effort: a session
+# that launchctl cannot reach gets it at its next sign-in.
+console=$(stat -f %u /dev/console 2>/dev/null || echo 0)
+if [ "$console" != 0 ]; then
+    launchctl bootout "gui/$console/devicemesh.desktop" 2>/dev/null || true
+    launchctl bootstrap "gui/$console" /Library/LaunchAgents/devicemesh.desktop.plist 2>/dev/null || true
+fi

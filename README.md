@@ -61,6 +61,16 @@ There is no release yet. Until the installer packages exist ([ADR 0017](docs/adr
 | Linux (systemd) | `sudo sh scripts/install/linux/install-agent.sh` |
 | macOS | `sudo sh scripts/install/macos/install-agent.sh` |
 
+### Remote desktop files
+
+The packages also install the desktop helper `devicemesh-desktop` and the viewer `devicemesh-view` ([ADR 0026](docs/adr/0026-remote-desktop.md)). Remote desktop is off until you add `remote_desktop = true` to the agent's `config.toml` and restart the agent (Windows: run `install-agent.ps1 -NoPair` again, so the service runs as LocalSystem, [ADR 0027](docs/adr/0027-desktop-helper-pipe.md)).
+
+| OS | Helper starts | Viewer and `devicemesh-view://` links |
+|----|---------------|----------------------------------------|
+| Windows | The agent starts it in each session | Start menu: DeviceMesh Viewer; links open it |
+| Linux | At sign-in (XDG autostart), only while the agent's helper socket exists; X11 sessions only. Turned on while you are signed in: sign out and in again | Menu entry DeviceMesh Viewer; links open it |
+| macOS | launchd (LaunchAgent `devicemesh.desktop`), only while the agent's helper socket exists | `devicemesh-view` in a terminal; links do not open it yet: paste the link into the viewer |
+
 ## Documents
 
 | Topic | File |
