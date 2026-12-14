@@ -71,6 +71,7 @@ After the first release, repeat once with the package instead of the script: `.e
 
 | # | Do | Expected |
 |---|----|----------|
+| 5.0 | Send `/menu`. Tap a device, then Status. Tap Restart, then Cancel. Tap Restart, wait 3 minutes, then Yes. | The list of devices shows as buttons. Status answers as a new message. Cancel goes back. The late Yes only says that the question expired. |
 | 5.1 | Open the Mini App from the "Open DeviceMesh" button. Tap Refresh, Pair a device, and an action on a device. | Each action answers in the chat. The pairing code message has a "Copy code" button that copies the code. |
 | 5.2 | Switch Telegram between light and dark theme. Open a device's details sheet, then press Telegram's back button. Open the page from the bot profile too. | Colors follow the theme. Back closes the sheet. From the profile, the page shows "Open DeviceMesh from the chat button" (unless live mode is on). |
 | 5.3 | With live mode on (3.4): open the page from the chat menu button. Run `status` on a device. | The list loads, the page stays open and shows the outcome. |

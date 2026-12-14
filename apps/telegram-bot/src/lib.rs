@@ -4,6 +4,7 @@ pub mod backup;
 pub mod dial;
 pub mod live;
 pub mod mail;
+pub mod menu;
 pub mod outbox;
 pub mod registry;
 pub mod telegram;
@@ -30,8 +31,10 @@ pub const PAIRING_TTL_MS: u64 = 10 * 60 * 1000;
 /// How long a restart or shutdown question waits for the owner's confirm tap.
 pub const CONFIRM_TTL_MS: u64 = 2 * 60 * 1000;
 
-pub const HELP: &str = "DeviceMesh bot. Tap Open DeviceMesh: every action is a button there.\n\
+pub const HELP: &str = "DeviceMesh bot. Send /menu: every action is a button there. \
+Open DeviceMesh shows the same in a page.\n\
 Text commands also work:\n\
+/menu: buttons for every device and action, in this chat\n\
 /pair: create a code that pairs one new device\n\
 /approve DEVICE-ID: approve a paired device after you compare the fingerprint\n\
 /devices: list the devices\n\
@@ -52,7 +55,8 @@ and go directly to the device.\n\n\
 This is a private bot. It answers only the Telegram account that set it up and ignores everyone else.";
 
 /// Command menu, shown only in the owner's chat. Every entry is a command that `handle` knows.
-pub const COMMANDS: [(&str, &str); 13] = [
+pub const COMMANDS: [(&str, &str); 14] = [
+    ("menu", "Buttons for every device and action"),
     ("devices", "List your devices"),
     ("status", "Status of a device: /status NAME"),
     ("uptime", "Uptime of a device: /uptime NAME"),
@@ -307,6 +311,8 @@ pub enum Keys {
     Commands(Vec<String>),
     /// An inline button that copies the pairing code in Telegram, so the page never sees it.
     Copy(String),
+    /// Menu buttons (ADR 0025): rows of `(label, callback data)`.
+    Inline(Vec<Vec<(String, String)>>),
 }
 
 /// The outcome of the last command to one device, for the Mini App snapshot.
@@ -695,6 +701,10 @@ pub struct Bot {
     unfinished: Vec<(CommandId, DeviceId, Op)>,
     /// The last restart or shutdown question and its expiry. In memory: a bot restart asks again.
     confirm: Option<(DeviceId, Op, u64)>,
+    /// The last question from a menu button and its expiry (ADR 0025). In memory too.
+    tap_confirm: Option<(menu::Act, DeviceId, u64)>,
+    /// Menu edits and press answers for the caller.
+    taps: Vec<menu::TapAnswer>,
     /// The owner's opt-in relay from the config. Set: each reply names the path, direct or relay.
     pub relay: Option<iroh::RelayUrl>,
 }
@@ -848,6 +858,8 @@ impl Bot {
             to_ack: HashMap::new(),
             unfinished,
             confirm: None,
+            tap_confirm: None,
+            taps: Vec::new(),
             relay: None,
         };
         bot.rotate_if_full()?;
@@ -1153,6 +1165,9 @@ impl Bot {
     }
 
     fn decide(&mut self, update: &Update, now_ms: u64) -> Result<Option<(i64, String)>, BotError> {
+        if let Some(q) = &update.callback_query {
+            return self.tap(update.update_id, q, now_ms);
+        }
         let Some(msg) = &update.message else {
             return Ok(self.ignore());
         };
@@ -1231,6 +1246,12 @@ impl Bot {
             "/approve" => self.approve(arg.trim(), now_ms)?,
             "/revoke" => self.revoke(arg.trim(), now_ms)?,
             "/devices" => self.device_list(),
+            // The Start button sends /start: the owner gets the menu.
+            "/menu" | "/start" => {
+                let (text, keys) = self.menu_home(now_ms);
+                self.keys = keys;
+                text
+            }
             _ => HELP.into(),
         };
         Ok(Some((msg.chat.id, reply)))
@@ -1452,11 +1473,18 @@ impl Bot {
         self.confirm = Some((id, op, now_ms + CONFIRM_TTL_MS));
         let confirm = format!("{cmd} {id} confirm");
         self.keys = Keys::Commands(vec![confirm.clone()]);
+        format!(
+            "{}To confirm in the next 2 minutes, tap or send:\n{confirm}",
+            self.power_question(op, id)
+        )
+    }
+
+    /// The question before a restart, shutdown or key rotation, up to the confirm line.
+    fn power_question(&self, op: Op, id: DeviceId) -> String {
         if op == Op::RotateKey {
             return format!(
                 "Give {} a new device key?\nDevice ID: {id}\n\n\
-                 The device must be online now. Its Device ID and history stay; its fingerprint changes.\n\
-                 To confirm in the next 2 minutes, tap or send:\n{confirm}",
+                 The device must be online now. Its Device ID and history stay; its fingerprint changes.\n",
                 self.name(id),
             );
         }
@@ -1465,8 +1493,7 @@ impl Bot {
             _ => "I report the result after it starts again.",
         };
         format!(
-            "{} {}?\nDevice ID: {id}\n\nOpen apps on it close without saving. {effect}\n\
-             To confirm in the next 2 minutes, tap or send:\n{confirm}",
+            "{} {}?\nDevice ID: {id}\n\nOpen apps on it close without saving. {effect}\n",
             if op == Op::Shutdown {
                 "Shut down"
             } else {

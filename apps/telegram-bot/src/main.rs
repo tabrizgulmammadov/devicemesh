@@ -154,8 +154,29 @@ async fn send_all(
         bot.op_message(command, chat, id)?;
     }
     for e in bot.take_edits() {
-        if let Err(err) = tg.edit_message_text(e.chat_id, e.message_id, &e.text).await {
+        if let Err(err) = tg
+            .edit_message_text(e.chat_id, e.message_id, &e.text, None)
+            .await
+        {
             devicemesh_store::log_line!("{err}; the operation message keeps its old text");
+        }
+    }
+    for t in bot.take_taps() {
+        if let Err(e) = tg
+            .answer_callback(&t.callback_id, t.notice.as_deref())
+            .await
+        {
+            devicemesh_store::log_line!("{e}; a menu button press was not answered");
+        }
+        if let Some(v) = t.view {
+            let keys = buttons(config, bot, &v.keys);
+            if let Err(e) = tg
+                .edit_message_text(v.chat_id, v.message_id, &v.text, keys.as_ref())
+                .await
+                && !e.unchanged()
+            {
+                devicemesh_store::log_line!("{e}; the menu keeps its old view");
+            }
         }
     }
     Ok(())

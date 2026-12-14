@@ -45,7 +45,7 @@ Done when: all Phase 1 cases in `docs/TESTING.md` pass on all three OSes, or the
 - Controller key backup and move to another host (ADR 0022). Status: done 2026-12-13 (Linux tests); a real move between two hosts: not checked.
 - Event payload encryption (ADR 0023). Status: done 2026-12-13 (Linux tests); real Gmail: not checked.
 - More operations, each with its own ADR and threat review.
-- Better Telegram UX (the Mini App moved to Phase 1, item 11).
+- Better Telegram UX (the Mini App moved to Phase 1, item 11). Button menu in the chat (ADR 0025). Status: done 2026-12-14 (Linux tests); a real Telegram chat: not checked.
 
 ## Phase 4: remote desktop (needs a separate approval)
 

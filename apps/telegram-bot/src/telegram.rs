@@ -13,6 +13,18 @@ pub const POLL_TIMEOUT_S: u64 = 50;
 pub struct Update {
     pub update_id: i64,
     pub message: Option<Message>,
+    /// A press on a menu button (ADR 0025).
+    pub callback_query: Option<CallbackQuery>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CallbackQuery {
+    pub id: String,
+    pub from: User,
+    /// The message with the button. Telegram sends a stub for an old one; it still has the chat.
+    pub message: Option<Message>,
+    /// Untrusted: parsed by `menu::Tap::parse` only.
+    pub data: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -56,6 +68,13 @@ pub struct TelegramError {
     text: String,
     /// Telegram's `error_code`; `None` if no answer came.
     code: Option<i64>,
+}
+
+impl TelegramError {
+    /// An edit with the same text and buttons: nothing to do.
+    pub fn unchanged(&self) -> bool {
+        self.text.contains("message is not modified")
+    }
 }
 
 impl TelegramError {
@@ -141,14 +160,14 @@ impl Telegram {
         struct Req {
             offset: Option<i64>,
             timeout: u64,
-            allowed_updates: [&'static str; 1],
+            allowed_updates: [&'static str; 2],
         }
         self.call(
             "getUpdates",
             &Req {
                 offset,
                 timeout: POLL_TIMEOUT_S,
-                allowed_updates: ["message"],
+                allowed_updates: ["message", "callback_query"],
             },
         )
         .await
@@ -170,14 +189,30 @@ impl Telegram {
     }
 
     /// Replace the text of a message the bot sent. Telegram does not notify the user about an edit.
+    /// `markup`: new inline buttons; None removes them.
     pub async fn edit_message_text(
         &self,
         chat_id: i64,
         message_id: i64,
         text: &str,
+        markup: Option<&serde_json::Value>,
     ) -> Result<(), TelegramError> {
-        let req = serde_json::json!({ "chat_id": chat_id, "message_id": message_id, "text": text });
+        let mut req =
+            serde_json::json!({ "chat_id": chat_id, "message_id": message_id, "text": text });
+        if let Some(m) = markup {
+            req["reply_markup"] = m.clone();
+        }
         let _: serde_json::Value = self.call("editMessageText", &req).await?;
+        Ok(())
+    }
+
+    /// Stop the wait on a pressed button. `text` shows for a moment on top of the chat.
+    pub async fn answer_callback(&self, id: &str, text: Option<&str>) -> Result<(), TelegramError> {
+        let mut req = serde_json::json!({ "callback_query_id": id });
+        if let Some(t) = text {
+            req["text"] = t.into();
+        }
+        let _: bool = self.call("answerCallbackQuery", &req).await?;
         Ok(())
     }
 
@@ -291,6 +326,17 @@ pub fn markup(keys: &Keys, app_url: Option<&str>) -> Option<serde_json::Value> {
             return Some(serde_json::json!({
                 "inline_keyboard": [[{ "text": "Copy code", "copy_text": { "text": code } }]]
             }));
+        }
+        Keys::Inline(rows) => {
+            let rows: Vec<Vec<_>> = rows
+                .iter()
+                .map(|row| {
+                    row.iter()
+                        .map(|(text, data)| serde_json::json!({ "text": text, "callback_data": data }))
+                        .collect()
+                })
+                .collect();
+            return Some(serde_json::json!({ "inline_keyboard": rows }));
         }
         Keys::App => open.into_iter().collect(),
         Keys::Commands(cmds) => cmds
