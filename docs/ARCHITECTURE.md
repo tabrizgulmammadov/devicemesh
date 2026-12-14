@@ -198,3 +198,5 @@ For shutdown, `Executing` shows "device offline as expected" until the next boot
 | `secret` | `DeviceId`, device key, app password | Controller key, bot token, app password |
 
 The paths are in ADR 0008.
+
+With `remote_desktop` on, the agent on Linux listens on `/run/devicemesh/desktop.sock` and on macOS on `/var/run/devicemesh/desktop.sock` for the desktop helpers (directory 0755, socket 0666, ADR 0027). It removes an old socket file at start.

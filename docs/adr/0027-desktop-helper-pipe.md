@@ -57,3 +57,4 @@ What the code can do today:
 ## Progress
 
 - 2026-12-14: the messages of points 6 and 7 and the helper pipe are in `crates/protocol/src/desktop.rs` and `desktop_pipe.rs`; the agent has the `Helpers` interface that the pipe server implements (`apps/agent/src/desktop.rs`).
+- 2026-12-14: the Linux and macOS pipe server is in `apps/agent/src/desktop_pipe.rs`. It checks each helper with `peer_cred` and `loginctl` (Linux) or `who` and `/dev/console` (macOS), keeps the session table and opens streams with a random nonce. Until the relay takes `Helpers`, the agent streams from the console session (else the first one). Tested on Linux with a fake `loginctl`; the macOS check is tested only with recorded command output.
