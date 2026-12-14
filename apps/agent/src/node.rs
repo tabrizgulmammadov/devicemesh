@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::hash::Hash;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::Notify;
@@ -101,6 +102,8 @@ pub struct Agent {
     inner: Mutex<Inner>,
     /// A key rotation sent its result: [`serve_keys`] binds the endpoint again (ADR 0019).
     rotated: Notify,
+    /// An update download runs: a second one would rewrite the files the first one checked.
+    updating: AtomicBool,
 }
 
 struct Inner {
@@ -185,6 +188,7 @@ impl Agent {
             power: power::request,
             power_window_ms: power::WINDOW_MS,
             rotated: Notify::new(),
+            updating: AtomicBool::new(false),
             inner: Mutex::new(Inner {
                 controller: key_from_text(&config.controller_key)?,
                 key: secret.signing_key()?,
@@ -773,6 +777,7 @@ impl Agent {
                         reason: e.to_string(),
                     })
             }
+            Op::Update(version) => self.update(version).await,
             // Answered above; never runs here.
             Op::Restart | Op::Shutdown | Op::RotateKey => OpState::Failed {
                 reason: "operation outside its own path".into(),
@@ -785,6 +790,23 @@ impl Agent {
         })?;
         inner.known.insert(cmd.command_id, Some(result.clone()));
         Ok((result, After::Nothing))
+    }
+
+    /// Download and check the release, then start the helper (ADR 0024).
+    async fn update(&self, version: devicemesh_release::Version) -> OpState {
+        if self.updating.swap(true, Ordering::SeqCst) {
+            return OpState::Failed {
+                reason: "another update is running".into(),
+            };
+        }
+        let outcome = crate::update::offer(&self.paths.dir, version).await;
+        self.updating.store(false, Ordering::SeqCst);
+        match outcome {
+            Ok(output) => OpState::Completed {
+                output: Some(output),
+            },
+            Err(reason) => OpState::Failed { reason },
+        }
     }
 
     fn result(

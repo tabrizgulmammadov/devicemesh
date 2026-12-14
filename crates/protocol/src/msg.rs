@@ -138,6 +138,8 @@ pub enum Op {
     Shutdown,
     /// Replace the device key (ADR 0019). An older agent fails to parse it and closes the connection.
     RotateKey,
+    /// Install this signed release (ADR 0024). An older agent fails to parse it and closes the connection.
+    Update(devicemesh_release::Version),
 }
 
 impl Op {

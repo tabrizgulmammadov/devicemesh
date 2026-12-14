@@ -2,8 +2,9 @@
 
 //! Update helper checks (ADR 0024) with the signed fixture of the `devicemesh-release` crate.
 
-use devicemesh_agent::update::{REQUEST, installer, prepare};
+use devicemesh_agent::update::{REQUEST, fetch, installer, offer, prepare, stage};
 use devicemesh_release::{Kind, Version};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 const FIXTURES: &str = concat!(
@@ -113,4 +114,95 @@ fn installers_are_fixed_programs() {
         cmd(Kind::WindowsSetup),
         ("/w/files/x".into(), vec!["/S".into()])
     );
+}
+
+#[test]
+fn the_helper_accepts_what_the_agent_staged() {
+    let root = std::env::temp_dir().join(format!("dm-update-stage-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let (inbox, work) = (root.join("update"), root.join("work"));
+    std::fs::create_dir_all(&work).unwrap();
+    // A file of an earlier offer goes away.
+    std::fs::create_dir_all(&inbox).unwrap();
+    std::fs::write(inbox.join("old.deb"), b"old").unwrap();
+    let fixtures = Path::new(FIXTURES);
+    let file = std::fs::read(fixtures.join(NAME)).unwrap();
+    let signature_name = format!("{NAME}.minisig2");
+    let signature = std::fs::read(fixtures.join(&signature_name)).unwrap();
+    stage(&inbox, v("0.2.0"), NAME, &file, &signature_name, &signature).unwrap();
+    assert!(!inbox.join("old.deb").exists());
+    assert_eq!(
+        std::fs::read_to_string(inbox.join(REQUEST)).unwrap(),
+        "0.2.0\n"
+    );
+    let key = std::fs::read_to_string(fixtures.join("slh-dsa.pub")).unwrap();
+    let (version, _) = prepare(&inbox, &work, Kind::Deb, "x86_64", &key, v("0.1.0")).unwrap();
+    assert_eq!(version, v("0.2.0"));
+}
+
+/// A one-shot HTTP server on 127.0.0.1 that answers each connection with `answer(path)`.
+fn serve(answer: fn(&str) -> Vec<u8>) -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut request = [0u8; 2048];
+            let n = stream.read(&mut request).unwrap();
+            let text = String::from_utf8_lossy(&request[..n]).into_owned();
+            let path = text.split_whitespace().nth(1).unwrap_or("").to_owned();
+            let _ = stream.write_all(&answer(&path));
+        }
+    });
+    format!("http://{address}")
+}
+
+fn http(status: &str, body: &[u8]) -> Vec<u8> {
+    let mut out = format!(
+        "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+        body.len()
+    )
+    .into_bytes();
+    out.extend_from_slice(body);
+    out
+}
+
+#[tokio::test]
+async fn a_download_is_size_limited_and_a_missing_file_is_none() {
+    let base = serve(|path| match path {
+        "/ok" => http("200 OK", b"release"),
+        "/big" => http("200 OK", &[0u8; 100]),
+        "/fail" => http("500 Internal Server Error", b""),
+        _ => http("404 Not Found", b""),
+    });
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let client = reqwest::Client::new();
+    let get = |path: &str| format!("{base}{path}");
+    assert_eq!(
+        fetch(&client, &get("/ok"), 64).await.unwrap(),
+        Some(b"release".to_vec())
+    );
+    assert_eq!(fetch(&client, &get("/none"), 64).await.unwrap(), None);
+    assert!(
+        fetch(&client, &get("/big"), 64)
+            .await
+            .unwrap_err()
+            .contains("too large")
+    );
+    assert!(
+        fetch(&client, &get("/fail"), 64)
+            .await
+            .unwrap_err()
+            .contains("500")
+    );
+}
+
+#[tokio::test]
+async fn a_build_without_a_release_key_offers_no_update() {
+    let dir = std::env::temp_dir().join(format!("dm-update-nokey-{}", std::process::id()));
+    if devicemesh_agent::update::RELEASE_KEY.is_none() {
+        let r = offer(&dir, v("99.0.0")).await;
+        assert!(r.unwrap_err().contains("no release key"));
+        assert!(!dir.join("update").exists());
+    }
 }
