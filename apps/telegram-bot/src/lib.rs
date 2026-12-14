@@ -7,6 +7,7 @@ pub mod mail;
 pub mod menu;
 pub mod outbox;
 pub mod registry;
+pub mod release;
 mod setup;
 pub mod telegram;
 
@@ -305,6 +306,8 @@ pub struct Bot {
     confirm: Option<(DeviceId, Op, u64)>,
     /// The last question from a menu button and its expiry (ADR 0025). In memory too.
     tap_confirm: Option<(menu::Act, DeviceId, u64)>,
+    /// The newest release the bot saw in `devicemesh-releases` ([`release::latest`]).
+    pub latest_release: Option<devicemesh_release::Version>,
     /// Menu edits and press answers for the caller.
     taps: Vec<menu::TapAnswer>,
     /// The owner's opt-in relay from the config. Set: each reply names the path, direct or relay.
@@ -461,6 +464,7 @@ impl Bot {
             unfinished,
             confirm: None,
             tap_confirm: None,
+            latest_release: None,
             taps: Vec::new(),
             relay: None,
         };

@@ -435,6 +435,21 @@ async fn dial_one(
     (switched, r)
 }
 
+/// Read the newest release now and every few hours, for the update button (ADR 0024).
+async fn watch_release(latest: Arc<std::sync::Mutex<Option<devicemesh_release::Version>>>) {
+    loop {
+        match devicemesh_bot::release::latest().await {
+            Ok(v) => {
+                if let Ok(mut l) = latest.lock() {
+                    *l = v;
+                }
+            }
+            Err(e) => devicemesh_store::log_line!("Newest release not read: {e}"),
+        }
+        tokio::time::sleep(devicemesh_bot::release::EVERY).await;
+    }
+}
+
 /// Long-poll Telegram until the process stops. Network errors retry with backoff;
 /// a journal error stops the bot, because it can no longer prove what it did.
 async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
@@ -505,8 +520,13 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
         secret.mail_password.clone(),
         new_mail.clone(),
     ));
+    let latest = Arc::new(std::sync::Mutex::new(None));
+    tokio::spawn(watch_release(latest.clone()));
     devicemesh_store::log_line!("Polling Telegram and the mailbox.");
     loop {
+        if let Ok(l) = latest.lock() {
+            bot.latest_release = *l;
+        }
         // A long poll cut off by the mail tick is safe: Telegram keeps updates until the next offset confirms them.
         let polled = tokio::select! {
             r = tg.get_updates(bot.offset()) => r,

@@ -6,6 +6,7 @@ use crate::registry::{AuthState, DeviceRecord};
 use crate::telegram::CallbackQuery;
 use crate::{Bot, BotError, CONFIRM_TTL_MS, Keys, alias, op_name, shown};
 use devicemesh_protocol::{DeviceId, Op, fingerprint, key_from_text};
+use devicemesh_release::Version;
 
 /// Most device buttons on the first view; `/devices` lists all.
 pub const MAX_DEVICE_BUTTONS: usize = 30;
@@ -55,14 +56,21 @@ impl Tap {
                 .find(|r| (r.1, r.2) == (op, probe))
                 .map(|r| r.0)
         };
-        let act = |a| ACTS.iter().find(|x| x.1 == a).map(|x| x.0);
+        let act_code = |a| match a {
+            // The button carries its version, so the Yes runs exactly what the question showed.
+            Act::Power(Op::Update(v)) => format!("u{v}"),
+            _ => ACTS
+                .iter()
+                .find(|x| x.1 == a)
+                .map_or("?".into(), |x| x.0.into()),
+        };
         match self {
             Self::Home => "m".into(),
             Self::Pair => "p".into(),
             Self::Device(id) => format!("d:{id}"),
             Self::Read(op, probe, id) => format!("r:{}:{id}", read(op, probe).unwrap_or("?")),
-            Self::Ask(a, id) => format!("a:{}:{id}", act(a).unwrap_or("?")),
-            Self::Yes(a, id) => format!("y:{}:{id}", act(a).unwrap_or("?")),
+            Self::Ask(a, id) => format!("a:{}:{id}", act_code(a)),
+            Self::Yes(a, id) => format!("y:{}:{id}", act_code(a)),
         }
     }
 
@@ -82,11 +90,14 @@ impl Tap {
                 Self::Read(*op, *probe, device(id)?)
             }
             ("a" | "y", Some(code), Some(id)) => {
-                let (_, act) = ACTS.iter().find(|x| x.0 == code)?;
+                let act = match code.strip_prefix('u') {
+                    Some(v) => Act::Power(Op::Update(Version::parse(v)?)),
+                    None => ACTS.iter().find(|x| x.0 == code)?.1,
+                };
                 if data.starts_with('a') {
-                    Self::Ask(*act, device(id)?)
+                    Self::Ask(act, device(id)?)
                 } else {
-                    Self::Yes(*act, device(id)?)
+                    Self::Yes(act, device(id)?)
                 }
             }
             _ => return None,
@@ -244,8 +255,28 @@ impl Bot {
             ]],
             AuthState::Revoked => Vec::new(),
         };
+        if d.auth == AuthState::Authorized
+            && let Some(v) = self.update_offer(d)
+        {
+            rows.push(vec![button(
+                &format!("Update to {v}"),
+                Tap::Ask(Act::Power(Op::Update(v)), id),
+            )]);
+        }
         rows.push(vec![button("« All devices", Tap::Home)]);
         (text, Keys::Inline(rows))
+    }
+
+    /// The newest release, if it is newer than the agent the device last reported.
+    fn update_offer(&self, d: &DeviceRecord) -> Option<Version> {
+        let latest = self.latest_release?;
+        let running = d
+            .agent_version
+            .as_ref()
+            .and_then(|f| Version::parse(&f.value));
+        // Callback data holds 64 bytes: "y:u" + version + ":" + Device ID.
+        let fits = latest.to_string().len() <= 24;
+        (fits && running.is_none_or(|r| latest > r)).then_some(latest)
     }
 
     /// The question before a step that needs a second tap.
@@ -260,6 +291,7 @@ impl Bot {
                 match op {
                     Op::Shutdown => "Yes, shut down",
                     Op::RotateKey => "Yes, new key",
+                    Op::Update(_) => "Yes, update",
                     _ => "Yes, restart",
                 },
             ),
