@@ -7,6 +7,7 @@ use devicemesh_bot::registry::AuthState;
 use devicemesh_bot::telegram::Update;
 use devicemesh_bot::*;
 use devicemesh_protocol::*;
+use devicemesh_release::Version;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -179,6 +180,10 @@ fn every_button_round_trips_in_64_bytes_and_other_data_is_refused() {
         Act::Power(Op::Restart),
         Act::Power(Op::Shutdown),
         Act::Power(Op::RotateKey),
+        Act::Power(Op::Update(Version::parse("0.3.0").unwrap())),
+        Act::Power(Op::Update(
+            Version::parse("4294967295.4294967295.1").unwrap(),
+        )),
         Act::Approve,
         Act::Revoke,
     ] {
@@ -202,6 +207,9 @@ fn every_button_round_trips_in_64_bytes_and_other_data_is_refused() {
         &format!("y:s:{id}"),
         &format!("a:r:{id}:more"),
         &format!("r:s:{id} "),
+        &format!("a:u:{id}"),
+        &format!("a:u0.3:{id}"),
+        &format!("a:uv0.3.0:{id}"),
     ] {
         assert_eq!(Tap::parse(bad), None, "{bad:?}");
     }
@@ -353,6 +361,48 @@ fn restart_runs_only_after_a_fresh_yes_for_that_device_and_step() {
     // The same Yes again does nothing.
     t.tap(Tap::Yes(restart, a));
     assert!(t.bot.take_dials().is_empty());
+}
+
+#[test]
+fn the_update_button_shows_only_a_newer_release_and_runs_its_version() {
+    let mut t = T::new();
+    let a = t.approved("OFFICE-PC");
+    let label = "Update to 0.3.0";
+    let has = |view: &MenuView| {
+        buttons(&view.keys)
+            .iter()
+            .any(|(l, _)| l.starts_with("Update"))
+    };
+
+    // No release seen yet, or none newer than the agent's 0.1.0.
+    assert!(!has(&t.tap(Tap::Device(a))));
+    t.bot.latest_release = Version::parse("0.1.0");
+    assert!(!has(&t.tap(Tap::Device(a))));
+
+    let v = Version::parse("0.3.0").unwrap();
+    t.bot.latest_release = Some(v);
+    let view = t.tap(Tap::Device(a));
+    let update = Act::Power(Op::Update(v));
+    assert_eq!(data_of(&view.keys, label), Tap::Ask(update, a).data());
+
+    let ask = t.tap(Tap::Ask(update, a));
+    assert!(
+        ask.text.starts_with("Update OFFICE-PC to 0.3.0?"),
+        "{}",
+        ask.text
+    );
+    assert!(ask.text.contains("It runs 0.1.0 now"), "{}", ask.text);
+    // A Yes for another version spends the question.
+    let other = Act::Power(Op::Update(Version::parse("0.4.0").unwrap()));
+    t.tap(Tap::Yes(other, a));
+    assert!(t.bot.take_dials().is_empty());
+
+    t.tap(Tap::Ask(update, a));
+    let done = t.tap(Tap::Yes(update, a));
+    assert!(done.text.starts_with("Sent to OFFICE-PC."), "{}", done.text);
+    let dials = t.bot.take_dials();
+    assert_eq!(dials.len(), 1);
+    assert_eq!(dials[0].op, Op::Update(v));
 }
 
 #[test]
