@@ -17,6 +17,11 @@ use windows_sys::Win32::Security::{
     SetTokenInformation, TOKEN_ADJUST_DEFAULT, TOKEN_ADJUST_SESSIONID, TOKEN_ASSIGN_PRIMARY,
     TOKEN_DUPLICATE, TOKEN_QUERY, TokenPrimary, TokenSessionId,
 };
+use windows_sys::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+    SetInformationJobObject,
+};
 use windows_sys::Win32::System::Pipes::{GetNamedPipeClientProcessId, GetNamedPipeClientSessionId};
 use windows_sys::Win32::System::RemoteDesktop::{
     WTS_CURRENT_SERVER_HANDLE, WTS_INFO_CLASS, WTS_SESSION_INFOW, WTSActive, WTSClientProtocolType,
@@ -24,8 +29,9 @@ use windows_sys::Win32::System::RemoteDesktop::{
     WTSQuerySessionInformationW, WTSUserName,
 };
 use windows_sys::Win32::System::Threading::{
-    CREATE_NO_WINDOW, CreateProcessAsUserW, GetCurrentProcess, GetExitCodeProcess, INFINITE,
-    OpenProcessToken, PROCESS_INFORMATION, STARTUPINFOW, TerminateProcess, WaitForSingleObject,
+    CREATE_NO_WINDOW, CREATE_SUSPENDED, CreateProcessAsUserW, GetCurrentProcess,
+    GetExitCodeProcess, INFINITE, OpenProcessToken, PROCESS_INFORMATION, ResumeThread,
+    STARTUPINFOW, TerminateProcess, WaitForSingleObject,
 };
 
 use crate::rules;
@@ -51,6 +57,45 @@ pub struct SessionInfo {
 pub struct Child {
     pid: u32,
     process: OwnedHandle,
+}
+
+/// A job object that ends its processes when its last handle closes, so
+/// helpers do not outlive the agent, also when the agent crashes or is killed.
+#[derive(Debug)]
+pub struct Job(OwnedHandle);
+
+impl Job {
+    /// A new unnamed job with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when Windows refuses.
+    pub fn kill_on_close() -> io::Result<Self> {
+        // SAFETY: null attributes mean the default descriptor and no inheritance;
+        // a null name makes an unnamed job.
+        let raw = unsafe { CreateJobObjectW(null(), null()) };
+        if raw.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: on success `raw` is a new open job handle owned here.
+        let job = Self(unsafe { OwnedHandle::from_raw_handle(raw) });
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        // SAFETY: the handle is open; the pointer and length describe `limits`,
+        // a local of the type this information class expects.
+        let ok = unsafe {
+            SetInformationJobObject(
+                job.0.as_raw_handle(),
+                JobObjectExtendedLimitInformation,
+                (&raw const limits).cast::<c_void>(),
+                size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(job)
+    }
 }
 
 /// Creates one instance of the helper pipe `name` (`\\.\pipe\...`).
@@ -166,7 +211,8 @@ pub fn sessions() -> io::Result<Vec<SessionInfo>> {
 
 /// Starts `exe` with `args` in `session`, as the account of this process (the
 /// agent's LocalSystem), on the session's default desktop, with no window and
-/// no inherited handles.
+/// no inherited handles. With `job`, the process is put in the job before it
+/// runs its first instruction (it starts suspended).
 ///
 /// # Errors
 ///
@@ -174,7 +220,12 @@ pub fn sessions() -> io::Result<Vec<SessionInfo>> {
 /// the account lacks the rights (`SeTcbPrivilege` to set the session,
 /// `SeAssignPrimaryTokenPrivilege` and `SeIncreaseQuotaPrivilege` to start), or
 /// the session does not exist.
-pub fn spawn_in_session(session: u32, exe: &Path, args: &[&str]) -> io::Result<Child> {
+pub fn spawn_in_session(
+    session: u32,
+    exe: &Path,
+    args: &[&str],
+    job: Option<&Job>,
+) -> io::Result<Child> {
     let exe = exe.to_str().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -204,7 +255,7 @@ pub fn spawn_in_session(session: u32, exe: &Path, args: &[&str]) -> io::Result<C
             null(),
             null(),
             0,
-            CREATE_NO_WINDOW,
+            CREATE_NO_WINDOW | CREATE_SUSPENDED,
             null(),
             null(),
             &startup,
@@ -215,18 +266,40 @@ pub fn spawn_in_session(session: u32, exe: &Path, args: &[&str]) -> io::Result<C
         return Err(io::Error::last_os_error());
     }
     // SAFETY: on success both handles are new, open and owned by this process;
-    // each is wrapped once, so each is closed once.
+    // each is wrapped once, so each is closed once. The thread handle is kept
+    // until the suspended process is resumed.
     let (process, thread) = unsafe {
         (
             OwnedHandle::from_raw_handle(info.hProcess),
             OwnedHandle::from_raw_handle(info.hThread),
         )
     };
-    drop(thread);
-    Ok(Child {
+    let child = Child {
         pid: info.dwProcessId,
         process,
-    })
+    };
+    if let Some(job) = job {
+        // SAFETY: both handles are open: the job while `job` lives, the process
+        // while `child` lives.
+        let ok = unsafe {
+            AssignProcessToJobObject(job.0.as_raw_handle(), child.process.as_raw_handle())
+        };
+        if ok == 0 {
+            let error = io::Error::last_os_error();
+            // The process never ran; end it, so no helper runs outside the job.
+            let _ = child.kill();
+            return Err(error);
+        }
+    }
+    // SAFETY: `thread` is the open handle of the process's first thread, which
+    // was created suspended.
+    if unsafe { ResumeThread(thread.as_raw_handle()) } == u32::MAX {
+        let error = io::Error::last_os_error();
+        let _ = child.kill();
+        return Err(error);
+    }
+    drop(thread);
+    Ok(child)
 }
 
 impl Child {

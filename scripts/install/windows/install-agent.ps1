@@ -5,6 +5,10 @@
 # -Binary is optional when devicemesh-agent.exe is already in place (the setup .exe puts it there, ADR 0017).
 # -NoPair registers the service and starts it only if the device is already paired (used by the setup .exe).
 # -Uninstall removes the service and its user right. It keeps the data directory (the device identity).
+# Remote desktop (ADR 0027): with remote_desktop = true in <data>\config.toml the service runs as LocalSystem,
+# because only LocalSystem can start the desktop helper in each session. Otherwise it runs as the virtual account
+# NT SERVICE\DeviceMeshAgent (ADR 0016). After you change that line, run this script again.
+# devicemesh-desktop.exe next to -Binary is copied too.
 # Safe to run again: each step converges to the same end state.
 param(
     [string]$Binary,
@@ -27,9 +31,10 @@ if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProces
 }
 
 $Name = "DeviceMeshAgent"
-$Account = "NT SERVICE\$Name"
 $BinDir = Join-Path $env:ProgramFiles "DeviceMesh"
 $Exe = Join-Path $BinDir "devicemesh-agent.exe"
+# The desktop helper (ADR 0027): the agent starts it in each session when remote desktop is on.
+$HelperExe = Join-Path $BinDir "devicemesh-desktop.exe"
 $Root = Join-Path $env:ProgramData "DeviceMesh"
 $DataDir = Join-Path $Root "agent"
 # Update helper (ADR 0024): a demand-start SYSTEM service that the agent may only start. It runs from its
@@ -92,7 +97,7 @@ if ($Uninstall) {
         Invoke-Native sc.exe @("delete", $UpdateName) | Out-Null
     }
     Set-ShutdownRight $sid $false
-    Remove-Item -Force -ErrorAction SilentlyContinue $Exe, $UpdateExe, "$UpdateExe.old"
+    Remove-Item -Force -ErrorAction SilentlyContinue $Exe, $HelperExe, $UpdateExe, "$UpdateExe.old"
     Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $UpdateDir
     Write-Host "$Name removed. The device identity stays in $DataDir; revoke the device in Telegram before you delete it."
     exit 0
@@ -115,7 +120,24 @@ if ($Binary) {
     if ($existing) { Stop-Service -Name $Name -Force }
     New-Item -ItemType Directory -Force $BinDir | Out-Null
     Copy-Item -Force $Binary $Exe
+    $helper = Join-Path (Split-Path -Parent (Resolve-Path $Binary)) "devicemesh-desktop.exe"
+    if (Test-Path $helper) { Copy-Item -Force $helper $HelperExe }
 }
+
+# Remote desktop needs LocalSystem (ADR 0027): spawn_in_session needs SeTcbPrivilege, SeAssignPrimaryTokenPrivilege
+# and SeIncreaseQuotaPrivilege, and the helper pipe admits LocalSystem only. Required privileges keep the token
+# to the listed ones, also for LocalSystem. Without remote desktop the virtual account keeps least privilege.
+$config = Join-Path $DataDir "config.toml"
+$remoteDesktop = (Test-Path $config) -and
+    [bool](Select-String -CaseSensitive -Path $config -Pattern '^\s*remote_desktop\s*=\s*true\s*(#.*)?$')
+$privileges = "SeShutdownPrivilege/SeChangeNotifyPrivilege"
+if ($remoteDesktop) {
+    $Account = "LocalSystem"
+    $privileges += "/SeTcbPrivilege/SeAssignPrimaryTokenPrivilege/SeIncreaseQuotaPrivilege"
+} else {
+    $Account = "NT SERVICE\$Name"
+}
+$before = if ($existing) { (Get-CimInstance Win32_Service -Filter "Name='$Name'").StartName }
 
 $paired = Test-Path (Join-Path $DataDir "secret")
 # Before pairing the service does not start at boot; devicemesh-pair.ps1 sets start=auto (ADR 0017).
@@ -130,7 +152,8 @@ if ($existing) {
 }
 Invoke-Native sc.exe @("description", $Name, "DeviceMesh agent: answers signed commands of the owner's controller.") | Out-Null
 Invoke-Native sc.exe @("sidtype", $Name, "unrestricted") | Out-Null
-Invoke-Native sc.exe @("privs", $Name, "SeShutdownPrivilege/SeChangeNotifyPrivilege") | Out-Null
+Invoke-Native sc.exe @("privs", $Name, $privileges) | Out-Null
+Write-Host "$Name runs as $Account (remote desktop $(if ($remoteDesktop) { 'on' } else { 'off' }))."
 # Restart twice after a crash, then no action (the SCM repeats the last action); reset the count after one day.
 Invoke-Native sc.exe @("failure", $Name, "reset=", "86400", "actions=", "restart/60000/restart/60000//1000") | Out-Null
 
@@ -173,8 +196,14 @@ $at = $sd.IndexOf("S:")
 $sd = if ($at -ge 0) { $sd.Insert($at, $ace) } else { $sd + $ace }
 Invoke-Native sc.exe @("sdset", $UpdateName, $sd) | Out-Null
 
+# A new account or privilege list takes effect at the next start.
+$service = Get-Service -Name $Name
+if ($service.Status -eq "Running" -and $before -ne $Account) {
+    Restart-Service -Name $Name -Force
+}
+
 if ($NoPair) {
-    if ($paired) { Invoke-Native sc.exe @("start", $Name) | Out-Null }
+    if ($paired -and (Get-Service -Name $Name).Status -ne "Running") { Invoke-Native sc.exe @("start", $Name) | Out-Null }
     exit 0
 }
 & (Join-Path $PSScriptRoot "devicemesh-pair.ps1") -Alias $Alias -Mail $Mail -Smtp $Smtp

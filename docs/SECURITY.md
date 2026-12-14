@@ -38,12 +38,14 @@ Threats and residual risks are in `docs/THREAT_MODEL.md`. Decisions are in `docs
 
 ```mermaid
 flowchart TB
-    IN[Network, mail, config input] --> AG[devicemesh-agent<br/>NT SERVICE\DeviceMeshAgent / _devicemesh]
+    IN[Network, mail, config input] --> AG[devicemesh-agent<br/>NT SERVICE\DeviceMeshAgent / _devicemesh<br/>Windows with remote desktop: LocalSystem]
     AG -- "op = restart | shutdown<br/>no arguments from input" --> GATE{OS mechanism}
     GATE -- Windows --> W[SeShutdownPrivilege<br/>InitiateSystemShutdownExW]
     GATE -- Linux --> L[polkit rule<br/>logind Reboot / PowerOff]
     GATE -- macOS --> M[sudoers: two fixed command lines]
 ```
+
+On Windows with `remote_desktop = true`, the agent runs as LocalSystem (ADR 0027), because it starts the desktop helper in each session and only LocalSystem may open the helper pipe. The service's required privileges limit its token to `SeShutdownPrivilege`, `SeChangeNotifyPrivilege`, `SeTcbPrivilege`, `SeAssignPrimaryTokenPrivilege` and `SeIncreaseQuotaPrivilege`. The agent accepts a pipe client only when it is a helper process that the agent started for the client's own session. Without remote desktop the agent stays the virtual account `NT SERVICE\DeviceMeshAgent`.
 
 ## Logging rules
 
