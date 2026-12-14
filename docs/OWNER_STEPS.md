@@ -56,7 +56,7 @@ Each decision only needs your answer in the chat.
 
 ## 4. One device per OS
 
-Status: Windows ✅ on 2026-12-14 (`tabriz/work-pc`, from the v0.1.0 setup). Linux and macOS are open.
+Status: Windows ✅ on 2026-12-14 (`tabriz/work-pc`, from the v0.1.0 setup). macOS ✅ on 2026-12-14: the owner reports that restart and the other commands work. Linux is open.
 
 On each OS:
 
