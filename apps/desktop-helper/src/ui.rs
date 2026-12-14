@@ -1,0 +1,412 @@
+//! The real consent dialog and indicator: small always-on-top windows drawn with egui (`eframe`
+//! with OpenGL through `glow`, the same stack as the viewer, so no new crate and no system
+//! package at build time).
+//!
+//! All windows of a process share one event loop, and on macOS it must run on the main thread.
+//! So the helper runs [`UiLoop::run`] on its main thread and the agent connection on another
+//! thread. Each dialog or indicator is one `eframe::run_native` call; eframe keeps the event
+//! loop between calls. Jobs run one after the other.
+//!
+//! The dialog: the question, a countdown, Deny and Allow. Closing it is Deny. At the deadline it
+//! closes without an answer, so the stream reports `NotAnswered`.
+//! The indicator: who and which mode, and Stop. Closing it is Stop. It cannot be minimized.
+//! There is no tray or menu bar icon and no screen-edge border yet (ADR 0026, Plan step 4).
+
+use crate::consent::{
+    ASK_WAIT, Answer, AnswerFuture, ConsentDialog, Indicator, ShowFuture, Showing, indicator_text,
+    question,
+};
+use crate::log;
+use devicemesh_protocol::DesktopMode;
+use eframe::egui;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+use tokio::sync::oneshot;
+use tokio::sync::oneshot::error::TryRecvError;
+
+/// How often an open window checks whether the stream still wants it.
+const POLL: Duration = Duration::from_millis(200);
+
+enum Job {
+    Ask {
+        mode: DesktopMode,
+        deadline: Instant,
+        answer: oneshot::Sender<Result<Answer, String>>,
+    },
+    Indicate {
+        mode: DesktopMode,
+        shown: oneshot::Sender<()>,
+        stop: oneshot::Sender<()>,
+        hide: oneshot::Receiver<()>,
+    },
+}
+
+/// The handle the streams use; it sends jobs to the window thread.
+#[derive(Clone)]
+pub struct Windows {
+    tx: mpsc::Sender<Job>,
+}
+
+/// The window thread's side. Run it on the main thread.
+pub struct UiLoop {
+    rx: mpsc::Receiver<Job>,
+}
+
+/// A handle for the streams and the loop for the main thread.
+pub fn windows() -> (Windows, UiLoop) {
+    let (tx, rx) = mpsc::channel();
+    (Windows { tx }, UiLoop { rx })
+}
+
+impl ConsentDialog for Windows {
+    fn ask(&self, mode: DesktopMode) -> AnswerFuture {
+        let (tx, rx) = oneshot::channel();
+        let job = Job::Ask {
+            mode,
+            deadline: Instant::now() + ASK_WAIT,
+            answer: tx,
+        };
+        let sent = self.tx.send(job).is_ok();
+        Box::pin(async move {
+            if !sent {
+                return Err("the window thread is gone".into());
+            }
+            rx.await
+                .unwrap_or_else(|_| Err("the dialog closed without an answer".into()))
+        })
+    }
+}
+
+impl Indicator for Windows {
+    fn show(&self, mode: DesktopMode) -> ShowFuture {
+        let (shown_tx, shown_rx) = oneshot::channel();
+        let (stop_tx, stop_rx) = oneshot::channel();
+        let (hide_tx, hide_rx) = oneshot::channel::<()>();
+        let job = Job::Indicate {
+            mode,
+            shown: shown_tx,
+            stop: stop_tx,
+            hide: hide_rx,
+        };
+        let sent = self.tx.send(job).is_ok();
+        Box::pin(async move {
+            if !sent {
+                return Err("the window thread is gone".into());
+            }
+            shown_rx
+                .await
+                .map_err(|_| "the indicator window did not open".to_owned())?;
+            Ok(Showing::new(stop_rx, Box::new(hide_tx)))
+        })
+    }
+}
+
+impl UiLoop {
+    /// Show dialogs and indicators until every [`Windows`] handle is gone.
+    pub fn run(self) {
+        while let Ok(job) = self.rx.recv() {
+            let result = match job {
+                // The stream stopped waiting while the job was queued.
+                Job::Ask { answer, .. } if answer.is_closed() => continue,
+                Job::Ask {
+                    mode,
+                    deadline,
+                    answer,
+                } => {
+                    let app = Dialog {
+                        mode,
+                        deadline,
+                        answer: Some(answer),
+                    };
+                    open(
+                        options([440.0, 170.0], "DeviceMesh: remote desktop request", true),
+                        Box::new(app),
+                    )
+                }
+                Job::Indicate {
+                    mode,
+                    shown,
+                    stop,
+                    mut hide,
+                } => {
+                    if matches!(hide.try_recv(), Err(TryRecvError::Closed)) {
+                        continue;
+                    }
+                    let app = Panel {
+                        mode,
+                        shown: Some(shown),
+                        stop: Some(stop),
+                        hide,
+                    };
+                    open(
+                        options([520.0, 64.0], "DeviceMesh: remote session", false),
+                        Box::new(app),
+                    )
+                }
+            };
+            // The job's channels are dropped with the app: the stream sees that the window
+            // did not open and ends without a frame.
+            if let Err(e) = result {
+                log(&format!("window: {e}"));
+            }
+        }
+    }
+}
+
+/// Run one window until it closes. A missing OS library makes winit panic (for example
+/// `libxkbcommon-x11` on Linux); that fails this window, not the helper.
+fn open(options: eframe::NativeOptions, app: Box<dyn eframe::App>) -> Result<(), String> {
+    let run = std::panic::AssertUnwindSafe(move || {
+        eframe::run_native("devicemesh-desktop", options, Box::new(|_| Ok(app)))
+    });
+    match std::panic::catch_unwind(run) {
+        Ok(result) => result.map_err(|e| e.to_string()),
+        Err(_) => Err("the window system failed (see the message above)".into()),
+    }
+}
+
+fn options(size: [f32; 2], title: &str, centered: bool) -> eframe::NativeOptions {
+    eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title(title)
+            .with_inner_size(size)
+            .with_resizable(false)
+            .with_minimize_button(false)
+            .with_maximize_button(false)
+            .with_always_on_top()
+            .with_active(true),
+        centered,
+        ..Default::default()
+    }
+}
+
+/// What the dialog does after a frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DialogStep {
+    Wait,
+    Answer(Answer),
+    /// Close without an answer: the stream stopped waiting, or the time is up.
+    Close,
+}
+
+fn dialog_step(
+    now: Instant,
+    deadline: Instant,
+    cancelled: bool,
+    clicked: Option<Answer>,
+    close_requested: bool,
+) -> DialogStep {
+    if cancelled {
+        return DialogStep::Close;
+    }
+    if let Some(answer) = clicked {
+        return DialogStep::Answer(answer);
+    }
+    if close_requested {
+        return DialogStep::Answer(Answer::Deny);
+    }
+    // At the deadline the stream answers `NotAnswered` itself; the dialog only closes.
+    if now >= deadline {
+        return DialogStep::Close;
+    }
+    DialogStep::Wait
+}
+
+/// Whole seconds left, rounded up, for the countdown.
+fn seconds_left(now: Instant, deadline: Instant) -> u64 {
+    let left = deadline.saturating_duration_since(now);
+    left.as_secs() + u64::from(left.subsec_nanos() > 0)
+}
+
+/// What the indicator does after a frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PanelStep {
+    Keep,
+    /// The person pressed Stop or closed the window.
+    Stop,
+    /// The stream ended.
+    Close,
+}
+
+fn panel_step(hidden: bool, stop_clicked: bool, close_requested: bool) -> PanelStep {
+    if hidden {
+        PanelStep::Close
+    } else if stop_clicked || close_requested {
+        PanelStep::Stop
+    } else {
+        PanelStep::Keep
+    }
+}
+
+struct Dialog {
+    mode: DesktopMode,
+    deadline: Instant,
+    answer: Option<oneshot::Sender<Result<Answer, String>>>,
+}
+
+impl eframe::App for Dialog {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        let now = Instant::now();
+        let mut clicked = None;
+        egui::CentralPanel::default().show(ui, |ui| {
+            ui.vertical_centered(|ui| {
+                ui.add_space(8.0);
+                ui.heading(question(self.mode));
+                ui.add_space(4.0);
+                ui.label(format!(
+                    "Denied in {} s if nobody answers.",
+                    seconds_left(now, self.deadline)
+                ));
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    ui.add_space((ui.available_width() / 2.0 - 130.0).max(0.0));
+                    if ui
+                        .add_sized([120.0, 32.0], egui::Button::new("Deny"))
+                        .clicked()
+                    {
+                        clicked = Some(Answer::Deny);
+                    }
+                    ui.add_space(12.0);
+                    if ui
+                        .add_sized([120.0, 32.0], egui::Button::new("Allow"))
+                        .clicked()
+                    {
+                        clicked = Some(Answer::Allow);
+                    }
+                });
+            });
+        });
+        let cancelled = self.answer.as_ref().is_none_or(|a| a.is_closed());
+        let close_requested = ctx.input(|i| i.viewport().close_requested());
+        match dialog_step(now, self.deadline, cancelled, clicked, close_requested) {
+            DialogStep::Wait => ctx.request_repaint_after(POLL),
+            DialogStep::Answer(answer) => {
+                if let Some(tx) = self.answer.take() {
+                    let _ = tx.send(Ok(answer));
+                }
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            DialogStep::Close => {
+                self.answer = None;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+    }
+}
+
+struct Panel {
+    mode: DesktopMode,
+    shown: Option<oneshot::Sender<()>>,
+    stop: Option<oneshot::Sender<()>>,
+    hide: oneshot::Receiver<()>,
+}
+
+impl eframe::App for Panel {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        if let Some(shown) = self.shown.take() {
+            let _ = shown.send(());
+        }
+        let mut stop_clicked = false;
+        egui::CentralPanel::default().show(ui, |ui| {
+            ui.horizontal_centered(|ui| {
+                ui.label(egui::RichText::new(indicator_text(self.mode)).strong());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    stop_clicked = ui
+                        .add_sized([80.0, 28.0], egui::Button::new("Stop"))
+                        .on_hover_text("End the remote session now")
+                        .clicked();
+                });
+            });
+        });
+        // A value is never sent on `hide`: dropping it (the stream ended) hides the panel.
+        let hidden = !matches!(self.hide.try_recv(), Err(TryRecvError::Empty));
+        let close_requested = ctx.input(|i| i.viewport().close_requested());
+        match panel_step(hidden, stop_clicked, close_requested) {
+            PanelStep::Keep => ctx.request_repaint_after(POLL),
+            PanelStep::Stop => {
+                if let Some(stop) = self.stop.take() {
+                    let _ = stop.send(());
+                }
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            PanelStep::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_dialog_answers_once_and_closes_without_an_answer_at_the_deadline() {
+        let t0 = Instant::now();
+        let deadline = t0 + ASK_WAIT;
+        assert_eq!(
+            dialog_step(t0, deadline, false, None, false),
+            DialogStep::Wait
+        );
+        assert_eq!(
+            dialog_step(t0, deadline, false, Some(Answer::Allow), false),
+            DialogStep::Answer(Answer::Allow)
+        );
+        assert_eq!(
+            dialog_step(t0, deadline, false, Some(Answer::Deny), false),
+            DialogStep::Answer(Answer::Deny)
+        );
+        // Closing the window is Deny.
+        assert_eq!(
+            dialog_step(t0, deadline, false, None, true),
+            DialogStep::Answer(Answer::Deny)
+        );
+        // At the deadline the dialog closes; the stream reports that nobody answered.
+        assert_eq!(
+            dialog_step(deadline, deadline, false, None, false),
+            DialogStep::Close
+        );
+        // The stream stopped waiting: a late click is not an answer.
+        assert_eq!(
+            dialog_step(t0, deadline, true, Some(Answer::Allow), false),
+            DialogStep::Close
+        );
+    }
+
+    #[test]
+    fn the_countdown_rounds_up() {
+        let t0 = Instant::now();
+        assert_eq!(seconds_left(t0, t0 + ASK_WAIT), 30);
+        assert_eq!(seconds_left(t0, t0 + Duration::from_millis(29_100)), 30);
+        assert_eq!(seconds_left(t0, t0 + Duration::from_millis(100)), 1);
+        assert_eq!(seconds_left(t0 + ASK_WAIT, t0), 0);
+    }
+
+    #[test]
+    fn the_panel_stops_on_stop_or_close_and_hides_when_the_stream_ends() {
+        assert_eq!(panel_step(false, false, false), PanelStep::Keep);
+        assert_eq!(panel_step(false, true, false), PanelStep::Stop);
+        assert_eq!(panel_step(false, false, true), PanelStep::Stop);
+        assert_eq!(panel_step(true, true, true), PanelStep::Close);
+    }
+
+    #[tokio::test]
+    async fn a_handle_without_the_window_thread_fails_closed() {
+        let (windows, ui_loop) = windows();
+        drop(ui_loop);
+        assert!(windows.ask(DesktopMode::View).await.is_err());
+        assert!(windows.show(DesktopMode::View).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_window_that_does_not_open_fails_the_request() {
+        // The window thread drops each job, as when eframe cannot open a window.
+        let (windows, ui_loop) = windows();
+        let thread = std::thread::spawn(move || while ui_loop.rx.recv().is_ok() {});
+        assert!(windows.ask(DesktopMode::Control).await.is_err());
+        assert!(windows.show(DesktopMode::Control).await.is_err());
+        drop(windows);
+        thread.join().unwrap();
+    }
+}

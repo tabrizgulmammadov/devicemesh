@@ -4,16 +4,19 @@
 //! lists the session's monitors, sends the chosen monitor as changed zstd tiles and applies the
 //! viewer's input. It never opens a network socket.
 //!
-//! The core ([`tiler`], [`input`], [`stream`], [`control`]) needs no screen and is tested with
-//! fakes. The OS parts: X11 on Linux (`x11`), `xcap` and `enigo` on Windows and macOS (`native`).
+//! The core ([`tiler`], [`input`], [`stream`], [`control`], [`consent`]) needs no screen and is
+//! tested with fakes. The OS parts: X11 on Linux (`x11`), `xcap` and `enigo` on Windows and macOS
+//! (`native`), and the consent dialog and indicator windows ([`ui`], egui on every OS).
 
 pub mod capture;
+pub mod consent;
 pub mod control;
 pub mod framing;
 pub mod input;
 pub mod keys;
 pub mod stream;
 pub mod tiler;
+pub mod ui;
 
 #[cfg(any(windows, target_os = "macos"))]
 pub mod native;

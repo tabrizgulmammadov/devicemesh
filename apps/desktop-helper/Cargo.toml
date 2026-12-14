@@ -13,6 +13,11 @@ categories = ["command-line-utilities"]
 
 [dependencies]
 devicemesh-protocol = { version = "0.1.1", path = "../../crates/protocol" }
+# Consent dialog and indicator windows (ADR 0026, Decision 6), the same eframe as the viewer, so no
+# new crate. glow and winit load OpenGL and X11 at run time: no system package at build time. No
+# default fonts (OFL and Ubuntu font licenses): text uses the OS fonts. No `wayland`: the Linux
+# helper captures through X11 and draws its windows there too.
+eframe = { version = "0.38.0", default-features = false, features = ["glow", "x11", "system_fonts"] }
 tokio = { version = "1.54.1", features = ["rt", "macros", "time", "sync", "io-util", "net"] }
 zstd = { version = "0.14.5", default-features = false }
 

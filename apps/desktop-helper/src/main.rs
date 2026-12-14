@@ -1,9 +1,14 @@
 //! `devicemesh-desktop [--socket PATH] [--session N]`: the desktop helper (ADR 0026, ADR 0027).
 //! It connects to the local agent and serves its session until it is stopped.
+//!
+//! The main thread shows the consent dialog and the indicator (macOS needs windows there); the
+//! agent connection runs on its own thread.
 
+use devicemesh_desktop::consent::Ui;
 use devicemesh_desktop::control::{Endpoint, hello, run};
-use devicemesh_desktop::{log, os_backend};
+use devicemesh_desktop::{log, os_backend, ui};
 use std::process::ExitCode;
+use std::sync::Arc;
 
 const USAGE: &str = "usage: devicemesh-desktop [--socket PATH] [--session N]
 
@@ -70,7 +75,20 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let (windows, ui_loop) = ui::windows();
+    let ui = Ui {
+        dialog: Arc::new(windows.clone()),
+        indicator: Arc::new(windows),
+    };
     log(&format!("serving {endpoint:?}"));
-    runtime.block_on(run(endpoint, hello, os_backend()));
-    ExitCode::SUCCESS
+    let agent = std::thread::Builder::new()
+        .name("agent".into())
+        .spawn(move || runtime.block_on(run(endpoint, hello, os_backend(), ui)));
+    if let Err(e) = agent {
+        log(&format!("agent thread: {e}"));
+        return ExitCode::FAILURE;
+    }
+    // Returns only when the agent thread is gone.
+    ui_loop.run();
+    ExitCode::FAILURE
 }

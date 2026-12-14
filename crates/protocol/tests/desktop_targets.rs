@@ -1,8 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use devicemesh_protocol::{
-    DesktopMode, FromHelper, MAX_MONITORS, MAX_NAME, MAX_TARGETS, Monitor, SessionKind, Target,
-    ToAgent, ToHelper, ToViewer, Uuid,
+    Consent, DesktopMode, EndReason, FromHelper, MAX_MONITORS, MAX_NAME, MAX_TARGETS, Monitor,
+    SessionKind, Target, ToAgent, ToHelper, ToViewer, Uuid,
 };
 
 fn monitor(id: u32) -> Monitor {
@@ -126,6 +126,8 @@ fn pipe_messages_round_trip_and_refuse_bad_bodies() {
             monitor: 0,
         },
         ToHelper::Monitor { id: 2 },
+        ToHelper::Consent(Consent::Ask),
+        ToHelper::Consent(Consent::Allow),
     ];
     for m in to {
         let body = m.encode();
@@ -138,4 +140,36 @@ fn pipe_messages_round_trip_and_refuse_bad_bodies() {
     assert!(ToViewer::decode(&FromHelper::Stream { nonce: 1 }.encode().unwrap()).is_err());
     assert!(FromHelper::decode(&ToViewer::Targets(vec![]).encode().unwrap()).is_err());
     assert!(ToHelper::decode(&ToAgent::MouseMove { x: 1, y: 2 }.encode()).is_err());
+}
+
+#[test]
+fn consent_bodies_and_unknown_values_are_refused() {
+    assert_eq!(ToHelper::Consent(Consent::Ask).encode(), vec![0x43, 0]);
+    assert_eq!(ToHelper::Consent(Consent::Allow).encode(), vec![0x43, 1]);
+    // An unknown setting is refused, not read as "allow".
+    assert!(ToHelper::decode(&[0x43, 2]).is_err());
+    assert!(ToHelper::decode(&[0x43]).is_err());
+    // The default is to ask, and the config words are "ask" and "allow".
+    assert_eq!(Consent::default(), Consent::Ask);
+    assert!(Consent::Ask.is_ask() && !Consent::Allow.is_ask());
+    assert_eq!(serde_json::to_string(&Consent::Allow).unwrap(), "\"allow\"");
+    assert_eq!(
+        serde_json::from_str::<Consent>("\"ask\"").unwrap(),
+        Consent::Ask
+    );
+    assert!(serde_json::from_str::<Consent>("\"yes\"").is_err());
+}
+
+#[test]
+fn new_end_reasons_round_trip_and_an_unknown_one_is_refused() {
+    for (reason, byte) in [
+        (EndReason::DeniedAtDevice, 5),
+        (EndReason::NotAnswered, 6),
+        (EndReason::SignInNotAllowed, 7),
+    ] {
+        let body = ToViewer::End(reason).encode().unwrap();
+        assert_eq!(body, vec![0x03, byte]);
+        assert_eq!(ToViewer::decode(&body).unwrap(), ToViewer::End(reason));
+    }
+    assert!(ToViewer::decode(&[0x03, 8]).is_err());
 }

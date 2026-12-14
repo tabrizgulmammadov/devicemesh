@@ -12,9 +12,9 @@ pub mod stun;
 pub mod update;
 
 use devicemesh_protocol::{
-    Addresses, DeviceId, Envelope, EventId, KeyRotation, Kind, OwnerId, PairRequest, PairingCode,
-    SigningKey, fingerprint, generate_signing_key, key_from_text, key_to_text, pair_mac,
-    secret_key_from_text, secret_key_to_text,
+    Addresses, Consent, DeviceId, Envelope, EventId, KeyRotation, Kind, OwnerId, PairRequest,
+    PairingCode, SigningKey, fingerprint, generate_signing_key, key_from_text, key_to_text,
+    pair_mac, secret_key_from_text, secret_key_to_text,
 };
 use devicemesh_store::{Journal, Loaded, StoreError, load_json, save_secret_json, write_atomic};
 use serde::{Deserialize, Serialize};
@@ -84,6 +84,11 @@ pub struct Config {
     /// Remote desktop (ADR 0026). Off unless the person at the device turns it on.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub remote_desktop: bool,
+    /// `"ask"` (default) or `"allow"`: whether the person at the device is asked before each
+    /// remote desktop session (ADR 0026, Decision 6). Read from this file only: no command
+    /// changes it, so only someone at the device or an administrator can set `"allow"`.
+    #[serde(default, skip_serializing_if = "Consent::is_ask")]
+    pub remote_desktop_consent: Consent,
 }
 
 fn default_port() -> u16 {
@@ -268,6 +273,7 @@ pub fn pair(paths: &Paths, input: PairInput<'_>) -> Result<PairOutput, AgentErro
         stun_servers: default_stun(),
         relay_url: None,
         remote_desktop: false,
+        remote_desktop_consent: Consent::Ask,
     };
     let toml = toml::to_string(&config).map_err(|e| AgentError::Usage(e.to_string()))?;
     write_atomic(&paths.config(), toml.as_bytes())?;

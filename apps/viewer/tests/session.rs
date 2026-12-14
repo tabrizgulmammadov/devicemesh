@@ -49,6 +49,11 @@ impl Helpers for Scripted {
         Box::pin(async move {
             let (ours, mut theirs) = tokio::io::duplex(1 << 20);
             tokio::spawn(async move {
+                let consent = read_body(&mut theirs).await.unwrap().unwrap();
+                assert!(matches!(
+                    ToHelper::decode(&consent),
+                    Ok(ToHelper::Consent(_))
+                ));
                 let start = read_body(&mut theirs).await.unwrap().unwrap();
                 let _ = starts.send((session, ToHelper::decode(&start).unwrap()));
                 for msg in script.iter() {

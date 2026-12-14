@@ -197,7 +197,8 @@ impl Agent {
             desktop: crate::desktop::Desktop::new(
                 config.remote_desktop,
                 crate::desktop_pipe::start(config.remote_desktop),
-            ),
+            )
+            .with_consent(config.remote_desktop_consent),
             inner: Mutex::new(Inner {
                 controller: key_from_text(&config.controller_key)?,
                 key: secret.signing_key()?,
