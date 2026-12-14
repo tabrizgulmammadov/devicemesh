@@ -602,3 +602,12 @@ fn a_changed_sealed_body_is_refused_and_plain_mail_still_reads() {
         "a new ephemeral key each time"
     );
 }
+
+#[test]
+fn a_pairing_code_debug_print_hides_the_secret() {
+    let (code, _) = pairing();
+    let shown = format!("{code:?}");
+    assert!(shown.contains("<hidden>"), "{shown}");
+    assert!(!shown.contains(&format!("{:?}", code.secret)), "{shown}");
+    assert!(!shown.contains(&code.encode()[4..]), "{shown}");
+}
