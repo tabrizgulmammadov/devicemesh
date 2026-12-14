@@ -2,18 +2,22 @@
 //!
 //! A signed `DesktopGrant` command puts a grant here. The viewer then dials with its own key and
 //! [`DESKTOP_ALPN`], opens one stream and sends `Hello`. The agent takes the grant (once), checks
-//! it, connects to the desktop helper in the user's session and relays bodies both ways: input from
-//! the viewer only in `control` mode, screen messages from the helper only after a check.
+//! it and sends the viewer the sessions and monitors it can pick (`Targets`, ADR 0027). Then it
+//! opens a stream to the helper of the default session (the console, primary monitor), sends
+//! `ToHelper::Start` and relays bodies both ways: input from the viewer only in `control` mode,
+//! screen messages from the helper only after a check. `Select` switches the monitor, or the
+//! session: then the agent opens the other session's helper first and drops the old stream after.
 //! Grants live in memory only: an agent restart drops them.
 
 use devicemesh_protocol::{
-    DesktopGrant, DesktopMode, EndReason, MAX_DESKTOP_MESSAGE, ToAgent, ToViewer, Uuid, ViewerKey,
+    DesktopGrant, EndReason, MAX_DESKTOP_MESSAGE, MAX_TARGETS, SessionKind, Target, ToAgent,
+    ToHelper, ToViewer, Uuid, ViewerKey,
 };
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadHalf, WriteHalf};
 use tokio::sync::watch;
 
 /// A session ends after this long without input from the viewer (ADR 0026, Decision 5).
@@ -27,30 +31,50 @@ pub const MAX_GRANTS: usize = 4;
 pub trait HelperIo: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> HelperIo for T {}
 
+/// A stream connection to one helper, or `None` when it cannot be had.
 pub type HelperFuture = Pin<Box<dyn Future<Output = Option<Box<dyn HelperIo>>> + Send>>;
-/// Connect to the helper of the signed-in user. `None`: no helper runs.
-pub type ConnectHelper = Arc<dyn Fn() -> HelperFuture + Send + Sync>;
 
 /// The helpers of the device's sessions (ADR 0027). The pipe server implements it; the session
 /// relay uses it to list targets and to open a stream to one session's helper.
 pub trait Helpers: Send + Sync {
     /// Sessions that have a checked helper now, with their monitors.
-    fn targets(&self) -> Vec<devicemesh_protocol::Target>;
+    fn targets(&self) -> Vec<Target>;
     /// A stream connection to the helper of `session`: the server has sent
     /// `ToHelper::Open` and got the matching `FromHelper::Stream`. The caller sends
     /// `ToHelper::Start` next. `None` when the session has no helper or it did not answer.
     fn open(&self, session: u32) -> HelperFuture;
 }
 
-/// First body from the agent to the helper: which session, and whether input may come.
-/// Agent-local: the helper ships in the agent package (ADR 0026, Decision 1).
-const T_START: u8 = 0x20;
+/// How often a running session looks for changed targets, to send them to the viewer again.
+pub const TARGETS_POLL: Duration = Duration::from_secs(2);
 
-pub fn start_body(session_id: Uuid, mode: DesktopMode) -> Vec<u8> {
-    let mut out = vec![T_START];
-    out.extend(session_id.as_bytes());
-    out.push(u8::from(mode.allows_input()));
-    out
+/// The target a session starts on (ADR 0027, Decision 5): the console session, else the first
+/// one, and its primary monitor, else its first. Sessions without monitors are skipped.
+pub fn default_target(targets: &[Target]) -> Option<(u32, u32)> {
+    let with_monitors = || targets.iter().filter(|t| !t.monitors.is_empty());
+    let target = with_monitors()
+        .find(|t| t.kind == SessionKind::Console)
+        .or_else(|| with_monitors().next())?;
+    let monitor = target
+        .monitors
+        .iter()
+        .find(|m| m.primary)
+        .or_else(|| target.monitors.first())?;
+    Some((target.session, monitor.id))
+}
+
+/// The helpers' targets, at most [`MAX_TARGETS`], as many as one `Targets` message carries.
+fn list(helpers: &dyn Helpers) -> Vec<Target> {
+    let mut targets = helpers.targets();
+    targets.truncate(MAX_TARGETS);
+    targets
+}
+
+/// `true` when `targets` has this session with this monitor.
+fn has_target(targets: &[Target], session: u32, monitor: u32) -> bool {
+    targets
+        .iter()
+        .any(|t| t.session == session && t.monitors.iter().any(|m| m.id == monitor))
 }
 
 /// Read one length-prefixed body. `None` at a clean end of the stream.
@@ -126,7 +150,7 @@ struct Pending {
 pub struct Desktop {
     /// From `config.toml` `remote_desktop`. Off by default (ADR 0026, Decision 1).
     enabled: bool,
-    connect: Option<ConnectHelper>,
+    helpers: Option<Arc<dyn Helpers>>,
     grants: Mutex<Vec<Pending>>,
     running: Mutex<Option<Uuid>>,
     stop: watch::Sender<u64>,
@@ -140,10 +164,10 @@ pub enum Refused {
 }
 
 impl Desktop {
-    pub fn new(enabled: bool, connect: Option<ConnectHelper>) -> Self {
+    pub fn new(enabled: bool, helpers: Option<Arc<dyn Helpers>>) -> Self {
         Self {
             enabled,
-            connect,
+            helpers,
             grants: Mutex::new(Vec::new()),
             running: Mutex::new(None),
             stop: watch::channel(0).0,
@@ -254,31 +278,48 @@ impl Desktop {
         to_viewer: &mut (impl AsyncWrite + Unpin),
         from_viewer: &mut (impl AsyncRead + Unpin),
     ) -> Outcome {
-        let helper = match &self.connect {
-            Some(connect) => connect().await,
-            None => None,
-        };
-        let Some(helper) = helper else {
+        let Some(helpers) = &self.helpers else {
             return Outcome::end(EndReason::HelperGone);
         };
-        let (from_helper, mut to_helper) = tokio::io::split(helper);
-        let mut from_helper = Bodies::new(from_helper);
-        let mut from_viewer = Bodies::new(from_viewer);
-        if write_body(&mut to_helper, &start_body(grant.session_id, grant.mode))
-            .await
-            .is_err()
-        {
+        let mut targets = list(helpers.as_ref());
+        let Some((session, monitor)) = default_target(&targets) else {
             return Outcome::end(EndReason::HelperGone);
+        };
+        if send_targets(to_viewer, &targets).await.is_err() {
+            return Outcome::default();
         }
+        let Some(mut stream) = Stream::start(helpers.as_ref(), &grant, session, monitor).await
+        else {
+            return Outcome::end(EndReason::HelperGone);
+        };
+        let mut from_viewer = Bodies::new(from_viewer);
         let mut stop = self.stop.subscribe();
         stop.mark_unchanged();
         let idle = tokio::time::sleep(IDLE);
         tokio::pin!(idle);
+        let mut poll = tokio::time::interval(TARGETS_POLL);
+        poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        poll.reset();
         loop {
-            tokio::select! {
+            // Each branch only reads; the stream is replaced below, after the futures are gone.
+            let event = tokio::select! {
                 _ = stop.changed() => return Outcome::end(EndReason::StoppedByOwner),
                 () = &mut idle => return Outcome::end(EndReason::Idle),
-                body = from_viewer.next() => {
+                _ = poll.tick() => Event::Poll,
+                body = from_viewer.next() => Event::Viewer(body),
+                body = stream.from_helper.next() => Event::Helper(body),
+            };
+            match event {
+                Event::Poll => {
+                    let now = list(helpers.as_ref());
+                    if now != targets {
+                        targets = now;
+                        if send_targets(to_viewer, &targets).await.is_err() {
+                            return Outcome::default();
+                        }
+                    }
+                }
+                Event::Viewer(body) => {
                     let body = match body {
                         Ok(Some(body)) => body,
                         // The viewer left.
@@ -287,18 +328,49 @@ impl Desktop {
                     let Ok(msg) = ToAgent::decode(&body) else {
                         return Outcome::error("bad message from the viewer");
                     };
-                    if !msg.is_input() {
-                        return Outcome::error("second Hello from the viewer");
-                    }
                     idle.as_mut().reset(tokio::time::Instant::now() + IDLE);
-                    if !grant.mode.allows_input() {
-                        continue;
-                    }
-                    if write_body(&mut to_helper, &body).await.is_err() {
-                        return Outcome::end(EndReason::HelperGone);
+                    match msg {
+                        ToAgent::Hello { .. } => {
+                            return Outcome::error("second Hello from the viewer");
+                        }
+                        // Not input: allowed in view mode too (ADR 0027, Decision 6).
+                        ToAgent::Select { session, monitor } => {
+                            targets = list(helpers.as_ref());
+                            if !has_target(&targets, session, monitor) {
+                                if send_targets(to_viewer, &targets).await.is_err() {
+                                    return Outcome::default();
+                                }
+                            } else if session == stream.session {
+                                let body = ToHelper::Monitor { id: monitor }.encode();
+                                if write_body(&mut stream.to_helper, &body).await.is_err() {
+                                    return Outcome::end(EndReason::HelperGone);
+                                }
+                            } else {
+                                match Stream::start(helpers.as_ref(), &grant, session, monitor)
+                                    .await
+                                {
+                                    // The old stream closes here, after the new one started.
+                                    Some(next) => stream = next,
+                                    None => {
+                                        targets = list(helpers.as_ref());
+                                        if send_targets(to_viewer, &targets).await.is_err() {
+                                            return Outcome::default();
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        _ => {
+                            if !grant.mode.allows_input() {
+                                continue;
+                            }
+                            if write_body(&mut stream.to_helper, &body).await.is_err() {
+                                return Outcome::end(EndReason::HelperGone);
+                            }
+                        }
                     }
                 }
-                body = from_helper.next() => {
+                Event::Helper(body) => {
                     let body = match body {
                         Ok(Some(body)) => body,
                         Ok(None) | Err(_) => return Outcome::end(EndReason::HelperGone),
@@ -306,7 +378,9 @@ impl Desktop {
                     match ToViewer::decode(&body) {
                         // The person at the device pressed Stop, or denied the prompt.
                         Ok(ToViewer::End(reason)) => return Outcome::end(reason),
-                        Ok(_) => {}
+                        // The agent alone says which targets there are.
+                        Ok(ToViewer::Targets(_)) => continue,
+                        Ok(ToViewer::Screen { .. } | ToViewer::Frame { .. }) => {}
                         Err(_) => return Outcome::end(EndReason::HelperGone),
                     }
                     if write_body(to_viewer, &body).await.is_err() {
@@ -316,6 +390,55 @@ impl Desktop {
             }
         }
     }
+}
+
+/// What woke the relay loop.
+enum Event {
+    Poll,
+    Viewer(std::io::Result<Option<Vec<u8>>>),
+    Helper(std::io::Result<Option<Vec<u8>>>),
+}
+
+/// One stream connection to the helper of one session. Dropping it closes the stream, which ends
+/// the helper's stream (ADR 0027, Decision 6).
+struct Stream {
+    session: u32,
+    from_helper: Bodies<ReadHalf<Box<dyn HelperIo>>>,
+    to_helper: WriteHalf<Box<dyn HelperIo>>,
+}
+
+impl Stream {
+    /// Open the helper of `session` and send it `Start`. `None` when either fails.
+    async fn start(
+        helpers: &dyn Helpers,
+        grant: &DesktopGrant,
+        session: u32,
+        monitor: u32,
+    ) -> Option<Self> {
+        let io = helpers.open(session).await?;
+        let (from_helper, mut to_helper) = tokio::io::split(io);
+        let start = ToHelper::Start {
+            session_id: grant.session_id,
+            mode: grant.mode,
+            monitor,
+        };
+        write_body(&mut to_helper, &start.encode()).await.ok()?;
+        Some(Self {
+            session,
+            from_helper: Bodies::new(from_helper),
+            to_helper,
+        })
+    }
+}
+
+async fn send_targets(
+    to_viewer: &mut (impl AsyncWrite + Unpin),
+    targets: &[Target],
+) -> std::io::Result<()> {
+    let body = ToViewer::Targets(targets.to_vec())
+        .encode()
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+    write_body(to_viewer, &body).await
 }
 
 /// Tell the viewer why the session ends. The viewer may be gone already.
@@ -356,15 +479,75 @@ impl Outcome {
     }
 }
 
+/// A fake [`Helpers`] for tests in other crates.
+#[doc(hidden)]
+pub mod testing {
+    use super::{HelperFuture, Helpers};
+    use devicemesh_protocol::{Monitor, SessionKind, Target};
+
+    /// One console session, `session` 1, with one primary 1280 × 720 monitor (id 0). `open` calls
+    /// the closure for that session and answers `None` for any other.
+    pub struct OneHelper<F> {
+        target: Target,
+        connect: F,
+    }
+
+    impl<F: Fn() -> HelperFuture + Send + Sync> OneHelper<F> {
+        pub fn new(connect: F) -> Self {
+            Self {
+                target: Target {
+                    session: 1,
+                    kind: SessionKind::Console,
+                    user: "owner".into(),
+                    monitors: vec![Monitor {
+                        id: 0,
+                        name: "Test".into(),
+                        x: 0,
+                        y: 0,
+                        width: 1280,
+                        height: 720,
+                        primary: true,
+                    }],
+                },
+                connect,
+            }
+        }
+    }
+
+    impl<F: Fn() -> HelperFuture + Send + Sync> Helpers for OneHelper<F> {
+        fn targets(&self) -> Vec<Target> {
+            vec![self.target.clone()]
+        }
+
+        fn open(&self, session: u32) -> HelperFuture {
+            if session == self.target.session {
+                (self.connect)()
+            } else {
+                Box::pin(async { None })
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-    use devicemesh_protocol::{Button, GRANT_TTL_MS};
+    use devicemesh_protocol::{Button, DesktopMode, GRANT_TTL_MS, Monitor};
+    use std::collections::HashSet;
     use tokio::io::{DuplexStream, duplex};
+    use tokio::sync::mpsc;
 
     const NOW: u64 = 1_800_000_000_000;
     const VIEWER: ViewerKey = ViewerKey([7; 32]);
+    /// The fake's console session, second in the list, and its primary monitor, second too.
+    const CONSOLE: u32 = 2;
+    const CONSOLE_PRIMARY: u32 = 21;
+    const CONSOLE_OTHER: u32 = 20;
+    /// The fake's other session, first in the list.
+    const OTHER: u32 = 1;
+    const OTHER_PRIMARY: u32 = 11;
+    const OTHER_SECOND: u32 = 10;
 
     fn grant(mode: DesktopMode, id: u128) -> DesktopGrant {
         DesktopGrant {
@@ -375,18 +558,80 @@ mod tests {
         }
     }
 
-    /// A fake helper: the test holds the other end of the pipe.
-    fn with_helper() -> (Desktop, tokio::sync::mpsc::Receiver<DuplexStream>) {
-        let (tx, rx) = tokio::sync::mpsc::channel(4);
-        let connect: ConnectHelper = Arc::new(move || {
-            let tx = tx.clone();
-            Box::pin(async move {
-                let (ours, theirs) = duplex(1 << 20);
-                tx.send(theirs).await.ok()?;
-                Some(Box::new(ours) as Box<dyn HelperIo>)
-            })
+    fn monitor(id: u32, primary: bool) -> Monitor {
+        Monitor {
+            id,
+            name: format!("M{id}"),
+            x: 0,
+            y: 0,
+            width: 800,
+            height: 600,
+            primary,
+        }
+    }
+
+    /// Two sessions with two monitors each. The console is not first, and in each session the
+    /// primary monitor is not first, so the default is chosen, not just taken.
+    fn two_sessions() -> Vec<Target> {
+        vec![
+            Target {
+                session: OTHER,
+                kind: SessionKind::Other,
+                user: "bob".into(),
+                monitors: vec![monitor(OTHER_SECOND, false), monitor(OTHER_PRIMARY, true)],
+            },
+            Target {
+                session: CONSOLE,
+                kind: SessionKind::Console,
+                user: "ann".into(),
+                monitors: vec![
+                    monitor(CONSOLE_OTHER, false),
+                    monitor(CONSOLE_PRIMARY, true),
+                ],
+            },
+        ]
+    }
+
+    /// A fake helper table: the test gets the other end of each stream opened, with its session.
+    struct Fake {
+        targets: Mutex<Vec<Target>>,
+        /// Sessions whose helper does not answer `open`.
+        dead: Mutex<HashSet<u32>>,
+        opened: mpsc::UnboundedSender<(u32, DuplexStream)>,
+    }
+
+    impl Helpers for Fake {
+        fn targets(&self) -> Vec<Target> {
+            self.targets.lock().unwrap().clone()
+        }
+
+        fn open(&self, session: u32) -> HelperFuture {
+            let known = self.targets().iter().any(|t| t.session == session);
+            if !known || self.dead.lock().unwrap().contains(&session) {
+                return Box::pin(async { None });
+            }
+            let (ours, theirs) = duplex(1 << 20);
+            let _ = self.opened.send((session, theirs));
+            Box::pin(async move { Some(Box::new(ours) as Box<dyn HelperIo>) })
+        }
+    }
+
+    type Opened = mpsc::UnboundedReceiver<(u32, DuplexStream)>;
+
+    fn with_helpers() -> (Desktop, Arc<Fake>, Opened) {
+        let (opened, rx) = mpsc::unbounded_channel();
+        let fake = Arc::new(Fake {
+            targets: Mutex::new(two_sessions()),
+            dead: Mutex::new(HashSet::new()),
+            opened,
         });
-        (Desktop::new(true, Some(connect)), rx)
+        let helpers: Arc<dyn Helpers> = fake.clone();
+        (Desktop::new(true, Some(helpers)), fake, rx)
+    }
+
+    fn with_helper() -> (Desktop, Opened) {
+        let (d, _fake, rx) = with_helpers();
+        (d, rx)
     }
 
     struct Viewer {
@@ -404,6 +649,11 @@ mod tests {
                 .await
                 .unwrap()
                 .map(|b| ToViewer::decode(&b).unwrap())
+        }
+
+        /// The first message of a granted session: the targets.
+        async fn targets(&mut self) {
+            assert_eq!(self.next().await, Some(ToViewer::Targets(two_sessions())));
         }
     }
 
@@ -428,11 +678,38 @@ mod tests {
         (v, task)
     }
 
-    async fn helper_start(rx: &mut tokio::sync::mpsc::Receiver<DuplexStream>) -> DuplexStream {
-        let mut h = rx.recv().await.unwrap();
+    /// The next stream the agent opened: its session, the `Start` it got, and the stream.
+    async fn next_stream(rx: &mut Opened) -> (u32, ToHelper, DuplexStream) {
+        let (session, mut h) = rx.recv().await.unwrap();
         let start = read_body(&mut h).await.unwrap().unwrap();
-        assert_eq!(start[0], T_START);
-        h
+        (session, ToHelper::decode(&start).unwrap(), h)
+    }
+
+    async fn helper_start(rx: &mut Opened) -> DuplexStream {
+        next_stream(rx).await.2
+    }
+
+    async fn screen(h: &mut DuplexStream, width: u16) {
+        let body = ToViewer::Screen { width, height: 600 }.encode().unwrap();
+        write_body(h, &body).await.unwrap();
+    }
+
+    #[test]
+    fn the_default_is_the_console_and_its_primary_monitor() {
+        assert_eq!(
+            default_target(&two_sessions()),
+            Some((CONSOLE, CONSOLE_PRIMARY))
+        );
+        // No console: the first session; no primary: the first monitor.
+        let mut t = two_sessions();
+        t[1].kind = SessionKind::Remote;
+        t[0].monitors[1].primary = false;
+        assert_eq!(default_target(&t), Some((OTHER, OTHER_SECOND)));
+        // A session without monitors cannot be shown.
+        t[0].monitors.clear();
+        t[1].monitors.clear();
+        assert_eq!(default_target(&t), None);
+        assert_eq!(default_target(&[]), None);
     }
 
     #[tokio::test]
@@ -452,6 +729,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn targets_come_first_and_the_stream_starts_on_the_console_primary_monitor() {
+        let (d, mut rx) = with_helper();
+        let d = Arc::new(d);
+        d.grant(grant(DesktopMode::Control, 1), NOW).unwrap();
+        let (mut v, task) = connect(&d, VIEWER, 1).await;
+        v.targets().await;
+        let (session, start, mut h) = next_stream(&mut rx).await;
+        assert_eq!(session, CONSOLE);
+        assert_eq!(
+            start,
+            ToHelper::Start {
+                session_id: Uuid::from_u128(1),
+                mode: DesktopMode::Control,
+                monitor: CONSOLE_PRIMARY,
+            }
+        );
+        screen(&mut h, 800).await;
+        assert_eq!(
+            v.next().await,
+            Some(ToViewer::Screen {
+                width: 800,
+                height: 600
+            })
+        );
+        drop(v);
+        assert_eq!(task.await.unwrap(), Ok(()));
+    }
+
+    #[tokio::test]
     async fn another_key_does_not_use_up_the_grant_and_the_grant_works_once() {
         let (d, mut rx) = with_helper();
         let d = Arc::new(d);
@@ -462,18 +768,9 @@ mod tests {
         assert!(task.await.unwrap().is_err());
 
         let (mut v, task) = connect(&d, VIEWER, 1).await;
+        v.targets().await;
         let mut h = helper_start(&mut rx).await;
-        write_body(
-            &mut h,
-            &ToViewer::Screen {
-                width: 800,
-                height: 600,
-            }
-            .encode()
-            .unwrap(),
-        )
-        .await
-        .unwrap();
+        screen(&mut h, 800).await;
         assert_eq!(
             v.next().await,
             Some(ToViewer::Screen {
@@ -508,9 +805,8 @@ mod tests {
             let d = Arc::new(d);
             d.grant(grant(mode, 1), NOW).unwrap();
             let (mut v, task) = connect(&d, VIEWER, 1).await;
-            let mut h = rx.recv().await.unwrap();
-            let start = read_body(&mut h).await.unwrap().unwrap();
-            assert_eq!(start, start_body(Uuid::from_u128(1), mode));
+            let (_, start, mut h) = next_stream(&mut rx).await;
+            assert!(matches!(start, ToHelper::Start { mode: m, .. } if m == mode));
             let click = ToAgent::Button {
                 button: Button::Left,
                 down: true,
@@ -524,6 +820,216 @@ mod tests {
                 assert_eq!(ToAgent::decode(&body).unwrap(), click);
             }
         }
+    }
+
+    #[tokio::test]
+    async fn a_select_of_another_monitor_goes_to_the_same_helper() {
+        let (d, mut rx) = with_helper();
+        let d = Arc::new(d);
+        d.grant(grant(DesktopMode::Control, 1), NOW).unwrap();
+        let (mut v, task) = connect(&d, VIEWER, 1).await;
+        v.targets().await;
+        let (_, _, mut h) = next_stream(&mut rx).await;
+        v.send(ToAgent::Select {
+            session: CONSOLE,
+            monitor: CONSOLE_OTHER,
+        })
+        .await;
+        let body = read_body(&mut h).await.unwrap().unwrap();
+        assert_eq!(
+            ToHelper::decode(&body).unwrap(),
+            ToHelper::Monitor { id: CONSOLE_OTHER }
+        );
+        // The helper answers with the new size, and the viewer gets it on the same stream.
+        screen(&mut h, 1024).await;
+        assert_eq!(
+            v.next().await,
+            Some(ToViewer::Screen {
+                width: 1024,
+                height: 600
+            })
+        );
+        assert!(rx.try_recv().is_err(), "no second stream was opened");
+        drop(v);
+        task.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_select_of_another_session_starts_its_helper_then_closes_the_old_stream() {
+        let (d, mut rx) = with_helper();
+        let d = Arc::new(d);
+        d.grant(grant(DesktopMode::Control, 1), NOW).unwrap();
+        let (mut v, task) = connect(&d, VIEWER, 1).await;
+        v.targets().await;
+        let (_, _, mut old) = next_stream(&mut rx).await;
+        v.send(ToAgent::Select {
+            session: OTHER,
+            monitor: OTHER_SECOND,
+        })
+        .await;
+        let (session, start, mut new) = next_stream(&mut rx).await;
+        assert_eq!(session, OTHER);
+        assert_eq!(
+            start,
+            ToHelper::Start {
+                session_id: Uuid::from_u128(1),
+                mode: DesktopMode::Control,
+                monitor: OTHER_SECOND,
+            }
+        );
+        // The old stream ends: the helper reads the end of it.
+        assert_eq!(read_body(&mut old).await.unwrap(), None);
+        // The old helper's screen no longer reaches the viewer; the new one does.
+        let _ = write_body(
+            &mut old,
+            &ToViewer::Screen {
+                width: 1,
+                height: 1,
+            }
+            .encode()
+            .unwrap(),
+        )
+        .await;
+        screen(&mut new, 640).await;
+        assert_eq!(
+            v.next().await,
+            Some(ToViewer::Screen {
+                width: 640,
+                height: 600
+            })
+        );
+        // Input goes to the new session's helper.
+        let key = ToAgent::Key {
+            code: 4,
+            down: true,
+        };
+        v.send(key).await;
+        let body = read_body(&mut new).await.unwrap().unwrap();
+        assert_eq!(ToAgent::decode(&body).unwrap(), key);
+        drop(v);
+        task.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn select_works_in_view_mode_and_input_is_still_dropped() {
+        let (d, mut rx) = with_helper();
+        let d = Arc::new(d);
+        d.grant(grant(DesktopMode::View, 1), NOW).unwrap();
+        let (mut v, task) = connect(&d, VIEWER, 1).await;
+        v.targets().await;
+        let (_, _, mut h) = next_stream(&mut rx).await;
+        v.send(ToAgent::MouseMove { x: 1, y: 1 }).await;
+        v.send(ToAgent::Select {
+            session: CONSOLE,
+            monitor: CONSOLE_OTHER,
+        })
+        .await;
+        v.send(ToAgent::Key {
+            code: 4,
+            down: true,
+        })
+        .await;
+        v.send(ToAgent::Select {
+            session: OTHER,
+            monitor: OTHER_PRIMARY,
+        })
+        .await;
+        // The first helper got only the monitor switch, then its stream closed.
+        let body = read_body(&mut h).await.unwrap().unwrap();
+        assert_eq!(
+            ToHelper::decode(&body).unwrap(),
+            ToHelper::Monitor { id: CONSOLE_OTHER }
+        );
+        assert_eq!(read_body(&mut h).await.unwrap(), None);
+        let (session, start, mut new) = next_stream(&mut rx).await;
+        assert_eq!(session, OTHER);
+        assert_eq!(
+            start,
+            ToHelper::Start {
+                session_id: Uuid::from_u128(1),
+                mode: DesktopMode::View,
+                monitor: OTHER_PRIMARY,
+            }
+        );
+        v.send(ToAgent::Button {
+            button: Button::Left,
+            down: true,
+        })
+        .await;
+        drop(v);
+        task.await.unwrap().unwrap();
+        assert_eq!(read_body(&mut new).await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn an_unknown_target_or_a_failed_open_resends_targets_and_keeps_the_stream() {
+        let (d, fake, mut rx) = with_helpers();
+        let d = Arc::new(d);
+        d.grant(grant(DesktopMode::Control, 1), NOW).unwrap();
+        let (mut v, task) = connect(&d, VIEWER, 1).await;
+        v.targets().await;
+        let (_, _, mut h) = next_stream(&mut rx).await;
+        for (session, monitor) in [(9, 0), (CONSOLE, OTHER_PRIMARY), (OTHER, CONSOLE_PRIMARY)] {
+            v.send(ToAgent::Select { session, monitor }).await;
+            v.targets().await;
+        }
+        // The other session's helper does not answer: the old stream stays.
+        fake.dead.lock().unwrap().insert(OTHER);
+        v.send(ToAgent::Select {
+            session: OTHER,
+            monitor: OTHER_PRIMARY,
+        })
+        .await;
+        v.targets().await;
+        assert!(rx.try_recv().is_err());
+        let key = ToAgent::Key {
+            code: 4,
+            down: true,
+        };
+        v.send(key).await;
+        let body = read_body(&mut h).await.unwrap().unwrap();
+        assert_eq!(ToAgent::decode(&body).unwrap(), key);
+        drop(v);
+        task.await.unwrap().unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn changed_targets_reach_the_viewer_again() {
+        let (d, fake, mut rx) = with_helpers();
+        let d = Arc::new(d);
+        d.grant(grant(DesktopMode::View, 1), NOW).unwrap();
+        let (mut v, task) = connect(&d, VIEWER, 1).await;
+        v.targets().await;
+        let _h = helper_start(&mut rx).await;
+        let mut changed = two_sessions();
+        changed[1].monitors.push(monitor(22, false));
+        *fake.targets.lock().unwrap() = changed.clone();
+        tokio::time::sleep(TARGETS_POLL * 2).await;
+        assert_eq!(v.next().await, Some(ToViewer::Targets(changed)));
+        drop(v);
+        task.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn targets_from_a_helper_are_not_passed_on() {
+        let (d, mut rx) = with_helper();
+        let d = Arc::new(d);
+        d.grant(grant(DesktopMode::View, 1), NOW).unwrap();
+        let (mut v, task) = connect(&d, VIEWER, 1).await;
+        v.targets().await;
+        let mut h = helper_start(&mut rx).await;
+        let fake = ToViewer::Targets(Vec::new()).encode().unwrap();
+        write_body(&mut h, &fake).await.unwrap();
+        screen(&mut h, 800).await;
+        assert_eq!(
+            v.next().await,
+            Some(ToViewer::Screen {
+                width: 800,
+                height: 600
+            })
+        );
+        drop(v);
+        task.await.unwrap().unwrap();
     }
 
     #[tokio::test]
@@ -546,6 +1052,7 @@ mod tests {
         d.grant(grant(DesktopMode::Control, 1), NOW).unwrap();
         d.grant(grant(DesktopMode::Control, 2), NOW).unwrap();
         let (mut v, task) = connect(&d, VIEWER, 1).await;
+        v.targets().await;
         let _h = helper_start(&mut rx).await;
         assert_eq!(d.stop(), Ok("stopped"));
         assert_eq!(
@@ -563,6 +1070,7 @@ mod tests {
         let d = Arc::new(d);
         d.grant(grant(DesktopMode::View, 1), NOW).unwrap();
         let (mut v, task) = connect(&d, VIEWER, 1).await;
+        v.targets().await;
         let mut h = helper_start(&mut rx).await;
         let stop = ToViewer::End(EndReason::StoppedAtDevice).encode().unwrap();
         write_body(&mut h, &stop).await.unwrap();
@@ -572,9 +1080,25 @@ mod tests {
         );
         task.await.unwrap().unwrap();
 
+        // No helper table, no targets, or the console's helper does not answer.
         let d = Arc::new(Desktop::new(true, None));
         d.grant(grant(DesktopMode::View, 1), NOW).unwrap();
         let (mut v, _task) = connect(&d, VIEWER, 1).await;
+        assert_eq!(v.next().await, Some(ToViewer::End(EndReason::HelperGone)));
+
+        let (d, fake, _rx) = with_helpers();
+        let d = Arc::new(d);
+        fake.targets.lock().unwrap().clear();
+        d.grant(grant(DesktopMode::View, 1), NOW).unwrap();
+        let (mut v, _task) = connect(&d, VIEWER, 1).await;
+        assert_eq!(v.next().await, Some(ToViewer::End(EndReason::HelperGone)));
+
+        let (d, fake, _rx) = with_helpers();
+        let d = Arc::new(d);
+        fake.dead.lock().unwrap().insert(CONSOLE);
+        d.grant(grant(DesktopMode::View, 1), NOW).unwrap();
+        let (mut v, _task) = connect(&d, VIEWER, 1).await;
+        v.targets().await;
         assert_eq!(v.next().await, Some(ToViewer::End(EndReason::HelperGone)));
     }
 
@@ -584,6 +1108,7 @@ mod tests {
         let d = Arc::new(d);
         d.grant(grant(DesktopMode::Control, 1), NOW).unwrap();
         let (mut v, task) = connect(&d, VIEWER, 1).await;
+        v.targets().await;
         let _h = helper_start(&mut rx).await;
         tokio::time::sleep(IDLE - Duration::from_secs(60)).await;
         v.send(ToAgent::MouseMove { x: 1, y: 1 }).await;
@@ -605,6 +1130,7 @@ mod tests {
 
         d.grant(grant(DesktopMode::View, 2), NOW).unwrap();
         let (mut v, task) = connect(&d, VIEWER, 2).await;
+        v.targets().await;
         let mut h = helper_start(&mut rx).await;
         write_body(&mut h, &[0x02, 0]).await.unwrap();
         assert_eq!(v.next().await, Some(ToViewer::End(EndReason::HelperGone)));
@@ -626,6 +1152,7 @@ mod tests {
         let d = Arc::new(d);
         d.grant(grant(DesktopMode::Control, 1), NOW).unwrap();
         let (mut v, task) = connect(&d, VIEWER, 1).await;
+        v.targets().await;
         let mut h = helper_start(&mut rx).await;
         let tiles = (0..200)
             .map(|i| devicemesh_protocol::Tile {

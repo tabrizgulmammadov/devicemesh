@@ -57,3 +57,4 @@ What the code can do today:
 ## Progress
 
 - 2026-12-14: the messages of points 6 and 7 and the helper pipe are in `crates/protocol/src/desktop.rs` and `desktop_pipe.rs`; the agent has the `Helpers` interface that the pipe server implements (`apps/agent/src/desktop.rs`).
+- 2026-12-14: the agent relay uses `Helpers` (`apps/agent/src/desktop.rs`). After the grant check it sends `Targets`, starts the console session's primary monitor with `ToHelper::Start`, sends `ToHelper::Monitor` for another monitor of the same session, and for another session starts that session's helper before it closes the old stream. It sends `Targets` again when they change and after a select it cannot do. The viewer keeps the latest targets and has pickers for the session and the monitor. The agent still has no pipe server, so a real device answers `HelperGone`.
