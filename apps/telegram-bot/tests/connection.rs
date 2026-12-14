@@ -636,7 +636,12 @@ async fn the_answer_names_the_direct_address_that_carried_the_command() {
     let s = start_agent().await;
     let ep = dial::bind(&s.controller, None).await.unwrap();
     let a = ask(&s, &s.target, &ep, Op::Uptime, CommandId::new(), &[]).await;
-    assert_eq!(a.path, dial::Path::Direct(s.target.addrs[0]));
+    // iroh may carry the command over any local interface of the agent socket: a CI runner
+    // with a Docker bridge answers on 172.17.0.1 too. The socket is the same, so is the port.
+    let dial::Path::Direct(addr) = a.path else {
+        panic!("not direct: {:?}", a.path)
+    };
+    assert_eq!(addr.port(), s.target.addrs[0].port());
     assert!(a.rtt_ms < 5_000);
 }
 
