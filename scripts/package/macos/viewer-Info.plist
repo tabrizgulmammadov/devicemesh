@@ -11,6 +11,8 @@
 	<string>DeviceMesh Viewer</string>
 	<key>CFBundleExecutable</key>
 	<string>devicemesh-view</string>
+	<key>CFBundleIconFile</key>
+	<string>DeviceMesh.icns</string>
 	<key>CFBundleIdentifier</key>
 	<string>io.github.tabrizgulmammadov.devicemesh.viewer</string>
 	<key>CFBundleInfoDictionaryVersion</key>

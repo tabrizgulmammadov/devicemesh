@@ -338,6 +338,17 @@ jobs:
             > "$app/Contents/Info.plist"
           plutil -lint "$app/Contents/Info.plist"
           if grep -q @ "$app/Contents/Info.plist"; then exit 1; fi
+          # The app icon (CFBundleIconFile), made here from the brand PNG with the macOS tools (docs/BRANDING.md).
+          iconset=target/DeviceMesh.iconset
+          mkdir -p "$iconset" "$app/Contents/Resources"
+          for s in 16 32 128 256 512; do
+            sips -z "$s" "$s" assets/brand/devicemesh-512.png --out "$iconset/icon_${s}x${s}.png" >/dev/null
+            if [ "$s" -le 256 ]; then
+              sips -z $((s * 2)) $((s * 2)) assets/brand/devicemesh-512.png --out "$iconset/icon_${s}x${s}@2x.png" >/dev/null
+            fi
+          done
+          iconutil -c icns "$iconset" -o "$app/Contents/Resources/DeviceMesh.icns"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' "$app/Contents/Info.plist")" = DeviceMesh.icns
           codesign --force --sign - "$app"
           codesign --verify --strict "$app"
           ln -s "/Applications/DeviceMesh Viewer.app/Contents/MacOS/devicemesh-view" "$root/usr/local/bin/devicemesh-view"
@@ -397,6 +408,12 @@ jobs:
           test "$(defaults read "$app/Contents/Info" CFBundleIdentifier)" = io.github.tabrizgulmammadov.devicemesh.viewer
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleURLTypes:0:CFBundleURLSchemes:0' "$app/Contents/Info.plist")" = \
             devicemesh-view
+          # The app icon: the file that CFBundleIconFile names, a real .icns with the 512 px image.
+          icns="$app/Contents/Resources/$(defaults read "$app/Contents/Info" CFBundleIconFile)"
+          test -s "$icns"
+          iconutil -c iconset "$icns" -o /tmp/view-icon.iconset
+          test -s /tmp/view-icon.iconset/icon_512x512.png
+          test -s /tmp/view-icon.iconset/icon_16x16.png
           codesign --verify --strict "$app"
           lsregister=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
           "$lsregister" -dump > /tmp/lsdump.txt

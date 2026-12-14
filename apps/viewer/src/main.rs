@@ -6,7 +6,8 @@
 //! also shows its bot key to compare with `/viewer` (threat T31). On macOS a link comes as an
 //! Apple Event, also to a viewer that is already running (`devicemesh-macurl`). Session screen:
 //! the remote screen scaled to the window, the mode, pickers for the session and the monitor, and
-//! Disconnect.
+//! Disconnect; a bar under them shows a note, such as why a link refused during the session did
+//! nothing, until the owner dismisses it.
 //! In `control` mode the pointer, the buttons, the wheel and the keys go to the device.
 //!
 //! Usage: `devicemesh-view [--config DIR] [LINK]`.
@@ -20,6 +21,7 @@ use devicemesh_view::config::{
     AddCode, add_code, default_dir, forget_controller, load_or_create, pinned_controller,
 };
 use devicemesh_view::keymap::hid_usage;
+use devicemesh_view::note::{self, Note};
 use devicemesh_view::session::{Session, Status, monitor_label, target_label};
 use devicemesh_view::trust::{Checked, check_link, confirm, now_ms, shown_name};
 use eframe::egui::{
@@ -33,6 +35,14 @@ use std::sync::{Arc, OnceLock, mpsc};
 
 /// Wheel points that make one notch, for touchpads that report points.
 const POINTS_PER_NOTCH: f32 = 50.0;
+
+/// The DeviceMesh icon (docs/BRANDING.md) for the title bar, the taskbar and the Dock.
+const ICON_PNG: &[u8] = include_bytes!("../../../assets/brand/devicemesh-256.png");
+
+/// The window icon, decoded with eframe's own PNG reader. `None` keeps eframe's default.
+fn icon() -> Option<egui::IconData> {
+    eframe::icon_data::from_png_bytes(ICON_PNG).ok()
+}
 
 fn main() -> ExitCode {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
@@ -67,10 +77,14 @@ fn main() -> ExitCode {
         println!("Add code: /viewer add {}", add.code);
         println!("Fingerprint: {}", add.fingerprint);
     }
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("DeviceMesh viewer")
+        .with_inner_size([960.0, 640.0]);
+    if let Some(icon) = icon() {
+        viewport = viewport.with_icon(icon);
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("DeviceMesh viewer")
-            .with_inner_size([960.0, 640.0]),
+        viewport,
         ..Default::default()
     };
     let result = eframe::run_native(
@@ -119,8 +133,8 @@ struct App {
     /// The viewer key, or why it could not be read.
     key: Result<(SigningKey, AddCode), String>,
     link_text: String,
-    /// A sentence under the link field; `true` for an error.
-    note: Option<(String, bool)>,
+    /// A sentence for the owner: under the link field, or in the bar of the session screen.
+    note: Option<Note>,
     /// The config directory, with the pinned bot key.
     dir: PathBuf,
     /// A checked link on the confirm screen, waiting for Connect.
@@ -178,7 +192,7 @@ impl App {
                 self.note = None;
                 self.pending = Some(checked);
             }
-            Err(e) => self.note = Some((e, true)),
+            Err(e) => self.note = Some(Note::error(e)),
         }
     }
 
@@ -191,7 +205,7 @@ impl App {
             return;
         };
         if let Err(e) = confirm(&self.dir, &checked, now_ms()) {
-            self.note = Some((e, true));
+            self.note = Some(Note::error(e));
             return;
         }
         let link = &checked.link.link;
@@ -263,7 +277,7 @@ impl App {
             self.connect(ui.ctx());
         } else if cancel {
             self.pending = None;
-            self.note = Some(("Cancelled. Nothing was dialed.".into(), false));
+            self.note = Some(Note::info("Cancelled. Nothing was dialed."));
         }
     }
 
@@ -277,13 +291,10 @@ impl App {
                         fingerprint(&key)
                     ));
                     if ui.button("Forget bot key").clicked() {
-                        self.note = Some(match forget_controller(&self.dir) {
-                            Ok(()) => (
-                                "Forgotten. The next link shows its bot key to compare.".into(),
-                                false,
-                            ),
-                            Err(e) => (e, true),
-                        });
+                        self.note = Some(note::of_result(
+                            forget_controller(&self.dir),
+                            "Forgotten. The next link shows its bot key to compare.",
+                        ));
                     }
                 });
             }
@@ -316,10 +327,7 @@ impl App {
         ui.horizontal(|ui| {
             ui.add(egui::Label::new(RichText::new(&command).monospace()).selectable(true));
             if ui.button("Copy").clicked() {
-                self.note = Some(match clipboard::copy(&command) {
-                    Ok(()) => ("Copied.".into(), false),
-                    Err(e) => (e, true),
-                });
+                self.note = Some(note::of_result(clipboard::copy(&command), "Copied."));
             }
         });
         ui.label(format!(
@@ -342,7 +350,7 @@ impl App {
             if ui.button("Paste").clicked() {
                 match clipboard::paste() {
                     Ok(text) => self.link_text = text,
-                    Err(e) => self.note = Some((e, true)),
+                    Err(e) => self.note = Some(Note::error(e)),
                 }
             }
             if ui.button("Open link").clicked() {
@@ -353,13 +361,8 @@ impl App {
             self.open_link();
         }
         self.bot_key_row(ui);
-        if let Some((text, bad)) = &self.note {
-            let color = if *bad {
-                Color32::RED
-            } else {
-                ui.visuals().text_color()
-            };
-            ui.colored_label(color, text);
+        if let Some(note) = &self.note {
+            note_label(ui, note);
         }
     }
 }
@@ -373,17 +376,12 @@ impl eframe::App for App {
         if self.pending.is_some() {
             egui::CentralPanel::default().show(ui, |ui| {
                 self.confirm_screen(ui);
-                if let Some((text, bad)) = &self.note {
-                    let color = if *bad {
-                        Color32::RED
-                    } else {
-                        ui.visuals().text_color()
-                    };
-                    ui.colored_label(color, text);
+                if let Some(note) = &self.note {
+                    note_label(ui, note);
                 }
             });
         } else if let Some(running) = &mut self.running {
-            back = session_screen(ui, running);
+            back = session_screen(ui, running, &mut self.note);
         } else {
             egui::CentralPanel::default().show(ui, |ui| self.first_screen(ui));
         }
@@ -393,8 +391,22 @@ impl eframe::App for App {
     }
 }
 
+/// A note in red for an error, else in the text color. It wraps.
+fn note_label(ui: &mut egui::Ui, note: &Note) {
+    let color = if note.error {
+        Color32::RED
+    } else {
+        ui.visuals().text_color()
+    };
+    ui.add(egui::Label::new(RichText::new(&note.text).color(color)).wrap());
+}
+
 /// Draw a session. Returns `true` when the owner goes back to the first screen.
-fn session_screen(ui: &mut egui::Ui, running: &mut Running) -> bool {
+///
+/// A note, for example why a link from the OS was refused during the session, shows in a bar under
+/// the toolbar until the owner dismisses it. The bar is part of the top panel, so the screen is
+/// drawn in the space below it and the pointer maps to the device as before.
+fn session_screen(ui: &mut egui::Ui, running: &mut Running, note: &mut Option<Note>) -> bool {
     let status = running.session.status();
     let mode = running.session.mode();
     let mut back = false;
@@ -425,6 +437,19 @@ fn session_screen(ui: &mut egui::Ui, running: &mut Running) -> bool {
         });
         if let Status::Ended(ended) = &status {
             ui.add(egui::Label::new(RichText::new(ended.message()).color(Color32::RED)).wrap());
+        }
+        if let Some(shown) = note.as_ref() {
+            ui.separator();
+            let mut dismiss = false;
+            ui.horizontal(|ui| {
+                dismiss = ui.small_button("Dismiss").clicked();
+                note_label(ui, shown);
+            });
+            if dismiss {
+                *note = None;
+                // The click took the keyboard from the screen: give it back.
+                running.input.focused_once = false;
+            }
         }
     });
     egui::CentralPanel::default()
@@ -708,5 +733,88 @@ fn control(ui: &mut egui::Ui, rect: Rect, screen: [u16; 2], running: &mut Runnin
     }
     if !focused || window_focused == Some(false) {
         input.release_all(s);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use devicemesh_protocol::{DeviceId, GRANT_TTL_MS, Uuid, ViewerLink};
+    use devicemesh_view::config::pin_controller;
+
+    fn temp_dir() -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "dm-view-note-{}-{}",
+            std::process::id(),
+            Uuid::new_v4()
+        ))
+    }
+
+    fn app(dir: &std::path::Path) -> App {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let (_tx, rx) = mpsc::channel();
+        App::new(rt, Err("no key in this test".into()), dir.to_owned(), rx)
+    }
+
+    fn url(signer: &SigningKey, expires_at: u64) -> String {
+        ViewerLink {
+            device_id: DeviceId(Uuid::from_u128(1)),
+            device_key: SigningKey::from_bytes(&[2; 32]).verifying_key(),
+            session_id: Uuid::from_u128(3),
+            mode: DesktopMode::Control,
+            addrs: vec!["127.0.0.1:47100".parse().unwrap()],
+            relay: None,
+            name: "OFFICE-PC".into(),
+            expires_at,
+        }
+        .sign(signer)
+        .to_url()
+    }
+
+    #[test]
+    fn the_window_icon_is_the_brand_icon() {
+        let icon = icon().unwrap();
+        assert_eq!((icon.width, icon.height), (256, 256));
+        assert_eq!(icon.rgba.len(), 256 * 256 * 4);
+        // Not blank: the corners are transparent, the center is drawn.
+        assert!(icon.rgba.chunks(4).any(|p| p[3] == 0));
+        assert!(icon.rgba.chunks(4).any(|p| p[3] == 255));
+    }
+
+    #[test]
+    fn a_refused_link_from_the_os_leaves_a_note_and_dials_nothing() {
+        let dir = temp_dir();
+        let bot = SigningKey::from_bytes(&[4; 32]);
+        pin_controller(&dir, &bot.verifying_key(), now_ms()).unwrap();
+        let good = url(&bot, now_ms() + GRANT_TTL_MS);
+        let refused = [
+            (
+                good.replace("a=127.0.0.1:47100", "a=203.0.113.9:47100"),
+                "signature does not hold",
+            ),
+            (
+                url(&SigningKey::from_bytes(&[7; 32]), now_ms() + GRANT_TTL_MS),
+                "not made by your DeviceMesh bot",
+            ),
+            (url(&bot, now_ms() - 2 * GRANT_TTL_MS), "expired"),
+        ];
+        let ctx = egui::Context::default();
+        let mut app = app(&dir);
+        for (link, why) in refused {
+            app.open_os_link(link, &ctx);
+            assert!(app.pending.is_none());
+            let note = app.note.clone().unwrap();
+            assert!(note.error, "{note:?}");
+            assert!(note.text.contains(why), "{note:?}");
+            assert!(note.text.contains("Nothing was dialed"), "{note:?}");
+        }
+        // A good link replaces the old note with the confirm screen.
+        app.open_os_link(good, &ctx);
+        assert!(app.note.is_none());
+        assert!(app.pending.is_some());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
