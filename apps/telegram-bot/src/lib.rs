@@ -1690,6 +1690,7 @@ fn op_name(op: Op) -> &'static str {
         Op::Restart => "restart",
         Op::Shutdown => "shutdown",
         Op::RotateKey => "rotatekey",
+        Op::Update(_) => "update",
     }
 }
 

@@ -471,6 +471,20 @@ fn key_rotation_travels_in_a_result_and_an_event() {
 }
 
 #[test]
+fn an_update_names_a_version_and_an_old_agent_cannot_read_it() {
+    let version = devicemesh_release::Version::parse("0.3.0").unwrap();
+    let json = serde_json::to_value(Op::Update(version)).unwrap();
+    assert_eq!(json, serde_json::json!({"update": "0.3.0"}));
+    let back: Op = serde_json::from_value(json).unwrap();
+    assert_eq!(back, Op::Update(version));
+    assert!(!back.is_power());
+    for bad in ["0.3", "0.03.0", "../0.3.0", "v0.3.0"] {
+        let r = serde_json::from_value::<Op>(serde_json::json!({ "update": bad }));
+        assert!(r.is_err(), "{bad}");
+    }
+}
+
+#[test]
 fn controller_key_change_needs_the_new_key_names_the_device_and_travels_signed_by_the_old_key() {
     let (old, new) = (
         generate_signing_key().unwrap(),
