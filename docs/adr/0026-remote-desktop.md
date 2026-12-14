@@ -126,6 +126,7 @@ Findings:
 - Linux builds of `xcap` need `libwayland-dev`, `libxkbcommon-dev`, `libpipewire-0.3-dev`, `libegl-dev`, `libgbm-dev` and, for `enigo`, `libxdo-dev`. The binary links `libgbm`, `libwayland-client`, `libxcb` and `libdrm`. CI needs these packages before the helper joins the workspace (step 4).
 - `xcap` pulls `target-lexicon` at build time (through `pipewire` and `system-deps`). Its license is `Apache-2.0 WITH LLVM-exception`. The exception only removes conditions, so `deny.toml` gets an exception for this crate alone in step 4.
 - Not measured: Windows, macOS, Wayland through the portal, and CPU use. These need a CI job or the owner's devices.
+- Windows and macOS are measured by the manual workflow `desktop-measure` (Actions tab, "Run workflow"). Results not yet recorded.
 
 ## Questions the owner answered on 2026-12-14 (accepted as proposed)
 
