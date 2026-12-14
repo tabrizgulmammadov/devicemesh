@@ -44,6 +44,7 @@ Text commands also work:\n\
 /connect NAME: open a connection and show its path and round-trip time\n\
 /restart NAME, /shutdown NAME: the bot asks first, then you tap the confirm button\n\
 /rotatekey NAME: give a device a new key; the bot asks first\n\
+/update NAME X.Y.Z: install a signed release on a device; the bot asks first\n\
 /revoke NAME: revoke a device\n\
 /help: show this text";
 
@@ -57,7 +58,7 @@ and go directly to the device.\n\n\
 This is a private bot. It answers only the Telegram account that set it up and ignores everyone else.";
 
 /// Command menu, shown only in the owner's chat. Every entry is a command that `handle` knows.
-pub const COMMANDS: [(&str, &str); 14] = [
+pub const COMMANDS: [(&str, &str); 15] = [
     ("menu", "Buttons for every device and action"),
     ("devices", "List your devices"),
     ("status", "Status of a device: /status NAME"),
@@ -68,6 +69,10 @@ pub const COMMANDS: [(&str, &str); 14] = [
     ("restart", "Restart a device (asks to confirm)"),
     ("shutdown", "Shut down a device (asks to confirm)"),
     ("rotatekey", "Give a device a new key (asks to confirm)"),
+    (
+        "update",
+        "Update a device: /update NAME X.Y.Z (asks to confirm)",
+    ),
     ("pair", "Create a code to pair one new device"),
     ("approve", "Approve a paired device: /approve DEVICE-ID"),
     ("revoke", "Revoke a device: /revoke NAME"),
@@ -819,13 +824,17 @@ impl Bot {
             return Ok(reply.map(|t| (msg.chat.id, t)));
         }
         let power = match cmd {
-            "/restart" => Some(Op::Restart),
-            "/shutdown" => Some(Op::Shutdown),
-            "/rotatekey" => Some(Op::RotateKey),
+            "/restart" => Some((Op::Restart, arg.trim().to_owned())),
+            "/shutdown" => Some((Op::Shutdown, arg.trim().to_owned())),
+            "/rotatekey" => Some((Op::RotateKey, arg.trim().to_owned())),
+            "/update" => match update_arg(arg) {
+                Some(pair) => Some(pair),
+                None => return Ok(Some((msg.chat.id, UPDATE_USAGE.into()))),
+            },
             _ => None,
         };
-        if let Some(op) = power {
-            let arg = arg.trim();
+        if let Some((op, arg)) = power {
+            let arg = arg.as_str();
             // "/restart <Device ID> confirm" acts only right after the bot asked about this device (T1, T12).
             let asked = self.confirm.take();
             if let Some(id) = arg.strip_suffix(" confirm").map(str::trim)
@@ -1068,7 +1077,10 @@ impl Bot {
             Err(text) => return text,
         };
         self.confirm = Some((id, op, now_ms + CONFIRM_TTL_MS));
-        let confirm = format!("{cmd} {id} confirm");
+        let confirm = match op {
+            Op::Update(version) => format!("{cmd} {id} {version} confirm"),
+            _ => format!("{cmd} {id} confirm"),
+        };
         self.keys = Keys::Commands(vec![confirm.clone()]);
         format!(
             "{}To confirm in the next 2 minutes, tap or send:\n{confirm}",
@@ -1078,6 +1090,20 @@ impl Bot {
 
     /// The question before a restart, shutdown or key rotation, up to the confirm line.
     fn power_question(&self, op: Op, id: DeviceId) -> String {
+        if let Op::Update(version) = op {
+            let running = self
+                .state
+                .registry
+                .get(id)
+                .and_then(|r| r.agent_version.as_ref())
+                .map_or("an unknown version".into(), |f| shown(&f.value));
+            return format!(
+                "Update {} to {version}?\nDevice ID: {id}\n\n\
+                 It runs {running} now and must be online. It downloads the signed release, \
+                 checks it and installs it; the agent restarts. Open apps keep running.\n",
+                self.name(id),
+            );
+        }
         if op == Op::RotateKey {
             return format!(
                 "Give {} a new device key?\nDevice ID: {id}\n\n\
@@ -1608,6 +1634,9 @@ fn describe_no_answer(name: &str, op: Op, e: &dial::DialError) -> (&'static str,
         dial::DialError::NoResult(e) => {
             let next = if op.is_power() {
                 "If the device acts on it, I report the result after it starts again."
+            } else if matches!(op, Op::Update(_)) {
+                "If it installs, the next answer of the device shows the new version. \
+                 An agent older than this bot cannot update itself: install the package by hand."
             } else if op == Op::RotateKey {
                 "If the device changed its key, its email brings the new key. \
                  An agent older than this bot cannot rotate keys: update it, then try again."
@@ -1679,6 +1708,22 @@ fn describe(name: &str, r: &OpResult) -> (&'static str, String) {
             format!("{name} {op}: result uncertain. The agent stopped while it ran the command."),
         ),
     }
+}
+
+const UPDATE_USAGE: &str = "Send /update NAME X.Y.Z, for example /update laptop 0.3.0. \
+The version is a release in devicemesh-releases.";
+
+/// `NAME X.Y.Z [confirm]` as the update operation and `NAME [confirm]`, the form of the other
+/// commands that ask first.
+fn update_arg(arg: &str) -> Option<(Op, String)> {
+    let arg = arg.trim();
+    let (rest, confirm) = match arg.strip_suffix(" confirm") {
+        Some(rest) => (rest.trim_end(), " confirm"),
+        None => (arg, ""),
+    };
+    let (name, version) = rest.rsplit_once(char::is_whitespace)?;
+    let version = devicemesh_release::Version::parse(version)?;
+    Some((Op::Update(version), format!("{}{confirm}", name.trim_end())))
 }
 
 fn op_name(op: Op) -> &'static str {

@@ -837,6 +837,7 @@ dependencies = [
  "base64 0.23.1",
  "devicemesh-agent",
  "devicemesh-protocol",
+ "devicemesh-release",
  "devicemesh-store",
  "form_urlencoded",
  "futures-util",
