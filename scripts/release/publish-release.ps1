@@ -11,11 +11,13 @@ if ($v -notmatch '^\d+\.\d+\.\d+$') { throw 'The version must be X.Y.Z.' }
 $pub = Join-Path $PSScriptRoot '..\..\docs\minisign.pub'
 if (-not (Test-Path $pub)) { throw "$pub is missing." }
 $pub = (Resolve-Path $pub).Path
-# winget puts minisign in its Links folder, which an already open window does not have in PATH yet.
+# winget puts minisign under its own folders (per user, or Program Files from an administrator window),
+# which an already open window may not have in PATH. Use the x86_64 build there, not an arm64 one.
 $minisign = (Get-Command minisign -ErrorAction SilentlyContinue).Source
 if (-not $minisign) {
-    $linked = Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links\minisign.exe'
-    if (Test-Path $linked) { $minisign = $linked }
+    $roots = @((Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet'), (Join-Path $env:ProgramFiles 'WinGet'))
+    $minisign = Get-ChildItem -Path $roots -Recurse -Filter minisign.exe -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.FullName -notmatch 'arm64|aarch64' } | Select-Object -First 1 -ExpandProperty FullName
 }
 if (-not $minisign) { throw 'minisign is not installed. Run: winget install jedisct1.minisign, then open a new PowerShell window.' }
 if (-not ((& $minisign -v 2>&1 | Out-String) -match '^minisign 2')) { throw "$minisign is not minisign 2 (docs\RELEASE_KEY.md)." }
