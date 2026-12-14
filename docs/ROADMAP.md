@@ -2,6 +2,7 @@
 
 Current phase: **Phase 1, in progress.** Phase 0 approved on 2026-12-04.
 A phase starts only after the owner approves it.
+Work that needs the owner's accounts, decisions or real devices is listed step by step in [OWNER_STEPS.md](OWNER_STEPS.md).
 
 ## Phase 0: workspace, research, architecture (done, approved 2026-12-04)
 
