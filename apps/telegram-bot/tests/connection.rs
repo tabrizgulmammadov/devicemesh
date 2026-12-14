@@ -677,7 +677,12 @@ async fn after_the_device_moves_the_same_bot_endpoint_reaches_the_new_address() 
 
     let started = std::time::Instant::now();
     let a = ask(&s, &moved, &ep, Op::Uptime, CommandId::new(), &[]).await;
-    assert_eq!(a.path, dial::Path::Direct(moved.addrs[0]));
+    // The agent listens on every interface. iroh may pick another local address of the host
+    // (on the macOS runner its LAN address), so the port shows that it is the moved agent.
+    let dial::Path::Direct(addr) = a.path else {
+        panic!("not a direct path: {:?}", a.path);
+    };
+    assert_eq!(addr.port(), moved.addrs[0].port());
     assert!(started.elapsed() < std::time::Duration::from_secs(5));
 }
 
