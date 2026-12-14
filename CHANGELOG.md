@@ -17,6 +17,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 - Encrypted bot backup and move (ADR 0022): `devicemesh-bot backup --out FILE` and `restore --from FILE`, passphrase from `DEVICEMESH_BACKUP_PASSPHRASE`.
 - Button menu in the chat (ADR 0025): `/menu` and `/start` show inline buttons for every device and action. Restart, shutdown, a new key, approve and revoke ask first. No endpoint needed.
 - Live Mini App, optional (ADR 0021): `api_listen` and `api_url` in the bot `config.toml`. With Tailscale Funnel, the page opens from the chat menu button too, stays open and shows answers. The bot checks the Telegram `initData` signature and the owner.
+- `devicemesh-release` crate (ADR 0024): checks a release file against the release key (minisign 2 SLH-DSA or Ed25519), the signed file name and the version. No downgrade. First part of the signed self-update.
 
 ### Changed
 
