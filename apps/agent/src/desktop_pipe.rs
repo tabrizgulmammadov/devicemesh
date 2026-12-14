@@ -270,11 +270,8 @@ pub use server::{PipeServer, default_check, default_path};
 
 /// The helpers for the session relay when `remote_desktop` is on: the pipe server on Linux and
 /// macOS. Errors are logged; then the relay has no helper and a viewer gets `HelperGone`.
-///
-/// Until the relay takes `Arc<dyn Helpers>`, this is a `ConnectHelper` that opens the console
-/// session, else the first one.
 #[cfg(unix)]
-pub fn start(enabled: bool) -> Option<crate::desktop::ConnectHelper> {
+pub fn start(enabled: bool) -> Option<Arc<dyn crate::desktop::Helpers>> {
     if !enabled {
         return None;
     }
@@ -284,7 +281,7 @@ pub fn start(enabled: bool) -> Option<crate::desktop::ConnectHelper> {
     }
     let path = default_path();
     match PipeServer::bind(path, default_check()) {
-        Ok(server) => Some(Arc::new(server).connect_default()),
+        Ok(server) => Some(Arc::new(server)),
         Err(e) => {
             devicemesh_store::log_line!("Desktop helper socket {}: {e}", path.display());
             None
@@ -294,14 +291,14 @@ pub fn start(enabled: bool) -> Option<crate::desktop::ConnectHelper> {
 
 /// Windows has its own pipe (ADR 0027, Decision 4), not built yet.
 #[cfg(not(unix))]
-pub fn start(_enabled: bool) -> Option<crate::desktop::ConnectHelper> {
+pub fn start(_enabled: bool) -> Option<Arc<dyn crate::desktop::Helpers>> {
     None
 }
 
 #[cfg(unix)]
 mod server {
     use super::*;
-    use crate::desktop::{ConnectHelper, HelperFuture, HelperIo, Helpers, read_body, write_body};
+    use crate::desktop::{HelperFuture, HelperIo, Helpers, read_body, write_body};
     use devicemesh_protocol::{FromHelper, MAX_TARGETS, Monitor, Target, ToHelper, Uuid};
     use std::collections::HashMap;
     use std::os::unix::fs::{FileTypeExt, PermissionsExt};
@@ -400,22 +397,6 @@ mod server {
             Ok(Self {
                 shared,
                 _stop: stop,
-            })
-        }
-
-        /// A `ConnectHelper` for the relay of #123: the console session's helper, else the first.
-        pub fn connect_default(self: Arc<Self>) -> ConnectHelper {
-            Arc::new(move || {
-                let targets = self.targets();
-                let pick = targets
-                    .iter()
-                    .find(|t| t.kind == SessionKind::Console)
-                    .or(targets.first())
-                    .map(|t| t.session);
-                match pick {
-                    Some(session) => self.open(session),
-                    None => Box::pin(async { None }),
-                }
             })
         }
     }
@@ -945,14 +926,31 @@ mod server {
         }
 
         #[tokio::test]
-        async fn the_default_connect_opens_the_console_session() {
+        async fn the_relay_default_opens_the_console_session() {
             let f = fixture();
+            let screen = |id| {
+                FromHelper::Monitors(vec![Monitor {
+                    id,
+                    name: "M".into(),
+                    x: 0,
+                    y: 0,
+                    width: 800,
+                    height: 600,
+                    primary: true,
+                }])
+            };
             let mut remote = helper(&f.path, "3").await;
-            until(&f.server, |t| t.len() == 1).await;
+            send(&mut remote, screen(1)).await;
+            until(&f.server, |t| t.len() == 1 && !t[0].monitors.is_empty()).await;
             let mut console = helper(&f.path, "2").await;
-            until(&f.server, |t| t.len() == 2).await;
-            let connect = f.server.clone().connect_default();
-            let opening = tokio::spawn(connect());
+            send(&mut console, screen(2)).await;
+            let targets = until(&f.server, |t| {
+                t.len() == 2 && t.iter().all(|x| !x.monitors.is_empty())
+            })
+            .await;
+            let (session, monitor) = crate::desktop::default_target(&targets).unwrap();
+            assert_eq!(monitor, 2);
+            let opening = tokio::spawn(f.server.open(session));
             let body = read_body(&mut console).await.unwrap().unwrap();
             let ToHelper::Open { nonce } = ToHelper::decode(&body).unwrap() else {
                 panic!("not Open");

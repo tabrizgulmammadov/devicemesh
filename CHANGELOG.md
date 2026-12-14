@@ -12,6 +12,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 - `devicemesh-view`, the viewer app for the remote desktop (ADR 0026, step 5). It makes its own key and shows the add code for `/viewer add` with its fingerprint. It opens a `devicemesh-view://` link from the bot, shows the screen of the device and, in `control` mode, sends the mouse and the keys. Registering the `devicemesh-view://` scheme with the OS comes in step 7.
 - Protocol for sessions and monitors (ADR 0027): the agent can list every session of the device with its monitors (`Targets`), and the viewer picks one (`Select`). The helper pipe messages are defined in `devicemesh_protocol`.
 - Desktop helper pipe on Linux and macOS (ADR 0027): with `remote_desktop` on, the agent listens on `/run/devicemesh/desktop.sock` (macOS `/var/run/devicemesh/desktop.sock`). It accepts a helper only when the OS says the helper's user owns that graphical session (`loginctl` on Linux, `who` and the console owner on macOS), keeps one helper per session with its monitors, and opens a stream to it with a random nonce.
+- Remote desktop: pick the session and the monitor (ADR 0027). The agent sends the viewer the sessions and monitors of the device and starts on the console session's primary monitor. The viewer has two lists in its toolbar to switch the session or the monitor during a session, also in view mode.
 
 ### Changed
 

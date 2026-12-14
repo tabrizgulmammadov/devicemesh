@@ -3,7 +3,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use devicemesh_agent as agent;
-use devicemesh_agent::desktop::{ConnectHelper, Desktop, HelperIo, read_body, write_body};
+use devicemesh_agent::desktop::testing::OneHelper;
+use devicemesh_agent::desktop::{Desktop, HelperIo, read_body, write_body};
 use devicemesh_bot::dial;
 use devicemesh_bot::menu::Tap;
 use devicemesh_bot::telegram::{Update, code_entities};
@@ -519,7 +520,7 @@ async fn real_agent(t: &mut T, enabled: bool) -> DeviceId {
     .unwrap();
     let (secret, config) = agent::load(&paths).unwrap();
     let mut node = agent::node::Agent::open(&paths, &secret, &config).unwrap();
-    let helper: ConnectHelper = Arc::new(|| {
+    let helper = OneHelper::new(|| {
         Box::pin(async {
             let (ours, mut theirs) = tokio::io::duplex(1 << 16);
             tokio::spawn(async move {
@@ -534,7 +535,7 @@ async fn real_agent(t: &mut T, enabled: bool) -> DeviceId {
             Some(Box::new(ours) as Box<dyn HelperIo>)
         })
     });
-    node.desktop = Desktop::new(enabled, Some(helper));
+    node.desktop = Desktop::new(enabled, Some(Arc::new(helper)));
     let key = secret.signing_key().unwrap();
     let endpoint = agent::net::bind(&key, 0, None).await.unwrap();
     let port = endpoint
@@ -630,8 +631,13 @@ async fn a_view_grant_reaches_the_agent_and_the_link_opens_that_session() {
     .await
     .unwrap();
     let first = read_body(&mut recv).await.unwrap().unwrap();
-    assert_eq!(
+    assert!(matches!(
         ToViewer::decode(&first).unwrap(),
+        ToViewer::Targets(t) if t.len() == 1
+    ));
+    let screen = read_body(&mut recv).await.unwrap().unwrap();
+    assert_eq!(
+        ToViewer::decode(&screen).unwrap(),
         ToViewer::Screen {
             width: 1280,
             height: 720
