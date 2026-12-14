@@ -2,10 +2,13 @@
 //! It connects to the local agent and serves its session until it is stopped.
 //!
 //! The main thread shows the consent dialog and the indicator (macOS needs windows there); the
-//! agent connection runs on its own thread.
+//! agent connection runs on its own thread. It exits with status 75 when an upgrade replaced its
+//! program file while no stream ran (`devicemesh_desktop::upgrade`), so that its starter runs the
+//! new program.
 
 use devicemesh_desktop::consent::Ui;
 use devicemesh_desktop::control::{Endpoint, hello, run};
+use devicemesh_desktop::upgrade::{Program, REPLACED};
 use devicemesh_desktop::{log, os_backend, ui};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -80,15 +83,23 @@ fn main() -> ExitCode {
         dialog: Arc::new(windows.clone()),
         indicator: Arc::new(windows),
     };
+    // Noted before the first connection, while the file is still the one this process runs.
+    let program = Program::current();
     log(&format!("serving {endpoint:?}"));
     let agent = std::thread::Builder::new()
         .name("agent".into())
-        .spawn(move || runtime.block_on(run(endpoint, hello, os_backend(), ui)));
-    if let Err(e) = agent {
-        log(&format!("agent thread: {e}"));
-        return ExitCode::FAILURE;
-    }
-    // Returns only when the agent thread is gone.
+        .spawn(move || runtime.block_on(run(endpoint, hello, os_backend(), ui, program)));
+    let agent = match agent {
+        Ok(agent) => agent,
+        Err(e) => {
+            log(&format!("agent thread: {e}"));
+            return ExitCode::FAILURE;
+        }
+    };
+    // Returns only when the agent thread is gone: it returns only after an upgrade.
     ui_loop.run();
-    ExitCode::FAILURE
+    match agent.join() {
+        Ok(_replaced) => ExitCode::from(REPLACED),
+        Err(_) => ExitCode::FAILURE,
+    }
 }

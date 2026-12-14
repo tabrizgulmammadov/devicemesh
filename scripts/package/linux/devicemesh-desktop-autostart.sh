@@ -8,14 +8,45 @@
 # - No /run/devicemesh: the agent is not running yet (it waits for the network), so wait up to 5 minutes.
 # Wayland sessions are skipped: the Linux helper captures through X11 only (ADR 0026 point 9).
 # Turned on while you are signed in: sign out and in again, or run devicemesh-desktop yourself.
+# After an upgrade (ADR 0027 Progress 2026-12-14) the running helper sees its program file replaced
+# and, once no remote session runs, exits with 75; this script then starts the new program.
 set -u
 dir=/run/devicemesh
 socket=$dir/desktop.sock
+helper=/usr/bin/devicemesh-desktop
+replaced=75
+
+# Runs the helper until it exits with another status (that status is the script's) or the script is
+# stopped (the helper is stopped with it). A replaced helper is started again; five replaced exits in a
+# row, each within a minute of its start, end the script, with a growing wait, so a loop cannot spin.
+serve() {
+    quick=0 child=
+    trap '[ -n "$child" ] && kill "$child" 2>/dev/null; exit 143' HUP INT TERM
+    while :; do
+        started=$(date +%s)
+        "$helper" &
+        child=$!
+        status=0
+        wait "$child" || status=$?
+        child=
+        [ "$status" -eq $replaced ] || exit "$status"
+        if [ $(($(date +%s) - started)) -lt 60 ]; then
+            quick=$((quick + 1))
+        else
+            quick=0
+        fi
+        if [ $quick -ge 5 ]; then
+            echo "devicemesh-desktop-autostart: the helper exited with $replaced $quick times in a row; not started again" >&2
+            exit "$status"
+        fi
+        sleep $((quick * 3))
+    done
+}
 
 [ "${XDG_SESSION_TYPE:-x11}" = wayland ] && exit 0
 tries=0 without_socket=0
 while [ $tries -lt 60 ]; do
-    [ -S $socket ] && exec /usr/bin/devicemesh-desktop
+    [ -S $socket ] && serve
     if [ -d $dir ]; then
         without_socket=$((without_socket + 1))
         [ $without_socket -ge 6 ] && exit 0
