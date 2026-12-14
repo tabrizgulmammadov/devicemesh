@@ -1,5 +1,6 @@
 #!/bin/sh
-# Remove the macOS agent (ADR 0016, ADR 0017): daemon, desktop helper agent, sudoers file, programs and package receipt.
+# Remove the macOS agent (ADR 0016, ADR 0017): daemon, desktop helper agent, sudoers file, programs, the viewer app
+# and package receipt.
 # Installed by the .pkg as devicemesh-uninstall. Keeps the device identity and the _devicemesh user.
 set -eu
 label=devicemesh.agent
@@ -21,6 +22,6 @@ rm -f /Library/LaunchDaemons/$label.plist /Library/LaunchDaemons/devicemesh.upda
     /Library/LaunchAgents/devicemesh.desktop.plist /usr/local/bin/devicemesh-agent /usr/local/bin/devicemesh-pair \
     /usr/local/bin/devicemesh-uninstall /usr/local/bin/devicemesh-desktop /usr/local/bin/devicemesh-view \
     /usr/local/bin/devicemesh-remote-desktop
-rm -rf /usr/local/share/devicemesh /usr/local/share/doc/devicemesh-agent
+rm -rf /usr/local/share/devicemesh /usr/local/share/doc/devicemesh-agent "/Applications/DeviceMesh Viewer.app"
 pkgutil --forget io.github.tabrizgulmammadov.devicemesh.agent >/dev/null 2>&1 || true
 echo "devicemesh-agent removed. The device identity stays in $data; revoke the device in Telegram before you delete it."
