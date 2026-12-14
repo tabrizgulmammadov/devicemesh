@@ -6,7 +6,7 @@ Security does not come from the host. A device accepts a file only if its minisi
 
 ## Create it (owner)
 
-This session cannot create a repository: the GitHub API answered `403 Resource not accessible by integration` on 2026-12-14, twice.
+Done by the owner on 2026-12-14. This session could not create a repository: the GitHub API answered `403 Resource not accessible by integration`, twice.
 
 1. Open https://github.com/new.
 2. Owner: `tabrizgulmammadov`. Name: `devicemesh-releases`. Visibility: **Public**.
@@ -25,6 +25,24 @@ This session cannot create a repository: the GitHub API answered `403 Resource n
 | 6 | Settings, Collaborators | Nobody else | Only the owner publishes. | |
 | 7 | Settings, Secrets | None | The release key never goes here. CI in the private repository signs (docs/DEVELOPMENT.md, Release). | |
 | 8 | The owner's GitHub account | Two-factor sign-in on | Whoever controls the account controls the files; the signature check still stops a changed file. | |
+
+## State on 2026-12-14
+
+The first commit (README with the trust model and the check steps, SECURITY.md, both licenses) is on `main`. Read through the GitHub API the same day:
+
+| Item | State |
+|------|-------|
+| Visibility | Public |
+| 1. Release immutability | Off: owner step |
+| 2. Actions | Could not be read from this session: owner step |
+| 3, 4. Rulesets | None: owner step |
+| 5. Wiki, Projects | On: owner step. Discussions off. |
+| 6, 7. Collaborators, secrets | Could not be read from this session: owner check |
+| Private vulnerability reporting | Off: owner step, because SECURITY.md points to it |
+| Secret scanning and push protection | On |
+| Description and topics | Empty: owner step |
+
+This session cannot change repository settings: the proxy answered `Repository settings writes are not permitted` on 2026-12-14.
 
 ## What a release holds
 
