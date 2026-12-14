@@ -82,6 +82,8 @@ Section "DeviceMesh agent" SecAgent
     File "${ROOT}\target\pkg\devicemesh-agent.exe"
     File "${ROOT}\target\pkg\devicemesh-desktop.exe"
     File "${ROOT}\target\pkg\devicemesh-view.exe"
+    ; The program files have no icon resource; the shortcut and the link handler use this file.
+    File "${ROOT}\assets\brand\devicemesh.ico"
     File "${ROOT}\scripts\install\windows\install-agent.ps1"
     File "${ROOT}\scripts\install\windows\devicemesh-pair.ps1"
     File "${ROOT}\scripts\install\windows\devicemesh-remote-desktop.ps1"
@@ -98,8 +100,9 @@ Section "DeviceMesh agent" SecAgent
     ; The viewer opens the link it gets as its first argument (apps/viewer/src/main.rs).
     WriteRegStr HKLM "${SCHEME}" "" "URL:DeviceMesh viewer link"
     WriteRegStr HKLM "${SCHEME}" "URL Protocol" ""
+    WriteRegStr HKLM "${SCHEME}\DefaultIcon" "" "$INSTDIR\devicemesh.ico"
     WriteRegStr HKLM "${SCHEME}\shell\open\command" "" '"$INSTDIR\devicemesh-view.exe" "%1"'
-    CreateShortcut "${VIEWER_LINK}" "$INSTDIR\devicemesh-view.exe"
+    CreateShortcut "${VIEWER_LINK}" "$INSTDIR\devicemesh-view.exe" "" "$INSTDIR\devicemesh.ico"
 
     WriteRegStr HKLM "${KEY}" "DisplayName" "DeviceMesh Agent"
     WriteRegStr HKLM "${KEY}" "DisplayVersion" "${VERSION}"
@@ -156,6 +159,7 @@ Section "Uninstall"
     ; install-agent.ps1 -Uninstall removed devicemesh-agent.exe and devicemesh-desktop.exe.
     Delete "$INSTDIR\devicemesh-view.exe"
     Delete "${VIEWER_LINK}"
+    Delete "$INSTDIR\devicemesh.ico"
     DeleteRegKey HKLM "${SCHEME}"
     Delete "$INSTDIR\install-agent.ps1"
     Delete "$INSTDIR\devicemesh-pair.ps1"
