@@ -1,7 +1,8 @@
 //! Opt-in relay (ADR 0003 point 4): a local relay server over plain HTTP, a real agent and the bot dialer.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use devicemesh_agent::node::{Agent, bind as agent_bind, serve};
+use devicemesh_agent::net::bind as agent_bind;
+use devicemesh_agent::node::{Agent, serve};
 use devicemesh_agent::{PairInput, Paths, load, now_ms, pair};
 use devicemesh_bot::dial::{self, Target};
 use devicemesh_protocol::*;

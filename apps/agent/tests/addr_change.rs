@@ -1,7 +1,8 @@
 //! `IP_CHANGED` after start (docs/NETWORKING.md): queued only when the address set differs from the last sent set.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use devicemesh_agent::node::{Agent, PUBLIC_IPV4_EVERY, PUBLIC_IPV4_RETRY, State, addresses, bind};
+use devicemesh_agent::net::{addresses, bind};
+use devicemesh_agent::node::{Agent, PUBLIC_IPV4_EVERY, PUBLIC_IPV4_RETRY, State};
 use devicemesh_agent::{PairInput, Paths, load, now_ms, pair, pending};
 use devicemesh_protocol::*;
 use devicemesh_store::{Loaded, load_json, save_json};

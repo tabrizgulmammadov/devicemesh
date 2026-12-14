@@ -2,7 +2,8 @@
 //! The agent crate is a test-only dependency here; the two binaries stay separate.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use devicemesh_agent::node::{Agent, bind as agent_bind, serve, serve_keys};
+use devicemesh_agent::net::bind as agent_bind;
+use devicemesh_agent::node::{Agent, serve, serve_keys};
 use devicemesh_agent::{PairInput, Paths, load, now_ms, pair, pending};
 use devicemesh_bot::dial::{self, Target};
 use devicemesh_protocol::*;
@@ -374,7 +375,7 @@ async fn connections_past_the_limit_are_refused() {
     let addr = iroh::EndpointAddr::new(id).with_ip_addr(s.target.addrs[0]);
     let mut held = Vec::new();
     // All from one address, so the per-source limit is the one that refuses.
-    for _ in 0..devicemesh_agent::node::MAX_PER_SOURCE {
+    for _ in 0..devicemesh_agent::slots::MAX_PER_SOURCE {
         held.push(ep.connect(addr.clone(), ALPN).await.unwrap());
     }
     let r = dial::run(
