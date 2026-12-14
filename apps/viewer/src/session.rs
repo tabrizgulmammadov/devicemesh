@@ -472,6 +472,9 @@ fn apply(shared: &Shared, msg: ToViewer) -> Result<(), Ended> {
             });
         }
         ToViewer::End(reason) => return Err(Ended::Device(reason)),
+        // Picking a session and a monitor comes with ADR 0027; until then the agent's default
+        // is shown.
+        ToViewer::Targets(_) => {}
     }
     Ok(())
 }

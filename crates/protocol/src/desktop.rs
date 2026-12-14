@@ -129,6 +129,51 @@ pub enum EndReason {
     HelperGone,
 }
 
+/// Most sessions in [`ToViewer::Targets`].
+pub const MAX_TARGETS: usize = 32;
+
+/// Most monitors of one session.
+pub const MAX_MONITORS: usize = 16;
+
+/// Longest user or monitor name in bytes.
+pub const MAX_NAME: usize = 256;
+
+/// What kind of session a target is (ADR 0027).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionKind {
+    /// The session on the device's own screen.
+    Console,
+    /// A Windows Remote Desktop session or another remote session.
+    Remote,
+    /// Another signed-in session that is not on the screen now.
+    Other,
+    /// The sign-in screen, with nobody signed in.
+    SignIn,
+}
+
+/// One monitor of a session. Position and size are in the session's desktop pixels.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Monitor {
+    pub id: u32,
+    pub name: String,
+    pub x: i32,
+    pub y: i32,
+    pub width: u16,
+    pub height: u16,
+    pub primary: bool,
+}
+
+/// One session the viewer can pick, with its monitors.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Target {
+    /// The agent's number for the session, stable while the session lives.
+    pub session: u32,
+    pub kind: SessionKind,
+    /// The signed-in user, empty for [`SessionKind::SignIn`].
+    pub user: String,
+    pub monitors: Vec<Monitor>,
+}
+
 /// Agent to viewer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ToViewer {
@@ -143,6 +188,9 @@ pub enum ToViewer {
         tiles: Vec<Tile>,
     },
     End(EndReason),
+    /// The sessions and monitors the viewer can pick. Sent before the first `Screen`, and again
+    /// when they change.
+    Targets(Vec<Target>),
 }
 
 /// Mouse buttons.
@@ -177,23 +225,30 @@ pub enum ToAgent {
         code: u16,
         down: bool,
     },
+    /// Show this monitor of this session. Not input: it works in view mode too.
+    Select {
+        session: u32,
+        monitor: u32,
+    },
 }
 
 impl ToAgent {
     /// `true` for input events, which the agent drops in [`DesktopMode::View`].
     pub fn is_input(&self) -> bool {
-        !matches!(self, ToAgent::Hello { .. })
+        !matches!(self, ToAgent::Hello { .. } | ToAgent::Select { .. })
     }
 }
 
 const T_SCREEN: u8 = 0x01;
 const T_FRAME: u8 = 0x02;
 const T_END: u8 = 0x03;
+const T_TARGETS: u8 = 0x04;
 const T_HELLO: u8 = 0x10;
 const T_MOVE: u8 = 0x11;
 const T_BUTTON: u8 = 0x12;
 const T_WHEEL: u8 = 0x13;
 const T_KEY: u8 = 0x14;
+const T_SELECT: u8 = 0x15;
 
 impl ToViewer {
     pub fn encode(&self) -> Result<Vec<u8>, Error> {
@@ -228,6 +283,19 @@ impl ToViewer {
                     EndReason::StoppedAtDevice => 3,
                     EndReason::HelperGone => 4,
                 });
+            }
+            ToViewer::Targets(targets) => {
+                out.push(T_TARGETS);
+                if targets.len() > MAX_TARGETS {
+                    return Err(Error::TooLarge);
+                }
+                out.push(targets.len() as u8);
+                for t in targets {
+                    out.extend(t.session.to_be_bytes());
+                    out.push(kind_byte(t.kind));
+                    put_name(&mut out, &t.user)?;
+                    put_monitors(&mut out, &t.monitors)?;
+                }
             }
         }
         if out.len() > MAX_DESKTOP_MESSAGE {
@@ -271,6 +339,22 @@ impl ToViewer {
                 4 => EndReason::HelperGone,
                 _ => return Err(malformed("end reason")),
             }),
+            T_TARGETS => {
+                let count = usize::from(r.u8()?);
+                if count > MAX_TARGETS {
+                    return Err(Error::TooLarge);
+                }
+                let mut targets = Vec::with_capacity(count);
+                for _ in 0..count {
+                    targets.push(Target {
+                        session: r.u32()?,
+                        kind: kind_from(r.u8()?)?,
+                        user: r.name()?,
+                        monitors: r.monitors()?,
+                    });
+                }
+                ToViewer::Targets(targets)
+            }
             _ => return Err(malformed("message tag")),
         };
         r.finish()?;
@@ -310,6 +394,11 @@ impl ToAgent {
                 out.extend(code.to_be_bytes());
                 out.push(u8::from(down));
             }
+            ToAgent::Select { session, monitor } => {
+                out.push(T_SELECT);
+                out.extend(session.to_be_bytes());
+                out.extend(monitor.to_be_bytes());
+            }
         }
         out
     }
@@ -346,6 +435,10 @@ impl ToAgent {
                 code: r.u16()?,
                 down: r.bool()?,
             },
+            T_SELECT => ToAgent::Select {
+                session: r.u32()?,
+                monitor: r.u32()?,
+            },
             _ => return Err(malformed("message tag")),
         };
         r.finish()?;
@@ -363,23 +456,68 @@ fn check_tile(t: &Tile) -> Result<(), Error> {
     Ok(())
 }
 
-fn malformed(what: &str) -> Error {
+pub(crate) fn kind_byte(kind: SessionKind) -> u8 {
+    match kind {
+        SessionKind::Console => 0,
+        SessionKind::Remote => 1,
+        SessionKind::Other => 2,
+        SessionKind::SignIn => 3,
+    }
+}
+
+pub(crate) fn kind_from(byte: u8) -> Result<SessionKind, Error> {
+    Ok(match byte {
+        0 => SessionKind::Console,
+        1 => SessionKind::Remote,
+        2 => SessionKind::Other,
+        3 => SessionKind::SignIn,
+        _ => return Err(malformed("session kind")),
+    })
+}
+
+pub(crate) fn put_name(out: &mut Vec<u8>, name: &str) -> Result<(), Error> {
+    if name.len() > MAX_NAME {
+        return Err(Error::TooLarge);
+    }
+    out.extend((name.len() as u16).to_be_bytes());
+    out.extend(name.as_bytes());
+    Ok(())
+}
+
+pub(crate) fn put_monitors(out: &mut Vec<u8>, monitors: &[Monitor]) -> Result<(), Error> {
+    if monitors.len() > MAX_MONITORS {
+        return Err(Error::TooLarge);
+    }
+    out.push(monitors.len() as u8);
+    for m in monitors {
+        out.extend(m.id.to_be_bytes());
+        put_name(out, &m.name)?;
+        out.extend(m.x.to_be_bytes());
+        out.extend(m.y.to_be_bytes());
+        out.extend(m.width.to_be_bytes());
+        out.extend(m.height.to_be_bytes());
+        out.push(u8::from(m.primary));
+    }
+    Ok(())
+}
+
+pub(crate) fn malformed(what: &str) -> Error {
     Error::Malformed(format!("desktop: {what}"))
 }
 
-struct Reader<'a> {
+pub(crate) struct Reader<'a> {
     rest: &'a [u8],
 }
 
 impl<'a> Reader<'a> {
-    fn new(body: &'a [u8]) -> Result<Self, Error> {
+    pub(crate) fn new(body: &'a [u8]) -> Result<Self, Error> {
         if body.len() > MAX_DESKTOP_MESSAGE {
             return Err(Error::TooLarge);
         }
         Ok(Reader { rest: body })
     }
 
-    fn bytes(&mut self, n: usize) -> Result<&'a [u8], Error> {
+    pub(crate) fn bytes(&mut self, n: usize) -> Result<&'a [u8], Error> {
         if n > self.rest.len() {
             return Err(malformed("truncated"));
         }
@@ -388,21 +526,21 @@ impl<'a> Reader<'a> {
         Ok(head)
     }
 
-    fn u8(&mut self) -> Result<u8, Error> {
+    pub(crate) fn u8(&mut self) -> Result<u8, Error> {
         Ok(self.bytes(1)?[0])
     }
 
-    fn u16(&mut self) -> Result<u16, Error> {
+    pub(crate) fn u16(&mut self) -> Result<u16, Error> {
         let b = self.bytes(2)?;
         Ok(u16::from_be_bytes([b[0], b[1]]))
     }
 
-    fn u32(&mut self) -> Result<u32, Error> {
+    pub(crate) fn u32(&mut self) -> Result<u32, Error> {
         let b = self.bytes(4)?;
         Ok(u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
     }
 
-    fn bool(&mut self) -> Result<bool, Error> {
+    pub(crate) fn bool(&mut self) -> Result<bool, Error> {
         match self.u8()? {
             0 => Ok(false),
             1 => Ok(true),
@@ -410,7 +548,46 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn finish(self) -> Result<(), Error> {
+    pub(crate) fn i32(&mut self) -> Result<i32, Error> {
+        Ok(self.u32()? as i32)
+    }
+
+    pub(crate) fn u64(&mut self) -> Result<u64, Error> {
+        let b = self.bytes(8)?;
+        let mut a = [0u8; 8];
+        a.copy_from_slice(b);
+        Ok(u64::from_be_bytes(a))
+    }
+
+    pub(crate) fn name(&mut self) -> Result<String, Error> {
+        let len = usize::from(self.u16()?);
+        if len > MAX_NAME {
+            return Err(Error::TooLarge);
+        }
+        String::from_utf8(self.bytes(len)?.to_vec()).map_err(|_| malformed("name"))
+    }
+
+    pub(crate) fn monitors(&mut self) -> Result<Vec<Monitor>, Error> {
+        let count = usize::from(self.u8()?);
+        if count > MAX_MONITORS {
+            return Err(Error::TooLarge);
+        }
+        let mut monitors = Vec::with_capacity(count);
+        for _ in 0..count {
+            monitors.push(Monitor {
+                id: self.u32()?,
+                name: self.name()?,
+                x: self.i32()?,
+                y: self.i32()?,
+                width: self.u16()?,
+                height: self.u16()?,
+                primary: self.bool()?,
+            });
+        }
+        Ok(monitors)
+    }
+
+    pub(crate) fn finish(self) -> Result<(), Error> {
         if self.rest.is_empty() {
             Ok(())
         } else {

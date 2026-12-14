@@ -31,6 +31,17 @@ pub type HelperFuture = Pin<Box<dyn Future<Output = Option<Box<dyn HelperIo>>> +
 /// Connect to the helper of the signed-in user. `None`: no helper runs.
 pub type ConnectHelper = Arc<dyn Fn() -> HelperFuture + Send + Sync>;
 
+/// The helpers of the device's sessions (ADR 0027). The pipe server implements it; the session
+/// relay uses it to list targets and to open a stream to one session's helper.
+pub trait Helpers: Send + Sync {
+    /// Sessions that have a checked helper now, with their monitors.
+    fn targets(&self) -> Vec<devicemesh_protocol::Target>;
+    /// A stream connection to the helper of `session`: the server has sent
+    /// `ToHelper::Open` and got the matching `FromHelper::Stream`. The caller sends
+    /// `ToHelper::Start` next. `None` when the session has no helper or it did not answer.
+    fn open(&self, session: u32) -> HelperFuture;
+}
+
 /// First body from the agent to the helper: which session, and whether input may come.
 /// Agent-local: the helper ships in the agent package (ADR 0026, Decision 1).
 const T_START: u8 = 0x20;
