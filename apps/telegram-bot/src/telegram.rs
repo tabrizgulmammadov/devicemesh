@@ -327,7 +327,7 @@ pub fn code_entities(text: &str) -> Vec<serde_json::Value> {
     let mut offset = 0;
     for line in text.split('\n') {
         let length = line.encode_utf16().count();
-        if devicemesh_protocol::ViewerLink::parse(line).is_ok() && line.trim() == line {
+        if devicemesh_protocol::SignedViewerLink::parse(line).is_ok() && line.trim() == line {
             out.push(serde_json::json!({ "type": "pre", "offset": offset, "length": length }));
         }
         offset += length + 1;

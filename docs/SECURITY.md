@@ -17,7 +17,7 @@ Threats and residual risks are in `docs/THREAT_MODEL.md`. Decisions are in `docs
 | Secret | Holder | Protection | Rotation |
 |--------|--------|------------|----------|
 | Device key (Ed25519) | Agent | ADR 0007 secret storage | Signed rotation from the bot: `/rotatekey` or the Mini App (ADR 0019). Implemented. |
-| Controller key (Ed25519) | Bot | Same, on the controller host | Signed rotation: `devicemesh-bot rotate-controller-key`, each device moves at its next command (ADR 0019). Implemented. Encrypted backup and move: `devicemesh-bot backup` and `restore` (ADR 0022). |
+| Controller key (Ed25519) | Bot | Same, on the controller host | Signed rotation: `devicemesh-bot rotate-controller-key`, each device moves at its next command (ADR 0019). Implemented. The viewer pins the controller key that signs viewer links: after a change ends, press Forget bot key in the viewer and compare the new fingerprint with `/viewer` (T31). Encrypted backup and move: `devicemesh-bot backup` and `restore` (ADR 0022). |
 | Mailbox app password | Each agent and the bot | Same | New app password, entered locally on each device |
 | Bot token | Bot | Same | BotFather `/token`, then update the bot secret |
 | Pairing secret | Bot memory only (never on disk), the owner's chat, the agent during `pair` | 10-minute expiry, single use | Closed on use, on expiry and on bot restart |
@@ -33,6 +33,7 @@ Threats and residual risks are in `docs/THREAT_MODEL.md`. Decisions are in `docs
 | Agent accepts a connection | Peer `EndpointId` equals the pinned controller key |
 | Agent runs a command | Signature by the controller key, `target` equals own `DeviceId`, not expired, nonce matches the session, `op` is in the allowed list, `command_id` is new |
 | Bot shows `Completed` | A signed result from the target device says `completed` |
+| Viewer dials a `devicemesh-view://` link (T31) | The link's signature verifies with the bot key the viewer pinned, over the Device ID, device key, session ID, mode, addresses, relay, device name and expiry; the link has not expired; and the owner pressed Connect on a screen that names the device and the mode. With no pinned key, the screen also shows the bot key fingerprint to compare with `/viewer`, and Connect pins it. |
 
 ## Privilege boundary
 

@@ -16,8 +16,8 @@ pub use setup::*;
 
 use devicemesh_protocol::{
     CommandId, DeviceId, Envelope, Error as ProtocolError, KeyRotation, Op, OpResult, OpState,
-    OwnerId, PairRequest, PairingCode, PairingId, Reject, VerifyingKey, bytes_to_text, fingerprint,
-    key_from_text, key_to_text, random_bytes,
+    OwnerId, PairRequest, PairingCode, PairingId, Reject, SigningKey, VerifyingKey, bytes_to_text,
+    fingerprint, key_from_text, key_to_text, random_bytes,
 };
 use devicemesh_store::{Journal, Loaded, load_json, save_json};
 use registry::{AuthState, DeviceRecord};
@@ -364,6 +364,9 @@ pub struct Bot {
     pub mailbox: Option<String>,
     /// When the bot last read the mailbox without an error. In memory; the page shows it.
     pub mail_checked_at: Option<u64>,
+    /// The controller signing keys, to sign viewer links (threat T31). In memory only: the caller
+    /// sets them from the secret file with [`Bot::set_link_keys`].
+    link_keys: Vec<SigningKey>,
 }
 
 impl Bot {
@@ -504,6 +507,7 @@ impl Bot {
             controller_key: key_from_text(&controller)?,
             new_controller: new_controller.as_deref().map(key_from_text).transpose()?,
             switch_failed: HashSet::new(),
+            link_keys: Vec::new(),
             owner_id,
             owner_user,
             start,
@@ -1361,6 +1365,20 @@ impl Bot {
     /// The controller keys: the current one, and the new one while a change is open (ADR 0019).
     pub fn controller_keys(&self) -> (VerifyingKey, Option<VerifyingKey>) {
         (self.controller_key, self.new_controller)
+    }
+
+    /// Give the bot the controller signing keys of the secret file, so it can sign viewer links
+    /// (threat T31). It signs with the current controller key; after a controller key change
+    /// ends, the new key is current, so pass both while a change is open.
+    pub fn set_link_keys(&mut self, keys: Vec<SigningKey>) {
+        self.link_keys = keys;
+    }
+
+    /// The key that signs viewer links: the current controller key, if the caller gave it.
+    pub(crate) fn link_key(&self) -> Option<&SigningKey> {
+        self.link_keys
+            .iter()
+            .find(|k| k.verifying_key() == self.controller_key)
     }
 
     fn controller_switched_to(
