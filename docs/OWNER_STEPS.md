@@ -49,9 +49,9 @@ Each decision only needs your answer in the chat.
 
 1. ✅ Build: `cargo build --release -p devicemesh-bot` (no release has the bot; ADR 0017). Done on 2026-12-14 on Windows.
 2. ✅ Done on 2026-12-14: service `DeviceMeshBot` on Windows, owner bound, the bot answers. The first try stored a one-character token from a failed paste; #101 makes `init` refuse that. Install the service with the script for your OS: [TELEGRAM_INTEGRATION.md](TELEGRAM_INTEGRATION.md), Run the bot as a service. Open the printed link within 10 minutes. Check: the bot answers `/help`.
-3. Mini App: add `miniapp_url = "https://tabrizgulmammadov.github.io/devicemesh-miniapp/"` to the bot `config.toml` and restart the service. Check: replies show the "Open DeviceMesh" button.
+3. ✅ Done on 2026-12-14. Mini App: add `miniapp_url = "https://tabrizgulmammadov.github.io/devicemesh-miniapp/"` to the bot `config.toml` and restart the service. Check: replies show the "Open DeviceMesh" button.
 4. Optional, live Mini App with Tailscale Funnel. It is off by default and the bot works fully without it. Turn it on whenever you need it: [TELEGRAM_INTEGRATION.md](TELEGRAM_INTEGRATION.md), Live Mini App with Tailscale Funnel, steps 1 to 6. Turn it off again with the last paragraph of that section.
-5. Backup: `devicemesh-bot backup --out FILE` with `DEVICEMESH_BACKUP_PASSPHRASE` set ([TELEGRAM_INTEGRATION.md](TELEGRAM_INTEGRATION.md), Setup by the owner). Keep the file and the passphrase in two different places, off the host.
+5. ✅ Done on 2026-12-14; make a new one after each pairing or revoke. Backup: `devicemesh-bot backup --out FILE` with `DEVICEMESH_BACKUP_PASSPHRASE` set ([TELEGRAM_INTEGRATION.md](TELEGRAM_INTEGRATION.md), Setup by the owner). Keep the file and the passphrase in two different places, off the host.
 
 ## 4. One device per OS
 
