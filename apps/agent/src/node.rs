@@ -784,6 +784,10 @@ impl Agent {
                     })
             }
             Op::Update(version) => self.update(version).await,
+            // The desktop session comes in ADR 0026, step 3. Until then the agent says so.
+            Op::DesktopGrant(_) | Op::DesktopStop => OpState::Failed {
+                reason: "remote desktop is not available on this agent yet".into(),
+            },
             // Answered above; never runs here.
             Op::Restart | Op::Shutdown | Op::RotateKey => OpState::Failed {
                 reason: "operation outside its own path".into(),

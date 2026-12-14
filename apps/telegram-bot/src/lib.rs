@@ -1882,6 +1882,8 @@ fn op_name(op: Op) -> &'static str {
         Op::Shutdown => "shutdown",
         Op::RotateKey => "rotatekey",
         Op::Update(_) => "update",
+        Op::DesktopGrant(_) => "desktop",
+        Op::DesktopStop => "desktop stop",
     }
 }
 
