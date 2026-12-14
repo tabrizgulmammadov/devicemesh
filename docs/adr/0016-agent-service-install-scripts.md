@@ -32,7 +32,7 @@ A Windows service process must talk to the Service Control Manager (SCM) through
 
 ## Changed by ADR 0027 (2026-12-14)
 
-With `remote_desktop = true` in `config.toml`, `install-agent.ps1` runs the Windows service as `LocalSystem`, not as `NT SERVICE\DeviceMeshAgent`. The agent then starts the desktop helper in each session, which needs `SeTcbPrivilege`, `SeAssignPrimaryTokenPrivilege` and `SeIncreaseQuotaPrivilege`, and the helper pipe admits LocalSystem only. `sc privs` lists those three besides the two above, so the token keeps only these five. The service SID, the data folder ACL and the shutdown right stay as in the table. Without remote desktop nothing changes. Run the script again after changing the line; it restarts a running service when the account changes.
+With `remote_desktop = true` in `config.toml`, `install-agent.ps1` runs the Windows service as `LocalSystem`, not as `NT SERVICE\DeviceMeshAgent`. The agent then starts the desktop helper in each session, which needs `SeTcbPrivilege`, `SeAssignPrimaryTokenPrivilege` and `SeIncreaseQuotaPrivilege`, and the helper pipe admits LocalSystem only. `sc privs` lists those three besides the two above, so the token keeps only these five. The service SID, the data folder ACL and the shutdown right stay as in the table. Without remote desktop nothing changes. Run the script again after changing the line; it restarts a running service when the account changes. Since 2026-12-14 `devicemesh-remote-desktop.ps1 on|off` changes the line and runs this script (ADR 0026 step 7).
 
 ## Facts behind the decision
 

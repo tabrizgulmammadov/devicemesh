@@ -63,7 +63,15 @@ There is no release yet. Until the installer packages exist ([ADR 0017](docs/adr
 
 ### Remote desktop files
 
-The packages also install the desktop helper `devicemesh-desktop` and the viewer `devicemesh-view` ([ADR 0026](docs/adr/0026-remote-desktop.md)). Remote desktop is off until you add `remote_desktop = true` to the agent's `config.toml` and restart the agent (Windows: run `install-agent.ps1 -NoPair` again, so the service runs as LocalSystem, [ADR 0027](docs/adr/0027-desktop-helper-pipe.md)).
+The packages also install the desktop helper `devicemesh-desktop` and the viewer `devicemesh-view` ([ADR 0026](docs/adr/0026-remote-desktop.md)). Remote desktop is off until you turn it on at the device, as an administrator:
+
+| OS | Turn on (`off` turns it off) |
+|----|------------------------------|
+| Windows | Tick "Allow remote desktop" in the setup (silent: `/S /REMOTEDESKTOP=1`), or in an elevated PowerShell: `powershell -ExecutionPolicy Bypass -File "C:\Program Files\DeviceMesh\devicemesh-remote-desktop.ps1" on` |
+| Linux | `sudo devicemesh-remote-desktop on` |
+| macOS | `sudo devicemesh-remote-desktop on` |
+
+The command sets `remote_desktop` in the agent's `config.toml` and keeps the other lines and the file's access, then restarts a running agent. On Windows it also switches the service to LocalSystem with only the privileges the helper needs, and back to `NT SERVICE\DeviceMeshAgent` with `off` ([ADR 0027](docs/adr/0027-desktop-helper-pipe.md)). It works before or after pairing; pairing keeps the setting. The person at the screen is asked before each session (`remote_desktop_consent = "ask"`). For your own unattended computers, `--consent allow` (Windows: `-Consent allow`) skips that question, and `--consent ask` brings it back. The setup's option only turns remote desktop on; an upgrade without it leaves the setting as it is. From the source scripts: `scripts/install/<os>/devicemesh-remote-desktop.sh` (Windows `.ps1`).
 
 | OS | Helper starts | Viewer and `devicemesh-view://` links |
 |----|---------------|----------------------------------------|
