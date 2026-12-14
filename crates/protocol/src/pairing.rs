@@ -6,13 +6,26 @@ use hmac::{KeyInit, Mac};
 type HmacSha256 = hmac::Hmac<sha2::Sha256>;
 
 /// The code that the owner copies from Telegram to `devicemesh-agent pair`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct PairingCode {
     pub pairing_id: PairingId,
     pub secret: [u8; 32],
     pub owner_id: OwnerId,
     pub controller_key: VerifyingKey,
     pub expires_at: u64,
+}
+
+/// Hides the secret, so a debug print or a log line cannot leak it (audit N1).
+impl std::fmt::Debug for PairingCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PairingCode")
+            .field("pairing_id", &self.pairing_id)
+            .field("secret", &"<hidden>")
+            .field("owner_id", &self.owner_id)
+            .field("controller_key", &self.controller_key)
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
 }
 
 const CODE_PREFIX: &str = "dm1-";
