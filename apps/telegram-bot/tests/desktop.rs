@@ -53,6 +53,8 @@ async fn start(enabled: bool) -> Setup {
         Box::pin(async {
             let (ours, mut theirs) = tokio::io::duplex(1 << 16);
             tokio::spawn(async move {
+                // The consent setting, then Start.
+                let _consent = read_body(&mut theirs).await;
                 let _start = read_body(&mut theirs).await;
                 let screen = ToViewer::Screen {
                     width: 1280,

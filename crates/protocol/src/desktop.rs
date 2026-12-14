@@ -122,11 +122,20 @@ pub struct Tile {
 /// Why a session ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EndReason {
+    /// The agent refused the viewer: no valid grant, or a session already runs.
     Denied,
     Idle,
     StoppedByOwner,
+    /// The person at the device pressed Stop on the indicator (ADR 0026, Decision 5).
     StoppedAtDevice,
     HelperGone,
+    /// The person at the device pressed Deny in the consent dialog (ADR 0026, Decision 6).
+    DeniedAtDevice,
+    /// Nobody answered the consent dialog within 30 seconds.
+    NotAnswered,
+    /// The sign-in screen is shared only when the device allows sessions without asking
+    /// (ADR 0027, Decision 8).
+    SignInNotAllowed,
 }
 
 /// Most sessions in [`ToViewer::Targets`].
@@ -282,6 +291,9 @@ impl ToViewer {
                     EndReason::StoppedByOwner => 2,
                     EndReason::StoppedAtDevice => 3,
                     EndReason::HelperGone => 4,
+                    EndReason::DeniedAtDevice => 5,
+                    EndReason::NotAnswered => 6,
+                    EndReason::SignInNotAllowed => 7,
                 });
             }
             ToViewer::Targets(targets) => {
@@ -337,6 +349,9 @@ impl ToViewer {
                 2 => EndReason::StoppedByOwner,
                 3 => EndReason::StoppedAtDevice,
                 4 => EndReason::HelperGone,
+                5 => EndReason::DeniedAtDevice,
+                6 => EndReason::NotAnswered,
+                7 => EndReason::SignInNotAllowed,
                 _ => return Err(malformed("end reason")),
             }),
             T_TARGETS => {

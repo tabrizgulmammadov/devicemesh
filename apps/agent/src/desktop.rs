@@ -4,14 +4,18 @@
 //! [`DESKTOP_ALPN`], opens one stream and sends `Hello`. The agent takes the grant (once), checks
 //! it and sends the viewer the sessions and monitors it can pick (`Targets`, ADR 0027). Then it
 //! opens a stream to the helper of the default session (the console, primary monitor), sends
-//! `ToHelper::Start` and relays bodies both ways: input from the viewer only in `control` mode,
+//! `ToHelper::Consent` and `ToHelper::Start` and relays bodies both ways: input from the viewer only in `control` mode,
 //! screen messages from the helper only after a check. `Select` switches the monitor, or the
 //! session: then the agent opens the other session's helper first and drops the old stream after.
 //! Grants live in memory only: an agent restart drops them.
+//!
+//! Consent (ADR 0026, Decision 6): the helper asks the person at the device unless the device's
+//! own setting is `allow`. With `ask` the agent never opens a stream to the sign-in screen, where
+//! nobody can answer (ADR 0027, Decision 8): the viewer gets `End(SignInNotAllowed)`.
 
 use devicemesh_protocol::{
-    DesktopGrant, EndReason, MAX_DESKTOP_MESSAGE, MAX_TARGETS, SessionKind, Target, ToAgent,
-    ToHelper, ToViewer, Uuid, ViewerKey,
+    Consent, DesktopGrant, EndReason, MAX_DESKTOP_MESSAGE, MAX_TARGETS, SessionKind, Target,
+    ToAgent, ToHelper, ToViewer, Uuid, ViewerKey,
 };
 use std::future::Future;
 use std::pin::Pin;
@@ -61,6 +65,24 @@ pub fn default_target(targets: &[Target]) -> Option<(u32, u32)> {
         .find(|m| m.primary)
         .or_else(|| target.monitors.first())?;
     Some((target.session, monitor.id))
+}
+
+/// `true` when `session` is the sign-in screen, which is shared only with [`Consent::Allow`].
+fn needs_allow(targets: &[Target], session: u32, consent: Consent) -> bool {
+    consent.is_ask()
+        && targets
+            .iter()
+            .any(|t| t.session == session && t.kind == SessionKind::SignIn)
+}
+
+/// The targets a session may start on: without the sign-in screen unless the device allows
+/// sessions without asking.
+fn startable(targets: &[Target], consent: Consent) -> Vec<Target> {
+    targets
+        .iter()
+        .filter(|t| !needs_allow(targets, t.session, consent))
+        .cloned()
+        .collect()
 }
 
 /// The helpers' targets, at most [`MAX_TARGETS`], as many as one `Targets` message carries.
@@ -150,6 +172,8 @@ struct Pending {
 pub struct Desktop {
     /// From `config.toml` `remote_desktop`. Off by default (ADR 0026, Decision 1).
     enabled: bool,
+    /// From `config.toml` `remote_desktop_consent`. Ask by default; never changed remotely.
+    consent: Consent,
     helpers: Option<Arc<dyn Helpers>>,
     grants: Mutex<Vec<Pending>>,
     running: Mutex<Option<Uuid>>,
@@ -167,11 +191,18 @@ impl Desktop {
     pub fn new(enabled: bool, helpers: Option<Arc<dyn Helpers>>) -> Self {
         Self {
             enabled,
+            consent: Consent::Ask,
             helpers,
             grants: Mutex::new(Vec::new()),
             running: Mutex::new(None),
             stop: watch::channel(0).0,
         }
+    }
+
+    /// The device's consent setting, sent to the helper with every stream.
+    pub fn with_consent(mut self, consent: Consent) -> Self {
+        self.consent = consent;
+        self
     }
 
     pub fn enabled(&self) -> bool {
@@ -281,14 +312,20 @@ impl Desktop {
         let Some(helpers) = &self.helpers else {
             return Outcome::end(EndReason::HelperGone);
         };
+        let consent = self.consent;
         let mut targets = list(helpers.as_ref());
-        let Some((session, monitor)) = default_target(&targets) else {
+        let Some((session, monitor)) = default_target(&startable(&targets, consent)) else {
+            // Only the sign-in screen is there, and the device asks before each session.
+            if default_target(&targets).is_some() {
+                return Outcome::end(EndReason::SignInNotAllowed);
+            }
             return Outcome::end(EndReason::HelperGone);
         };
         if send_targets(to_viewer, &targets).await.is_err() {
             return Outcome::default();
         }
-        let Some(mut stream) = Stream::start(helpers.as_ref(), &grant, session, monitor).await
+        let Some(mut stream) =
+            Stream::start(helpers.as_ref(), &grant, consent, session, monitor).await
         else {
             return Outcome::end(EndReason::HelperGone);
         };
@@ -312,6 +349,10 @@ impl Desktop {
             match event {
                 Event::Poll => {
                     let now = list(helpers.as_ref());
+                    // The streamed session turned into the sign-in screen (the user signed out).
+                    if needs_allow(&now, stream.session, consent) {
+                        return Outcome::end(EndReason::SignInNotAllowed);
+                    }
                     if now != targets {
                         targets = now;
                         if send_targets(to_viewer, &targets).await.is_err() {
@@ -340,14 +381,22 @@ impl Desktop {
                                 if send_targets(to_viewer, &targets).await.is_err() {
                                     return Outcome::default();
                                 }
+                            } else if needs_allow(&targets, session, consent) {
+                                return Outcome::end(EndReason::SignInNotAllowed);
                             } else if session == stream.session {
                                 let body = ToHelper::Monitor { id: monitor }.encode();
                                 if write_body(&mut stream.to_helper, &body).await.is_err() {
                                     return Outcome::end(EndReason::HelperGone);
                                 }
                             } else {
-                                match Stream::start(helpers.as_ref(), &grant, session, monitor)
-                                    .await
+                                match Stream::start(
+                                    helpers.as_ref(),
+                                    &grant,
+                                    consent,
+                                    session,
+                                    monitor,
+                                )
+                                .await
                                 {
                                     // The old stream closes here, after the new one started.
                                     Some(next) => stream = next,
@@ -408,15 +457,20 @@ struct Stream {
 }
 
 impl Stream {
-    /// Open the helper of `session` and send it `Start`. `None` when either fails.
+    /// Open the helper of `session` and send it the consent setting and `Start`. `None` when
+    /// either fails.
     async fn start(
         helpers: &dyn Helpers,
         grant: &DesktopGrant,
+        consent: Consent,
         session: u32,
         monitor: u32,
     ) -> Option<Self> {
         let io = helpers.open(session).await?;
         let (from_helper, mut to_helper) = tokio::io::split(io);
+        write_body(&mut to_helper, &ToHelper::Consent(consent).encode())
+            .await
+            .ok()?;
         let start = ToHelper::Start {
             session_id: grant.session_id,
             mode: grant.mode,
@@ -629,6 +683,32 @@ mod tests {
         (Desktop::new(true, Some(helpers)), fake, rx)
     }
 
+    /// A helper table with `targets` and the consent setting `consent`.
+    fn with_targets(targets: Vec<Target>, consent: Consent) -> (Desktop, Arc<Fake>, Opened) {
+        let (opened, rx) = mpsc::unbounded_channel();
+        let fake = Arc::new(Fake {
+            targets: Mutex::new(targets),
+            dead: Mutex::new(HashSet::new()),
+            opened,
+        });
+        let helpers: Arc<dyn Helpers> = fake.clone();
+        (
+            Desktop::new(true, Some(helpers)).with_consent(consent),
+            fake,
+            rx,
+        )
+    }
+
+    /// The sign-in screen of a Windows device, session 0, with one primary monitor.
+    fn sign_in() -> Target {
+        Target {
+            session: 0,
+            kind: SessionKind::SignIn,
+            user: String::new(),
+            monitors: vec![monitor(1, true)],
+        }
+    }
+
     fn with_helper() -> (Desktop, Opened) {
         let (d, _fake, rx) = with_helpers();
         (d, rx)
@@ -678,11 +758,23 @@ mod tests {
         (v, task)
     }
 
-    /// The next stream the agent opened: its session, the `Start` it got, and the stream.
-    async fn next_stream(rx: &mut Opened) -> (u32, ToHelper, DuplexStream) {
+    /// The next stream the agent opened: its session, the consent setting and the `Start` it
+    /// got, in this order, and the stream.
+    async fn next_stream_consent(rx: &mut Opened) -> (u32, Consent, ToHelper, DuplexStream) {
         let (session, mut h) = rx.recv().await.unwrap();
+        let first = read_body(&mut h).await.unwrap().unwrap();
+        let ToHelper::Consent(consent) = ToHelper::decode(&first).unwrap() else {
+            panic!("the first body is not the consent setting");
+        };
         let start = read_body(&mut h).await.unwrap().unwrap();
-        (session, ToHelper::decode(&start).unwrap(), h)
+        (session, consent, ToHelper::decode(&start).unwrap(), h)
+    }
+
+    /// Like [`next_stream_consent`] for the default setting, which is to ask.
+    async fn next_stream(rx: &mut Opened) -> (u32, ToHelper, DuplexStream) {
+        let (session, consent, start, h) = next_stream_consent(rx).await;
+        assert_eq!(consent, Consent::Ask);
+        (session, start, h)
     }
 
     async fn helper_start(rx: &mut Opened) -> DuplexStream {
@@ -1189,6 +1281,98 @@ mod tests {
         assert!(same, "the frame reached the viewer broken");
         let _h = helper.await.unwrap();
         drop(mover.await.unwrap());
+        task.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_consent_setting_goes_to_the_helper_before_start() {
+        for consent in [Consent::Ask, Consent::Allow] {
+            let (d, _fake, mut rx) = with_targets(two_sessions(), consent);
+            let d = Arc::new(d);
+            d.grant(grant(DesktopMode::Control, 1), NOW).unwrap();
+            let (mut v, task) = connect(&d, VIEWER, 1).await;
+            v.targets().await;
+            let (session, got, start, _h) = next_stream_consent(&mut rx).await;
+            assert_eq!((session, got), (CONSOLE, consent));
+            assert!(matches!(start, ToHelper::Start { .. }));
+            // A switch to the other session sends the setting to that helper too.
+            v.send(ToAgent::Select {
+                session: OTHER,
+                monitor: OTHER_PRIMARY,
+            })
+            .await;
+            let (session, got, _, _h2) = next_stream_consent(&mut rx).await;
+            assert_eq!((session, got), (OTHER, consent));
+            drop(v);
+            task.await.unwrap().unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn with_ask_the_sign_in_screen_is_never_streamed() {
+        // Nobody is signed in: only the sign-in screen is there.
+        let (d, _fake, mut rx) = with_targets(vec![sign_in()], Consent::Ask);
+        let d = Arc::new(d);
+        d.grant(grant(DesktopMode::View, 1), NOW).unwrap();
+        let (mut v, task) = connect(&d, VIEWER, 1).await;
+        assert_eq!(
+            v.next().await,
+            Some(ToViewer::End(EndReason::SignInNotAllowed))
+        );
+        task.await.unwrap().unwrap();
+        assert!(rx.try_recv().is_err(), "no stream to the sign-in screen");
+
+        // The sign-in screen first in the list: the session starts on another one, and a
+        // select of the sign-in screen ends the session with the reason.
+        let mut targets = vec![sign_in()];
+        targets.extend(two_sessions());
+        let (d, _fake, mut rx) = with_targets(targets.clone(), Consent::Ask);
+        let d = Arc::new(d);
+        d.grant(grant(DesktopMode::Control, 1), NOW).unwrap();
+        let (mut v, task) = connect(&d, VIEWER, 1).await;
+        assert_eq!(v.next().await, Some(ToViewer::Targets(targets)));
+        let (session, _, _h) = next_stream(&mut rx).await;
+        assert_eq!(session, CONSOLE);
+        v.send(ToAgent::Select {
+            session: 0,
+            monitor: 1,
+        })
+        .await;
+        assert_eq!(
+            v.next().await,
+            Some(ToViewer::End(EndReason::SignInNotAllowed))
+        );
+        task.await.unwrap().unwrap();
+        assert!(rx.try_recv().is_err(), "no stream to the sign-in screen");
+    }
+
+    #[tokio::test]
+    async fn with_allow_the_sign_in_screen_is_streamed() {
+        let (d, _fake, mut rx) = with_targets(vec![sign_in()], Consent::Allow);
+        let d = Arc::new(d);
+        d.grant(grant(DesktopMode::View, 1), NOW).unwrap();
+        let (mut v, task) = connect(&d, VIEWER, 1).await;
+        assert_eq!(v.next().await, Some(ToViewer::Targets(vec![sign_in()])));
+        let (session, consent, _, _h) = next_stream_consent(&mut rx).await;
+        assert_eq!((session, consent), (0, Consent::Allow));
+        drop(v);
+        task.await.unwrap().unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn with_ask_a_session_that_turns_into_the_sign_in_screen_ends() {
+        let (d, fake, mut rx) = with_targets(two_sessions(), Consent::Ask);
+        let d = Arc::new(d);
+        d.grant(grant(DesktopMode::View, 1), NOW).unwrap();
+        let (mut v, task) = connect(&d, VIEWER, 1).await;
+        v.targets().await;
+        let _h = helper_start(&mut rx).await;
+        fake.targets.lock().unwrap()[1].kind = SessionKind::SignIn;
+        tokio::time::sleep(TARGETS_POLL * 2).await;
+        assert_eq!(
+            v.next().await,
+            Some(ToViewer::End(EndReason::SignInNotAllowed))
+        );
         task.await.unwrap().unwrap();
     }
 }

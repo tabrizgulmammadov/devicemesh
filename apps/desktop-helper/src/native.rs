@@ -131,6 +131,7 @@ pub fn enigo_key(key: Key) -> Option<enigo::Key> {
             24 => E::F24,
             _ => return None,
         },
+        #[cfg(windows)]
         Key::PrintScreen => E::PrintScr,
         #[cfg(windows)]
         Key::ScrollLock => E::Scroll,
@@ -174,6 +175,9 @@ pub fn enigo_key(key: Key) -> Option<enigo::Key> {
         Key::Meta(Side::Left) => E::Meta,
         #[cfg(target_os = "macos")]
         Key::Meta(Side::Right) => E::RCommand,
+        // Keys that enigo has only on some systems (on macOS: PrintScreen, ScrollLock, ...).
+        #[allow(unreachable_patterns)]
+        _ => return None,
     })
 }
 

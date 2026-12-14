@@ -223,6 +223,7 @@ mod tests {
             stun_servers: Vec::new(),
             relay_url: None,
             remote_desktop: false,
+            remote_desktop_consent: devicemesh_protocol::Consent::Ask,
         };
         let device_id = DeviceId::new();
         let ids = types

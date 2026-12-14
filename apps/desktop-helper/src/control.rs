@@ -7,6 +7,7 @@
 //! helper connects again, waiting longer after each failure.
 
 use crate::capture::Capturer;
+use crate::consent::Ui;
 use crate::framing::{Bodies, write_body};
 use crate::input::InputSink;
 use crate::keys::Key;
@@ -160,13 +161,15 @@ pub fn fit(monitors: Vec<Monitor>) -> Vec<Monitor> {
 }
 
 /// Connect, serve, and connect again, forever.
-pub async fn run(endpoint: Endpoint, hello: FromHelper, backend: Arc<dyn Backend>) {
+pub async fn run(endpoint: Endpoint, hello: FromHelper, backend: Arc<dyn Backend>, ui: Ui) {
     let mut wait = BACKOFF_FIRST;
     loop {
         let started = tokio::time::Instant::now();
         let result = match endpoint.connect().await {
             Ok(io) => match backend.capturer() {
-                Ok(mut lister) => control(io, &hello, lister.as_mut(), &endpoint, &backend).await,
+                Ok(mut lister) => {
+                    control(io, &hello, lister.as_mut(), &endpoint, &backend, &ui).await
+                }
                 Err(e) => Err(format!("screen: {e}")),
             },
             Err(e) => Err(format!("connect to the agent: {e}")),
@@ -190,6 +193,7 @@ pub async fn control(
     lister: &mut dyn Capturer,
     endpoint: &Endpoint,
     backend: &Arc<dyn Backend>,
+    ui: &Ui,
 ) -> Result<(), String> {
     let (r, mut w) = tokio::io::split(io);
     let mut bodies = Bodies::new(r);
@@ -219,7 +223,7 @@ pub async fn control(
                 };
                 match ToHelper::decode(&body) {
                     Ok(ToHelper::Open { nonce }) => {
-                        open_stream(endpoint.clone(), nonce, backend.clone());
+                        open_stream(endpoint.clone(), nonce, backend.clone(), ui.clone());
                     }
                     Ok(other) => log(&format!("unexpected {other:?} on the control connection")),
                     Err(e) => return Err(format!("control: bad body: {e}")),
@@ -238,7 +242,7 @@ async fn send(w: &mut (impl AsyncWrite + Unpin), msg: &FromHelper) -> Result<(),
 
 /// Start a stream on its own thread with its own runtime: the screen and input objects of the
 /// OS are made there and stay there.
-fn open_stream(endpoint: Endpoint, nonce: u64, backend: Arc<dyn Backend>) {
+fn open_stream(endpoint: Endpoint, nonce: u64, backend: Arc<dyn Backend>, ui: Ui) {
     let spawned = std::thread::Builder::new()
         .name("stream".into())
         .spawn(move || {
@@ -249,7 +253,7 @@ fn open_stream(endpoint: Endpoint, nonce: u64, backend: Arc<dyn Backend>) {
                 Ok(rt) => rt,
                 Err(e) => return log(&format!("stream runtime: {e}")),
             };
-            match runtime.block_on(stream(&endpoint, nonce, backend.as_ref())) {
+            match runtime.block_on(stream(&endpoint, nonce, backend.as_ref(), &ui)) {
                 Ok(()) => log("stream ended"),
                 Err(e) => log(&format!("stream ended: {e}")),
             }
@@ -259,7 +263,12 @@ fn open_stream(endpoint: Endpoint, nonce: u64, backend: Arc<dyn Backend>) {
     }
 }
 
-async fn stream(endpoint: &Endpoint, nonce: u64, backend: &dyn Backend) -> Result<(), String> {
+async fn stream(
+    endpoint: &Endpoint,
+    nonce: u64,
+    backend: &dyn Backend,
+    ui: &Ui,
+) -> Result<(), String> {
     let mut io = endpoint
         .connect()
         .await
@@ -286,7 +295,7 @@ async fn stream(endpoint: &Endpoint, nonce: u64, backend: &dyn Backend) -> Resul
         log(&format!("input: {e}"));
         Box::new(NoInput(e))
     });
-    run_stream(io, capturer.as_mut(), sink.as_mut()).await
+    run_stream(io, capturer.as_mut(), sink.as_mut(), ui).await
 }
 
 /// Input that cannot be applied, with the reason.
@@ -361,8 +370,10 @@ mod tests {
     mod unix {
         use super::*;
         use crate::capture::testing::FakeScreen;
+        use crate::consent::Answer;
+        use crate::consent::testing::{Script, ui};
         use crate::input::testing::FakeSink;
-        use devicemesh_protocol::{DesktopMode, Uuid};
+        use devicemesh_protocol::{Consent, DesktopMode, Uuid};
         use std::path::PathBuf;
         use tokio::net::{UnixListener, UnixStream};
 
@@ -415,6 +426,8 @@ mod tests {
             let listener = UnixListener::bind(&path).unwrap();
             let endpoint = Endpoint::Unix(path.clone());
             let backend: Arc<dyn Backend> = Arc::new(Fake);
+            // The person allows the stream, which runs on its own thread with this dialog.
+            let (dialog_ui, dialog, indicator) = ui(Script::Answer(Answer::Allow));
             let hello = FromHelper::Hello {
                 os_session: "4".into(),
                 kind: SessionKind::Console,
@@ -451,6 +464,8 @@ mod tests {
                     FromHelper::decode(&next(&mut stream_bodies).await).unwrap(),
                     FromHelper::Stream { nonce: 0xABCD }
                 );
+                let consent = ToHelper::Consent(Consent::Ask);
+                write_body(&mut sw, &consent.encode()).await.unwrap();
                 let start = ToHelper::Start {
                     session_id: Uuid::new_v4(),
                     mode: DesktopMode::View,
@@ -474,10 +489,12 @@ mod tests {
             let helper = async {
                 let io: Box<dyn Io> = Box::new(UnixStream::connect(&path).await.unwrap());
                 let mut lister = FakeScreen::two_monitors();
-                control(io, &hello, &mut lister, &endpoint, &backend).await
+                control(io, &hello, &mut lister, &endpoint, &backend, &dialog_ui).await
             };
             let (result, ()) = tokio::join!(helper, agent);
             assert_eq!(result, Ok(()));
+            assert_eq!(dialog.asked(), vec![DesktopMode::View]);
+            assert_eq!(indicator.shown(), vec![DesktopMode::View]);
         }
 
         #[tokio::test]
@@ -491,7 +508,12 @@ mod tests {
                 kind: SessionKind::Console,
                 user: String::new(),
             };
-            let helper = run(Endpoint::Unix(path.clone()), hello, backend);
+            let helper = run(
+                Endpoint::Unix(path.clone()),
+                hello,
+                backend,
+                ui(Script::Silent).0,
+            );
             let agent = async {
                 for _ in 0..2 {
                     let (control, _) = listener.accept().await.unwrap();

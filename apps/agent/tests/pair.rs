@@ -205,3 +205,28 @@ fn smtp_server_must_be_host_and_port() {
     assert!(mail::smtp_transport("smtp.gmail.com:465", "u", "p").is_ok());
     assert!(mail::smtp_transport("smtp.gmail.com:587", "u", "p").is_ok());
 }
+
+#[test]
+fn remote_desktop_consent_is_ask_unless_config_toml_says_allow() {
+    let paths = Paths::new(temp_dir());
+    let text = code().encode();
+    pair(&paths, input(&text)).unwrap();
+    // Pairing writes no consent line, and a missing line means "ask".
+    let original = std::fs::read_to_string(paths.config()).unwrap();
+    assert!(!original.contains("remote_desktop_consent"));
+    assert_eq!(load(&paths).unwrap().1.remote_desktop_consent, Consent::Ask);
+
+    for (line, want) in [
+        ("remote_desktop_consent = \"allow\"\n", Some(Consent::Allow)),
+        ("remote_desktop_consent = \"ask\"\n", Some(Consent::Ask)),
+        // Any other word is an error at start, never a silent "allow".
+        ("remote_desktop_consent = \"yes\"\n", None),
+        ("remote_desktop_consent = true\n", None),
+    ] {
+        std::fs::write(paths.config(), format!("{line}{original}")).unwrap();
+        match want {
+            Some(want) => assert_eq!(load(&paths).unwrap().1.remote_desktop_consent, want),
+            None => assert!(load(&paths).is_err(), "{line}"),
+        }
+    }
+}

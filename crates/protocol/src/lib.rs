@@ -19,7 +19,7 @@ pub use desktop::{
     MAX_DESKTOP_MESSAGE, MAX_FPS, MAX_MONITORS, MAX_NAME, MAX_TARGETS, MAX_TILE_BYTES, Monitor,
     SessionKind, TILE_SIZE, Target, Tile, ToAgent, ToViewer, ViewerKey,
 };
-pub use desktop_pipe::{FromHelper, ToHelper};
+pub use desktop_pipe::{Consent, FromHelper, ToHelper};
 pub use ed25519_dalek::{SigningKey, VerifyingKey};
 pub use envelope::{
     ARMOR_BEGIN, ARMOR_END, Envelope, FromDevice, Kind, MAX_ENVELOPE_BYTES, SCHEMA_VERSION,

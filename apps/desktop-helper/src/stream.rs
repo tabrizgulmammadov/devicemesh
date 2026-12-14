@@ -1,14 +1,24 @@
-//! One stream connection (ADR 0027, Decision 7): the agent sends `ToHelper::Start`, the helper
-//! sends `Screen` and `Frame` bodies of the chosen monitor, and the agent sends input bodies in the
-//! `ToAgent` encoding and `ToHelper::Monitor` to switch the monitor. The stream ends when the agent
-//! closes the connection, or with `End(HelperGone)` when the screen cannot be captured.
+//! One stream connection (ADR 0027, Decision 7): the agent sends `ToHelper::Consent` and
+//! `ToHelper::Start`, the helper sends `Screen` and `Frame` bodies of the chosen monitor, and the
+//! agent sends input bodies in the `ToAgent` encoding and `ToHelper::Monitor` to switch the
+//! monitor. The stream ends when the agent closes the connection, or with `End(HelperGone)` when
+//! the screen cannot be captured.
+//!
+//! Consent (ADR 0026, Decision 6): with the setting `ask` the helper shows the dialog before the
+//! first frame; Deny ends the stream with `End(DeniedAtDevice)`, no answer in 30 s with
+//! `End(NotAnswered)`. Input that comes while the dialog is open is dropped. With either setting
+//! the indicator is shown before the first frame and stays while the stream runs; Stop ends the
+//! stream with `End(StoppedAtDevice)`.
 
 use crate::capture::Capturer;
+use crate::consent::{ASK_WAIT, Answer, SHOW_WAIT, Showing, Ui};
 use crate::framing::{Bodies, write_body};
 use crate::input::{InputSink, Shown, apply};
 use crate::log;
 use crate::tiler::Tiler;
-use devicemesh_protocol::{DesktopMode, EndReason, MAX_FPS, Monitor, ToAgent, ToHelper, ToViewer};
+use devicemesh_protocol::{
+    Consent, DesktopMode, EndReason, MAX_FPS, Monitor, ToAgent, ToHelper, ToViewer,
+};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
@@ -29,21 +39,39 @@ pub async fn run_stream<S: AsyncRead + AsyncWrite>(
     io: S,
     capturer: &mut dyn Capturer,
     sink: &mut dyn InputSink,
+    ui: &Ui,
 ) -> Result<(), String> {
     let (r, mut w) = tokio::io::split(io);
     let mut bodies = Bodies::new(r);
-    let first = match tokio::time::timeout(START_WAIT, bodies.next()).await {
-        Ok(Ok(Some(body))) => body,
-        Ok(Ok(None)) => return Err("the agent closed the stream before Start".into()),
-        Ok(Err(e)) => return Err(format!("stream: {e}")),
-        Err(_) => return Err("no Start within 10 s".into()),
+    let consent = match first_body(&mut bodies).await? {
+        ToHelper::Consent(consent) => consent,
+        ToHelper::Start { .. } => {
+            return Err(
+                "Start came without the consent setting first: the agent is older than this \
+                 helper; update the agent"
+                    .into(),
+            );
+        }
+        _ => return Err("the first stream body is not the consent setting".into()),
     };
-    let (mode, monitor) = match ToHelper::decode(&first) {
-        Ok(ToHelper::Start { mode, monitor, .. }) => (mode, monitor),
-        _ => return Err("the first stream body is not Start".into()),
+    let (mode, mut monitor) = match first_body(&mut bodies).await? {
+        ToHelper::Start { mode, monitor, .. } => (mode, monitor),
+        _ => return Err("the second stream body is not Start".into()),
     };
-    // TODO(ADR 0026 point 6): ask the person at the device (unless the device's own setting
-    // allows sessions without asking) and show the indicator with Stop before the first frame.
+    if consent == Consent::Ask {
+        match ask(ui, mode, &mut bodies, &mut monitor).await {
+            Asked::Answer(Answer::Allow) => {}
+            Asked::Answer(Answer::Deny) => {
+                let _ = send(&mut w, &ToViewer::End(EndReason::DeniedAtDevice)).await;
+                return Err("the person at the device pressed Deny".into());
+            }
+            Asked::NoAnswer(why) => {
+                let _ = send(&mut w, &ToViewer::End(EndReason::NotAnswered)).await;
+                return Err(why);
+            }
+            Asked::AgentLeft => return Ok(()),
+        }
+    }
     let monitor = match find(capturer, monitor) {
         Ok(Some(m)) => m,
         Ok(None) => {
@@ -53,6 +81,19 @@ pub async fn run_stream<S: AsyncRead + AsyncWrite>(
         Err(e) => {
             end(&mut w).await;
             return Err(e);
+        }
+    };
+
+    // The indicator is on the screen before the first frame, or there is no stream.
+    let showing = match tokio::time::timeout(SHOW_WAIT, ui.indicator.show(mode)).await {
+        Ok(Ok(showing)) => showing,
+        Ok(Err(e)) => {
+            end(&mut w).await;
+            return Err(format!("indicator: {e}"));
+        }
+        Err(_) => {
+            end(&mut w).await;
+            return Err("the indicator did not show within 10 s".into());
         }
     };
 
@@ -68,7 +109,7 @@ pub async fn run_stream<S: AsyncRead + AsyncWrite>(
         }
         std::future::pending::<()>().await;
     };
-    let main = serve(&mut w, rx, capturer, sink, mode, monitor);
+    let main = serve(&mut w, rx, capturer, sink, mode, monitor, showing);
     tokio::select! {
         () = reader => Ok(()),
         result = main => result,
@@ -82,6 +123,7 @@ async fn serve(
     sink: &mut dyn InputSink,
     mode: DesktopMode,
     monitor: Monitor,
+    mut showing: Showing,
 ) -> Result<(), String> {
     let mut tiler = Tiler::new()?;
     let mut shown = Shown {
@@ -95,6 +137,10 @@ async fn serve(
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tokio::select! {
+            () = showing.stopped() => {
+                let _ = send(w, &ToViewer::End(EndReason::StoppedAtDevice)).await;
+                return Err("the person at the device pressed Stop".into());
+            }
             body = rx.recv() => {
                 let body = match body {
                     Some(Ok(Some(body))) => body,
@@ -155,6 +201,62 @@ async fn serve(
     }
 }
 
+/// One of the first two bodies of a stream, decoded.
+async fn first_body<R: AsyncRead + Unpin>(bodies: &mut Bodies<R>) -> Result<ToHelper, String> {
+    let body = match tokio::time::timeout(START_WAIT, bodies.next()).await {
+        Ok(Ok(Some(body))) => body,
+        Ok(Ok(None)) => return Err("the agent closed the stream before Start".into()),
+        Ok(Err(e)) => return Err(format!("stream: {e}")),
+        Err(_) => return Err("no Start within 10 s".into()),
+    };
+    ToHelper::decode(&body).map_err(|e| format!("first stream bodies: {e}"))
+}
+
+/// How the dialog ended.
+enum Asked {
+    Answer(Answer),
+    /// Nobody answered in time, or the dialog could not be shown.
+    NoAnswer(String),
+    /// The agent closed the stream while the dialog was open.
+    AgentLeft,
+}
+
+/// Show the dialog and wait for the answer, at most [`ASK_WAIT`]. Meanwhile input from the agent
+/// is dropped, and a monitor switch is kept for after the answer. Dropping the dialog's future
+/// closes the dialog.
+async fn ask<R: AsyncRead + Unpin>(
+    ui: &Ui,
+    mode: DesktopMode,
+    bodies: &mut Bodies<R>,
+    monitor: &mut u32,
+) -> Asked {
+    let answer = ui.dialog.ask(mode);
+    tokio::pin!(answer);
+    let timeout = tokio::time::sleep(ASK_WAIT);
+    tokio::pin!(timeout);
+    loop {
+        tokio::select! {
+            got = &mut answer => {
+                return match got {
+                    Ok(a) => Asked::Answer(a),
+                    Err(e) => Asked::NoAnswer(format!("consent dialog: {e}")),
+                };
+            }
+            () = &mut timeout => {
+                return Asked::NoAnswer("nobody answered the consent dialog within 30 s".into());
+            }
+            body = bodies.next() => match body {
+                Ok(Some(body)) => {
+                    if let Ok(ToHelper::Monitor { id }) = ToHelper::decode(&body) {
+                        *monitor = id;
+                    }
+                }
+                Ok(None) | Err(_) => return Asked::AgentLeft,
+            },
+        }
+    }
+}
+
 /// The monitor with this id, from a fresh list.
 fn find(capturer: &mut dyn Capturer, id: u32) -> Result<Option<Monitor>, String> {
     let monitors = capturer.monitors().map_err(|e| format!("monitors: {e}"))?;
@@ -178,6 +280,7 @@ async fn end(w: &mut (impl AsyncWrite + Unpin)) {
 mod tests {
     use super::*;
     use crate::capture::testing::FakeScreen;
+    use crate::consent::testing::{FakeIndicator, Script, ui};
     use crate::input::testing::{Call, FakeSink};
     use crate::keys::Key;
     use devicemesh_protocol::{Button, Uuid};
@@ -193,7 +296,13 @@ mod tests {
             write_body(&mut self.w, body).await.unwrap();
         }
 
+        /// `Consent` with the setting `allow`, then `Start`.
         async fn start(&mut self, mode: DesktopMode, monitor: u32) {
+            self.start_with(Consent::Allow, mode, monitor).await;
+        }
+
+        async fn start_with(&mut self, consent: Consent, mode: DesktopMode, monitor: u32) {
+            self.send(&ToHelper::Consent(consent).encode()).await;
             let start = ToHelper::Start {
                 session_id: Uuid::new_v4(),
                 mode,
@@ -225,6 +334,11 @@ mod tests {
         )
     }
 
+    /// A dialog that would deny, so a test sees when it is asked by mistake, and an indicator.
+    fn allow_ui() -> &'static Ui {
+        Box::leak(Box::new(ui(Script::Answer(Answer::Deny)).0))
+    }
+
     fn tile_count(msg: &ToViewer) -> usize {
         match msg {
             ToViewer::Frame { tiles, .. } => tiles.len(),
@@ -250,7 +364,7 @@ mod tests {
             assert_eq!(tile_count(&agent.next().await), 4);
             drop(agent);
         };
-        let (result, ()) = tokio::join!(run_stream(io, &mut screen, &mut sink), test);
+        let (result, ()) = tokio::join!(run_stream(io, &mut screen, &mut sink, allow_ui()), test);
         assert_eq!(result, Ok(()));
     }
 
@@ -280,7 +394,7 @@ mod tests {
             assert_eq!(tile_count(&agent.next().await), 4);
             drop(agent);
         };
-        let (result, ()) = tokio::join!(run_stream(io, &mut screen, &mut sink), test);
+        let (result, ()) = tokio::join!(run_stream(io, &mut screen, &mut sink, allow_ui()), test);
         assert_eq!(result, Ok(()));
         assert_eq!(screen.captured(), vec![1, 2, 1]);
     }
@@ -314,7 +428,10 @@ mod tests {
                 .await;
             drop(agent);
         };
-        let (result, ()) = tokio::join!(run_stream(io, &mut screen, &mut helper_sink), test);
+        let (result, ()) = tokio::join!(
+            run_stream(io, &mut screen, &mut helper_sink, allow_ui()),
+            test
+        );
         assert_eq!(result, Ok(()));
         // Monitor 2 is at (100, 0).
         assert_eq!(
@@ -342,7 +459,10 @@ mod tests {
             agent.send(&ToAgent::Wheel { dx: 0, dy: 1 }.encode()).await;
             drop(agent);
         };
-        let (result, ()) = tokio::join!(run_stream(io, &mut screen, &mut helper_sink), test);
+        let (result, ()) = tokio::join!(
+            run_stream(io, &mut screen, &mut helper_sink, allow_ui()),
+            test
+        );
         assert_eq!(result, Ok(()));
         assert!(sink.calls().is_empty());
     }
@@ -359,7 +479,7 @@ mod tests {
             assert!(matches!(agent.next().await, ToViewer::Frame { .. }));
             assert_eq!(agent.next().await, ToViewer::End(EndReason::HelperGone));
         };
-        let (result, ()) = tokio::join!(run_stream(io, &mut screen, &mut sink), test);
+        let (result, ()) = tokio::join!(run_stream(io, &mut screen, &mut sink, allow_ui()), test);
         assert!(result.unwrap_err().contains("capture"));
     }
 
@@ -372,17 +492,35 @@ mod tests {
             agent.start(DesktopMode::View, 7).await;
             assert_eq!(agent.next().await, ToViewer::End(EndReason::HelperGone));
         };
-        let (result, ()) = tokio::join!(run_stream(io, &mut screen, &mut sink), test);
+        let (result, ()) = tokio::join!(run_stream(io, &mut screen, &mut sink, allow_ui()), test);
         assert!(result.is_err());
     }
 
     #[tokio::test]
-    async fn a_first_body_that_is_not_start_is_refused() {
+    async fn a_first_body_that_is_not_the_consent_setting_is_refused() {
         let (mut agent, io) = pair();
         let mut screen = FakeScreen::two_monitors();
         let mut sink = FakeSink::default();
         agent.send(&ToHelper::Monitor { id: 1 }.encode()).await;
-        let result = run_stream(io, &mut screen, &mut sink).await;
+        let result = run_stream(io, &mut screen, &mut sink, allow_ui()).await;
+        assert!(result.unwrap_err().contains("not the consent setting"));
+
+        // An agent from before the consent setting sends Start first: a clear error.
+        let (mut agent, io) = pair();
+        let start = ToHelper::Start {
+            session_id: Uuid::new_v4(),
+            mode: DesktopMode::View,
+            monitor: 1,
+        };
+        agent.send(&start.encode()).await;
+        let result = run_stream(io, &mut screen, &mut sink, allow_ui()).await;
+        assert!(result.unwrap_err().contains("agent is older"));
+
+        // The setting, then something else than Start.
+        let (mut agent, io) = pair();
+        agent.send(&ToHelper::Consent(Consent::Ask).encode()).await;
+        agent.send(&ToHelper::Monitor { id: 1 }.encode()).await;
+        let result = run_stream(io, &mut screen, &mut sink, allow_ui()).await;
         assert!(result.unwrap_err().contains("not Start"));
     }
 
@@ -403,7 +541,194 @@ mod tests {
             assert_eq!(tile_count(&agent.next().await), 1);
             drop(agent);
         };
-        let (result, ()) = tokio::join!(run_stream(io, &mut screen, &mut sink), test);
+        let (result, ()) = tokio::join!(run_stream(io, &mut screen, &mut sink, allow_ui()), test);
         assert_eq!(result, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn ask_then_allow_streams_and_the_dialog_names_the_mode() {
+        for mode in [DesktopMode::View, DesktopMode::Control] {
+            let (mut agent, io) = pair();
+            let mut screen = FakeScreen::two_monitors();
+            let mut sink = FakeSink::default();
+            let (ui, dialog, indicator) = ui(Script::Answer(Answer::Allow));
+            let test = async {
+                agent.start_with(Consent::Ask, mode, 1).await;
+                assert!(matches!(agent.next().await, ToViewer::Screen { .. }));
+                assert!(indicator.visible(), "the indicator shows before frames");
+                drop(agent);
+            };
+            let (result, ()) = tokio::join!(run_stream(io, &mut screen, &mut sink, &ui), test);
+            assert_eq!(result, Ok(()));
+            assert_eq!(dialog.asked(), vec![mode]);
+            assert_eq!(indicator.shown(), vec![mode]);
+            assert!(!indicator.visible(), "the indicator goes with the stream");
+        }
+    }
+
+    #[tokio::test]
+    async fn ask_then_deny_ends_with_denied_at_device_and_sends_no_frame() {
+        let (mut agent, io) = pair();
+        let mut screen = FakeScreen::two_monitors();
+        let mut sink = FakeSink::default();
+        let (ui, dialog, indicator) = ui(Script::Answer(Answer::Deny));
+        let test = async {
+            agent
+                .start_with(Consent::Ask, DesktopMode::Control, 1)
+                .await;
+            assert_eq!(agent.next().await, ToViewer::End(EndReason::DeniedAtDevice));
+        };
+        let (result, ()) = tokio::join!(run_stream(io, &mut screen, &mut sink, &ui), test);
+        assert!(result.unwrap_err().contains("Deny"));
+        assert_eq!(dialog.asked(), vec![DesktopMode::Control]);
+        assert!(indicator.shown().is_empty());
+        assert!(screen.captured().is_empty(), "nothing was captured");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn no_answer_in_30_seconds_ends_with_not_answered_and_closes_the_dialog() {
+        let (mut agent, io) = pair();
+        let mut screen = FakeScreen::two_monitors();
+        let mut sink = FakeSink::default();
+        let (ui, dialog, indicator) = ui(Script::Silent);
+        let test = async {
+            agent.start_with(Consent::Ask, DesktopMode::View, 1).await;
+            let started = tokio::time::Instant::now();
+            // Not `agent.next()`: its 5 s limit runs on the paused clock too.
+            let body = agent.bodies.next().await.unwrap().unwrap();
+            assert_eq!(
+                ToViewer::decode(&body).unwrap(),
+                ToViewer::End(EndReason::NotAnswered)
+            );
+            assert!(started.elapsed() >= ASK_WAIT);
+        };
+        let (result, ()) = tokio::join!(run_stream(io, &mut screen, &mut sink, &ui), test);
+        assert!(result.unwrap_err().contains("30 s"));
+        assert_eq!(dialog.open(), 0, "the dialog closed");
+        assert!(indicator.shown().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_dialog_that_cannot_show_counts_as_not_answered() {
+        let (mut agent, io) = pair();
+        let mut screen = FakeScreen::two_monitors();
+        let mut sink = FakeSink::default();
+        let (ui, _, _) = ui(Script::Fail);
+        let test = async {
+            agent.start_with(Consent::Ask, DesktopMode::View, 1).await;
+            assert_eq!(agent.next().await, ToViewer::End(EndReason::NotAnswered));
+        };
+        let (result, ()) = tokio::join!(run_stream(io, &mut screen, &mut sink, &ui), test);
+        assert!(result.unwrap_err().contains("no display"));
+    }
+
+    #[tokio::test]
+    async fn input_while_asking_is_dropped_and_a_monitor_switch_is_kept() {
+        let (mut agent, io) = pair();
+        let mut screen = FakeScreen::two_monitors();
+        let sink = FakeSink::default();
+        let mut helper_sink = sink.clone();
+        let (ui, dialog, _) = ui(Script::Silent);
+        let test = async {
+            agent
+                .start_with(Consent::Ask, DesktopMode::Control, 1)
+                .await;
+            agent
+                .send(&ToAgent::MouseMove { x: 5, y: 6 }.encode())
+                .await;
+            agent.send(&ToHelper::Monitor { id: 2 }.encode()).await;
+            // The agent gives up (the viewer left): the dialog closes, nothing was applied.
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            drop(agent);
+        };
+        let (result, ()) = tokio::join!(run_stream(io, &mut screen, &mut helper_sink, &ui), test);
+        assert_eq!(result, Ok(()));
+        assert!(sink.calls().is_empty());
+        assert_eq!(dialog.open(), 0);
+        assert!(screen.captured().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_monitor_switch_while_asking_is_used_after_allow() {
+        let (mut agent, io) = pair();
+        let mut screen = FakeScreen::two_monitors();
+        let mut sink = FakeSink::default();
+        let (ui, _, _) = ui(Script::After(Duration::from_secs(5), Answer::Allow));
+        let test = async {
+            agent.start_with(Consent::Ask, DesktopMode::View, 1).await;
+            agent.send(&ToHelper::Monitor { id: 2 }.encode()).await;
+            assert!(matches!(agent.next().await, ToViewer::Screen { .. }));
+            drop(agent);
+        };
+        let (result, ()) = tokio::join!(run_stream(io, &mut screen, &mut sink, &ui), test);
+        assert_eq!(result, Ok(()));
+        assert_eq!(screen.captured().first(), Some(&2));
+    }
+
+    #[tokio::test]
+    async fn allow_setting_skips_the_dialog_but_not_the_indicator() {
+        let (mut agent, io) = pair();
+        let mut screen = FakeScreen::two_monitors();
+        let mut sink = FakeSink::default();
+        let (ui, dialog, indicator) = ui(Script::Answer(Answer::Deny));
+        let test = async {
+            agent.start_with(Consent::Allow, DesktopMode::View, 1).await;
+            assert!(matches!(agent.next().await, ToViewer::Screen { .. }));
+            assert!(indicator.visible());
+            drop(agent);
+        };
+        let (result, ()) = tokio::join!(run_stream(io, &mut screen, &mut sink, &ui), test);
+        assert_eq!(result, Ok(()));
+        assert!(
+            dialog.asked().is_empty(),
+            "no dialog with the allow setting"
+        );
+        assert_eq!(indicator.shown(), vec![DesktopMode::View]);
+    }
+
+    #[tokio::test]
+    async fn stop_on_the_indicator_ends_with_stopped_at_device() {
+        let (mut agent, io) = pair();
+        let mut screen = FakeScreen::two_monitors();
+        let mut sink = FakeSink::default();
+        let (ui, _, indicator) = ui(Script::Answer(Answer::Allow));
+        let test = async {
+            agent
+                .start_with(Consent::Ask, DesktopMode::Control, 1)
+                .await;
+            assert!(matches!(agent.next().await, ToViewer::Screen { .. }));
+            indicator.press_stop();
+            loop {
+                match agent.next().await {
+                    ToViewer::Frame { .. } => continue,
+                    other => {
+                        assert_eq!(other, ToViewer::End(EndReason::StoppedAtDevice));
+                        break;
+                    }
+                }
+            }
+        };
+        let (result, ()) = tokio::join!(run_stream(io, &mut screen, &mut sink, &ui), test);
+        assert!(result.unwrap_err().contains("Stop"));
+        assert!(!indicator.visible());
+    }
+
+    #[tokio::test]
+    async fn an_indicator_that_cannot_show_ends_the_stream_before_any_frame() {
+        let (mut agent, io) = pair();
+        let mut screen = FakeScreen::two_monitors();
+        let mut sink = FakeSink::default();
+        let (_, dialog, _) = ui(Script::Answer(Answer::Allow));
+        let ui = Ui {
+            dialog,
+            indicator: FakeIndicator::failing(),
+        };
+        let test = async {
+            agent.start_with(Consent::Allow, DesktopMode::View, 1).await;
+            assert_eq!(agent.next().await, ToViewer::End(EndReason::HelperGone));
+        };
+        let (result, ()) = tokio::join!(run_stream(io, &mut screen, &mut sink, &ui), test);
+        assert!(result.unwrap_err().contains("indicator"));
+        assert!(screen.captured().is_empty());
     }
 }
