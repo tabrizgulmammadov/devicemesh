@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ### Fixed
 
+- Windows `devicemesh-pair.ps1` gives a removed agent data folder its service rights again before pairing, and says so when the service stops right after it starts. Before, the service could not read its identity and stopped with no log.
 - `devicemesh-agent pair` signs in to the mail server first and stops with a clear message when the address or app password is wrong. Before, pairing finished and the service only logged "Mail not sent", so the bot never saw the device.
 - `devicemesh-bot init` and `set-mail-password` refuse a bot token or mail password that was not pasted whole. The Windows bot install script says to paste with a right click.
 - `devicemesh-bot` says that a needed variable such as `DEVICEMESH_BACKUP_PASSPHRASE` is not set or is empty, in place of a bare "set NAME".

@@ -27,6 +27,13 @@ try {
     $service = Get-Service -Name $Name -ErrorAction SilentlyContinue
     if (-not $service) { throw "The service $Name does not exist. Install the agent first." }
 
+    if (-not (Test-Path $DataDir)) {
+        # The folder carries the service's rights (install-agent.ps1). A removed folder needs them again,
+        # or the service cannot read its identity and stops at once.
+        & (Join-Path $PSHOME "powershell.exe") -NoProfile -ExecutionPolicy Bypass `
+            -File (Join-Path $PSScriptRoot "install-agent.ps1") -NoPair
+        if ($LASTEXITCODE -ne 0) { throw "install-agent.ps1 -NoPair failed ($LASTEXITCODE)." }
+    }
     if (-not (Test-Path (Join-Path $DataDir "secret"))) {
         Write-Host "Pair this device. In Telegram, send /pair to your bot and copy the dm1-... code."
         if (-not $Alias) { $Alias = Read-Host "Device name (alias)" }
@@ -47,6 +54,10 @@ try {
     & sc.exe config $Name start= auto | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "sc.exe config failed ($LASTEXITCODE)." }
     if ((Get-Service -Name $Name).Status -ne "Running") { Start-Service -Name $Name }
+    Start-Sleep -Seconds 5
+    if ((Get-Service -Name $Name).Status -eq "Stopped") {
+        throw "$Name stopped right after it started. Run install-agent.ps1 -NoPair in this folder, then this script again."
+    }
     Write-Host "$Name started. Approve the device in Telegram if it is new."
     $status = 0
 } catch {
