@@ -51,7 +51,7 @@ connection, local files, and the release pipeline.
 | L6 | Low | `apps/telegram-bot/src/lib.rs:787` | `/start <token>` moves the owner with no message to the old owner chat. **Fixed:** the old owner chat gets a message. |
 | L7 | Low | `scripts/install/linux/devicemesh-pair.sh:45`, macOS and Windows pair scripts | The pairing code is on the command line. **Fixed:** the scripts pass it in `DEVICEMESH_PAIR_CODE`; `pair` reads it there when no code argument is given. |
 | L8 | Low | `apps/agent/src/main.rs:203-204` | `pair` does not show the controller fingerprint. **Fixed:** `pair` prints it and asks the user to compare it with the one the bot host printed. |
-| L9 | Low | `crates/release/src/lib.rs` `accept` | The caller gives the file name and the version as two values. They can disagree. |
+| L9 | Low | `crates/release/src/lib.rs` `accept` | The caller gives the file name and the version as two values. They can disagree. **Fixed:** `accept` builds the name from the version (commit 6de7135); test `crates/release/tests/accept.rs`. |
 
 ### M1. Old private keys stay on disk after rotation
 
@@ -190,7 +190,7 @@ Fix plan:
 
 | ID | Where | Note |
 |----|-------|------|
-| N1 | `crates/protocol/src/pairing.rs:9` | `PairingCode` derives `Debug`, which prints the secret. Use a manual `Debug` that hides it. |
+| N1 | `crates/protocol/src/pairing.rs:9` | `PairingCode` derives `Debug`, which prints the secret. Use a manual `Debug` that hides it. **Fixed.** |
 | N2 | protocol, agent, bot | Key bytes are not zeroed after use. Consider `zeroize`. |
 | N3 | `crates/protocol/src/sealed.rs:5`, `63`, `112` | The Ed25519 controller key also makes the X25519 key. The KDF is HMAC-SHA256 with a fixed key. This is acceptable. HKDF with a context is cleaner. |
 | N4 | `crates/protocol/src/sealed.rs` `from_mail` | Mail without the sealed marker falls back to plain armor. Remove the fallback when no old agent needs it. |
