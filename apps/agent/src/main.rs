@@ -244,6 +244,16 @@ fn run(mut args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             };
             let password = std::env::var("DEVICEMESH_MAIL_PASSWORD")
                 .map_err(|_| "set DEVICEMESH_MAIL_PASSWORD to the mailbox app password")?;
+            // Sign in once now: a wrong address or app password would otherwise only show
+            // as retries in service.log, and the bot would never see the device.
+            smtp_transport(&smtp, &mail, &password)?
+                .test_connection()
+                .map_err(|e| {
+                    format!(
+                        "mail sign-in for {mail} failed: {e}. Check the SMTP server, the bot's \
+                         mailbox address and that account's app password; nothing was saved"
+                    )
+                })?;
             let out = pair(
                 &paths,
                 PairInput {
