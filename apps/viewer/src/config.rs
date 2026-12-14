@@ -1,10 +1,14 @@
 //! The viewer key (ADR 0026, Decision 3). Made once, kept in the `secret` file of the config
 //! directory, mode 0600 on Unix. The owner adds its public half to the bot with `/viewer add`.
 //! The private key is never shown or logged.
+//!
+//! The pinned bot key (threat T31): the `controller` file of the same directory holds the public
+//! controller key of the owner's bot, pinned the first time the owner trusts a link. Deleting the
+//! file (or Forget bot key in the window) makes the viewer ask again with the next link.
 
 use devicemesh_protocol::{
-    SigningKey, fingerprint, generate_signing_key, key_to_text, secret_key_from_text,
-    secret_key_to_text,
+    SigningKey, VerifyingKey, fingerprint, generate_signing_key, key_from_text, key_to_text,
+    secret_key_from_text, secret_key_to_text,
 };
 use devicemesh_store::{Loaded, load_json, save_secret_json};
 use serde::{Deserialize, Serialize};
@@ -48,6 +52,66 @@ pub fn load_or_create(dir: &Path) -> Result<SigningKey, String> {
             Ok(key)
         }
     }
+}
+
+/// The file of the pinned bot key.
+pub fn controller_path(dir: &Path) -> PathBuf {
+    dir.join("controller")
+}
+
+#[derive(Serialize, Deserialize)]
+struct ControllerFile {
+    /// The bot's public controller key, base64url.
+    controller_key: String,
+    /// Unix milliseconds.
+    pinned_at: u64,
+}
+
+/// The pinned bot key, or `None` before the first trusted link.
+pub fn pinned_controller(dir: &Path) -> Result<Option<VerifyingKey>, String> {
+    let path = controller_path(dir);
+    let damaged = || {
+        format!(
+            "The bot key file {} is damaged. Delete it, then open the link again: the viewer \
+             asks you to compare the bot key again.",
+            path.display()
+        )
+    };
+    match load_json::<ControllerFile>(&path).map_err(|e| format!("{}: {e}", path.display()))? {
+        Loaded::Primary(f) | Loaded::Backup(f) => key_from_text(&f.controller_key)
+            .map(Some)
+            .map_err(|_| damaged()),
+        Loaded::Corrupt => Err(damaged()),
+        Loaded::Missing => Ok(None),
+    }
+}
+
+/// Pin the bot key. Only after the owner compared its fingerprint with the bot's.
+pub fn pin_controller(dir: &Path, key: &VerifyingKey, now_ms: u64) -> Result<(), String> {
+    let path = controller_path(dir);
+    let fail = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+    make_private_dir(dir).map_err(|e| fail(&e))?;
+    let file = ControllerFile {
+        controller_key: key_to_text(key),
+        pinned_at: now_ms,
+    };
+    // No `.bak` stays, so deleting the file is enough to forget the key.
+    save_secret_json(&path, &file).map_err(|e| fail(&e))
+}
+
+/// Forget the bot key, for example after the bot's controller key changed (ADR 0019).
+pub fn forget_controller(dir: &Path) -> Result<(), String> {
+    let path = controller_path(dir);
+    let mut bak = path.clone().into_os_string();
+    bak.push(".bak");
+    for p in [path.clone(), PathBuf::from(bak)] {
+        match std::fs::remove_file(&p) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("{}: {e}", p.display())),
+        }
+    }
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -110,6 +174,52 @@ mod tests {
             assert_eq!(mode(&dir), 0o700);
         }
         std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn the_bot_key_is_pinned_read_back_and_forgotten() {
+        let dir = temp_dir();
+        assert_eq!(pinned_controller(&dir).unwrap(), None);
+        let bot = SigningKey::from_bytes(&[4; 32]).verifying_key();
+        pin_controller(&dir, &bot, 1).unwrap();
+        assert_eq!(pinned_controller(&dir).unwrap(), Some(bot));
+        // A second pin leaves no backup copy that would bring the old key back after Forget.
+        let other = SigningKey::from_bytes(&[5; 32]).verifying_key();
+        pin_controller(&dir, &other, 2).unwrap();
+        assert_eq!(pinned_controller(&dir).unwrap(), Some(other));
+        forget_controller(&dir).unwrap();
+        assert_eq!(pinned_controller(&dir).unwrap(), None);
+        // Forgetting twice is fine.
+        forget_controller(&dir).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            pin_controller(&dir, &bot, 3).unwrap();
+            let mode = std::fs::metadata(controller_path(&dir))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_damaged_bot_key_file_is_an_error_not_a_first_use() {
+        let dir = temp_dir();
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(controller_path(&dir), b"not json").unwrap();
+        let err = pinned_controller(&dir).unwrap_err();
+        assert!(err.contains("damaged"), "{err}");
+        std::fs::write(
+            controller_path(&dir),
+            br#"{"controller_key":"short","pinned_at":1}"#,
+        )
+        .unwrap();
+        assert!(pinned_controller(&dir).unwrap_err().contains("damaged"));
+        forget_controller(&dir).unwrap();
+        assert_eq!(pinned_controller(&dir).unwrap(), None);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

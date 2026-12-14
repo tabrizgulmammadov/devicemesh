@@ -10,6 +10,7 @@ use devicemesh_bot::dial::{self, Target as DialTarget};
 use devicemesh_protocol::Target;
 use devicemesh_protocol::*;
 use devicemesh_view::session::{Ended, Session, Status, parse_link};
+use devicemesh_view::trust::{check_link, confirm};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
@@ -218,13 +219,32 @@ async fn grant(d: &Device, viewer: &SigningKey, mode: DesktopMode) -> String {
         mode,
         addrs: d.target.addrs.clone(),
         relay: None,
+        name: "TEST-PC".into(),
+        expires_at: grant.expires_at,
     }
+    .sign(&d.controller)
     .to_url()
 }
 
+/// Open a link as the window does: check it, press Connect (which pins the bot key on this
+/// first use), then dial.
 fn open(viewer: &SigningKey, link: &str) -> Session {
-    let link = parse_link(link).unwrap();
-    Session::start(&tokio::runtime::Handle::current(), viewer, &link, || {})
+    let dir = std::env::temp_dir().join(format!(
+        "dm-view-session-{}-{}",
+        std::process::id(),
+        Uuid::new_v4()
+    ));
+    let checked = check_link(&dir, link, now_ms()).unwrap();
+    assert!(checked.first_use);
+    assert_eq!(checked.link.link.name, "TEST-PC");
+    confirm(&dir, &checked, now_ms()).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    Session::start(
+        &tokio::runtime::Handle::current(),
+        viewer,
+        &checked.link.link,
+        || {},
+    )
 }
 
 fn screen_and_frame() -> Vec<ToViewer> {
@@ -439,7 +459,7 @@ async fn bad_links_are_refused() {
     let d = start(screen_and_frame()).await;
     let viewer = generate_signing_key().unwrap();
     let link = grant(&d, &viewer, DesktopMode::View).await;
-    let mut wrong = parse_link(&link).unwrap();
+    let mut wrong = parse_link(&link).unwrap().link;
     wrong.device_key = generate_signing_key().unwrap().verifying_key();
     let s = Session::start(&tokio::runtime::Handle::current(), &viewer, &wrong, || {});
     assert!(

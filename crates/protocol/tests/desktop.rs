@@ -306,7 +306,7 @@ fn the_desktop_alpn_differs_from_the_command_alpn() {
 fn link() -> ViewerLink {
     ViewerLink {
         device_id: DeviceId(Uuid::from_u128(5)),
-        device_key: ViewerKeyless::key(),
+        device_key: SigningKey::from_bytes(&[9; 32]).verifying_key(),
         session_id: Uuid::from_u128(6),
         mode: DesktopMode::Control,
         addrs: vec![
@@ -314,49 +314,182 @@ fn link() -> ViewerLink {
             "[2001:db8::1]:47100".parse().unwrap(),
         ],
         relay: Some("https://relay.example.com/".into()),
+        name: "OFFICE-PC".into(),
+        expires_at: NOW + GRANT_TTL_MS,
     }
 }
 
-struct ViewerKeyless;
-impl ViewerKeyless {
-    fn key() -> VerifyingKey {
-        SigningKey::from_bytes(&[9; 32]).verifying_key()
-    }
+fn controller() -> SigningKey {
+    SigningKey::from_bytes(&[4; 32])
+}
+
+fn signed() -> SignedViewerLink {
+    link().sign(&controller())
 }
 
 #[test]
 fn viewer_link_round_trips_and_has_a_stable_form() {
-    let l = link();
+    let l = signed();
     let url = l.to_url();
     assert!(url.starts_with("devicemesh-view://connect?d=00000000-0000-0000-0000-000000000005&k="));
-    assert!(url.contains("&s=00000000-0000-0000-0000-000000000006&m=control&a=10.0.0.2:47100&a=[2001:db8::1]:47100&r="));
-    assert_eq!(ViewerLink::parse(&url).unwrap(), l);
-    // A newer bot may add fields.
-    assert_eq!(ViewerLink::parse(&format!("{url}&x=1")).unwrap(), l);
-    let no_relay = ViewerLink { relay: None, ..l };
-    assert_eq!(ViewerLink::parse(&no_relay.to_url()).unwrap(), no_relay);
+    assert!(url.contains(&format!(
+        "&s=00000000-0000-0000-0000-000000000006&m=control&e={}&n=T0ZGSUNFLVBD\
+         &a=10.0.0.2:47100&a=[2001:db8::1]:47100&r=",
+        NOW + GRANT_TTL_MS
+    )));
+    assert!(url.contains(&format!(
+        "&c={}&g=",
+        key_to_text(&controller().verifying_key())
+    )));
+    assert_eq!(SignedViewerLink::parse(&url).unwrap(), l);
+    // A newer bot may add fields; the signature does not cover them.
+    assert_eq!(SignedViewerLink::parse(&format!("{url}&x=1")).unwrap(), l);
+    let no_relay = ViewerLink {
+        relay: None,
+        ..link()
+    }
+    .sign(&controller());
+    assert_eq!(
+        SignedViewerLink::parse(&no_relay.to_url()).unwrap(),
+        no_relay
+    );
+    assert!(url.len() < MAX_LINK_LEN);
+}
+
+#[test]
+fn a_signed_link_verifies_with_its_controller_key() {
+    let l = SignedViewerLink::parse(&signed().to_url()).unwrap();
+    let pinned = controller().verifying_key();
+    assert_eq!(l.controller, pinned);
+    // First use, nothing pinned: the signature must still hold for the key in the link.
+    assert_eq!(l.check(None, NOW), Ok(()));
+    assert_eq!(l.check(Some(&pinned), NOW), Ok(()));
+    // Up to the clock skew after the expiry.
+    let end = NOW + GRANT_TTL_MS;
+    assert_eq!(l.check(Some(&pinned), end + CLOCK_SKEW_MS), Ok(()));
+}
+
+#[test]
+fn every_signed_field_is_covered() {
+    let pinned = controller().verifying_key();
+    let changes: &[fn(&mut ViewerLink)] = &[
+        |l| l.device_id = DeviceId(Uuid::from_u128(50)),
+        |l| l.device_key = SigningKey::from_bytes(&[8; 32]).verifying_key(),
+        |l| l.session_id = Uuid::from_u128(60),
+        |l| l.mode = DesktopMode::View,
+        |l| l.addrs[0] = "203.0.113.7:47100".parse().unwrap(),
+        |l| l.addrs.reverse(),
+        |l| {
+            l.addrs.pop();
+        },
+        |l| l.relay = Some("https://evil.example.com/".into()),
+        |l| l.relay = None,
+        |l| l.name = "HOME-PC".into(),
+        |l| l.expires_at += 1,
+    ];
+    for (i, change) in changes.iter().enumerate() {
+        let mut l = signed();
+        change(&mut l.link);
+        // Through the URL too, as a crafted link would come.
+        let l = SignedViewerLink::parse(&l.to_url()).unwrap();
+        assert_eq!(
+            l.check(Some(&pinned), NOW),
+            Err(LinkRefusal::BadSignature),
+            "change {i}"
+        );
+        assert_eq!(l.check(None, NOW), Err(LinkRefusal::BadSignature), "{i}");
+    }
+}
+
+#[test]
+fn a_changed_signature_or_controller_key_is_refused() {
+    let url = signed().to_url();
+    let (head, sig) = url.rsplit_once("&g=").unwrap();
+    let first = if sig.starts_with('A') { 'B' } else { 'A' };
+    let bent = format!("{head}&g={first}{}", &sig[1..]);
+    let l = SignedViewerLink::parse(&bent).unwrap();
+    assert_eq!(l.check(None, NOW), Err(LinkRefusal::BadSignature));
+    // Another key in `c` with the old signature.
+    let other = SigningKey::from_bytes(&[8; 32]).verifying_key();
+    let swapped = url.replace(
+        &key_to_text(&controller().verifying_key()),
+        &key_to_text(&other),
+    );
+    let l = SignedViewerLink::parse(&swapped).unwrap();
+    assert_eq!(l.check(None, NOW), Err(LinkRefusal::BadSignature));
+}
+
+#[test]
+fn a_link_from_another_controller_is_refused_after_the_pin() {
+    // A crafted link: valid in itself, signed by the attacker's own key.
+    let attacker = SigningKey::from_bytes(&[7; 32]);
+    let l = SignedViewerLink::parse(&link().sign(&attacker).to_url()).unwrap();
+    assert_eq!(l.check(None, NOW), Ok(()));
+    let pinned = controller().verifying_key();
+    assert_eq!(
+        l.check(Some(&pinned), NOW),
+        Err(LinkRefusal::OtherController)
+    );
+}
+
+#[test]
+fn an_expired_link_is_refused() {
+    let l = signed();
+    let pinned = controller().verifying_key();
+    let end = NOW + GRANT_TTL_MS;
+    assert_eq!(
+        l.check(Some(&pinned), end + CLOCK_SKEW_MS + 1),
+        Err(LinkRefusal::Expired)
+    );
+    // Longer than a grant can last: a clock far behind, or not a grant's link.
+    let early = NOW - CLOCK_SKEW_MS - 1;
+    assert_eq!(l.check(Some(&pinned), early), Err(LinkRefusal::BadLifetime));
+}
+
+#[test]
+fn signing_keeps_the_link_within_its_limits() {
+    let long = ViewerLink {
+        // 100 two-byte letters: 200 bytes.
+        name: "é".repeat(100),
+        addrs: (0..MAX_LINK_ADDRS + 3)
+            .map(|i| format!("10.0.0.{i}:47100").parse().unwrap())
+            .collect(),
+        ..link()
+    }
+    .sign(&controller());
+    assert_eq!(long.link.addrs.len(), MAX_LINK_ADDRS);
+    assert_eq!(long.link.name, "é".repeat(MAX_LINK_NAME / 2));
+    let back = SignedViewerLink::parse(&long.to_url()).unwrap();
+    assert_eq!(back.check(None, NOW), Ok(()));
 }
 
 #[test]
 fn bad_viewer_links_are_refused() {
-    let url = link().to_url();
+    let url = signed().to_url();
+    let (unsigned, _) = url.split_once("&c=").unwrap();
     let bad = [
         url.replace("devicemesh-view://", "https://"),
         url.replace("m=control", "m=admin"),
         url.replace("&s=", "&s=x&s="),
         url.replace("a=10.0.0.2:47100", "a=10.0.0.2"),
+        url.replace("&e=", "&e=x"),
+        url.replace("&n=", "&n=%"),
         format!("{url}&d=00000000-0000-0000-0000-000000000005"),
+        format!("{url}&c=AAAA"),
+        // A link without a signature, as an older bot made them.
+        unsigned.to_owned(),
         ViewerLink {
             addrs: vec![],
             relay: None,
             ..link()
         }
+        .sign(&controller())
         .to_url(),
         format!("{url}{}", "&a=10.0.0.9:1".repeat(MAX_LINK_ADDRS)),
         format!("{url}&y={}", "z".repeat(MAX_LINK_LEN)),
     ];
     for b in bad {
-        assert!(ViewerLink::parse(&b).is_err(), "{b}");
+        assert!(SignedViewerLink::parse(&b).is_err(), "{b}");
     }
 }
 
