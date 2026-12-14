@@ -151,6 +151,16 @@ pub fn label(device: DeviceId) -> String {
     format!("DeviceMesh/Devices/{device}")
 }
 
+/// The IMAP search for new DeviceMesh mail. Agents send from the mailbox to itself, so mail
+/// from any other sender is noise. `From` can be forged: the envelope signature stays the control (audit M3).
+fn search(after: u32, from: &str) -> String {
+    let from = from.replace('\\', "\\\\").replace('"', "\\\"");
+    format!(
+        "UID {}:* SUBJECT \"[DeviceMesh]\" FROM \"{from}\"",
+        after + 1
+    )
+}
+
 fn uid_set(uids: &[u32]) -> String {
     uids.iter()
         .map(u32::to_string)
@@ -285,10 +295,7 @@ pub async fn fetch_new(
         let after = pos
             .filter(|p| p.uid_validity == uid_validity)
             .map_or(0, |p| p.last_uid);
-        let found = session
-            .uid_search(format!("UID {}:* SUBJECT \"[DeviceMesh]\"", after + 1))
-            .await
-            .map_err(err)?;
+        let found = session.uid_search(search(after, user)).await.map_err(err)?;
         let uids = next_uids(pos, uid_validity, found);
         let mut messages = Vec::with_capacity(uids.len());
         if !uids.is_empty() {
@@ -389,6 +396,18 @@ pub async fn add_views<T: Stream>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_search_keeps_only_mail_from_the_mailbox_and_quotes_the_address() {
+        assert_eq!(
+            search(41, "owner@example.com"),
+            r#"UID 42:* SUBJECT "[DeviceMesh]" FROM "owner@example.com""#
+        );
+        assert_eq!(
+            search(0, r#"a"b\c"#),
+            r#"UID 1:* SUBJECT "[DeviceMesh]" FROM "a\"b\\c""#
+        );
+    }
 
     #[test]
     fn header_is_read_from_the_header_section_only() {

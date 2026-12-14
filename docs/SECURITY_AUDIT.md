@@ -41,7 +41,7 @@ connection, local files, and the release pipeline.
 |----|----------|-------|---------|
 | M1 | Medium | `crates/store/src/lib.rs:53-66`, `apps/agent/src/node.rs:230-290` (`rotate`, `finish_rotation`), `apps/telegram-bot/src/setup.rs:326-334` | Old private keys stay in `secret.json.bak` after key rotation. **Fixed:** `save_secret_json` (ADR 0008 amendment). |
 | M2 | Medium | `apps/telegram-bot/src/main.rs:112-141`, `apps/telegram-bot/src/lib.rs:1305`, `881`, `1337` | The live Mini App gets the pairing code in its response. **Fixed:** the page gets "The pairing code is in the chat." |
-| M3 | Medium | `apps/telegram-bot/src/mail.rs:289`, `docs/adr/0004-device-identity-and-pairing.md:66`, `docs/THREAT_MODEL.md` T1/T11 | Anyone can put mail in the bot's queue. The docs say a mail proves the app password. |
+| M3 | Medium | `apps/telegram-bot/src/mail.rs:289`, `docs/adr/0004-device-identity-and-pairing.md:66`, `docs/THREAT_MODEL.md` T1/T11 | Anyone can put mail in the bot's queue. The docs say a mail proves the app password. **Fixed:** docs corrected; the IMAP search keeps only mail from the mailbox; reads stay capped at 200 mails of 128 KiB. |
 | M4 | Medium | `.github/workflows/release.yml:25-235`, `ci.yml`, `bot-service.yml` | Actions use mutable tags in jobs whose output gets signed. |
 | L1 | Low | `apps/telegram-bot/src/registry.rs:65`, `249` | Held events for a pending device have no limit and go to `state.json`. |
 | L2 | Low | `crates/store/src/lib.rs:188`, `255-261`, `crates/store/src/log.rs:67` | Private files can get a wrong mode. Journals and logs have no 0600 mode. |
