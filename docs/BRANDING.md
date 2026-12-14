@@ -80,7 +80,7 @@ Not planned now: an icon and a version resource inside `devicemesh-agent.exe` it
 
 | Repository | Description | Topics |
 |------------|-------------|--------|
-| `devicemesh` (private until the first release) | Manage your own Windows, Linux and macOS devices from Telegram. Self-hosted: signed commands over direct P2P, signed events through your mailbox. No central server. | `rust`, `telegram-bot`, `device-management`, `remote-management`, `self-hosted`, `p2p`, `iroh`, `quic`, `ed25519`, `windows`, `linux`, `macos` |
+| `devicemesh` (public since 2026-12-14) | Manage your own Windows, Linux and macOS devices from Telegram. Self-hosted: signed commands over direct P2P, signed events through your mailbox. No central server. | `rust`, `telegram-bot`, `device-management`, `remote-management`, `self-hosted`, `p2p`, `iroh`, `quic`, `ed25519`, `windows`, `linux`, `macos` |
 | `devicemesh-miniapp` (public, GitHub Pages) | Telegram Mini App for DeviceMesh: a static page that sends button actions to your own bot. No server, no data storage. | `telegram-mini-app`, `telegram`, `github-pages`, `static-site`, `devicemesh` |
 
 GitHub has no API for the social preview image. Upload `assets/brand/social-preview.png` in the repository Settings > General > Social preview.
