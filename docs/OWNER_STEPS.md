@@ -55,6 +55,8 @@ Each decision only needs your answer in the chat.
 
 ## 4. One device per OS
 
+Status: Windows ✅ on 2026-12-14 (`tabriz/work-pc`, from the v0.1.0 setup). Linux and macOS are open.
+
 On each OS:
 
 1. Download the package for the OS from [devicemesh-releases](https://github.com/tabrizgulmammadov/devicemesh-releases/releases/latest) with its `.minisig2` file, and check it as its README says.
