@@ -729,6 +729,7 @@ impl Bot {
                     u.chat_id,
                     format!(
                         "{name} did not answer with {} in {} minutes. It last reported {running}. \
+                         A new agent that does not reach me within 10 minutes is rolled back. \
                          Send /status {name} to check it, or install the package by hand.",
                         u.version,
                         UPDATE_WAIT_MS / 60_000
