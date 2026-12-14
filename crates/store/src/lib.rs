@@ -81,6 +81,21 @@ pub fn save_json(path: &Path, value: &impl Serialize) -> Result<(), StoreError> 
     write_atomic(path, &bytes)
 }
 
+/// [`save_json`] for a file with private keys. After a good write no `.bak` copy stays, so a key
+/// that rotation replaced does not stay on disk (audit M1). A crash during the write still leaves
+/// one readable copy. A damaged file then has no fallback: restore it from a backup.
+pub fn save_secret_json(path: &Path, value: &impl Serialize) -> Result<(), StoreError> {
+    save_json(path, value)?;
+    match fs::remove_file(with_suffix(path, ".bak")) {
+        Ok(()) => {
+            sync_dir(path);
+            Ok(())
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
 /// Result of loading a state file.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Loaded<T> {

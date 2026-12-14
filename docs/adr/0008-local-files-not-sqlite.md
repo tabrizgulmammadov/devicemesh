@@ -69,3 +69,7 @@ The requirements name `~/.config/devicemesh/`. That is a user-level path. A serv
 ## Revisit
 
 Move to SQLite if the bot needs queries over history that are slow with files, for example more than 100 devices.
+
+## Amendment (security audit M1, 2026-12-14)
+
+The `secret` file keeps no `.bak` copy. `save_secret_json` writes it like any state file, then removes the `.bak` file after the good write, so a key that rotation replaced (ADR 0019) does not stay on disk. A crash during the write still leaves one readable copy. A damaged `secret` file has no fallback: restore it from a backup (ADR 0022).
