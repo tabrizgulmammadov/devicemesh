@@ -166,7 +166,18 @@ fn data_of(keys: &Keys, label: &str) -> String {
 #[test]
 fn every_button_round_trips_in_64_bytes_and_other_data_is_refused() {
     let id = DeviceId::new();
-    let mut taps = vec![Tap::Home, Tap::Pair, Tap::Device(id)];
+    let viewer = generate_signing_key().unwrap().verifying_key();
+    let mut taps = vec![
+        Tap::Home,
+        Tap::Pair,
+        Tap::Device(id),
+        Tap::Desktop(id),
+        Tap::DesktopYes(id, u64::MAX),
+        Tap::DesktopYes(id, 0),
+        Tap::DesktopNo,
+        Tap::ViewerYes(viewer),
+        Tap::ViewerNo,
+    ];
     for (op, probe) in [
         (Op::Status, false),
         (Op::Uptime, false),
@@ -210,6 +221,11 @@ fn every_button_round_trips_in_64_bytes_and_other_data_is_refused() {
         &format!("a:u:{id}"),
         &format!("a:u0.3:{id}"),
         &format!("a:uv0.3.0:{id}"),
+        &format!("xy:{id}:ABCD000000000000"),
+        &format!("xy:{id}:abcd"),
+        &format!("xy:{id}:+bcd000000000000"),
+        "xn:x",
+        &format!("x:{id}:more"),
     ] {
         assert_eq!(Tap::parse(bad), None, "{bad:?}");
     }

@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 - Network lab: `scripts/lab/nat-lab.sh` runs a real agent behind real NAT rules in Linux network namespaces (symmetric NAT, CGNAT, UDP blocked, IPv6, a bot behind its own NAT) and dials it from the bot.
 - Protocol for the remote desktop (ADR 0026, step 2): the `desktop_grant` and `desktop_stop` operations and the viewer-to-agent message format. Remote desktop in the agent, off by default (`remote_desktop` in `config.toml`): it keeps grants, checks the viewer key, runs one session at a time and relays screen and input. The helper that captures the screen is not built yet.
+- Remote desktop in the bot (ADR 0026, step 6): `/viewer add CODE` adds a viewer after you compare its fingerprint and tap Yes, `/viewer` lists them, `/viewer revoke FINGERPRINT` removes one. `/desktop NAME [view|control]` sends a grant for a stored viewer and answers with a `devicemesh-view://` link that works once within 10 minutes; `control` asks first. `/desktop NAME stop` ends a session. The device menu has a Remote desktop button for view.
 
 ### Changed
 

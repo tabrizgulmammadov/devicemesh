@@ -5,7 +5,7 @@
 use crate::registry::{AuthState, DeviceRecord};
 use crate::telegram::CallbackQuery;
 use crate::{Bot, BotError, CONFIRM_TTL_MS, Keys, alias, op_name, shown};
-use devicemesh_protocol::{DeviceId, Op, fingerprint, key_from_text};
+use devicemesh_protocol::{DeviceId, Op, VerifyingKey, fingerprint, key_from_text, key_to_text};
 use devicemesh_release::Version;
 
 /// Most device buttons on the first view; `/devices` lists all.
@@ -29,6 +29,14 @@ pub enum Tap {
     Read(Op, bool, DeviceId),
     Ask(Act, DeviceId),
     Yes(Act, DeviceId),
+    /// Remote desktop, view only, with the one stored viewer (ADR 0026).
+    Desktop(DeviceId),
+    /// Yes to a `/desktop NAME control` question: the device and the viewer's fingerprint as a number.
+    DesktopYes(DeviceId, u64),
+    DesktopNo,
+    /// Yes to a `/viewer add` question, for this viewer key.
+    ViewerYes(VerifyingKey),
+    ViewerNo,
 }
 
 const READS: [(&str, Op, bool); 5] = [
@@ -71,6 +79,11 @@ impl Tap {
             Self::Read(op, probe, id) => format!("r:{}:{id}", read(op, probe).unwrap_or("?")),
             Self::Ask(a, id) => format!("a:{}:{id}", act_code(a)),
             Self::Yes(a, id) => format!("y:{}:{id}", act_code(a)),
+            Self::Desktop(id) => format!("x:{id}"),
+            Self::DesktopYes(id, print) => format!("xy:{id}:{print:016x}"),
+            Self::DesktopNo => "xn".into(),
+            Self::ViewerYes(key) => format!("vy:{}", key_to_text(&key)),
+            Self::ViewerNo => "vn".into(),
         }
     }
 
@@ -84,6 +97,19 @@ impl Tap {
         Some(match (parts.next()?, parts.next(), parts.next()) {
             ("m", None, None) => Self::Home,
             ("p", None, None) => Self::Pair,
+            ("x", Some(id), None) => Self::Desktop(device(id)?),
+            ("xy", Some(id), Some(print)) => {
+                let tag = u64::from_str_radix(print, 16).ok()?;
+                (format!("{tag:016x}") == print).then_some(())?;
+                Self::DesktopYes(device(id)?, tag)
+            }
+            ("xn", None, None) => Self::DesktopNo,
+            ("vy", Some(key), None) => {
+                let k = key_from_text(key).ok()?;
+                (key_to_text(&k) == key).then_some(())?;
+                Self::ViewerYes(k)
+            }
+            ("vn", None, None) => Self::ViewerNo,
             ("d", Some(id), None) => Self::Device(device(id)?),
             ("r", Some(code), Some(id)) => {
                 let (_, op, probe) = READS.iter().find(|r| r.0 == code)?;
@@ -129,7 +155,7 @@ fn button(text: &str, tap: Tap) -> (String, String) {
 }
 
 /// "5 min ago". 0 is "never".
-fn ago(now_ms: u64, at: u64) -> String {
+pub(crate) fn ago(now_ms: u64, at: u64) -> String {
     if at == 0 {
         return "never".into();
     }
@@ -189,7 +215,12 @@ impl Bot {
     }
 
     /// One device: its details and the buttons its state allows. `head` goes on top.
-    fn menu_device(&self, id: DeviceId, head: Option<String>, now_ms: u64) -> (String, Keys) {
+    pub(crate) fn menu_device(
+        &self,
+        id: DeviceId,
+        head: Option<String>,
+        now_ms: u64,
+    ) -> (String, Keys) {
         let Some(d) = self.state.registry.get(id) else {
             let (text, keys) = self.menu_home(now_ms);
             return (
@@ -239,7 +270,10 @@ impl Bot {
                     read("Net diag", Op::NetDiag, false),
                     read("Public IP", Op::PublicIp, false),
                 ],
-                vec![read("Connection test", Op::Uptime, true)],
+                vec![
+                    read("Connection test", Op::Uptime, true),
+                    button("Remote desktop", Tap::Desktop(id)),
+                ],
                 vec![
                     ask("Restart", Act::Power(Op::Restart)),
                     ask("Shut down", Act::Power(Op::Shutdown)),
@@ -360,6 +394,18 @@ impl Bot {
                 None
             }
             Some(Tap::Device(id)) => Some(self.menu_device(id, None, now_ms)),
+            Some(
+                t @ (Tap::Desktop(_)
+                | Tap::DesktopYes(..)
+                | Tap::DesktopNo
+                | Tap::ViewerYes(_)
+                | Tap::ViewerNo),
+            ) => {
+                let (r, n, v) = self.desktop_tap(update_id, chat, t, now_ms)?;
+                reply = r;
+                notice = n;
+                v
+            }
             Some(Tap::Read(op, probe, id)) => {
                 if auth(self, id) == Some(AuthState::Authorized) {
                     self.queue_dial(update_id, chat, op, id, now_ms, probe)?;

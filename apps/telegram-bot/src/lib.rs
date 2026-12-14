@@ -1,6 +1,7 @@
 //! `devicemesh-bot`: the owner's Telegram bot and controller.
 
 pub mod backup;
+pub mod desktop;
 pub mod dial;
 pub mod live;
 pub mod mail;
@@ -53,6 +54,9 @@ Text commands also work:\n\
 /rotatekey NAME: give a device a new key; the bot asks first\n\
 /update NAME X.Y.Z: install a signed release on a device; the bot asks first\n\
 /revoke NAME: revoke a device\n\
+/viewer: list your remote desktop viewers; /viewer add CODE, /viewer revoke FINGERPRINT\n\
+/desktop NAME: view the screen in DeviceMesh Viewer; /desktop NAME control asks first, \
+/desktop NAME stop ends a session\n\
 /help: show this text";
 
 /// Bot profile (`devicemesh-bot profile`). Limits from the Bot API: name 64, short 120, description 512.
@@ -65,7 +69,7 @@ and go directly to the device.\n\n\
 This is a private bot. It answers only the Telegram account that set it up and ignores everyone else.";
 
 /// Command menu, shown only in the owner's chat. Every entry is a command that `handle` knows.
-pub const COMMANDS: [(&str, &str); 15] = [
+pub const COMMANDS: [(&str, &str); 17] = [
     ("menu", "Buttons for every device and action"),
     ("devices", "List your devices"),
     ("status", "Status of a device: /status NAME"),
@@ -83,6 +87,11 @@ pub const COMMANDS: [(&str, &str); 15] = [
     ("pair", "Create a code to pair one new device"),
     ("approve", "Approve a paired device: /approve DEVICE-ID"),
     ("revoke", "Revoke a device: /revoke NAME"),
+    (
+        "desktop",
+        "Remote desktop: /desktop NAME [view|control|stop]",
+    ),
+    ("viewer", "Your viewers: /viewer, /viewer add CODE"),
     ("help", "Show help"),
 ];
 
@@ -100,6 +109,9 @@ pub struct State {
     pub schema_version: u32,
     pub mail: Option<mail::MailPos>,
     pub registry: registry::Registry,
+    /// The viewer apps the owner added (ADR 0026). Absent in files of older bots.
+    #[serde(default)]
+    pub viewers: Vec<desktop::Viewer>,
 }
 
 impl State {
@@ -111,6 +123,7 @@ impl State {
             schema_version: STATE_SCHEMA_VERSION,
             mail: None,
             registry: registry::Registry::new(owner_id),
+            viewers: Vec::new(),
         };
         match load_json::<Self>(&paths.state())? {
             Loaded::Primary(s) | Loaded::Backup(s) if s.schema_version > STATE_SCHEMA_VERSION => {
@@ -215,6 +228,15 @@ enum Record {
         old_public_key: String,
         new_public_key: String,
         stranded: Vec<DeviceId>,
+        at: u64,
+    },
+    /// The owner said Yes to this viewer key (ADR 0026). Only such keys are named in a grant.
+    ViewerAdded {
+        key: String,
+        at: u64,
+    },
+    ViewerRevoked {
+        key: String,
         at: u64,
     },
 }
@@ -327,6 +349,10 @@ pub struct Bot {
     confirm: Option<(DeviceId, Op, u64)>,
     /// The last question from a menu button and its expiry (ADR 0025). In memory too.
     tap_confirm: Option<(menu::Act, DeviceId, u64)>,
+    /// The last `/viewer add` question: the viewer key and its expiry. In memory.
+    viewer_ask: Option<(String, u64)>,
+    /// The last `/desktop NAME control` question: device, viewer key, expiry. In memory.
+    desktop_ask: Option<(DeviceId, String, u64)>,
     /// The newest release the bot saw in `devicemesh-releases` ([`release::latest`]).
     pub latest_release: Option<devicemesh_release::Version>,
     /// Menu edits and press answers for the caller.
@@ -461,6 +487,14 @@ impl Bot {
                     }
                     Ok(())
                 }
+                Record::ViewerAdded { key, at } => {
+                    state.add_viewer(&key, at);
+                    Ok(())
+                }
+                Record::ViewerRevoked { key, .. } => {
+                    state.remove_viewer(&key);
+                    Ok(())
+                }
                 _ => Ok(()),
             };
         }
@@ -490,6 +524,8 @@ impl Bot {
             unfinished,
             confirm: None,
             tap_confirm: None,
+            viewer_ask: None,
+            desktop_ask: None,
             latest_release: None,
             updates: HashMap::new(),
             taps: Vec::new(),
@@ -641,6 +677,9 @@ impl Bot {
             self.op_messages.remove(&dial.command_id);
         }
         let text = match &result {
+            Ok(r) if matches!(r.op, Op::DesktopGrant(_) | Op::DesktopStop) => {
+                self.desktop_answer(dial, r).unwrap_or(text)
+            }
             Ok(r) if r.op == Op::RotateKey => match &r.state {
                 OpState::KeyRotated { rotation } => self
                     .key_rotated(device, rotation, r.seq, now_ms)?
@@ -976,6 +1015,13 @@ impl Bot {
             "/approve" => self.approve(arg.trim(), now_ms)?,
             "/revoke" => self.revoke(arg.trim(), now_ms)?,
             "/devices" => self.device_list(),
+            "/viewer" => self.viewer_command(arg.trim(), now_ms)?,
+            "/desktop" => {
+                match self.desktop_command(update.update_id, msg.chat.id, arg.trim(), now_ms)? {
+                    Some(text) => text,
+                    None => return Ok(None),
+                }
+            }
             // The Start button sends /start: the owner gets the menu.
             "/menu" | "/start" => {
                 let (text, keys) = self.menu_home(now_ms);

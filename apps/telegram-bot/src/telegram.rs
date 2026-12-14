@@ -184,6 +184,10 @@ impl Telegram {
         if let Some(m) = markup {
             req["reply_markup"] = m.clone();
         }
+        let code = code_entities(text);
+        if !code.is_empty() {
+            req["entities"] = code.into();
+        }
         let sent: Message = self.call("sendMessage", &req).await?;
         Ok(sent.message_id)
     }
@@ -313,6 +317,22 @@ impl Telegram {
             .await?;
         Ok(())
     }
+}
+
+/// A `pre` entity for each line that is a whole viewer link (ADR 0026). Telegram does not make
+/// a `devicemesh-view://` link clickable; a code block shows it whole and copies it with a tap.
+/// Offsets and lengths count UTF-16 code units (Bot API, `MessageEntity`).
+pub fn code_entities(text: &str) -> Vec<serde_json::Value> {
+    let mut out = Vec::new();
+    let mut offset = 0;
+    for line in text.split('\n') {
+        let length = line.encode_utf16().count();
+        if devicemesh_protocol::ViewerLink::parse(line).is_ok() && line.trim() == line {
+            out.push(serde_json::json!({ "type": "pre", "offset": offset, "length": length }));
+        }
+        offset += length + 1;
+    }
+    out
 }
 
 /// The buttons for one reply. `app_url`: the Mini App button (ADR 0011), on a reply keyboard.
