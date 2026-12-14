@@ -7,6 +7,7 @@ pub mod ops;
 pub mod power;
 pub mod slots;
 pub mod stun;
+pub mod update;
 
 use devicemesh_protocol::{
     Addresses, DeviceId, Envelope, EventId, KeyRotation, Kind, OwnerId, PairRequest, PairingCode,

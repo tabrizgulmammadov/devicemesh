@@ -14,6 +14,7 @@ usage:
   devicemesh-agent [--config DIR] send
   devicemesh-agent [--config DIR] run
   devicemesh-agent [--config DIR] service   (Windows: started by the service manager only)
+  devicemesh-agent [--config DIR] update-helper WORK   (started by the OS as root or SYSTEM only)
 
 The mail app password is read from the environment variable DEVICEMESH_MAIL_PASSWORD.";
 
@@ -224,6 +225,14 @@ fn run(mut args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         Some("run") => runtime()?.block_on(run_agent(paths, stop_signal())),
         #[cfg(windows)]
         Some("service") => run_service(&paths),
+        Some("update-helper") => {
+            let work = std::path::Path::new(args.get(1).ok_or(USAGE)?);
+            let outcome = devicemesh_agent::update::run(&paths.dir, work);
+            devicemesh_agent::update::report(work, &outcome, now_ms());
+            outcome
+                .map(|v| println!("Installed {v}."))
+                .map_err(Into::into)
+        }
         Some("id") => {
             let (secret, config) = load(&paths)?;
             println!("Device ID:   {}", secret.device_id);

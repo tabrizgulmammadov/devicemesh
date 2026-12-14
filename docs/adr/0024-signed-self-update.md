@@ -64,8 +64,8 @@ sequenceDiagram
     A->>B: Hello with the new version
 ```
 
-1. **Helper.** `devicemesh-updater`, a second small program in the same package. It has no network and no input but two fixed folders. It runs as root (Linux, macOS) or SYSTEM (Windows), only when started.
-2. **Trust.** The helper does not trust the agent. It copies the file and its signature from the update folder into a folder only it can write, and verifies them there with the release key in a root-owned file (`release.pub`, installed by the package). A compromised agent can start the helper, but it cannot make the helper install a file the release key did not sign, an older version or a file for another target.
+1. **Helper.** `devicemesh-agent --config DATA update-helper WORK`, the same root-owned program file in a second role, so the package and the release workflow stay as they are. It has no network and no input but two folders: the agent's update folder `DATA/update` and its own folder `WORK`. It runs as root (Linux, macOS) or SYSTEM (Windows), only when the OS starts it.
+2. **Trust.** The helper does not trust the agent. It reads only a version line from the update folder, builds the file name for its own OS and CPU itself, reads that file and its signature (regular files only, size-limited), checks them with the release key built into its own program file (from `docs/minisign.pub` at build time; the program file is root's, like a separate key file would be), and installs the checked copy from `WORK/files`, which only it can write. The outcome goes to `WORK/result`; the helper never writes into the agent's folder. A compromised agent can start the helper, but it cannot make the helper install a file the release key did not sign, an older version or a file for another target.
 3. **Start right.** The agent can only start the helper, the same way it asks for a restart today:
    - Linux: a oneshot unit `devicemesh-update.service`; the polkit rule allows `_devicemesh` to start that one unit.
    - Windows: a demand-start service `DeviceMeshUpdate` running as SYSTEM; its security descriptor lets the agent's service SID start it, nothing else.
