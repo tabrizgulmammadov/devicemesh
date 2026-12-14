@@ -4,7 +4,8 @@
 //! `FromHelper::Monitors`, and sends the monitors again when they change (checked every 2 s). For
 //! each `ToHelper::Open { nonce }` it opens a stream connection on its own thread, sends
 //! `FromHelper::Stream { nonce }` and runs the stream loop there. When the agent goes away the
-//! helper connects again, waiting longer after each failure.
+//! helper connects again, waiting longer after each failure. When an upgrade replaced its
+//! program file, it returns once no stream runs ([`crate::upgrade`]).
 
 use crate::capture::Capturer;
 use crate::consent::Ui;
@@ -14,6 +15,7 @@ use crate::input::InputSink;
 use crate::keys::Key;
 use crate::log;
 use crate::stream::run_stream;
+use crate::upgrade::{Program, StreamGuard, Streams};
 use devicemesh_protocol::{
     Button, EndReason, FromHelper, MAX_MONITORS, MAX_NAME, Monitor, SessionKind, ToHelper, ToViewer,
 };
@@ -166,15 +168,43 @@ pub fn fit(monitors: Vec<Monitor>) -> Vec<Monitor> {
         .collect()
 }
 
+/// The program file was replaced and no stream runs: exit with
+/// [`crate::upgrade::REPLACED`] so that the starter runs the new program.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Replaced;
+
+/// Connect, serve, and connect again, until `program` is replaced while no stream runs.
+pub async fn run(
+    endpoint: Endpoint,
+    hello: FromHelper,
+    backend: Arc<dyn Backend>,
+    ui: Ui,
+    program: Program,
+) -> Replaced {
+    let streams = Streams::default();
+    tokio::select! {
+        () = serve(&endpoint, &hello, &backend, &ui, &streams) => {}
+        () = program.replaced(&streams) => {}
+    }
+    log("the program file was replaced by an upgrade; exiting so that the new program starts");
+    Replaced
+}
+
 /// Connect, serve, and connect again, forever.
-pub async fn run(endpoint: Endpoint, hello: FromHelper, backend: Arc<dyn Backend>, ui: Ui) {
+async fn serve(
+    endpoint: &Endpoint,
+    hello: &FromHelper,
+    backend: &Arc<dyn Backend>,
+    ui: &Ui,
+    streams: &Streams,
+) {
     let mut wait = BACKOFF_FIRST;
     loop {
         let started = tokio::time::Instant::now();
         let result = match endpoint.connect().await {
             Ok(io) => match backend.capturer() {
                 Ok(mut lister) => {
-                    control(io, &hello, lister.as_mut(), &endpoint, &backend, &ui).await
+                    control(io, hello, lister.as_mut(), endpoint, backend, ui, streams).await
                 }
                 Err(e) => Err(format!("screen: {e}")),
             },
@@ -200,6 +230,7 @@ pub async fn control(
     endpoint: &Endpoint,
     backend: &Arc<dyn Backend>,
     ui: &Ui,
+    streams: &Streams,
 ) -> Result<(), String> {
     let (r, mut w) = tokio::io::split(io);
     let mut bodies = Bodies::new(r);
@@ -229,7 +260,10 @@ pub async fn control(
                 };
                 match ToHelper::decode(&body) {
                     Ok(ToHelper::Open { nonce }) => {
-                        open_stream(endpoint.clone(), nonce, backend.clone(), ui.clone());
+                        // Counted before the thread starts, so an upgrade check in between
+                        // already sees it.
+                        let guard = streams.start();
+                        open_stream(endpoint.clone(), nonce, backend.clone(), ui.clone(), guard);
                     }
                     Ok(other) => log(&format!("unexpected {other:?} on the control connection")),
                     Err(e) => return Err(format!("control: bad body: {e}")),
@@ -247,11 +281,18 @@ async fn send(w: &mut (impl AsyncWrite + Unpin), msg: &FromHelper) -> Result<(),
 }
 
 /// Start a stream on its own thread with its own runtime: the screen and input objects of the
-/// OS are made there and stay there.
-fn open_stream(endpoint: Endpoint, nonce: u64, backend: Arc<dyn Backend>, ui: Ui) {
+/// OS are made there and stay there. The guard counts the stream until the thread ends.
+fn open_stream(
+    endpoint: Endpoint,
+    nonce: u64,
+    backend: Arc<dyn Backend>,
+    ui: Ui,
+    guard: StreamGuard,
+) {
     let spawned = std::thread::Builder::new()
         .name("stream".into())
         .spawn(move || {
+            let _counted = guard;
             let runtime = match tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -385,6 +426,7 @@ mod tests {
         use crate::consent::Answer;
         use crate::consent::testing::{Script, ui};
         use crate::input::testing::FakeSink;
+        use crate::upgrade::Program;
         use devicemesh_protocol::{Consent, DesktopMode, Uuid};
         use std::path::PathBuf;
         use tokio::net::{UnixListener, UnixStream};
@@ -501,7 +543,17 @@ mod tests {
             let helper = async {
                 let io: Box<dyn Io> = Box::new(UnixStream::connect(&path).await.unwrap());
                 let mut lister = FakeScreen::two_monitors();
-                control(io, &hello, &mut lister, &endpoint, &backend, &dialog_ui).await
+                let streams = Streams::default();
+                control(
+                    io,
+                    &hello,
+                    &mut lister,
+                    &endpoint,
+                    &backend,
+                    &dialog_ui,
+                    &streams,
+                )
+                .await
             };
             let (result, ()) = tokio::join!(helper, agent);
             assert_eq!(result, Ok(()));
@@ -525,6 +577,7 @@ mod tests {
                 hello,
                 backend,
                 ui(Script::Silent).0,
+                Program::unwatched(),
             );
             let agent = async {
                 for _ in 0..2 {
@@ -538,9 +591,75 @@ mod tests {
                 }
             };
             tokio::select! {
-                () = helper => panic!("run never returns"),
+                _ = helper => panic!("run returns only after an upgrade"),
                 () = agent => {}
             }
+        }
+
+        /// What a package manager does: a new file renamed over the old one.
+        fn replace(path: &std::path::Path) {
+            let new = path.with_extension("new");
+            std::fs::write(&new, b"new program").unwrap();
+            std::fs::rename(&new, path).unwrap();
+        }
+
+        #[tokio::test]
+        async fn run_returns_after_an_upgrade_once_the_stream_ended() {
+            let dir = TempSocket::new();
+            let path = dir.path();
+            let program_file = dir.0.join("helper");
+            std::fs::write(&program_file, b"old program").unwrap();
+            let program = Program::at(program_file.clone(), Duration::from_millis(20));
+            let listener = UnixListener::bind(&path).unwrap();
+            let backend: Arc<dyn Backend> = Arc::new(Fake);
+            let hello = FromHelper::Hello {
+                os_session: "4".into(),
+                kind: SessionKind::Console,
+                user: String::new(),
+            };
+            // The helper's future is not `Send` (its screen lister lives across awaits).
+            let local = tokio::task::LocalSet::new();
+            local
+                .run_until(async {
+                    let mut helper = tokio::task::spawn_local(run(
+                        Endpoint::Unix(path.clone()),
+                        hello,
+                        backend,
+                        ui(Script::Silent).0,
+                        program,
+                    ));
+
+                    let (control, _) = listener.accept().await.unwrap();
+                    let (r, mut w) = tokio::io::split(control);
+                    let mut bodies = Bodies::new(r);
+                    assert!(matches!(
+                        FromHelper::decode(&next(&mut bodies).await).unwrap(),
+                        FromHelper::Hello { .. }
+                    ));
+                    write_body(&mut w, &ToHelper::Open { nonce: 7 }.encode())
+                        .await
+                        .unwrap();
+                    // The stream connection: the helper waits for the consent setting.
+                    let (stream, _) = listener.accept().await.unwrap();
+                    assert!(!helper.is_finished(), "returned without an upgrade");
+
+                    // Replaced while the stream runs: the helper stays.
+                    replace(&program_file);
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    assert!(
+                        !helper.is_finished(),
+                        "a running stream was cut for the upgrade"
+                    );
+                    // The stream ends: the helper returns.
+                    drop(stream);
+                    let replaced = tokio::time::timeout(Duration::from_secs(5), &mut helper)
+                        .await
+                        .expect("run returns after the stream ended")
+                        .unwrap();
+                    assert_eq!(replaced, Replaced);
+                    drop((w, bodies));
+                })
+                .await;
         }
     }
 }
