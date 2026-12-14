@@ -30,3 +30,4 @@ Use the `adr` skill to add a record. Only the owner changes a status to `Accepte
 | [0024](0024-signed-self-update.md) | Signed self-update with rollback | Accepted |
 | [0025](0025-chat-button-menu.md) | Button menu in the chat | Accepted |
 | [0026](0026-remote-desktop.md) | Remote desktop: a helper in the user's session, a viewer app, iroh only | Accepted |
+| [0027](0027-desktop-helper-pipe.md) | The local pipe between the agent and the desktop helper | Proposed |
