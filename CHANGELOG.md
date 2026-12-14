@@ -29,6 +29,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 - Windows `install-agent.ps1`: with `remote_desktop = true` in `config.toml` the service runs as LocalSystem, limited to five required privileges (`SeShutdownPrivilege`, `SeChangeNotifyPrivilege`, `SeTcbPrivilege`, `SeAssignPrimaryTokenPrivilege`, `SeIncreaseQuotaPrivilege`), because the agent then starts the desktop helpers (ADR 0027). Without it the service stays `NT SERVICE\DeviceMeshAgent`. The script restarts a running service when the account changes, and copies `devicemesh-desktop.exe` when it lies next to `-Binary`.
 - The agent's helper table and handshake are one module for Linux, macOS and Windows (`apps/agent/src/desktop_hub.rs`).
 - CI: a newer `ci` run on the same branch or pull request cancels the older one.
+- macOS: the desktop helper socket folder `/var/run/devicemesh` comes back after a restart. macOS empties `/var/run` at every boot, so the agent could not make its helper socket until `setup.sh` ran again. `setup.sh` now installs the root LaunchDaemon `devicemesh.rundir`, which makes the folder at each boot, and `devicemesh-uninstall` removes it. With `remote_desktop` on, an agent that cannot make its socket at start (on any Unix) logs it once and tries again every 2 s for 60 s instead of giving up.
 - CI: a manual `desktop-measure` workflow runs the remote desktop spike on Windows, macOS and Linux (Xvfb). The spike prints an error line for a measure that fails, in place of a panic.
 
 ### Fixed

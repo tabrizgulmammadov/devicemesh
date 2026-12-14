@@ -299,6 +299,15 @@ jobs:
           test "$(stat -f %Su:%Lp /Library/LaunchAgents/devicemesh.desktop.plist)" = root:644
           test "$(stat -f %Su:%Lp /var/run/devicemesh)" = _devicemesh:755
           test ! -e /var/run/devicemesh/desktop.sock
+          # macOS empties /var/run at boot: the LaunchDaemon devicemesh.rundir makes the folder again.
+          plutil -lint /Library/LaunchDaemons/devicemesh.rundir.plist
+          test "$(stat -f %Su:%Lp /Library/LaunchDaemons/devicemesh.rundir.plist)" = root:644
+          sudo rm -rf /var/run/devicemesh
+          sudo launchctl kickstart system/devicemesh.rundir
+          for _ in $(seq 20); do
+            [ "$(stat -f %Su:%Lp /var/run/devicemesh 2>/dev/null)" = _devicemesh:755 ] && break; sleep 0.5
+          done
+          test "$(stat -f %Su:%Lp /var/run/devicemesh)" = _devicemesh:755
           if pgrep -f '^/usr/local/bin/devicemesh-desktop' >/dev/null; then exit 1; fi
           # Registered, not started: no daemon file in /Library/LaunchDaemons until devicemesh-pair (ADR 0017).
           test ! -e /Library/LaunchDaemons/devicemesh.agent.plist
@@ -313,6 +322,8 @@ jobs:
           test ! -e /usr/local/bin/devicemesh-view
           test ! -e /Library/LaunchAgents/devicemesh.desktop.plist
           test ! -e /var/run/devicemesh
+          test ! -e /Library/LaunchDaemons/devicemesh.rundir.plist
+          if sudo launchctl print system/devicemesh.rundir >/dev/null 2>&1; then exit 1; fi
           test ! -e /etc/sudoers.d/devicemesh
           if pkgutil --pkg-info "$PKG_ID" >/dev/null 2>&1; then exit 1; fi
           sudo test -d "$data"

@@ -8,6 +8,7 @@ data="/Library/Application Support/DeviceMesh/agent"
 [ "$(id -u)" -eq 0 ] || { echo "Run as root (sudo)." >&2; exit 1; }
 launchctl bootout system/$label 2>/dev/null || true
 launchctl bootout system/devicemesh.update 2>/dev/null || true
+launchctl bootout system/devicemesh.rundir 2>/dev/null || true
 # Desktop helpers (ADR 0027): without the socket launchd does not start them again (KeepAlive PathState).
 rm -rf /var/run/devicemesh
 console=$(stat -f %u /dev/console 2>/dev/null || echo 0)
@@ -15,7 +16,8 @@ console=$(stat -f %u /dev/console 2>/dev/null || echo 0)
 # -f: the process name is cut to 16 characters, so match the program path.
 pkill -f '^/usr/local/bin/devicemesh-desktop( |$)' 2>/dev/null || true
 rm -rf "/Library/Application Support/DeviceMesh/update"
-rm -f /Library/LaunchDaemons/$label.plist /Library/LaunchDaemons/devicemesh.update.plist /etc/sudoers.d/devicemesh \
+rm -f /Library/LaunchDaemons/$label.plist /Library/LaunchDaemons/devicemesh.update.plist \
+    /Library/LaunchDaemons/devicemesh.rundir.plist /etc/sudoers.d/devicemesh \
     /Library/LaunchAgents/devicemesh.desktop.plist /usr/local/bin/devicemesh-agent /usr/local/bin/devicemesh-pair \
     /usr/local/bin/devicemesh-uninstall /usr/local/bin/devicemesh-desktop /usr/local/bin/devicemesh-view
 rm -rf /usr/local/share/devicemesh /usr/local/share/doc/devicemesh-agent

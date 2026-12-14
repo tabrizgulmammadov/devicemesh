@@ -1,6 +1,7 @@
 #!/bin/sh
 # Root setup steps of the macOS agent (ADR 0007, ADR 0016), shared by install-agent.sh and the .pkg (ADR 0017):
-# the _devicemesh user, the data, log and socket folders, and the sudoers file. It does not start the agent.
+# the _devicemesh user, the data, log and socket folders (and the LaunchDaemon that makes the socket folder
+# again at each boot), and the sudoers file. It does not start the agent.
 set -eu
 user=_devicemesh
 data="/Library/Application Support/DeviceMesh/agent"
@@ -32,7 +33,39 @@ fi
 install -d -o $user -g $user -m 0700 "$data"
 install -d -o $user -g $user -m 0750 "$logs"
 # The desktop helper socket folder (ADR 0027): /var/run is root's, and the agent runs as $user.
+# macOS empties /var/run at every boot, so the LaunchDaemon devicemesh.rundir makes it again at
+# each boot (it runs once, as root); this line makes it now. An agent that starts first waits up to 60 s.
 install -d -o $user -g $user -m 0755 /var/run/devicemesh
+rundir_plist=/Library/LaunchDaemons/devicemesh.rundir.plist
+tmp=$(mktemp)
+cat >"$tmp" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>devicemesh.rundir</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/bin/install</string>
+        <string>-d</string>
+        <string>-o</string>
+        <string>_devicemesh</string>
+        <string>-g</string>
+        <string>_devicemesh</string>
+        <string>-m</string>
+        <string>0755</string>
+        <string>/var/run/devicemesh</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+</dict>
+</plist>
+PLIST
+install -m 0644 -o root -g wheel "$tmp" "$rundir_plist"
+rm -f "$tmp"
+# launchd reads the file again at each boot, so a loaded job need not be loaded again.
+launchctl print system/devicemesh.rundir >/dev/null 2>&1 || launchctl bootstrap system "$rundir_plist"
 
 # The only privileged paths: two fixed shutdown lines (ADR 0007) and the start of the update helper
 # (ADR 0024). visudo checks the file before it goes live.
