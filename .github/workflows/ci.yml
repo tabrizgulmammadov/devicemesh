@@ -8,6 +8,12 @@ on:
   schedule:
     - cron: "17 4 * * *"
 
+# A newer run on the same branch or pull request stops the older one, so runners
+# (macOS above all) work only on the newest commit.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
