@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["apps/agent", "apps/telegram-bot", "crates/protocol", "crates/release", "crates/store"]
+members = ["apps/agent", "apps/telegram-bot", "apps/viewer", "crates/protocol", "crates/release", "crates/store"]
 # Throwaway measurements with their own lock file; not built by CI.
 exclude = ["spikes"]
 
