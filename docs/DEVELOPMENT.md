@@ -45,6 +45,8 @@ cargo test --workspace
 cargo deny check
 ```
 
+Desktop helper (ADR 0026, step 4): `apps/desktop-helper` has its own `Cargo.lock` outside the workspace for now (ADR 0027, Progress), so the commands above do not reach it. In that directory run `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked` and `cargo deny --config ../../deny.toml check`. On Linux the tests also start `Xvfb` when it is installed. Run it on a desktop with `cargo run -- --socket PATH` (Windows: `--session N`).
+
 Remote desktop spike (ADR 0026): `cargo run --release --locked --example spike` in `spikes/desktop-capture` on a desktop session. For Windows and macOS, run the `desktop-measure` workflow from the Actions tab ("Run workflow"); the results are on the run page.
 
 ## Local development without a service

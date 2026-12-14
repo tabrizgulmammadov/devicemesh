@@ -1,0 +1,266 @@
+//! Windows and macOS: capture with `xcap`, input with `enigo`.
+//!
+//! Not covered yet: on Windows the helper does not follow the input desktop (sign-in screen,
+//! lock screen, UAC prompts, ADR 0027 point 2); on macOS capture and input need the Screen
+//! Recording and Accessibility permissions, which the person grants in System Settings.
+
+use crate::capture::{Capturer, Frame};
+use crate::control::Backend;
+use crate::input::InputSink;
+use crate::keys::{Key, Side};
+use devicemesh_protocol::{Button, Monitor};
+use enigo::{Axis, Coordinate, Direction, Enigo, Keyboard, Mouse, Settings};
+
+/// Failed captures tried again before one fails.
+const RETRIES: u32 = 3;
+
+/// The `xcap` and `enigo` backend.
+pub struct Native;
+
+impl Backend for Native {
+    fn capturer(&self) -> Result<Box<dyn Capturer>, String> {
+        Ok(Box::new(XcapScreen { cache: Vec::new() }))
+    }
+
+    fn input(&self) -> Result<Box<dyn InputSink>, String> {
+        let settings = Settings {
+            // The person grants Accessibility in System Settings; no prompt from the helper.
+            open_prompt_to_get_permissions: false,
+            ..Settings::default()
+        };
+        let enigo = Enigo::new(&settings).map_err(|e| format!("input: {e}"))?;
+        Ok(Box::new(EnigoInput(enigo)))
+    }
+}
+
+struct XcapScreen {
+    cache: Vec<(u32, xcap::Monitor)>,
+}
+
+fn describe(id: u32, m: &xcap::Monitor) -> Result<Monitor, String> {
+    let e = |e: xcap::XCapError| format!("monitor {id}: {e}");
+    let side = |v: u32| u16::try_from(v).map_err(|_| format!("monitor {id}: size {v}"));
+    Ok(Monitor {
+        id,
+        name: m.name().map_err(e)?,
+        x: m.x().map_err(e)?,
+        y: m.y().map_err(e)?,
+        width: side(m.width().map_err(e)?)?,
+        height: side(m.height().map_err(e)?)?,
+        primary: m.is_primary().unwrap_or(false),
+    })
+}
+
+impl Capturer for XcapScreen {
+    fn monitors(&mut self) -> Result<Vec<Monitor>, String> {
+        let all = xcap::Monitor::all().map_err(|e| format!("monitors: {e}"))?;
+        self.cache.clear();
+        let mut out = Vec::new();
+        for m in all {
+            let id = m.id().map_err(|e| format!("monitor id: {e}"))?;
+            out.push(describe(id, &m)?);
+            self.cache.push((id, m));
+        }
+        Ok(out)
+    }
+
+    fn capture(&mut self, id: u32) -> Result<Frame, String> {
+        if !self.cache.iter().any(|(i, _)| *i == id) {
+            self.monitors()?;
+        }
+        let monitor = self
+            .cache
+            .iter()
+            .find(|(i, _)| *i == id)
+            .map(|(_, m)| m)
+            .ok_or_else(|| format!("no monitor {id}"))?;
+        let mut tries = 0;
+        let image = loop {
+            match monitor.capture_image() {
+                Ok(image) => break image,
+                Err(e) if tries >= RETRIES => return Err(format!("capture: {e}")),
+                Err(_) => tries += 1,
+            }
+        };
+        let (w, h) = (image.width(), image.height());
+        Frame::from_rgba(w, h, image.into_raw())
+    }
+}
+
+struct EnigoInput(Enigo);
+
+/// The `enigo` key of a key on this OS, `None` where this OS has none.
+pub fn enigo_key(key: Key) -> Option<enigo::Key> {
+    use enigo::Key as E;
+    Some(match key {
+        Key::Char(c) => E::Unicode(c),
+        Key::Enter => E::Return,
+        Key::Escape => E::Escape,
+        Key::Backspace => E::Backspace,
+        Key::Tab => E::Tab,
+        Key::Space => E::Space,
+        Key::CapsLock => E::CapsLock,
+        Key::F(n) => match n {
+            1 => E::F1,
+            2 => E::F2,
+            3 => E::F3,
+            4 => E::F4,
+            5 => E::F5,
+            6 => E::F6,
+            7 => E::F7,
+            8 => E::F8,
+            9 => E::F9,
+            10 => E::F10,
+            11 => E::F11,
+            12 => E::F12,
+            13 => E::F13,
+            14 => E::F14,
+            15 => E::F15,
+            16 => E::F16,
+            17 => E::F17,
+            18 => E::F18,
+            19 => E::F19,
+            20 => E::F20,
+            #[cfg(windows)]
+            21 => E::F21,
+            #[cfg(windows)]
+            22 => E::F22,
+            #[cfg(windows)]
+            23 => E::F23,
+            #[cfg(windows)]
+            24 => E::F24,
+            _ => return None,
+        },
+        Key::PrintScreen => E::PrintScr,
+        #[cfg(windows)]
+        Key::ScrollLock => E::Scroll,
+        #[cfg(windows)]
+        Key::Pause => E::Pause,
+        #[cfg(windows)]
+        Key::Insert => E::Insert,
+        // The Help key sits where Insert is on Mac keyboards.
+        #[cfg(target_os = "macos")]
+        Key::Insert => E::Help,
+        #[cfg(windows)]
+        Key::NumLock => E::Numlock,
+        #[cfg(target_os = "macos")]
+        Key::ScrollLock | Key::Pause | Key::NumLock => return None,
+        Key::Home => E::Home,
+        Key::PageUp => E::PageUp,
+        Key::Delete => E::Delete,
+        Key::End => E::End,
+        Key::PageDown => E::PageDown,
+        Key::Right => E::RightArrow,
+        Key::Left => E::LeftArrow,
+        Key::Down => E::DownArrow,
+        Key::Up => E::UpArrow,
+        Key::Control(Side::Left) => E::LControl,
+        Key::Control(Side::Right) => E::RControl,
+        Key::Shift(Side::Left) => E::LShift,
+        Key::Shift(Side::Right) => E::RShift,
+        #[cfg(windows)]
+        Key::Alt(Side::Left) => E::LMenu,
+        #[cfg(windows)]
+        Key::Alt(Side::Right) => E::RMenu,
+        #[cfg(windows)]
+        Key::Meta(Side::Left) => E::LWin,
+        #[cfg(windows)]
+        Key::Meta(Side::Right) => E::RWin,
+        #[cfg(target_os = "macos")]
+        Key::Alt(Side::Left) => E::Option,
+        #[cfg(target_os = "macos")]
+        Key::Alt(Side::Right) => E::ROption,
+        #[cfg(target_os = "macos")]
+        Key::Meta(Side::Left) => E::Meta,
+        #[cfg(target_os = "macos")]
+        Key::Meta(Side::Right) => E::RCommand,
+    })
+}
+
+fn direction(down: bool) -> Direction {
+    if down {
+        Direction::Press
+    } else {
+        Direction::Release
+    }
+}
+
+impl InputSink for EnigoInput {
+    fn mouse_move(&mut self, x: i32, y: i32) -> Result<(), String> {
+        self.0
+            .move_mouse(x, y, Coordinate::Abs)
+            .map_err(|e| e.to_string())
+    }
+
+    fn button(&mut self, button: Button, down: bool) -> Result<(), String> {
+        let button = match button {
+            Button::Left => enigo::Button::Left,
+            Button::Right => enigo::Button::Right,
+            Button::Middle => enigo::Button::Middle,
+        };
+        self.0
+            .button(button, direction(down))
+            .map_err(|e| e.to_string())
+    }
+
+    fn wheel(&mut self, dx: i32, dy: i32) -> Result<(), String> {
+        // enigo: positive scrolls down and right; the protocol: positive dy is up, dx is left.
+        if dy != 0 {
+            self.0
+                .scroll(-dy, Axis::Vertical)
+                .map_err(|e| e.to_string())?;
+        }
+        if dx != 0 {
+            self.0
+                .scroll(-dx, Axis::Horizontal)
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    fn key(&mut self, key: Key, down: bool) -> Result<(), String> {
+        let Some(k) = enigo_key(key) else {
+            return Err(format!("no key for {key:?} on this OS"));
+        };
+        self.0.key(k, direction(down)).map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use crate::keys::from_hid;
+
+    #[test]
+    fn hid_codes_to_enigo_keys() {
+        let k = |code| from_hid(code).and_then(enigo_key);
+        assert_eq!(k(0x04), Some(enigo::Key::Unicode('a')));
+        assert_eq!(k(0x27), Some(enigo::Key::Unicode('0')));
+        assert_eq!(k(0x28), Some(enigo::Key::Return));
+        assert_eq!(k(0x29), Some(enigo::Key::Escape));
+        assert_eq!(k(0x2A), Some(enigo::Key::Backspace));
+        assert_eq!(k(0x2B), Some(enigo::Key::Tab));
+        assert_eq!(k(0x2C), Some(enigo::Key::Space));
+        assert_eq!(k(0x4F), Some(enigo::Key::RightArrow));
+        assert_eq!(k(0x52), Some(enigo::Key::UpArrow));
+        assert_eq!(k(0x3A), Some(enigo::Key::F1));
+        assert_eq!(k(0x6F), Some(enigo::Key::F20));
+        assert_eq!(k(0x4C), Some(enigo::Key::Delete));
+        assert_eq!(k(0xE0), Some(enigo::Key::LControl));
+        assert_eq!(k(0xE5), Some(enigo::Key::RShift));
+        assert_eq!(k(0x99), None);
+        #[cfg(windows)]
+        {
+            assert_eq!(k(0x73), Some(enigo::Key::F24));
+            assert_eq!(k(0xE2), Some(enigo::Key::LMenu));
+            assert_eq!(k(0xE3), Some(enigo::Key::LWin));
+        }
+        #[cfg(target_os = "macos")]
+        {
+            assert_eq!(k(0x73), None);
+            assert_eq!(k(0xE2), Some(enigo::Key::Option));
+            assert_eq!(k(0xE3), Some(enigo::Key::Meta));
+        }
+    }
+}

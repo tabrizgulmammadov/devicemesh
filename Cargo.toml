@@ -2,7 +2,9 @@
 resolver = "3"
 members = ["apps/agent", "apps/telegram-bot", "apps/viewer", "crates/protocol", "crates/release", "crates/store", "crates/winsession"]
 # Throwaway measurements with their own lock file; not built by CI.
-exclude = ["spikes"]
+# The desktop helper has its own lock file until deny.toml allows `target-lexicon`, which `xcap`
+# pulls on Linux (docs/adr/0027-desktop-helper-pipe.md, Progress).
+exclude = ["spikes", "apps/desktop-helper"]
 
 [workspace.package]
 version = "0.1.1"
