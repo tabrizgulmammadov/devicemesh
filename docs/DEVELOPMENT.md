@@ -20,8 +20,8 @@ Rust 1.100.1 is installed on the development machine with the `x86_64-pc-windows
 | Windows x64 | `x86_64-pc-windows-msvc` | Windows runner |
 | Linux x64 | `x86_64-unknown-linux-gnu` | Linux runner |
 | Linux ARM64 | `aarch64-unknown-linux-gnu` | Linux runner (cross) |
-| macOS ARM64 | `aarch64-apple-darwin` | macOS runner |
-| macOS x64 | `x86_64-apple-darwin` | macOS runner |
+| macOS ARM64 | `aarch64-apple-darwin` | `macos-latest` (release only) |
+| macOS x64 | `x86_64-apple-darwin` | `macos-15-intel` (CI and release) |
 
 Windows GNU (`x86_64-pc-windows-gnu`, local development only): iroh 1.6 also builds as a `cdylib`, and GNU ld fails with "export ordinal too large" (more than 65535 exports). `.cargo/config.toml` passes `-Wl,--exclude-all-symbols` for this target. No DeviceMesh binary uses that DLL. MSVC targets are not affected.
 
