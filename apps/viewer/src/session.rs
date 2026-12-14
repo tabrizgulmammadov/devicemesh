@@ -5,10 +5,14 @@
 //! reads `Screen`, `Frame` and `End` from the agent and keeps the screen as RGBA pixels. Input goes
 //! the other way, and only in `control` mode: in `view` mode the viewer drops it before the network.
 //! Each body on the stream has a `u32` big-endian length in front.
+//!
+//! The agent first sends the sessions and monitors of the device (`Targets`, ADR 0027). The
+//! viewer keeps the latest list, and [`Session::select`] asks for another one (also in `view`
+//! mode). The agent answers a switch with a new `Screen`, which starts a new black screen.
 
 use devicemesh_protocol::{
-    DESKTOP_ALPN, DesktopMode, EndReason, MAX_DESKTOP_MESSAGE, SigningKey, TILE_SIZE, Tile,
-    ToAgent, ToViewer, ViewerLink,
+    DESKTOP_ALPN, DesktopMode, EndReason, MAX_DESKTOP_MESSAGE, Monitor, SessionKind, SigningKey,
+    TILE_SIZE, Target, Tile, ToAgent, ToViewer, ViewerLink,
 };
 use iroh::endpoint::presets;
 use iroh::{Endpoint, EndpointAddr, PublicKey, RelayMap, RelayMode, RelayUrl, SecretKey};
@@ -51,6 +55,48 @@ fn target(link: &ViewerLink) -> Result<(EndpointAddr, Option<RelayUrl>), String>
         addr = addr.with_relay_url(url.clone());
     }
     Ok((addr, relay))
+}
+
+/// The target the agent starts on (ADR 0027, Decision 5), the same rule as the agent's: the
+/// console session, else the first, and its primary monitor, else its first. Sessions without
+/// monitors are skipped.
+pub fn default_target(targets: &[Target]) -> Option<(u32, u32)> {
+    let with_monitors = || targets.iter().filter(|t| !t.monitors.is_empty());
+    let target = with_monitors()
+        .find(|t| t.kind == SessionKind::Console)
+        .or_else(|| with_monitors().next())?;
+    let monitor = target
+        .monitors
+        .iter()
+        .find(|m| m.primary)
+        .or_else(|| target.monitors.first())?;
+    Some((target.session, monitor.id))
+}
+
+/// A session as the picker shows it: "ann (console)", or "sign-in screen" with nobody signed in.
+pub fn target_label(t: &Target) -> String {
+    let kind = match t.kind {
+        SessionKind::Console => "console",
+        SessionKind::Remote => "remote",
+        SessionKind::Other => "other",
+        SessionKind::SignIn => "sign-in screen",
+    };
+    if t.user.is_empty() {
+        kind.to_owned()
+    } else {
+        format!("{} ({kind})", t.user)
+    }
+}
+
+/// A monitor as the picker shows it: "DP-1 2560×1440 (primary)".
+pub fn monitor_label(m: &Monitor) -> String {
+    let name = if m.name.is_empty() {
+        format!("Monitor {}", m.id)
+    } else {
+        m.name.clone()
+    };
+    let primary = if m.primary { " (primary)" } else { "" };
+    format!("{name} {}×{}{primary}", m.width, m.height)
 }
 
 /// The shared monitor as RGBA rows, top to bottom. Starts black.
@@ -213,6 +259,36 @@ pub struct View {
     pub frame: Option<u32>,
     /// Goes up each time the screen changes, so the window uploads its texture only then.
     pub screen_version: u64,
+    /// The latest sessions and monitors from the agent; empty until the first `Targets`.
+    pub targets: Vec<Target>,
+    /// The session and monitor shown: the last pick, or the agent's default.
+    pub selected: Option<(u32, u32)>,
+    /// While a pick waits for its `Screen`: what was shown before. `Targets` in its place means
+    /// the agent could not switch, so the pickers go back.
+    switching_from: Option<Option<(u32, u32)>>,
+}
+
+impl View {
+    fn pick(&mut self, session: u32, monitor: u32) {
+        if self.switching_from.is_none() {
+            self.switching_from = Some(self.selected);
+        }
+        self.selected = Some((session, monitor));
+    }
+
+    fn set_targets(&mut self, targets: Vec<Target>) {
+        if let Some(before) = self.switching_from.take() {
+            self.selected = before;
+        }
+        // Keep the pick while it still exists; else the agent shows its default.
+        let kept = self.selected.filter(|&(s, m)| {
+            targets
+                .iter()
+                .any(|t| t.session == s && t.monitors.iter().any(|x| x.id == m))
+        });
+        self.selected = kept.or_else(|| default_target(&targets));
+        self.targets = targets;
+    }
 }
 
 struct Shared {
@@ -260,6 +336,9 @@ impl Session {
                 screen: None,
                 frame: None,
                 screen_version: 0,
+                targets: Vec::new(),
+                selected: None,
+                switching_from: None,
             }),
             changed: watch::channel(0).0,
             on_change: Box::new(on_change),
@@ -296,6 +375,29 @@ impl Session {
             return false;
         }
         self.input.send(msg).is_ok()
+    }
+
+    /// Ask the agent to show this monitor of this session. Works in `view` mode too: it is not
+    /// input. `false`: not one of the latest targets, or the session is over. The agent answers
+    /// with a new `Screen`, or with `Targets` again when it cannot switch.
+    pub fn select(&self, session: u32, monitor: u32) -> bool {
+        let known = self.shared.view.lock().is_ok_and(|v| {
+            v.targets
+                .iter()
+                .any(|t| t.session == session && t.monitors.iter().any(|m| m.id == monitor))
+        });
+        if !known || matches!(self.status(), Status::Ended(_)) {
+            return false;
+        }
+        if self
+            .input
+            .send(ToAgent::Select { session, monitor })
+            .is_err()
+        {
+            return false;
+        }
+        self.shared.update(|v| v.pick(session, monitor));
+        true
     }
 
     /// Read the view under its lock. Keep `f` short: the network task waits meanwhile.
@@ -418,7 +520,9 @@ async fn session(
             if write_body(&mut send, &msg.encode()).await.is_err() {
                 break;
             }
-            shared.inputs_sent.fetch_add(1, Ordering::Relaxed);
+            if msg.is_input() {
+                shared.inputs_sent.fetch_add(1, Ordering::Relaxed);
+            }
         }
         std::future::pending::<()>().await;
     };
@@ -451,6 +555,7 @@ fn apply(shared: &Shared, msg: ToViewer) -> Result<(), Ended> {
             shared.update(|v| {
                 v.screen = Some(screen);
                 v.screen_version += 1;
+                v.switching_from = None;
             });
         }
         ToViewer::Frame { number, tiles } => {
@@ -472,9 +577,7 @@ fn apply(shared: &Shared, msg: ToViewer) -> Result<(), Ended> {
             });
         }
         ToViewer::End(reason) => return Err(Ended::Device(reason)),
-        // Picking a session and a monitor comes with ADR 0027; until then the agent's default
-        // is shown.
-        ToViewer::Targets(_) => {}
+        ToViewer::Targets(targets) => shared.update(|v| v.set_targets(targets)),
     }
     Ok(())
 }
@@ -594,6 +697,78 @@ mod tests {
             let text = Ended::Device(r).message();
             assert!(text.ends_with('.'), "{text}");
         }
+    }
+
+    fn target(session: u32, kind: SessionKind, user: &str, primary: Option<u32>) -> Target {
+        Target {
+            session,
+            kind,
+            user: user.into(),
+            monitors: (0..2)
+                .map(|id| Monitor {
+                    id,
+                    name: format!("DP-{id}"),
+                    x: 0,
+                    y: 0,
+                    width: 1920,
+                    height: 1080,
+                    primary: primary == Some(id),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn the_picker_labels_and_the_default_target() {
+        let t = vec![
+            target(5, SessionKind::Remote, "bob", None),
+            target(7, SessionKind::Console, "ann", Some(1)),
+        ];
+        assert_eq!(default_target(&t), Some((7, 1)));
+        assert_eq!(default_target(&t[..1]), Some((5, 0)));
+        assert_eq!(default_target(&[]), None);
+        assert_eq!(target_label(&t[0]), "bob (remote)");
+        assert_eq!(target_label(&t[1]), "ann (console)");
+        let sign_in = target(1, SessionKind::SignIn, "", None);
+        assert_eq!(target_label(&sign_in), "sign-in screen");
+        assert_eq!(
+            target_label(&target(2, SessionKind::Other, "eve", None)),
+            "eve (other)"
+        );
+        assert_eq!(monitor_label(&t[1].monitors[1]), "DP-1 1920×1080 (primary)");
+        assert_eq!(monitor_label(&t[1].monitors[0]), "DP-0 1920×1080");
+    }
+
+    #[test]
+    fn a_pick_stays_after_its_screen_and_goes_back_when_the_agent_answers_targets() {
+        let t = vec![
+            target(5, SessionKind::Remote, "bob", None),
+            target(7, SessionKind::Console, "ann", Some(1)),
+        ];
+        let mut v = View {
+            status: Status::Connected,
+            screen: None,
+            frame: None,
+            screen_version: 0,
+            targets: Vec::new(),
+            selected: None,
+            switching_from: None,
+        };
+        v.set_targets(t.clone());
+        assert_eq!(v.selected, Some((7, 1)));
+        // Refused: the agent sends `Targets` again, and the pickers show what is shown.
+        v.pick(5, 0);
+        assert_eq!(v.selected, Some((5, 0)));
+        v.set_targets(t.clone());
+        assert_eq!(v.selected, Some((7, 1)));
+        // Done: the `Screen` came, so later `Targets` keep the pick.
+        v.pick(5, 1);
+        v.switching_from = None;
+        v.set_targets(t.clone());
+        assert_eq!(v.selected, Some((5, 1)));
+        // The picked session is gone: back to the default.
+        v.set_targets(t[1..].to_vec());
+        assert_eq!(v.selected, Some((7, 1)));
     }
 
     #[test]

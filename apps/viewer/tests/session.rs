@@ -2,11 +2,12 @@
 //! desktop helper, a grant sent by the bot dialer, and the viewer dialing with its own key.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use devicemesh_agent::desktop::{ConnectHelper, Desktop, HelperIo, read_body, write_body};
+use devicemesh_agent::desktop::{Desktop, HelperFuture, HelperIo, Helpers, read_body, write_body};
 use devicemesh_agent::net::bind as agent_bind;
 use devicemesh_agent::node::{Agent, serve};
 use devicemesh_agent::{PairInput, Paths, load, now_ms, pair};
-use devicemesh_bot::dial::{self, Target};
+use devicemesh_bot::dial::{self, Target as DialTarget};
+use devicemesh_protocol::Target;
 use devicemesh_protocol::*;
 use devicemesh_view::session::{Ended, Session, Status, parse_link};
 use std::net::{Ipv4Addr, SocketAddr};
@@ -19,9 +20,71 @@ const WAIT: Duration = Duration::from_secs(20);
 struct Device {
     controller: SigningKey,
     owner_id: OwnerId,
-    target: Target,
+    target: DialTarget,
     /// Bodies the fake helper got from the agent after the start body.
     helper_got: mpsc::UnboundedReceiver<Vec<u8>>,
+    /// Each stream the agent opened: the session and the start body.
+    helper_starts: mpsc::UnboundedReceiver<(u32, ToHelper)>,
+}
+
+/// Fake helpers: each session sends its script on a new stream, then passes on what it gets.
+struct Scripted {
+    sessions: Vec<(Target, Arc<Vec<ToViewer>>)>,
+    got: mpsc::UnboundedSender<Vec<u8>>,
+    starts: mpsc::UnboundedSender<(u32, ToHelper)>,
+}
+
+impl Helpers for Scripted {
+    fn targets(&self) -> Vec<Target> {
+        self.sessions.iter().map(|(t, _)| t.clone()).collect()
+    }
+
+    fn open(&self, session: u32) -> HelperFuture {
+        let Some((_, script)) = self.sessions.iter().find(|(t, _)| t.session == session) else {
+            return Box::pin(async { None });
+        };
+        let script = script.clone();
+        let got = self.got.clone();
+        let starts = self.starts.clone();
+        Box::pin(async move {
+            let (ours, mut theirs) = tokio::io::duplex(1 << 20);
+            tokio::spawn(async move {
+                let start = read_body(&mut theirs).await.unwrap().unwrap();
+                let _ = starts.send((session, ToHelper::decode(&start).unwrap()));
+                for msg in script.iter() {
+                    write_body(&mut theirs, &msg.encode().unwrap())
+                        .await
+                        .unwrap();
+                }
+                while let Ok(Some(body)) = read_body(&mut theirs).await {
+                    let _ = got.send(body);
+                }
+            });
+            Some(Box::new(ours) as Box<dyn HelperIo>)
+        })
+    }
+}
+
+fn monitor(id: u32, width: u16, height: u16, primary: bool) -> Monitor {
+    Monitor {
+        id,
+        name: format!("M{id}"),
+        x: 0,
+        y: 0,
+        width,
+        height,
+        primary,
+    }
+}
+
+/// The console session of the one-session tests.
+fn console() -> Target {
+    Target {
+        session: 1,
+        kind: SessionKind::Console,
+        user: "ann".into(),
+        monitors: vec![monitor(0, 100, 70, true)],
+    }
 }
 
 /// BGRA pixel (i, j) of a test tile, before the viewer turns it into RGBA.
@@ -45,9 +108,14 @@ fn tile(x: u16, y: u16, w: u16, h: u16) -> Tile {
     }
 }
 
-/// A paired agent with remote desktop on. Its fake helper sends `script`, then passes on what
-/// it gets from the agent.
+/// A paired agent with remote desktop on and one console session. Its fake helper sends
+/// `script`, then passes on what it gets from the agent.
 async fn start(script: Vec<ToViewer>) -> Device {
+    start_sessions(vec![(console(), script)]).await
+}
+
+/// [`start`] with several sessions, each with its own script.
+async fn start_sessions(sessions: Vec<(Target, Vec<ToViewer>)>) -> Device {
     let controller = generate_signing_key().unwrap();
     let owner_id = OwnerId::new();
     let code = PairingCode {
@@ -74,28 +142,17 @@ async fn start(script: Vec<ToViewer>) -> Device {
     .unwrap();
     let (secret, config) = load(&paths).unwrap();
     let mut agent = Agent::open(&paths, &secret, &config).unwrap();
-    let (got_tx, helper_got) = mpsc::unbounded_channel();
-    let script = Arc::new(script);
-    let helper: ConnectHelper = Arc::new(move || {
-        let script = script.clone();
-        let got_tx = got_tx.clone();
-        Box::pin(async move {
-            let (ours, mut theirs) = tokio::io::duplex(1 << 20);
-            tokio::spawn(async move {
-                let _start = read_body(&mut theirs).await;
-                for msg in script.iter() {
-                    write_body(&mut theirs, &msg.encode().unwrap())
-                        .await
-                        .unwrap();
-                }
-                while let Ok(Some(body)) = read_body(&mut theirs).await {
-                    let _ = got_tx.send(body);
-                }
-            });
-            Some(Box::new(ours) as Box<dyn HelperIo>)
-        })
-    });
-    agent.desktop = Desktop::new(true, Some(helper));
+    let (got, helper_got) = mpsc::unbounded_channel();
+    let (starts, helper_starts) = mpsc::unbounded_channel();
+    let helpers = Scripted {
+        sessions: sessions
+            .into_iter()
+            .map(|(t, script)| (t, Arc::new(script)))
+            .collect(),
+        got,
+        starts,
+    };
+    agent.desktop = Desktop::new(true, Some(Arc::new(helpers)));
     let endpoint = agent_bind(&secret.signing_key().unwrap(), 0, None)
         .await
         .unwrap();
@@ -109,13 +166,14 @@ async fn start(script: Vec<ToViewer>) -> Device {
     Device {
         controller,
         owner_id,
-        target: Target {
+        target: DialTarget {
             device_id: secret.device_id,
             key: secret.signing_key().unwrap().verifying_key(),
             addrs: vec![SocketAddr::from((Ipv4Addr::LOCALHOST, port))],
             relay: None,
         },
         helper_got,
+        helper_starts,
     }
 }
 
@@ -278,6 +336,85 @@ async fn the_end_reason_reaches_the_viewer_and_a_link_works_once() {
     let again = open(&viewer, &link);
     let denied = Status::Ended(Ended::Device(EndReason::Denied));
     assert!(again.wait_until(WAIT, |v| v.status == denied).await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_viewer_sees_the_targets_and_a_select_switches_to_another_session() {
+    // The console shows the tile pattern; the remote session shows one red 64 × 64 tile.
+    let red = [0u8, 0, 255, 0].repeat(64 * 64);
+    let remote = Target {
+        session: 2,
+        kind: SessionKind::Remote,
+        user: "bob".into(),
+        monitors: vec![monitor(5, 1920, 1080, true), monitor(6, 64, 64, false)],
+    };
+    let remote_script = vec![
+        ToViewer::Screen {
+            width: 64,
+            height: 64,
+        },
+        ToViewer::Frame {
+            number: 7,
+            tiles: vec![Tile {
+                x: 0,
+                y: 0,
+                w: 64,
+                h: 64,
+                zstd: zstd::bulk::compress(&red, 1).unwrap(),
+            }],
+        },
+    ];
+    let mut d = start_sessions(vec![
+        (remote.clone(), remote_script),
+        (console(), screen_and_frame()),
+    ])
+    .await;
+    let viewer = generate_signing_key().unwrap();
+    // View mode: a select is not input, so it works here too.
+    let link = grant(&d, &viewer, DesktopMode::View).await;
+    let s = open(&viewer, &link);
+    assert!(s.wait_until(WAIT, |v| v.frame == Some(1)).await);
+    s.view(|v| {
+        assert_eq!(v.targets, vec![remote.clone(), console()]);
+        assert_eq!(v.selected, Some((1, 0)));
+        assert_eq!(v.screen.as_ref().unwrap().pixel(10, 20), Some(rgba(10, 20)));
+    });
+    let (session, start) = d.helper_starts.recv().await.unwrap();
+    assert_eq!(session, 1);
+    assert!(matches!(
+        start,
+        ToHelper::Start {
+            monitor: 0,
+            mode: DesktopMode::View,
+            ..
+        }
+    ));
+
+    // Not a target: refused in the viewer, nothing is sent.
+    assert!(!s.select(2, 9));
+    assert!(s.select(2, 6));
+    assert!(
+        s.wait_until(WAIT, |v| v.frame == Some(7)).await,
+        "{:?}",
+        s.status()
+    );
+    s.view(|v| {
+        assert_eq!(v.selected, Some((2, 6)));
+        let screen = v.screen.as_ref().unwrap();
+        assert_eq!((screen.width(), screen.height()), (64, 64));
+        assert_eq!(screen.pixel(10, 20), Some([255, 0, 0, 255]));
+        assert_eq!(screen.pixel(63, 63), Some([255, 0, 0, 255]));
+    });
+    let (session, start) = tokio::time::timeout(WAIT, d.helper_starts.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(session, 2);
+    assert!(matches!(start, ToHelper::Start { monitor: 6, .. }));
+    // The select is not counted as input, and no input reached a helper.
+    assert_eq!(s.inputs_sent(), 0);
+    assert!(d.helper_got.try_recv().is_err());
+    assert_eq!(s.status(), Status::Connected);
 }
 
 #[tokio::test(flavor = "multi_thread")]

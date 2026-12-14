@@ -1,7 +1,8 @@
 //! `devicemesh-view`: the viewer window (ADR 0026, Decision 3).
 //!
 //! First screen: the add code for `/viewer add` with its fingerprint, and a field for the link
-//! from the bot. Session screen: the remote screen scaled to the window, the mode and Disconnect.
+//! from the bot. Session screen: the remote screen scaled to the window, the mode, pickers for the
+//! session and the monitor, and Disconnect.
 //! In `control` mode the pointer, the buttons, the wheel and the keys go to the device.
 //!
 //! Usage: `devicemesh-view [--config DIR] [LINK]`.
@@ -13,7 +14,7 @@ mod clipboard;
 use devicemesh_protocol::{Button, DesktopMode, SigningKey, ToAgent};
 use devicemesh_view::config::{AddCode, add_code, default_dir, load_or_create};
 use devicemesh_view::keymap::hid_usage;
-use devicemesh_view::session::{Session, Status, parse_link};
+use devicemesh_view::session::{Session, Status, monitor_label, parse_link, target_label};
 use eframe::egui::{
     self, Color32, ColorImage, Event, EventFilter, Key, MouseWheelUnit, PointerButton, Pos2, Rect,
     RichText, Sense, TextureHandle, TextureOptions, Vec2,
@@ -236,6 +237,9 @@ fn session_screen(ui: &mut egui::Ui, running: &mut Running) -> bool {
                 Status::Connected => "Connected",
                 Status::Ended(_) => "Ended",
             });
+            if !matches!(status, Status::Ended(_)) {
+                picker(ui, running);
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if matches!(status, Status::Ended(_)) {
                     back = ui.button("Back").clicked();
@@ -281,6 +285,53 @@ fn session_screen(ui: &mut egui::Ui, running: &mut Running) -> bool {
             }
         });
     back
+}
+
+/// The session and monitor pickers (ADR 0027, Decision 5). A pick is sent as `Select`; the
+/// device answers with the new screen.
+fn picker(ui: &mut egui::Ui, running: &mut Running) {
+    let (targets, selected) = running.session.view(|v| (v.targets.clone(), v.selected));
+    if targets.is_empty() {
+        return;
+    }
+    ui.separator();
+    let current = selected.and_then(|(s, _)| targets.iter().find(|t| t.session == s));
+    let mut pick = None;
+    egui::ComboBox::from_id_salt("session")
+        .selected_text(current.map_or_else(|| "Session".to_owned(), target_label))
+        .show_ui(ui, |ui| {
+            for t in &targets {
+                let on = current.is_some_and(|c| c.session == t.session);
+                let first = t
+                    .monitors
+                    .iter()
+                    .find(|m| m.primary)
+                    .or_else(|| t.monitors.first());
+                let clicked = ui.selectable_label(on, target_label(t)).clicked();
+                if let (true, false, Some(m)) = (clicked, on, first) {
+                    pick = Some((t.session, m.id));
+                }
+            }
+        });
+    if let Some(t) = current {
+        let shown = selected.map(|(_, m)| m);
+        let monitor = t.monitors.iter().find(|m| Some(m.id) == shown);
+        egui::ComboBox::from_id_salt("monitor")
+            .selected_text(monitor.map_or_else(|| "Monitor".to_owned(), monitor_label))
+            .show_ui(ui, |ui| {
+                for m in &t.monitors {
+                    let on = Some(m.id) == shown;
+                    if ui.selectable_label(on, monitor_label(m)).clicked() && !on {
+                        pick = Some((t.session, m.id));
+                    }
+                }
+            });
+    }
+    if let Some((session, monitor)) = pick {
+        // Nothing stays pressed on the screen that is left.
+        running.input.release_all(&running.session);
+        running.session.select(session, monitor);
+    }
 }
 
 /// Upload the screen to the texture when it changed.

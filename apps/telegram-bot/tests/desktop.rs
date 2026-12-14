@@ -2,7 +2,8 @@
 //! own key dials the agent with the desktop ALPN, and a fake helper answers. Linux, localhost.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use devicemesh_agent::desktop::{ConnectHelper, Desktop, HelperIo, read_body, write_body};
+use devicemesh_agent::desktop::testing::OneHelper;
+use devicemesh_agent::desktop::{Desktop, HelperIo, read_body, write_body};
 use devicemesh_agent::net::bind as agent_bind;
 use devicemesh_agent::node::{Agent, serve};
 use devicemesh_agent::{PairInput, Paths, load, now_ms, pair};
@@ -48,7 +49,7 @@ async fn start(enabled: bool) -> Setup {
     .unwrap();
     let (secret, config) = load(&paths).unwrap();
     let mut agent = Agent::open(&paths, &secret, &config).unwrap();
-    let helper: ConnectHelper = Arc::new(|| {
+    let helper = OneHelper::new(|| {
         Box::pin(async {
             let (ours, mut theirs) = tokio::io::duplex(1 << 16);
             tokio::spawn(async move {
@@ -63,7 +64,7 @@ async fn start(enabled: bool) -> Setup {
             Some(Box::new(ours) as Box<dyn HelperIo>)
         })
     });
-    agent.desktop = Desktop::new(enabled, Some(helper));
+    agent.desktop = Desktop::new(enabled, Some(Arc::new(helper)));
     let endpoint = agent_bind(&secret.signing_key().unwrap(), 0, None)
         .await
         .unwrap();
@@ -113,7 +114,8 @@ fn grant_for(viewer: &SigningKey, id: Uuid) -> DesktopGrant {
     }
 }
 
-/// Dial as a viewer, send `Hello`, return the first message from the agent.
+/// Dial as a viewer, send `Hello`, return the first message from the agent after `Targets`.
+/// A granted session starts with the helper's one target (ADR 0027).
 async fn view(s: &Setup, viewer: &SigningKey, id: Uuid) -> Option<ToViewer> {
     let ep = dial::bind(viewer, None).await.unwrap();
     let addr =
@@ -124,7 +126,11 @@ async fn view(s: &Setup, viewer: &SigningKey, id: Uuid) -> Option<ToViewer> {
     write_body(&mut send, &ToAgent::Hello { session_id: id }.encode())
         .await
         .ok()?;
-    let body = read_body(&mut recv).await.ok()??;
+    let mut body = read_body(&mut recv).await.ok()??;
+    if let ToViewer::Targets(targets) = ToViewer::decode(&body).unwrap() {
+        assert_eq!(targets.len(), 1);
+        body = read_body(&mut recv).await.ok()??;
+    }
     // Leave as a real viewer does, so the agent frees the connection slot at once.
     conn.close(0u32.into(), b"done");
     ep.close().await;
