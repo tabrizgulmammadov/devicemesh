@@ -1,0 +1,43 @@
+name: retry-unstarted
+
+# A hosted runner sometimes never picks a job up. GitHub then ends the job with "The job was not
+# acquired by Runner of type hosted even after multiple attempts" (macOS above all, 2026-12-14).
+# This workflow runs the failed jobs of such a run again, at most twice per run. A run is run
+# again only when one of its jobs never started: a run whose failed jobs all ran, or a run that a
+# newer commit cancelled, is left as it is.
+on:
+  workflow_run:
+    workflows: [ci, bot-service, release]
+    types: [completed]
+
+permissions:
+  actions: write
+  checks: read
+
+jobs:
+  retry:
+    if: >-
+      github.event.workflow_run.conclusion != 'success' &&
+      github.event.workflow_run.run_attempt < 3
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Run again when a job never started
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          set -euo pipefail
+          jobs=$(gh api "repos/$REPO/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs?per_page=100" \
+            --jq '.jobs[] | select(.conclusion == "cancelled" or .conclusion == "failure") | .id')
+          for job in $jobs; do
+            if gh api "repos/$REPO/check-runs/$job/annotations" --jq '.[].message' \
+              | grep -q 'was not acquired by Runner'; then
+              echo "Job $job never started; running the failed jobs of run $RUN_ID again."
+              gh api -X POST "repos/$REPO/actions/runs/$RUN_ID/rerun-failed-jobs"
+              exit 0
+            fi
+          done
+          echo "No job of run $RUN_ID was left without a runner; nothing to do."

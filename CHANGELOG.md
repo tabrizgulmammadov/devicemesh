@@ -21,7 +21,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ### Changed
 
-- CI: the macOS test job and the bot service install test run on the Intel image `macos-15-intel`. GitHub's Apple silicon pool was full on 2026-12-14, and `macos-latest` jobs were cancelled before they started ("The job was not acquired"). The release workflow builds the x86_64 `.pkg` natively on `macos-15-intel` and the arm64 `.pkg` on `macos-latest`. Each macOS job has a time limit.
+- CI: the macOS test job and the bot service install test run on the Intel image `macos-15-intel`. GitHub's Apple silicon pool was full on 2026-12-14, and `macos-latest` jobs were cancelled before they started ("The job was not acquired"). The release workflow builds the x86_64 `.pkg` natively on `macos-15-intel` and the arm64 `.pkg` on `macos-latest`. Each macOS job has a time limit. A new workflow, `retry-unstarted`, runs the failed jobs of a `ci`, `bot-service` or `release` run again (at most two more attempts) when one of its jobs never got a runner.
 - Linux agent unit: `RuntimeDirectory=devicemesh` (mode 0755), so the agent, which runs as `_devicemesh`, can make its helper socket in `/run/devicemesh`. macOS `setup.sh` makes `/var/run/devicemesh` for the same reason; `devicemesh-uninstall` removes it and the helper's LaunchAgent.
 - The Linux packages recommend the X11 and xkbcommon libraries that the helper and the viewer load at run time, and suggest `libegl1` and `libgl1` (Fedora: `libglvnd-egl`, `libglvnd-glx`).
 - Desktop helper pipe: each stream starts with the device's consent setting (`ToHelper::Consent`) before `Start`. The agent and the helper must be updated together.

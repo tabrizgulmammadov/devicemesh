@@ -25,6 +25,8 @@ Rust 1.100.1 is installed on the development machine with the `x86_64-pc-windows
 
 Windows GNU (`x86_64-pc-windows-gnu`, local development only): iroh 1.6 also builds as a `cdylib`, and GNU ld fails with "export ordinal too large" (more than 65535 exports). `.cargo/config.toml` passes `-Wl,--exclude-all-symbols` for this target. No DeviceMesh binary uses that DLL. MSVC targets are not affected.
 
+CI runners: the macOS jobs of `ci` and `bot-service` run on `macos-15-intel`, because GitHub's Apple silicon pool was full on 2026-12-14 and jobs on `macos-latest` never started. When a job never gets a runner, the `retry-unstarted` workflow runs the failed jobs again, at most twice per run.
+
 Local check for all targets: `cargo check --target <triple>`. macOS targets need a macOS SDK when you build on another OS ([cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild)).
 
 ## Planned commands
