@@ -14,6 +14,9 @@ use std::path::{Path, PathBuf};
 /// Release public key from `docs/minisign.pub` at build time (build.rs). `None`: no update.
 pub const RELEASE_KEY: Option<&str> = option_env!("DEVICEMESH_RELEASE_KEY");
 
+/// The Windows service name of the helper; the agent may only start it.
+pub const WINDOWS_SERVICE: &str = "DeviceMeshUpdate";
+
 /// The file in the update folder that names the wanted version, one line `X.Y.Z`.
 pub const REQUEST: &str = "request";
 /// The outcome in the helper folder, readable by the agent.
