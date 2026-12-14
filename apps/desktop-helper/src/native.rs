@@ -131,6 +131,7 @@ pub fn enigo_key(key: Key) -> Option<enigo::Key> {
             24 => E::F24,
             _ => return None,
         },
+        #[cfg(windows)]
         Key::PrintScreen => E::PrintScr,
         #[cfg(windows)]
         Key::ScrollLock => E::Scroll,
