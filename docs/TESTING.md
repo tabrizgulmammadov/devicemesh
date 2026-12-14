@@ -9,7 +9,7 @@ Status: Phase 0 plan. No test exists yet.
 | Unit | Envelope sign and verify, `seq` rules, state merge, journal recovery, name resolution | `cargo test`, CI on Windows, Linux, macOS |
 | Component | Agent with a fake clock, fake OS power API, fake SMTP. Bot with a fake Telegram API and a fake IMAP store | `cargo test`, CI on all three |
 | Integration | Real bot and real agents on the same machine or LAN, real iroh, development mailbox, test bot | Manual, then a scripted run per release |
-| Network lab | NAT, CGNAT, UDP blocked, IPv6, VPN | Manual with VMs and router settings (Phase 2) |
+| Network lab | NAT, CGNAT, UDP blocked, IPv6, VPN | `sudo scripts/lab/nat-lab.sh` on Linux: real NAT rules in network namespaces (`apps/telegram-bot/tests/nat_lab.rs`). Port mapping and VPN: manual with VMs and router settings |
 | Platform | Service install, boot, restart, shutdown, secret protection | Real or virtual machines of each OS |
 
 Rules:
@@ -49,14 +49,18 @@ Rules:
 ### Network
 
 - [ ] Direct IPv4 on LAN.
-- [ ] Direct IPv6 with an open firewall port.
+- [ ] Direct IPv6 with an open firewall port. Lab test ready: `nat_lab.rs` `public_ipv6_with_an_open_port_is_a_direct_path` (topology `ipv6-open`: IPv4 behind NAT, IPv6 routed, UDP open to the agent port only). Not run yet: the cloud kernel has IPv6 turned off.
 - [ ] Port-mapped IPv4 with UPnP or NAT-PMP.
-- [ ] CGNAT, no relay: bot shows `unreachable` with a reason.
-- [ ] Symmetric NAT, no relay: same.
-- [ ] Symmetric NAT with an opt-in relay: bot shows the path type.
+- [x] CGNAT, no relay: bot shows `unreachable` with a reason. 2026-12-14, Linux (cloud), `scripts/lab/nat-lab.sh`: the device behind a home router and a carrier NAT in `100.64.0.0/10`; `no answer in 30 s` after 30.0 s. With the relay on: it answers, and the path moved to direct through both NATs at once (`cgnat_without_relay_*`, `cgnat_with_relay_*`). A real carrier: not checked.
+- [x] Symmetric NAT, no relay: same. 2026-12-14, Linux (cloud), `scripts/lab/nat-lab.sh`: the router maps each destination to a new random port (`MASQUERADE --random-fully`) and drops new inbound traffic; `no answer in 30 s`.
+- [x] Symmetric NAT with an opt-in relay: bot shows the path type. 2026-12-14, Linux (cloud), `scripts/lab/nat-lab.sh`:
+  - Bot on a public address: the reply names `Direct(203.0.113.2:<mapped port>)` after about 90 ms. The relay introduced the two sides, and the bot answered on the port the device's NAT opened.
+  - Bot behind its own home router too (topology `both-nat`): the reply names `Relay`, also on a second command 5 s later. The lab relay is plain HTTP without QUIC address discovery, so neither side learns its public address. A relay with QUIC address discovery (TLS) could move this to direct: not checked.
+  - A real router: not checked.
 - [x] `/connect`: a read-only `uptime` whose reply shows the path and the round-trip time; a direct dial names the address that carried it; `result uncertain` and `unreachable` keep their meaning. 2026-12-13, Linux (cloud): `tests/pairing.rs` `connect_dials_a_read_only_command_and_the_reply_shows_the_path_and_the_round_trip`, `tests/connection.rs` `the_answer_names_the_direct_address_that_carried_the_command`. A real LAN or NAT: not checked.
 - [x] Opt-in relay on one host: a device with no known address answers over a local relay (plain HTTP), the reply names the path, and with no relay the same dial is `unreachable`. 2026-12-13, Linux (cloud): `apps/telegram-bot/tests/relay.rs`, `tests/pairing.rs` `with_a_relay_set_each_reply_names_the_path_and_the_dial_carries_the_relay`. A TLS relay and a real NAT: not checked.
 - [ ] Existing VPN (Tailscale or WireGuard): connects over the VPN address.
+- [x] UDP blocked, relay on: 2026-12-14, Linux (cloud), `scripts/lab/nat-lab.sh`: the router forwards no UDP; the command goes over the relay and the reply names `Relay` (`udp_blocked_goes_over_the_relay`).
 - [x] UDP blocked: `unreachable`, no crash, no busy loop. 2026-12-13, Linux (cloud): `tests/connection.rs` `udp_blocked_gives_unreachable_without_a_busy_loop_and_the_bot_still_dials` dials a UDP socket that drops every datagram, which is what a firewall that blocks UDP without ICMP gives. Result: `unreachable: no answer in 30 s` after 30.0 s, 16 datagrams sent in that time, and the same bot endpoint then reaches a real agent. A real firewall: not checked.
 - [x] Connection flood: more than 8 connections at one time are refused, and one source (IP address, or peer key through a relay) holds at most 4; a closed one frees its slot. (`tests/connection.rs`, `apps/agent/src/slots.rs` unit test, Windows)
 - [x] STUN: foreign packets do not extend the timeout. (`apps/agent/src/stun.rs`, Windows)

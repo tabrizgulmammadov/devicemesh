@@ -4,6 +4,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+### Added
+
+- Network lab: `scripts/lab/nat-lab.sh` runs a real agent behind real NAT rules in Linux network namespaces (symmetric NAT, CGNAT, UDP blocked, IPv6, a bot behind its own NAT) and dials it from the bot.
+
 ### Changed
 
 - CI: a newer `ci` run on the same branch or pull request cancels the older one.

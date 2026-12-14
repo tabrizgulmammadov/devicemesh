@@ -36,7 +36,7 @@ Done when: all Phase 1 cases in `docs/TESTING.md` pass on all three OSes, or the
 - Public IPv6 and port-mapped IPv4 paths.
 - Opt-in relay (self-hosted `iroh-relay` or n0 public for tests), path type shown. Status: code and a local relay test done 2026-12-13 (Linux); a real NAT: not checked.
 - Connection recovery after network change and resume. Status: address change tested 2026-12-13 (Linux, one host); resume: not checked, needs a device that sleeps.
-- Network lab tests: CGNAT, symmetric NAT, UDP blocked.
+- Network lab tests: CGNAT, symmetric NAT, UDP blocked. Status 2026-12-14: `scripts/lab/nat-lab.sh` builds real NAT rules in Linux network namespaces; CGNAT, symmetric NAT, UDP blocked and a bot behind its own NAT pass (docs/TESTING.md, Network). IPv6 lab test written, not run (no IPv6 in the cloud kernel). Port mapping, VPN and real routers: not checked.
 - `/connect`. Status: done 2026-12-13 (Linux tests): path and round-trip time; a real network: not checked.
 
 ## Phase 3: advanced management
