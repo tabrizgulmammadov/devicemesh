@@ -28,3 +28,4 @@ Use the `adr` skill to add a record. Only the owner changes a status to `Accepte
 | [0022](0022-controller-backup-and-move.md) | Controller key backup and move to another host | Accepted |
 | [0023](0023-sealed-event-mail.md) | Event mail sealed to the controller key | Accepted |
 | [0024](0024-signed-self-update.md) | Signed self-update with rollback | Proposed |
+| [0025](0025-chat-button-menu.md) | Button menu in the chat | Accepted |

@@ -1,0 +1,397 @@
+//! The button menu in the chat (ADR 0025). Inline buttons edit one menu message, so every
+//! action works by taps without the Mini App, a public endpoint or a typed Device ID.
+//! A button press is a `callback_query`; its data is untrusted and parsed strictly.
+
+use crate::registry::{AuthState, DeviceRecord};
+use crate::telegram::CallbackQuery;
+use crate::{Bot, BotError, CONFIRM_TTL_MS, Keys, alias, op_name, shown};
+use devicemesh_protocol::{DeviceId, Op, fingerprint, key_from_text};
+
+/// Most device buttons on the first view; `/devices` lists all.
+pub const MAX_DEVICE_BUTTONS: usize = 30;
+
+/// A step that runs only after a second tap on its Yes button.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Act {
+    Power(Op),
+    Approve,
+    Revoke,
+}
+
+/// What one button press asks for. Callback data holds at most 64 bytes (Bot API).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tap {
+    Home,
+    Pair,
+    Device(DeviceId),
+    /// A read-only command. `true`: the connection test, which shows the path.
+    Read(Op, bool, DeviceId),
+    Ask(Act, DeviceId),
+    Yes(Act, DeviceId),
+}
+
+const READS: [(&str, Op, bool); 5] = [
+    ("s", Op::Status, false),
+    ("u", Op::Uptime, false),
+    ("n", Op::NetDiag, false),
+    ("i", Op::PublicIp, false),
+    ("c", Op::Uptime, true),
+];
+
+const ACTS: [(&str, Act); 5] = [
+    ("r", Act::Power(Op::Restart)),
+    ("h", Act::Power(Op::Shutdown)),
+    ("k", Act::Power(Op::RotateKey)),
+    ("a", Act::Approve),
+    ("v", Act::Revoke),
+];
+
+impl Tap {
+    /// The callback data for this button.
+    pub fn data(self) -> String {
+        let read = |op, probe| {
+            READS
+                .iter()
+                .find(|r| (r.1, r.2) == (op, probe))
+                .map(|r| r.0)
+        };
+        let act = |a| ACTS.iter().find(|x| x.1 == a).map(|x| x.0);
+        match self {
+            Self::Home => "m".into(),
+            Self::Pair => "p".into(),
+            Self::Device(id) => format!("d:{id}"),
+            Self::Read(op, probe, id) => format!("r:{}:{id}", read(op, probe).unwrap_or("?")),
+            Self::Ask(a, id) => format!("a:{}:{id}", act(a).unwrap_or("?")),
+            Self::Yes(a, id) => format!("y:{}:{id}", act(a).unwrap_or("?")),
+        }
+    }
+
+    /// The exact form [`Tap::data`] writes, or None.
+    pub fn parse(data: &str) -> Option<Self> {
+        let device = |s: &str| {
+            let id: DeviceId = serde_json::from_value(serde_json::Value::from(s)).ok()?;
+            (id.to_string() == s).then_some(id)
+        };
+        let mut parts = data.splitn(3, ':');
+        Some(match (parts.next()?, parts.next(), parts.next()) {
+            ("m", None, None) => Self::Home,
+            ("p", None, None) => Self::Pair,
+            ("d", Some(id), None) => Self::Device(device(id)?),
+            ("r", Some(code), Some(id)) => {
+                let (_, op, probe) = READS.iter().find(|r| r.0 == code)?;
+                Self::Read(*op, *probe, device(id)?)
+            }
+            ("a" | "y", Some(code), Some(id)) => {
+                let (_, act) = ACTS.iter().find(|x| x.0 == code)?;
+                if data.starts_with('a') {
+                    Self::Ask(*act, device(id)?)
+                } else {
+                    Self::Yes(*act, device(id)?)
+                }
+            }
+            _ => return None,
+        })
+    }
+}
+
+/// A menu message edit and the short note that answers the press, for the caller to send.
+#[derive(Debug, PartialEq, Eq)]
+pub struct TapAnswer {
+    pub callback_id: String,
+    /// Shown for a moment on top of the chat.
+    pub notice: Option<String>,
+    pub view: Option<MenuView>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct MenuView {
+    pub chat_id: i64,
+    pub message_id: i64,
+    pub text: String,
+    pub keys: Keys,
+}
+
+type Rows = Vec<Vec<(String, String)>>;
+
+fn button(text: &str, tap: Tap) -> (String, String) {
+    (text.into(), tap.data())
+}
+
+/// "5 min ago". 0 is "never".
+fn ago(now_ms: u64, at: u64) -> String {
+    if at == 0 {
+        return "never".into();
+    }
+    let s = now_ms.saturating_sub(at) / 1000;
+    match s {
+        0..60 => "just now".into(),
+        60..3600 => format!("{} min ago", s / 60),
+        3600..86_400 => format!("{} h ago", s / 3600),
+        _ => format!("{} days ago", s / 86_400),
+    }
+}
+
+fn state_line(d: &DeviceRecord, now_ms: u64) -> String {
+    match d.auth {
+        AuthState::Authorized => format!("seen {}", ago(now_ms, d.last_seen_at)),
+        AuthState::Pending => "waiting for approval".into(),
+        AuthState::Revoked => "revoked".into(),
+    }
+}
+
+fn allowed(act: Act, auth: AuthState) -> bool {
+    match act {
+        Act::Power(_) => auth == AuthState::Authorized,
+        Act::Approve => auth == AuthState::Pending,
+        Act::Revoke => auth != AuthState::Revoked,
+    }
+}
+
+impl Bot {
+    /// The first view: one button per device, then Pair and Refresh.
+    pub(crate) fn menu_home(&self, now_ms: u64) -> (String, Keys) {
+        let devices: Vec<&DeviceRecord> = self.state.registry.devices().collect();
+        let pending = devices
+            .iter()
+            .filter(|d| d.auth == AuthState::Pending)
+            .count();
+        let mut text = match devices.len() {
+            0 => "No devices yet. Tap Pair a device.".to_string(),
+            n => format!("DeviceMesh: {n} devices, {pending} waiting for approval. Tap a device."),
+        };
+        if devices.len() > MAX_DEVICE_BUTTONS {
+            text.push_str(&format!(
+                "\nThe first {MAX_DEVICE_BUTTONS} are shown; /devices lists all."
+            ));
+        }
+        let mut rows: Rows = devices
+            .iter()
+            .take(MAX_DEVICE_BUTTONS)
+            .map(|d| {
+                let label = format!("{} · {}", alias(d), state_line(d, now_ms));
+                vec![button(&label, Tap::Device(d.device_id))]
+            })
+            .collect();
+        rows.push(vec![button("Pair a device", Tap::Pair)]);
+        rows.push(vec![button("Refresh", Tap::Home)]);
+        (text, Keys::Inline(rows))
+    }
+
+    /// One device: its details and the buttons its state allows. `head` goes on top.
+    fn menu_device(&self, id: DeviceId, head: Option<String>, now_ms: u64) -> (String, Keys) {
+        let Some(d) = self.state.registry.get(id) else {
+            let (text, keys) = self.menu_home(now_ms);
+            return (
+                format!("This device is no longer in the list.\n\n{text}"),
+                keys,
+            );
+        };
+        let field = |f: &Option<crate::registry::Field<String>>| {
+            f.as_ref().map_or("?".into(), |f| shown(&f.value))
+        };
+        let mut text = head.map(|h| format!("{h}\n\n")).unwrap_or_default();
+        text.push_str(&format!(
+            "{}\nOS: {} {}\nAgent: {}\nState: {}\nLast seen: {}",
+            alias(d),
+            field(&d.os),
+            field(&d.os_version),
+            field(&d.agent_version),
+            match d.auth {
+                AuthState::Authorized => "approved",
+                AuthState::Pending => "waiting for approval",
+                AuthState::Revoked => "revoked",
+            },
+            ago(now_ms, d.last_seen_at),
+        ));
+        if let Some(l) = self.last.get(&id) {
+            text.push_str(&format!(
+                "\nLast command: {} {}, {}",
+                op_name(l.op),
+                l.outcome,
+                ago(now_ms, l.at)
+            ));
+        }
+        text.push_str(&format!("\nDevice ID: {id}"));
+        if d.auth == AuthState::Pending {
+            let fp = key_from_text(&d.public_key).map_or_else(|_| "?".into(), |k| fingerprint(&k));
+            text.push_str(&format!("\nFingerprint: {fp}"));
+        }
+        let read = |label, op, probe| button(label, Tap::Read(op, probe, id));
+        let ask = |label, act| button(label, Tap::Ask(act, id));
+        let mut rows: Rows = match d.auth {
+            AuthState::Authorized => vec![
+                vec![
+                    read("Status", Op::Status, false),
+                    read("Uptime", Op::Uptime, false),
+                ],
+                vec![
+                    read("Net diag", Op::NetDiag, false),
+                    read("Public IP", Op::PublicIp, false),
+                ],
+                vec![read("Connection test", Op::Uptime, true)],
+                vec![
+                    ask("Restart", Act::Power(Op::Restart)),
+                    ask("Shut down", Act::Power(Op::Shutdown)),
+                ],
+                vec![
+                    ask("New key", Act::Power(Op::RotateKey)),
+                    ask("Revoke", Act::Revoke),
+                ],
+            ],
+            AuthState::Pending => vec![vec![
+                ask("Approve", Act::Approve),
+                ask("Reject", Act::Revoke),
+            ]],
+            AuthState::Revoked => Vec::new(),
+        };
+        rows.push(vec![button("« All devices", Tap::Home)]);
+        (text, Keys::Inline(rows))
+    }
+
+    /// The question before a step that needs a second tap.
+    fn menu_confirm(&self, act: Act, id: DeviceId) -> (String, Keys) {
+        let name = self.name(id);
+        let (text, yes) = match act {
+            Act::Power(op) => (
+                format!(
+                    "{}This question works for 2 minutes.",
+                    self.power_question(op, id)
+                ),
+                match op {
+                    Op::Shutdown => "Yes, shut down",
+                    Op::RotateKey => "Yes, new key",
+                    _ => "Yes, restart",
+                },
+            ),
+            Act::Approve => {
+                let fp = self
+                    .state
+                    .registry
+                    .get(id)
+                    .and_then(|d| key_from_text(&d.public_key).ok())
+                    .map_or_else(|| "?".into(), |k| fingerprint(&k));
+                (
+                    format!(
+                        "Approve {name}?\nDevice ID: {id}\n\nCompare this fingerprint with the \
+                         one the device printed:\n{fp}\nApprove only if they are the same."
+                    ),
+                    "Yes, approve",
+                )
+            }
+            Act::Revoke => (
+                format!(
+                    "Revoke {name}?\nDevice ID: {id}\n\nIts events are rejected from now on. \
+                     To use it again, pair it again."
+                ),
+                "Yes, revoke",
+            ),
+        };
+        let rows = vec![
+            vec![button(yes, Tap::Yes(act, id))],
+            vec![button("Cancel", Tap::Device(id))],
+        ];
+        (text, Keys::Inline(rows))
+    }
+
+    /// One button press from the owner. Returns a chat reply for a new message, if any;
+    /// the menu edit and the press answer wait in [`Bot::take_taps`].
+    pub(crate) fn tap(
+        &mut self,
+        update_id: i64,
+        q: &CallbackQuery,
+        now_ms: u64,
+    ) -> Result<Option<(i64, String)>, BotError> {
+        let Some(msg) = &q.message else {
+            return Ok(self.ignore());
+        };
+        // Only the owner's private chat with the bot (ADR 0009).
+        if msg.chat.kind != "private"
+            || msg.chat.id != q.from.id
+            || self.owner_user != Some(q.from.id)
+        {
+            return Ok(self.ignore());
+        }
+        let chat = msg.chat.id;
+        let mut notice = None;
+        let mut reply = None;
+        let tap = q.data.as_deref().and_then(Tap::parse);
+        let auth = |bot: &Self, id| bot.state.registry.get(id).map(|d| d.auth);
+        let view = match tap {
+            None => {
+                notice = Some("This button is from an older menu.".into());
+                Some(self.menu_home(now_ms))
+            }
+            Some(Tap::Home) => Some(self.menu_home(now_ms)),
+            Some(Tap::Pair) => {
+                reply = Some(self.open_pairing(now_ms)?);
+                notice = Some("The pairing code is in a new message.".into());
+                None
+            }
+            Some(Tap::Device(id)) => Some(self.menu_device(id, None, now_ms)),
+            Some(Tap::Read(op, probe, id)) => {
+                if auth(self, id) == Some(AuthState::Authorized) {
+                    self.queue_dial(update_id, chat, op, id, now_ms, probe)?;
+                    notice = Some(format!(
+                        "Asking {}. The answer comes as a new message.",
+                        self.name(id)
+                    ));
+                    None
+                } else {
+                    Some(self.menu_device(
+                        id,
+                        Some("Only an approved device gets commands.".into()),
+                        now_ms,
+                    ))
+                }
+            }
+            Some(Tap::Ask(act, id)) => match auth(self, id) {
+                Some(a) if allowed(act, a) => {
+                    self.tap_confirm = Some((act, id, now_ms + CONFIRM_TTL_MS));
+                    Some(self.menu_confirm(act, id))
+                }
+                _ => Some(self.menu_device(
+                    id,
+                    Some("This step does not fit the device now.".into()),
+                    now_ms,
+                )),
+            },
+            Some(Tap::Yes(act, id)) => {
+                // Only the last question, for this device and step, and only in time (T1, T12).
+                let asked = self.tap_confirm.take();
+                let fresh = asked.is_some_and(|(a, d, exp)| a == act && d == id && now_ms <= exp);
+                let head = match auth(self, id) {
+                    Some(a) if fresh && allowed(act, a) => match act {
+                        Act::Power(op) => {
+                            self.queue_dial(update_id, chat, op, id, now_ms, false)?;
+                            format!(
+                                "Sent to {}. The result comes as a new message.",
+                                self.name(id)
+                            )
+                        }
+                        Act::Approve => self.approve(&id.to_string(), now_ms)?,
+                        Act::Revoke => self.revoke(&id.to_string(), now_ms)?,
+                    },
+                    _ if fresh => "This step does not fit the device now.".into(),
+                    _ => "This question expired or was replaced. Tap the step again.".into(),
+                };
+                Some(self.menu_device(id, Some(head), now_ms))
+            }
+        };
+        self.taps.push(TapAnswer {
+            callback_id: q.id.clone(),
+            notice,
+            view: view.map(|(text, keys)| MenuView {
+                chat_id: chat,
+                message_id: msg.message_id,
+                text,
+                keys,
+            }),
+        });
+        Ok(reply.map(|t| (chat, t)))
+    }
+
+    /// Menu edits and press answers for the caller to send.
+    pub fn take_taps(&mut self) -> Vec<TapAnswer> {
+        std::mem::take(&mut self.taps)
+    }
+}
