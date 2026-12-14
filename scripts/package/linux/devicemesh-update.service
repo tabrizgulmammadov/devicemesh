@@ -1,0 +1,13 @@
+# DeviceMesh update helper (ADR 0024). Packages only: it installs a checked release package.
+# Started on demand by the agent account through the polkit rule; never enabled, never at boot.
+[Unit]
+Description=DeviceMesh update helper
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/devicemesh-agent --config /var/lib/devicemesh update-helper /var/lib/devicemesh-update
+# The helper folder: root's, readable by the agent for the result file.
+StateDirectory=devicemesh-update
+StateDirectoryMode=0755
+UMask=0022
+TimeoutStartSec=20min

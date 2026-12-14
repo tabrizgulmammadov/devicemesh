@@ -32,9 +32,47 @@ fi
 install -d -o $user -g $user -m 0700 "$data"
 install -d -o $user -g $user -m 0750 "$logs"
 
-# The only privileged path: two fixed command lines (ADR 0007). visudo checks the file before it goes live.
+# The only privileged paths: two fixed shutdown lines (ADR 0007) and the start of the update helper
+# (ADR 0024). visudo checks the file before it goes live.
 tmp=$(mktemp)
-echo "$user ALL=(root) NOPASSWD: /sbin/shutdown -r now, /sbin/shutdown -h now" >"$tmp"
+echo "$user ALL=(root) NOPASSWD: /sbin/shutdown -r now, /sbin/shutdown -h now, /bin/launchctl kickstart system/devicemesh.update" >"$tmp"
 visudo -cf "$tmp" >/dev/null || { rm -f "$tmp"; fail "sudoers check failed."; }
 install -m 0440 -o root -g wheel "$tmp" "$sudoers"
 rm -f "$tmp"
+
+# Update helper (ADR 0024): runs as root only when the agent starts it; it installs a checked .pkg.
+# Its folder is root's and readable by the agent for the result file. Its log stays there too: the
+# agent owns /Library/Logs/DeviceMesh and could point a log file there at a system file.
+update_plist=/Library/LaunchDaemons/devicemesh.update.plist
+install -d -o root -g wheel -m 0755 "/Library/Application Support/DeviceMesh/update"
+tmp=$(mktemp)
+cat >"$tmp" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>devicemesh.update</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/local/bin/devicemesh-agent</string>
+        <string>--config</string>
+        <string>/Library/Application Support/DeviceMesh/agent</string>
+        <string>update-helper</string>
+        <string>/Library/Application Support/DeviceMesh/update</string>
+    </array>
+    <key>RunAtLoad</key>
+    <false/>
+    <key>Umask</key>
+    <integer>18</integer>
+    <key>StandardOutPath</key>
+    <string>/Library/Application Support/DeviceMesh/update/helper.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Library/Application Support/DeviceMesh/update/helper.log</string>
+</dict>
+</plist>
+PLIST
+install -m 0644 -o root -g wheel "$tmp" "$update_plist"
+rm -f "$tmp"
+# The helper runs this script through the .pkg postinstall: never unload it here, or it stops itself.
+launchctl print system/devicemesh.update >/dev/null 2>&1 || launchctl bootstrap system "$update_plist"

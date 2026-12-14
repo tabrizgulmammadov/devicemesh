@@ -1,11 +1,20 @@
-// DeviceMesh agent (ADR 0007): the user _devicemesh may reboot and power off through logind, nothing else.
-// The -ignore-inhibit actions are not allowed.
+// DeviceMesh agent (ADR 0007): the user _devicemesh may reboot and power off through logind, and
+// start the update helper unit (ADR 0024), nothing else. The -ignore-inhibit actions are not allowed.
 polkit.addRule(function (action, subject) {
-    if (subject.user == "_devicemesh" &&
-        (action.id == "org.freedesktop.login1.reboot" ||
-         action.id == "org.freedesktop.login1.reboot-multiple-sessions" ||
-         action.id == "org.freedesktop.login1.power-off" ||
-         action.id == "org.freedesktop.login1.power-off-multiple-sessions")) {
+    if (subject.user != "_devicemesh") {
+        return polkit.Result.NOT_HANDLED;
+    }
+    if (action.id == "org.freedesktop.login1.reboot" ||
+        action.id == "org.freedesktop.login1.reboot-multiple-sessions" ||
+        action.id == "org.freedesktop.login1.power-off" ||
+        action.id == "org.freedesktop.login1.power-off-multiple-sessions") {
         return polkit.Result.YES;
     }
+    // Start only, not stop, restart, enable or edit. The unit exists only with the packages.
+    if (action.id == "org.freedesktop.systemd1.manage-units" &&
+        action.lookup("unit") == "devicemesh-update.service" &&
+        action.lookup("verb") == "start") {
+        return polkit.Result.YES;
+    }
+    return polkit.Result.NOT_HANDLED;
 });
