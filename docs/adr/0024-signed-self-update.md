@@ -41,7 +41,7 @@ The parts that are the same for both:
 Source B with a separate public repository, `devicemesh-releases`. The source repository stays private. The release repository holds only the signed release files and `SHA256SUMS`, one GitHub release per version, so older versions stay available for a rollback.
 
 - A device reads the newest release from the public repository over HTTPS and downloads the file for its OS and CPU. The host is not trusted: only the minisign signature with the built-in release key decides.
-- The owner creates the repository, because this session cannot create one. Not checked yet: who builds and uploads the files while CI in the private repository is stopped by billing.
+- The owner creates the repository, because this session cannot create one (GitHub API 403, 2026-12-14). Settings and checks: docs/RELEASE_REPOSITORY.md. Not checked yet: who builds and uploads the files while CI in the private repository is stopped by billing.
 
 ## Consequences
 
