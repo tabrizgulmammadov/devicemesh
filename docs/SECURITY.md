@@ -1,6 +1,6 @@
 # Security model
 
-Status: Phase 0 design. Nothing is implemented.
+Status: Phase 1. Most of this model is implemented. `docs/THREAT_MODEL.md` marks what is not built, and `docs/SECURITY_AUDIT.md` lists the gaps found in the code.
 Threats and residual risks are in `docs/THREAT_MODEL.md`. Decisions are in `docs/adr/`.
 
 ## Principles
