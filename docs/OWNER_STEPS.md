@@ -1,0 +1,134 @@
+# Owner steps: open work
+
+Everything that is still open and that the cloud workspace cannot do. It needs your accounts, your decisions or real devices and networks. State on 2026-12-14.
+
+Do the parts in order: each part needs the parts before it. After each step, send the result (the output, a screenshot or "done"). The result goes into `docs/TESTING.md` and this file.
+
+```mermaid
+flowchart LR
+    A[1. Decisions] --> B[2. Accounts and settings]
+    B --> C[3. Bot host]
+    C --> D[4. One device per OS]
+    D --> E[5. Telegram checks]
+    D --> F[6. Mail checks]
+    D --> G[7. Commands on real devices]
+    D --> H[8. Platform checks]
+    D --> I[9. Network lab]
+    G --> J[10. Bot move]
+    B --> K[11. Later]
+```
+
+## What you need
+
+- One computer that stays on, for the bot (Windows, Linux or macOS).
+- One device of each OS: Windows, Linux (systemd), macOS. A virtual machine counts for most checks; sections 7 and 8 need real power off and boot.
+- A Gmail mailbox for DeviceMesh with an app password, and a test Telegram bot from BotFather.
+- For section 9: a phone hotspot (mobile networks are often carrier-grade NAT), a router where you can turn UPnP on and off, and a network with IPv6.
+
+## 1. Decisions
+
+Each decision only needs your answer in the chat.
+
+1. **Self-update install rights (ADR 0024).** The agent runs as an account with no rights (ADR 0007). It cannot replace its own program or run an installer. Choose one:
+   - **A. A separate update helper (recommended).** A small system task (systemd unit, Windows scheduled task as SYSTEM, launchd daemon) that only installs a file from a fixed folder. It checks the minisign signature again with the key in a root-owned file, so a compromised agent cannot install its own file. The agent can only start it, as it starts a restart today (polkit rule, service right, sudoers line).
+   - **B. Manual updates only.** You install each new package by hand. The agent only reports that a newer version exists.
+   - Rejected: the agent owns its program file. A compromised agent could then stay after a reboot.
+2. **How release files reach `devicemesh-releases`.** The release workflow publishes in the private repository. Choose one:
+   - **A. By hand (recommended to start).** After each release: download the files of the private release, then upload them: `gh release create vX.Y.Z FILES --repo tabrizgulmammadov/devicemesh-releases --title "DeviceMesh agent X.Y.Z"`. No new secret.
+   - **B. By the workflow.** A fine-grained token with "Contents: Read and write" on `devicemesh-releases` only, saved as a secret in the private repository. The workflow then uploads too. One more secret to protect.
+
+## 2. Accounts and settings
+
+1. **GitHub Actions billing.** CI in the private repository stops on billing since 2026-12-13. Open GitHub, Settings, Billing and plans, and fix the payment method or the Actions budget. Then open the repository, Actions, the last `ci` run on `main`, and press "Re-run all jobs". Check: `ci` is green on Windows, Linux and macOS. (Menu names not verified on your account.)
+2. **`devicemesh-releases` settings.** Follow the checklist in [RELEASE_REPOSITORY.md](RELEASE_REPOSITORY.md), items 1 to 8. Also:
+   - Repository page, About (gear icon): description `Signed release files of DeviceMesh for Windows, Linux and macOS. One release per version. Verify each file with minisign before you install it. No source code.` Topics: `devicemesh`, `releases`, `minisign`, `signed-releases`, `windows`, `linux`, `macos`.
+   - Settings, Code security: turn on "Private vulnerability reporting". Its `SECURITY.md` points to it.
+   - Check: send "done"; the settings that can be read are checked again from here.
+3. **Release key.** Follow [DEVELOPMENT.md](DEVELOPMENT.md), Release, steps 1 to 5. Then send the content of `minisign.pub` (the public key only, never `minisign.key`). It goes into `docs/minisign.pub` and the README of `devicemesh-releases`.
+4. **First release** (after 2.1 and 2.3). On `main`: `git tag v0.1.0 && git push origin v0.1.0`. Check: the `release` workflow is green and the release has five packages, their `.minisig` files, `SHA256SUMS` and `SHA256SUMS.minisig`. Then publish them in `devicemesh-releases` as decision 1.2 says.
+
+## 3. Bot host
+
+1. Build: `cargo build --release -p devicemesh-bot` (no release has the bot; ADR 0017).
+2. Install the service with the script for your OS: [TELEGRAM_INTEGRATION.md](TELEGRAM_INTEGRATION.md), Run the bot as a service. Open the printed link within 10 minutes. Check: the bot answers `/help`.
+3. Mini App: add `miniapp_url = "https://tabrizgulmammadov.github.io/devicemesh-miniapp/"` to the bot `config.toml` and restart the service. Check: replies show the "Open DeviceMesh" button.
+4. Optional, live Mini App with Tailscale Funnel. It is off by default and the bot works fully without it. Turn it on whenever you need it: [TELEGRAM_INTEGRATION.md](TELEGRAM_INTEGRATION.md), Live Mini App with Tailscale Funnel, steps 1 to 6. Turn it off again with the last paragraph of that section.
+5. Backup: `devicemesh-bot backup --out FILE` with `DEVICEMESH_BACKUP_PASSPHRASE` set ([TELEGRAM_INTEGRATION.md](TELEGRAM_INTEGRATION.md), Setup by the owner). Keep the file and the passphrase in two different places, off the host.
+
+## 4. One device per OS
+
+On each OS, until the packages exist:
+
+1. Build: `cargo build --release -p devicemesh-agent`.
+2. Install with the script in [README.md](../README.md), Install.
+3. In Telegram, send `/pair` (or tap Pair a device in the Mini App). On the device, run `devicemesh-pair` and type the code.
+4. In Telegram, compare the fingerprint with the one the device printed, then approve.
+5. Check: `/devices` shows the device as `authorized`.
+
+After the first release, repeat once with the package instead of the script: `.exe` on Windows, `.deb` or `.rpm` on Linux, `.pkg` on macOS.
+
+## 5. Telegram checks
+
+| # | Do | Expected |
+|---|----|----------|
+| 5.1 | Open the Mini App from the "Open DeviceMesh" button. Tap Refresh, Pair a device, and an action on a device. | Each action answers in the chat. The pairing code message has a "Copy code" button that copies the code. |
+| 5.2 | Switch Telegram between light and dark theme. Open a device's details sheet, then press Telegram's back button. Open the page from the bot profile too. | Colors follow the theme. Back closes the sheet. From the profile, the page shows "Open DeviceMesh from the chat button" (unless live mode is on). |
+| 5.3 | With live mode on (3.4): open the page from the chat menu button. Run `status` on a device. | The list loads, the page stays open and shows the outcome. |
+| 5.4 | Restart a device. | The restart message changes to the final result after the device starts again, and a new note arrives too. |
+| 5.5 | On the bot host, block `api.telegram.org` for 10 minutes (firewall rule or a hosts file line `0.0.0.0 api.telegram.org`). Run `/status` on a device just before. Remove the block. | The bot keeps running. The replies arrive after the block ends, in order. |
+
+## 6. Mail checks
+
+1. Gmail labels: on any computer with the source, set `DEVICEMESH_MAIL_PASSWORD` and run `cargo test -p devicemesh-bot --test live_imap gmail_labels -- --ignored --nocapture`. Check: Gmail shows the label `DeviceMesh/Devices/<DeviceId>` on the device's mail.
+2. Sealed mail: restart a paired device's agent service. Check: in Gmail, the newest DeviceMesh mail body starts with `-----BEGIN DEVICEMESH SEALED-----`, and `/devices` shows the device seen in the last minutes.
+3. Spam: after a week with all devices, search Gmail Spam for `[DeviceMesh]`. Check: no DeviceMesh mail there.
+
+## 7. Commands on real devices
+
+Do each line on Windows, Linux and macOS.
+
+| # | Do | Expected |
+|---|----|----------|
+| 7.1 | `/status`, `/uptime`, `/netdiag`, `/publicip`, `/connect` on a device in the same LAN. | Each answers; `/connect` names a direct path. |
+| 7.2 | `/restart NAME`, then tap the confirm button. | First `Executing`, then `Completed` after the device is back. |
+| 7.3 | `/shutdown NAME`, confirm, then power the device on within 10 minutes. | `Executing, device offline as expected`, then `Completed`. |
+| 7.4 | Windows only: `/restart NAME`, confirm, then at once run `shutdown /a` in an administrator terminal on the device. | After the deadline: `Failed`, `not_executed`. |
+| 7.5 | `/rotatekey NAME`, confirm (Windows and macOS). | The reply names a new fingerprint. A later `/status` still works. |
+| 7.6 | On the bot host with the service: stop it, run `devicemesh-bot rotate-controller-key --config <data folder>`, run the install script again without the binary argument, then run `/status` on each device. | Each device answers. When the last one moved, the bot says that it deleted the old key. |
+
+## 8. Platform checks
+
+Windows: service `DeviceMeshAgent`. Linux: unit `devicemesh-agent`, data `/var/lib/devicemesh`. macOS: `devicemesh.agent`, data `/Library/Application Support/DeviceMesh/agent`.
+
+| # | Do | Expected |
+|---|----|----------|
+| 8.1 | Reboot and do not sign in. From the bot, `/status` the device. | It answers before anyone signs in. |
+| 8.2 | Windows: `sc.exe qprivs DeviceMeshAgent`. macOS: `ps -o user= -p $(pgrep devicemesh-agent)`. | Windows: only `SeShutdownPrivilege` and `SeChangeNotifyPrivilege`. macOS: `_devicemesh`, not `root`. |
+| 8.3 | As a normal user, try to read the secret file in the data folder. | Access denied. |
+| 8.4 | Restart the agent service only, then reboot the device. | No `BOOT` event after the service restart; one after the reboot. |
+| 8.5 | Windows: with Fast Startup on, shut down from the Start menu and power on. | No `BOOT` event (it counts as resume). |
+| 8.6 | Run the install script again, then uninstall it. | The second run works. Uninstall removes the service and keeps the data folder. |
+| 8.7 | Windows and macOS: as another service account, try to read or change the rights of the secret file. | Denied. |
+| 8.8 | Sleep the device for 5 minutes, then wake it. | No `BOOT` event. Windows: if a `BOOT` event comes, send the agent log; it decides the open point in [TESTING.md](TESTING.md), Network. |
+| 8.9 | macOS: measure as in [TESTING.md](TESTING.md), Resource use. | Under 20 MiB and near 0 CPU when idle. |
+
+## 9. Network lab
+
+| # | Setup | Do | Expected |
+|---|-------|----|----------|
+| 9.1 | Device and bot on one LAN, IPv4 | `/connect NAME` | Direct path. |
+| 9.2 | Device with public IPv6 and the agent port open in its firewall, bot on another network | `/connect NAME` | Direct path over IPv6. |
+| 9.3 | Device behind a router with UPnP or NAT-PMP on, bot elsewhere | `/connect NAME` | Direct path over the mapped port. |
+| 9.4 | Device on a phone hotspot (carrier-grade NAT), relay off | `/status NAME` | `unreachable` with a reason. No crash. |
+| 9.5 | Device behind symmetric NAT, relay off, then with `relay_url` set in both configs | `/connect NAME` | Without relay: `unreachable`. With relay: the reply names the relay path. |
+| 9.6 | Device and bot in one Tailscale or WireGuard network, not on one LAN | `/connect NAME` | Path over the VPN address. |
+
+## 10. Bot move
+
+After section 7 works: on a second computer, `devicemesh-bot restore --from FILE` with the backup from 3.5. Stop the bot on the first computer for good, start it on the second, then `/status` each device. Expected: each answers with no new pairing. Never run two bots with the same token.
+
+## 11. Later
+
+1. **External security review** (ROADMAP Phase 5). Choose a reviewer. Give them [THREAT_MODEL.md](THREAT_MODEL.md), [SECURITY.md](SECURITY.md) and read access to the source.
+2. **Windows code signing.** SignPath Foundation is free only for a public source repository with a first release (ADR 0017). The source repository is private, so this waits for your decision to make it public.
+3. **Remote desktop** (ROADMAP Phase 4). It starts only after your separate approval.

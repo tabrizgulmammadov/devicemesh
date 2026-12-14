@@ -74,6 +74,8 @@ There is no release yet. Until the installer packages exist ([ADR 0017](docs/adr
 | Dependencies | [docs/DEPENDENCIES.md](docs/DEPENDENCIES.md) |
 | Development | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) |
 | Testing | [docs/TESTING.md](docs/TESTING.md) |
+| Owner steps (open work) | [docs/OWNER_STEPS.md](docs/OWNER_STEPS.md) |
+| Release repository | [docs/RELEASE_REPOSITORY.md](docs/RELEASE_REPOSITORY.md) |
 | Roadmap | [docs/ROADMAP.md](docs/ROADMAP.md) |
 | Decisions | [docs/adr/](docs/adr/README.md) |
 | Branding | [docs/BRANDING.md](docs/BRANDING.md) |
