@@ -4,14 +4,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
-### Fixed
-
-- `devicemesh-agent pair` signs in to the mail server first and stops with a clear message when the address or app password is wrong. Before, pairing finished and the service only logged "Mail not sent", so the bot never saw the device.
-
 ## [0.1.1] - 2026-12-14
 
 ### Fixed
 
+- `devicemesh-agent pair` signs in to the mail server first and stops with a clear message when the address or app password is wrong. Before, pairing finished and the service only logged "Mail not sent", so the bot never saw the device.
 - `devicemesh-bot init` and `set-mail-password` refuse a bot token or mail password that was not pasted whole. The Windows bot install script says to paste with a right click.
 - `devicemesh-bot` says that a needed variable such as `DEVICEMESH_BACKUP_PASSPHRASE` is not set or is empty, in place of a bare "set NAME".
 - The Windows setup with a window ran its scripts in the 32-bit PowerShell, which looked for the program in `Program Files (x86)` and stopped with "Give -Binary". The setup now starts the 64-bit PowerShell, and the Windows scripts stop with a clear message in a 32-bit PowerShell.
