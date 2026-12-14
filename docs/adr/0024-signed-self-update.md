@@ -1,6 +1,6 @@
 # 0024. Signed self-update with rollback
 
-- Status: Accepted (2026-12-14). Proposed 2026-12-13. Update source chosen by the owner on 2026-12-14: B, a separate public release repository ("Public repo yaradib eslinde hazir executable numunelerini ve ferqli versiyalarini saxliya bilerik. En yaxsidi public repo daxilinden olsun."). Install rights chosen on 2026-12-14: a separate update helper ("1-cini yeni ayrica yenileme komekcisi olsun."). Still waits for the release key and the build path.
+- Status: Accepted (2026-12-14). Proposed 2026-12-13. Update source chosen by the owner on 2026-12-14: B, a separate public release repository ("Public repo yaradib eslinde hazir executable numunelerini ve ferqli versiyalarini saxliya bilerik. En yaxsidi public repo daxilinden olsun."). Install rights chosen on 2026-12-14: a separate update helper ("1-cini yeni ayrica yenileme komekcisi olsun."). The release public key exists since 2026-12-14; it still waits for the first releases.
 - Date: 2026-12-13
 - Related: ADR 0007 (least privilege), ADR 0010 (release integrity, "Automatic update in MVP: Rejected"), ADR 0017 (release packages), ROADMAP Phase 5
 
@@ -11,7 +11,7 @@ Today the owner updates each device by hand with the package for its OS (ADR 001
 Facts, checked 2026-12-13:
 
 - The repository is private (GitHub API, `private: true`). A device cannot download a GitHub release asset of a private repository without a GitHub token. Putting a token on every device is not acceptable (T3).
-- No release key exists yet: `docs/minisign.pub` and the `MINISIGN_KEY` secret are owner steps (docs/DEVELOPMENT.md, Release). No release has been made, because CI stops on billing.
+- The release public key is in `docs/minisign.pub` since 2026-12-14 (minisign 2 SLH-DSA, key ID `2F194E7F5579B1F0`). The owner set the `MINISIGN_KEY` secret the same day. No release has been made, because CI stops on billing.
 - `minisign-verify` 0.3.2 (2026-12-10, MIT, no dependencies, by the minisign author) verifies minisign signatures (crates.io, read 2026-12-13).
 - The agent runs as a service on three OSes (ADR 0016). Each replaces a running program differently: Windows can rename a running `.exe` but not delete it; systemd and launchd restart a service that exits.
 
