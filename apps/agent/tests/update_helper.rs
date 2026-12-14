@@ -2,10 +2,14 @@
 
 //! Update helper checks (ADR 0024) with the signed fixture of the `devicemesh-release` crate.
 
-use devicemesh_agent::update::{REQUEST, fetch, installer, offer, prepare, stage};
+use devicemesh_agent::update::{
+    CONFIRMED, REQUEST, confirm, fetch, inbox, installer, keep_old, offer, prepare, put_back,
+    stage, wait_confirmed,
+};
 use devicemesh_release::{Kind, Version};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 const FIXTURES: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -205,4 +209,45 @@ async fn a_build_without_a_release_key_offers_no_update() {
         assert!(r.unwrap_err().contains("no release key"));
         assert!(!dir.join("update").exists());
     }
+}
+
+#[test]
+fn only_a_confirmation_of_the_new_version_keeps_it() {
+    let (dir, _, _) = setup("confirm", "0.2.0\n");
+    let data = dir.parent().unwrap().to_owned();
+    let running = v(devicemesh_agent::AGENT_VERSION);
+    let (now, short) = (Duration::ZERO, Duration::from_millis(1));
+    assert!(!wait_confirmed(&inbox(&data), running, now, short));
+
+    confirm(&data);
+    assert!(wait_confirmed(&inbox(&data), running, now, short));
+    let newer = v("9999.0.0");
+    let start = Instant::now();
+    assert!(!wait_confirmed(
+        &inbox(&data),
+        newer,
+        Duration::from_millis(50),
+        short
+    ));
+    assert!(start.elapsed() >= Duration::from_millis(50));
+
+    // A new download clears an old confirmation.
+    stage(&inbox(&data), newer, NAME, b"x", "s", b"y").unwrap();
+    assert!(!inbox(&data).join(CONFIRMED).exists());
+}
+
+#[test]
+fn the_kept_copy_goes_back_in_one_rename() {
+    let (_, work, _) = setup("rollback", "0.2.0\n");
+    let program = work.parent().unwrap().join("devicemesh-agent");
+    std::fs::write(&program, "old program").unwrap();
+    let old = keep_old(&program, &work).unwrap();
+    std::fs::write(&program, "new program").unwrap();
+
+    put_back(&old, &program).unwrap();
+    assert_eq!(std::fs::read_to_string(&program).unwrap(), "old program");
+    let mut next = program.as_os_str().to_owned();
+    next.push(".rollback");
+    assert!(!PathBuf::from(next).exists());
+    assert!(keep_old(&work.join("missing"), &work).is_err());
 }

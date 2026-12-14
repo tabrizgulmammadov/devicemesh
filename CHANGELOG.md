@@ -23,6 +23,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 - `/update NAME X.Y.Z` (ADR 0024): asks first like `/restart`, then sends the signed `Update` command. The bot waits up to 16 minutes for this answer.
 - Update button in `/menu` (ADR 0024, ADR 0025): "Update to X.Y.Z" when the newest release in `devicemesh-releases` is newer than the device agent. The bot reads that version every 6 hours. The Mini App device sheet shows the same button.
 - Update report (ADR 0024): after an update the bot checks the agent version quietly every few minutes and says when the device runs the new version, or that it did not within 20 minutes.
+- Update rollback (ADR 0024): the helper keeps a copy of the agent program and puts it back when the new agent does not run a command from the bot within 10 minutes.
 
 ### Changed
 

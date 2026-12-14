@@ -4,7 +4,7 @@
 
 use devicemesh_agent::net::bind as agent_bind;
 use devicemesh_agent::node::{Agent, serve, serve_keys};
-use devicemesh_agent::{PairInput, Paths, load, now_ms, pair, pending};
+use devicemesh_agent::{PairInput, Paths, load, now_ms, pair, pending, update};
 use devicemesh_bot::dial::{self, Target};
 use devicemesh_protocol::*;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -230,6 +230,8 @@ async fn command_runs_once_and_is_journaled_before_it_runs() {
     let s = start_agent().await;
     let ep = dial::bind(&s.controller, None).await.unwrap();
     let id = CommandId::new();
+    let confirmed = update::inbox(&s.paths.dir).join(update::CONFIRMED);
+    assert!(!confirmed.exists());
     let first = dial::run(
         &ep,
         &s.controller,
@@ -248,6 +250,9 @@ async fn command_runs_once_and_is_journaled_before_it_runs() {
         "{first:?}"
     );
     assert_eq!(first.device_id, s.target.device_id);
+    // A controller command reached this agent: an update helper keeps it (ADR 0024).
+    let named = std::fs::read_to_string(&confirmed).unwrap();
+    assert_eq!(named.trim(), devicemesh_agent::AGENT_VERSION);
 
     // The same command ID on a new connection returns the stored result, it does not run again.
     let again = dial::run(
@@ -317,6 +322,8 @@ async fn another_key_cannot_get_a_result() {
     )
     .await;
     assert!(r.is_err(), "{r:?}");
+    let confirmed = update::inbox(&s.paths.dir).join(update::CONFIRMED);
+    assert!(!confirmed.exists(), "a stranger must not confirm an update");
 }
 
 #[tokio::test(flavor = "multi_thread")]

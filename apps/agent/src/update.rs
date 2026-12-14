@@ -9,11 +9,16 @@
 //! the release file and its signature into `WORK/files`, a folder only it can write, checks them
 //! again with the release key built into this program, and runs the OS installer. The installer
 //! restarts the agent service, as a manual update does. The outcome goes to `WORK/result`.
+//!
+//! Rollback: the helper keeps a copy of the agent program in `WORK` before it installs. The new
+//! agent writes its version to `DATA/update/confirmed` when it runs its first controller command.
+//! Without that within [`CONFIRM_WAIT`], the helper puts the copy back and restarts the agent.
 
 use devicemesh_release::{Kind, Version, accept, asset_name, signature_names};
 use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// Release public key from `docs/minisign.pub` at build time (build.rs). `None`: no update.
 pub const RELEASE_KEY: Option<&str> = option_env!("DEVICEMESH_RELEASE_KEY");
@@ -30,6 +35,13 @@ pub const RELEASES: &str =
 pub const REQUEST: &str = "request";
 /// The outcome in the helper folder, readable by the agent.
 pub const RESULT: &str = "result";
+/// The version of the agent that ran a controller command, in the update folder.
+pub const CONFIRMED: &str = "confirmed";
+/// The new agent has this long to run a controller command, or the helper rolls back. The bot
+/// checks the version about every 3 minutes after an update, so this gives it a few tries.
+pub const CONFIRM_WAIT: Duration = Duration::from_secs(10 * 60);
+/// The copy of the agent program from before the install, in the helper folder.
+const OLD: &str = "agent.old";
 
 /// Largest release file the helper copies. A package is a few MB; this only stops a runaway read.
 const MAX_FILE: u64 = 512 * 1024 * 1024;
@@ -190,6 +202,141 @@ pub fn report(work: &Path, outcome: &Result<Version, String>, now_ms: u64) {
     }
 }
 
+/// Agent side: note that this agent version ran a controller command, so the helper keeps it.
+pub fn confirm(data_dir: &Path) {
+    let dir = inbox(data_dir);
+    let tmp = dir.join("confirmed.tmp");
+    let done = std::fs::create_dir_all(&dir)
+        .and_then(|()| std::fs::write(&tmp, format!("{}\n", crate::AGENT_VERSION)))
+        .and_then(|()| std::fs::rename(&tmp, dir.join(CONFIRMED)));
+    if let Err(e) = done {
+        devicemesh_store::log_line!("update confirmation not written: {e}");
+    }
+}
+
+/// True once `confirmed` in the update folder names `version`, checked every `every` up to `wait`.
+pub fn wait_confirmed(inbox: &Path, version: Version, wait: Duration, every: Duration) -> bool {
+    let end = Instant::now() + wait;
+    loop {
+        let named = read_limited(&inbox.join(CONFIRMED), 64)
+            .ok()
+            .and_then(|b| Version::parse(String::from_utf8_lossy(&b).trim()));
+        if named == Some(version) {
+            return true;
+        }
+        if Instant::now() >= end {
+            return false;
+        }
+        std::thread::sleep(every);
+    }
+}
+
+/// The installed agent program: fixed paths from the packages. On Windows the helper runs from
+/// its own copy next to it (scripts/install/windows/install-agent.ps1).
+fn agent_program() -> Result<PathBuf, String> {
+    if cfg!(windows) {
+        let exe = std::env::current_exe().map_err(|e| format!("helper path: {e}"))?;
+        let dir = exe.parent().ok_or("helper path has no folder")?;
+        return Ok(dir.join("devicemesh-agent.exe"));
+    }
+    if cfg!(target_os = "macos") {
+        return Ok("/usr/local/bin/devicemesh-agent".into());
+    }
+    Ok("/usr/bin/devicemesh-agent".into())
+}
+
+/// Copy the agent program into the helper folder before the install.
+pub fn keep_old(program: &Path, work: &Path) -> Result<PathBuf, String> {
+    let old = work.join(OLD);
+    std::fs::copy(program, &old).map_err(|e| format!("{}: {e}", program.display()))?;
+    Ok(old)
+}
+
+/// Put the kept copy back in place of the program. The copy goes next to it first, so the swap
+/// is one rename. Windows cannot replace a running program, so it tries again for a minute while
+/// the agent service stops.
+pub fn put_back(old: &Path, program: &Path) -> Result<(), String> {
+    let fail = |e: std::io::Error| format!("{}: {e}", program.display());
+    let mut next = program.as_os_str().to_owned();
+    next.push(".rollback");
+    let next = PathBuf::from(next);
+    std::fs::copy(old, &next).map_err(fail)?;
+    let end = Instant::now() + Duration::from_secs(60);
+    loop {
+        match std::fs::rename(&next, program) {
+            Ok(()) => return Ok(()),
+            Err(e) if cfg!(windows) && Instant::now() < end => {
+                devicemesh_store::log_line!("{}: {e}; trying again", program.display());
+                std::thread::sleep(Duration::from_secs(2));
+            }
+            Err(e) => {
+                let _ = std::fs::remove_file(&next);
+                return Err(fail(e));
+            }
+        }
+    }
+}
+
+/// A fixed program and its arguments.
+type Cmd = (String, Vec<&'static str>);
+
+/// Fixed OS commands that restart the agent service around [`put_back`]: before, after.
+fn agent_service_commands() -> (Vec<Cmd>, Vec<Cmd>) {
+    if cfg!(windows) {
+        let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+        let sc = format!(r"{root}\System32\sc.exe");
+        return (
+            vec![(sc.clone(), vec!["stop", "DeviceMeshAgent"])],
+            vec![(sc, vec!["start", "DeviceMeshAgent"])],
+        );
+    }
+    if cfg!(target_os = "macos") {
+        return (
+            Vec::new(),
+            vec![(
+                "/bin/launchctl".into(),
+                vec!["kickstart", "-k", "system/devicemesh.agent"],
+            )],
+        );
+    }
+    let systemctl = "/usr/bin/systemctl".to_owned();
+    (
+        Vec::new(),
+        vec![
+            // A service that failed too often refuses a restart until this.
+            (
+                systemctl.clone(),
+                vec!["reset-failed", "devicemesh-agent.service"],
+            ),
+            (systemctl, vec!["restart", "devicemesh-agent.service"]),
+        ],
+    )
+}
+
+/// Put the old agent program back and restart the agent service.
+fn roll_back(old: &Path, program: &Path) -> Result<(), String> {
+    let (before, after) = agent_service_commands();
+    for (cmd, args) in &before {
+        // A stopped service is fine here.
+        let _ = std::process::Command::new(cmd).args(args).output();
+    }
+    put_back(old, program)?;
+    for (cmd, args) in &after {
+        let out = std::process::Command::new(cmd)
+            .args(args)
+            .output()
+            .map_err(|e| format!("{cmd}: {e}"))?;
+        if !out.status.success() && args.first() != Some(&"reset-failed") {
+            return Err(format!(
+                "{cmd}: {}: {}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The whole helper run. Returns the installed version.
 pub fn run(data_dir: &Path, work: &Path) -> Result<Version, String> {
     let key = RELEASE_KEY.ok_or("this build has no release key (docs/minisign.pub)")?;
@@ -200,6 +347,8 @@ pub fn run(data_dir: &Path, work: &Path) -> Result<Version, String> {
     let (version, file) = prepare(&inbox, work, kind, std::env::consts::ARCH, key, running)?;
     // One request, one try: a failed install is not repeated at the next start.
     let _ = std::fs::remove_file(inbox.join(REQUEST));
+    let agent = agent_program()?;
+    let old = keep_old(&agent, work)?;
     let (program, args) = installer(kind, &file);
     let out = std::process::Command::new(&program)
         .args(&args)
@@ -214,7 +363,21 @@ pub fn run(data_dir: &Path, work: &Path) -> Result<Version, String> {
             String::from_utf8_lossy(&out.stderr).trim()
         ));
     }
-    Ok(version)
+    if wait_confirmed(&inbox, version, CONFIRM_WAIT, Duration::from_secs(5)) {
+        let _ = std::fs::remove_file(&old);
+        return Ok(version);
+    }
+    devicemesh_store::log_line!(
+        "{version} did not run a controller command in time: rolling back."
+    );
+    let back = roll_back(&old, &agent);
+    Err(match back {
+        Ok(()) => format!(
+            "{version} did not reach the bot within {} minutes: {running} is back",
+            CONFIRM_WAIT.as_secs() / 60
+        ),
+        Err(e) => format!("{version} did not reach the bot, and the rollback failed: {e}"),
+    })
 }
 
 /// Agent side of an update: download, check, leave the files for the helper and start it.

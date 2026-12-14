@@ -104,6 +104,8 @@ pub struct Agent {
     rotated: Notify,
     /// An update download runs: a second one would rewrite the files the first one checked.
     updating: AtomicBool,
+    /// This agent ran a controller command: an update helper waiting for it keeps it (ADR 0024).
+    confirmed: AtomicBool,
 }
 
 struct Inner {
@@ -189,6 +191,7 @@ impl Agent {
             power_window_ms: power::WINDOW_MS,
             rotated: Notify::new(),
             updating: AtomicBool::new(false),
+            confirmed: AtomicBool::new(false),
             inner: Mutex::new(Inner {
                 controller: key_from_text(&config.controller_key)?,
                 key: secret.signing_key()?,
@@ -731,6 +734,9 @@ impl Agent {
                 at: now,
             })?;
             inner.known.insert(cmd.command_id, None);
+            if !self.confirmed.swap(true, Ordering::SeqCst) {
+                crate::update::confirm(&self.paths.dir);
+            }
             if cmd.op.is_power() {
                 let result = self.result(&mut inner, cmd.command_id, cmd.op, OpState::Executing)?;
                 inner.ops.append(&OpRecord::Executing {
