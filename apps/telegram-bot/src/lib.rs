@@ -1351,15 +1351,21 @@ impl Bot {
                 "this Telegram account is not the owner".into(),
             ));
         }
-        let quiet = matches!(
-            AppAction::parse(action),
-            Some(AppAction::Devices | AppAction::Ping)
-        );
+        let parsed = AppAction::parse(action);
+        let quiet = matches!(parsed, Some(AppAction::Devices | AppAction::Ping));
+        // The pairing code goes to the chat only, never into the page (T24, audit M2).
+        let pair = matches!(parsed, Some(AppAction::Pair));
         // Not a Telegram update: the command record keeps the current read position.
         let update_id = self.last_update_id.unwrap_or(0);
         let reply = self.app_action(update_id, user, action, now_ms)?;
         Ok(Live::Done {
-            text: reply.as_ref().map(|(_, t)| t.clone()),
+            text: reply.as_ref().map(|(_, t)| {
+                if pair {
+                    "The pairing code is in the chat.".into()
+                } else {
+                    t.clone()
+                }
+            }),
             chat: reply.filter(|_| !quiet),
             snapshot: self.app_snapshot(now_ms),
         })

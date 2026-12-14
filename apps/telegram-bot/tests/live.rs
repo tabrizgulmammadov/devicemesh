@@ -176,7 +176,11 @@ fn the_owner_gets_a_fresh_list_and_a_pairing_code_from_the_live_page() {
     assert_eq!(snapshot["d"], serde_json::json!([]));
     assert_eq!(snapshot["p"], serde_json::Value::Null);
 
-    let Live::Done { chat, snapshot, .. } = bot
+    let Live::Done {
+        text,
+        chat,
+        snapshot,
+    } = bot
         .live(TOKEN, &data, r#"{"v":2,"op":"pair"}"#, NOW)
         .unwrap()
     else {
@@ -185,6 +189,8 @@ fn the_owner_gets_a_fresh_list_and_a_pairing_code_from_the_live_page() {
     let (to, code) = chat.unwrap();
     assert_eq!(to, OWNER);
     assert!(code.contains("dm1-"));
+    // The page never gets the code (T24, audit M2).
+    assert!(!text.unwrap().contains("dm1-"));
     assert!(snapshot["p"].as_u64().unwrap() > NOW);
     assert!(matches!(bot.take_keys(), Keys::Copy(_)));
 }
