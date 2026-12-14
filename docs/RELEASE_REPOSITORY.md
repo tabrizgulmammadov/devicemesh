@@ -47,8 +47,8 @@ This session cannot change repository settings: the proxy answered `Repository s
 ## What a release holds
 
 - One file per OS and CPU, as built by the release workflow (ADR 0017).
-- `<file>.minisig` for each file, and `SHA256SUMS` with `SHA256SUMS.minisig`.
-- The trusted comment of each signature names the file, the version and the target, so a file cannot be passed off as another (ADR 0024).
+- A signature for each file and for `SHA256SUMS`: `<file>.minisig2` with a minisign 2 key (SLH-DSA, the default of `minisign -G`) or `<file>.minisig` with an Ed25519 key (`minisign -G -E`). The agent tries both names.
+- The trusted comment of each signature holds the file name (minisign default). The name holds the version and the target, so a file cannot be passed off as another (ADR 0024).
 - Nothing unsigned. No source code.
 
 ## Not decided yet

@@ -30,7 +30,7 @@ Two sources are possible. The owner picks one.
 The parts that are the same for both:
 
 1. The release key's public key is built into the agent (`docs/minisign.pub` at build time). Without it the agent has no update operation.
-2. The agent verifies the minisign signature of the file before it writes anything, and accepts only a higher version than its own (no downgrade). The trusted comment carries the file name, version and target.
+2. The agent verifies the minisign signature of the file before it writes anything, and accepts only a higher version than its own (no downgrade). The trusted comment carries the file name (minisign default, checked with minisign 2.0.1 on 2026-12-14), and the name carries the version and the target (crate `devicemesh-release`).
 3. The owner starts an update from the bot (`/update NAME`, Mini App action, warning and confirm as for restart, ADR 0018). A signed controller command is still required (ADR 0006); the release signature is a second, separate check.
 4. The agent keeps the old program as `devicemesh-agent.old`, puts the new one in place and exits; the service manager starts the new one.
 5. Rollback: the new agent must reach the bot (a `Hello` with its new version) within 10 minutes. A small start check in the old program's place (or the service's own restart limit) puts `.old` back after three failed starts. The bot reports the version after the update, or the rollback.
@@ -54,7 +54,7 @@ sequenceDiagram
     participant R as devicemesh-releases (not trusted)
     participant H as Update helper (root / SYSTEM)
     B->>A: signed command Update(version)
-    A->>R: HTTPS download: installer + .minisig
+    A->>R: HTTPS download: installer + signature
     A->>A: verify signature, version, target
     A->>A: write both files to the update folder
     A->>H: start the helper (fixed OS command)

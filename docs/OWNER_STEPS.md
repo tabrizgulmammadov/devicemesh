@@ -42,7 +42,7 @@ Each decision only needs your answer in the chat.
    - Settings, Code security: turn on "Private vulnerability reporting". Its `SECURITY.md` points to it.
    - Check: send "done"; the settings that can be read are checked again from here.
 3. **Release key.** Follow [DEVELOPMENT.md](DEVELOPMENT.md), Release, steps 1 to 5. Then send the content of `minisign.pub` (the public key only, never `minisign.key`). It goes into `docs/minisign.pub` and the README of `devicemesh-releases`.
-4. **First release** (after 2.1 and 2.3). On `main`: `git tag v0.1.0 && git push origin v0.1.0`. Check: the `release` workflow is green and the release has five packages, their `.minisig` files, `SHA256SUMS` and `SHA256SUMS.minisig`. Then publish them in `devicemesh-releases` as decision 1.2 says.
+4. **First release** (after 2.1 and 2.3). On `main`: `git tag v0.1.0 && git push origin v0.1.0`. Check: the `release` workflow is green and the release has five packages, their signature files (`.minisig2`, or `.minisig` with an Ed25519 key), `SHA256SUMS` and its signature. Then publish them in `devicemesh-releases` as decision 1.2 says.
 
 ## 3. Bot host
 
