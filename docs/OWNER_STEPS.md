@@ -30,7 +30,7 @@ flowchart LR
 Each decision only needs your answer in the chat.
 
 1. **Self-update install rights (ADR 0024).** Decided on 2026-12-14: a separate update helper (A). Nothing to do here. Its real-device tests come to section 7 when it is built.
-2. **How release files reach `devicemesh-releases`.** The release workflow publishes in the private repository. Choose one:
+2. **How release files reach `devicemesh-releases`.** Decided on 2026-12-14: A, by hand. The commands are in [RELEASE_REPOSITORY.md](RELEASE_REPOSITORY.md), Publish a release by hand. The options were:
    - **A. By hand (recommended to start).** After each release: download the files of the private release, then upload them: `gh release create vX.Y.Z FILES --repo tabrizgulmammadov/devicemesh-releases --title "DeviceMesh agent X.Y.Z"`. No new secret.
    - **B. By the workflow.** A fine-grained token with "Contents: Read and write" on `devicemesh-releases` only, saved as a secret in the private repository. The workflow then uploads too. One more secret to protect.
 

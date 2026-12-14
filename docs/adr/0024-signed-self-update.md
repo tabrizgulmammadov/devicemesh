@@ -86,5 +86,5 @@ Build order, one small pull request each: release signature check (a crate share
 
 ## Open items for the owner
 
-1. Make the release key (docs/DEVELOPMENT.md, Release), so the agent and the helper can carry it.
-2. Who builds and uploads the release files while CI is stopped by billing (docs/OWNER_STEPS.md, 1.2).
+1. Make the release key (docs/DEVELOPMENT.md, Release), so the agent and the helper can carry it. Done 2026-12-14: `docs/minisign.pub`.
+2. Who builds and uploads the release files while CI is stopped by billing (docs/OWNER_STEPS.md, 1.2). Decided 2026-12-14: A, by hand ("Əl ilə"). The workflow in the private repository builds and signs; the owner uploads (docs/RELEASE_REPOSITORY.md, Publish a release by hand).

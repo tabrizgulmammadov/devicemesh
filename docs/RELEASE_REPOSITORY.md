@@ -54,6 +54,15 @@ This session cannot change repository settings: the proxy answered `Repository s
 - The trusted comment of each signature holds the file name (minisign default). The name holds the version and the target, so a file cannot be passed off as another (ADR 0024).
 - Nothing unsigned. No source code.
 
-## Not decided yet
+## Publish a release by hand
 
-- Who builds and uploads while CI in the private repository is stopped by billing. GitHub Actions in a public repository would need a read-only access token to the private source, stored as a secret there; that conflicts with item 7 and needs its own decision.
+Decided by the owner on 2026-12-14: by hand ("Əl ilə", docs/OWNER_STEPS.md 1.2). No token for this repository exists anywhere. The `release` workflow in the private repository still builds and signs, so CI must work there.
+
+After the `release` workflow is green for tag `vX.Y.Z`, run the script for your OS from a clone of the source repository `devicemesh` on your own computer. It downloads the private release, checks every file with minisign 2 and `docs/minisign.pub`, stops if one does not verify, lists the files, asks once, then creates the release here.
+
+- Windows: `powershell -ExecutionPolicy Bypass -File scripts\release\publish-release.ps1 X.Y.Z`
+- Linux and macOS: `sh scripts/release/publish-release.sh X.Y.Z`
+
+It needs `gh` signed in to your account and minisign 2 (docs/RELEASE_KEY.md).
+
+Check: the new release in this repository lists the same files. Immutable releases are on, so a published release cannot be changed; the script asks before it publishes.
