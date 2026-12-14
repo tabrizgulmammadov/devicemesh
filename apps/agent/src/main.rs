@@ -9,14 +9,15 @@ use tokio::sync::Notify;
 
 const USAGE: &str = "\
 usage:
-  devicemesh-agent [--config DIR] pair CODE --alias NAME --mail ADDRESS --smtp HOST:PORT
+  devicemesh-agent [--config DIR] pair [CODE] --alias NAME --mail ADDRESS --smtp HOST:PORT
   devicemesh-agent [--config DIR] id
   devicemesh-agent [--config DIR] send
   devicemesh-agent [--config DIR] run
   devicemesh-agent [--config DIR] service   (Windows: started by the service manager only)
   devicemesh-agent [--config DIR] update-helper WORK   (started by the OS as root or SYSTEM only)
 
-The mail app password is read from the environment variable DEVICEMESH_MAIL_PASSWORD.";
+The mail app password is read from the environment variable DEVICEMESH_MAIL_PASSWORD.
+Without CODE, pair reads the code from DEVICEMESH_PAIR_CODE, which keeps it out of the process list.";
 
 /// The agent: listen for the controller and report the endpoint addresses by email, until `stop` ends.
 async fn run_agent(
@@ -232,8 +233,12 @@ fn run(mut args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             let alias = take_flag(&mut args, "--alias");
             let mail = take_flag(&mut args, "--mail");
             let smtp = take_flag(&mut args, "--smtp");
-            let (Some(code), Some(alias), Some(mail), Some(smtp)) =
-                (args.get(1), alias, mail, smtp)
+            // The code from the environment keeps it out of the process list (audit L7).
+            let code = args
+                .get(1)
+                .cloned()
+                .or_else(|| std::env::var("DEVICEMESH_PAIR_CODE").ok());
+            let (Some(code), Some(alias), Some(mail), Some(smtp)) = (code, alias, mail, smtp)
             else {
                 return Err(USAGE.into());
             };
@@ -242,7 +247,7 @@ fn run(mut args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             let out = pair(
                 &paths,
                 PairInput {
-                    code,
+                    code: code.trim(),
                     alias: &alias,
                     mail_address: &mail,
                     smtp_server: &smtp,
@@ -253,6 +258,10 @@ fn run(mut args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             println!("Device ID:   {}", out.device_id);
             println!("Fingerprint: {}", out.fingerprint);
             println!("Compare this fingerprint with the one the bot shows before you approve.");
+            println!("Controller:  {}", out.controller_fingerprint);
+            println!(
+                "This must match the controller fingerprint that the bot host printed. If not, revoke this device."
+            );
             Ok(())
         }
         Some("send") => {

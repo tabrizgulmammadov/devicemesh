@@ -208,6 +208,9 @@ pub struct PairInput<'a> {
 pub struct PairOutput {
     pub device_id: DeviceId,
     pub fingerprint: String,
+    /// Fingerprint of the controller key in the code. The user compares it with the one the
+    /// bot host printed, so a fake code cannot pin a wrong controller unseen (audit L8).
+    pub controller_fingerprint: String,
 }
 
 /// `devicemesh-agent pair`: create the device identity, pin the controller key,
@@ -292,6 +295,7 @@ pub fn pair(paths: &Paths, input: PairInput<'_>) -> Result<PairOutput, AgentErro
     Ok(PairOutput {
         device_id,
         fingerprint: fingerprint(&public),
+        controller_fingerprint: fingerprint(&code.controller_key),
     })
 }
 
