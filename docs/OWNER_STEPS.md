@@ -93,6 +93,8 @@ Do each line on Windows, Linux and macOS.
 | 7.4 | Windows only: `/restart NAME`, confirm, then at once run `shutdown /a` in an administrator terminal on the device. | After the deadline: `Failed`, `not_executed`. |
 | 7.5 | `/rotatekey NAME`, confirm (Windows and macOS). | The reply names a new fingerprint. A later `/status` still works. |
 | 7.6 | On the bot host with the service: stop it, run `devicemesh-bot rotate-controller-key --config <data folder>`, run the install script again without the binary argument, then run `/status` on each device. | Each device answers. When the last one moved, the bot says that it deleted the old key. |
+| 7.7 | After the release key and the first two releases exist (section 2): install the older package, pair, then `/update NAME X.Y.Z` with the newer version and confirm. | "installing X.Y.Z", then within about 10 minutes "NAME now runs X.Y.Z." |
+| 7.8 | Same start, but stop the bot service right after the "installing" answer and start it again after 12 minutes. | The helper put the old program back: `/status` shows the old version, and the helper folder holds `result` with "did not reach the bot". |
 
 ## 8. Platform checks
 
