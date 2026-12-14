@@ -420,6 +420,9 @@ mod tests {
                 "320x240x24",
                 "-nolisten",
                 "tcp",
+                // Without it the server resets when the probe connection below closes, and the
+                // test's own connection can meet that reset ("Connection reset by peer").
+                "-noreset",
             ])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
