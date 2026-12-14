@@ -59,7 +59,7 @@ pub fn prepare(
         .find_map(|s| read_limited(&inbox.join(s), MAX_SIGNATURE).ok())
         .ok_or_else(|| format!("no signature for {name}"))?;
     let signature = String::from_utf8(signature).map_err(|_| "signature is not text")?;
-    accept(key, &bytes, &signature, &name, version, running).map_err(|e| e.to_string())?;
+    accept(key, &bytes, &signature, version, kind, arch, running).map_err(|e| e.to_string())?;
 
     // The installer reads this copy, which the agent cannot change.
     let copy = files.join(&name);
