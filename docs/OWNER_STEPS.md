@@ -29,10 +29,7 @@ flowchart LR
 
 Each decision only needs your answer in the chat.
 
-1. **Self-update install rights (ADR 0024).** The agent runs as an account with no rights (ADR 0007). It cannot replace its own program or run an installer. Choose one:
-   - **A. A separate update helper (recommended).** A small system task (systemd unit, Windows scheduled task as SYSTEM, launchd daemon) that only installs a file from a fixed folder. It checks the minisign signature again with the key in a root-owned file, so a compromised agent cannot install its own file. The agent can only start it, as it starts a restart today (polkit rule, service right, sudoers line).
-   - **B. Manual updates only.** You install each new package by hand. The agent only reports that a newer version exists.
-   - Rejected: the agent owns its program file. A compromised agent could then stay after a reboot.
+1. **Self-update install rights (ADR 0024).** Decided on 2026-12-14: a separate update helper (A). Nothing to do here. Its real-device tests come to section 7 when it is built.
 2. **How release files reach `devicemesh-releases`.** The release workflow publishes in the private repository. Choose one:
    - **A. By hand (recommended to start).** After each release: download the files of the private release, then upload them: `gh release create vX.Y.Z FILES --repo tabrizgulmammadov/devicemesh-releases --title "DeviceMesh agent X.Y.Z"`. No new secret.
    - **B. By the workflow.** A fine-grained token with "Contents: Read and write" on `devicemesh-releases` only, saved as a secret in the private repository. The workflow then uploads too. One more secret to protect.
