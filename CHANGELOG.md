@@ -21,7 +21,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 - `devicemesh-agent update-helper WORK` (ADR 0024): the update helper role, started by the OS as root or SYSTEM. It checks the requested release file again and runs the OS installer. Registered by the Linux packages (`devicemesh-update.service`, started through the polkit rule) and the macOS setup (`devicemesh.update`, started through one sudoers line). On Windows the setup registers the demand-start service `DeviceMeshUpdate`.
 - Signed `Update(version)` command (ADR 0024): the agent downloads the release file and its signature for its OS and CPU from `devicemesh-releases` over HTTPS, checks them with the built-in release key, leaves them in `DATA/update` and starts the helper. An older agent cannot read the command.
 - `/update NAME X.Y.Z` (ADR 0024): asks first like `/restart`, then sends the signed `Update` command. The bot waits up to 16 minutes for this answer.
-- Update button in `/menu` (ADR 0024, ADR 0025): "Update to X.Y.Z" when the newest release in `devicemesh-releases` is newer than the device agent. The bot reads that version every 6 hours.
+- Update button in `/menu` (ADR 0024, ADR 0025): "Update to X.Y.Z" when the newest release in `devicemesh-releases` is newer than the device agent. The bot reads that version every 6 hours. The Mini App device sheet shows the same button.
 
 ### Changed
 

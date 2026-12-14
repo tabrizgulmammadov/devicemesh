@@ -318,6 +318,20 @@ fn mini_app_data_is_parsed_strictly() {
         let data = format!(r#"{{"v":2,"op":"{op}","dev":"{id}"}}"#);
         assert_eq!(AppAction::parse(&data), Some(want), "{data}");
     }
+    let update = format!(r#"{{"v":2,"op":"update","dev":"{id}","ver":"0.3.0"}}"#);
+    assert_eq!(
+        AppAction::parse(&update),
+        Some(AppAction::Run(
+            Op::Update(Version::parse("0.3.0").unwrap()),
+            id
+        ))
+    );
+    let update_no_ver = format!(r#"{{"v":2,"op":"update","dev":"{id}"}}"#);
+    let update_bad_ver = format!(r#"{{"v":2,"op":"update","dev":"{id}","ver":"0.3"}}"#);
+    let ver_on_restart = format!(r#"{{"v":2,"op":"restart","dev":"{id}","ver":"0.3.0"}}"#);
+    for bad in [&update_no_ver, &update_bad_ver, &ver_on_restart] {
+        assert_eq!(AppAction::parse(bad), None, "{bad}");
+    }
     let long = format!(r#"{{"v":2,"op":"ping","x":"{}"}}"#, "a".repeat(5000));
     let confirm = format!(r#"{{"v":2,"op":"restart confirm","dev":"{id}"}}"#);
     let extra = format!(r#"{{"v":2,"op":"status","dev":"{id}","x":1}}"#);
@@ -514,7 +528,35 @@ fn mini_app_snapshot_is_in_the_fragment_with_plain_aliases() {
         devices.iter().any(|d| d["a"] == "?b?x?Fingerprint? 0"),
         "{devices:?}"
     );
+    assert!(devices.iter().all(|d| d.get("u").is_none()));
     eprintln!("Mini App URL length for 50 devices: {}", url.len());
+}
+
+#[test]
+fn the_page_gets_a_newer_release_for_approved_devices_only() {
+    let (_, mut bot) = setup();
+    let mut n = Next(1);
+    approved(&mut bot, &mut n, "OFFICE-PC");
+    let code = code_in(&n.say(&mut bot, "/pair"));
+    bot.accept_pair(&request(&code, "NEW-PC").0, NOW)
+        .unwrap()
+        .unwrap();
+    let offer = |bot: &Bot| {
+        let snap = bot.app_snapshot(NOW);
+        snap["d"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| (d["a"].as_str().unwrap().to_owned(), d.get("u").cloned()))
+            .collect::<Vec<_>>()
+    };
+    assert!(offer(&bot).iter().all(|(_, u)| u.is_none()));
+    bot.latest_release = Version::parse("0.3.0");
+    let got = offer(&bot);
+    for (alias, u) in got {
+        let want = (alias == "OFFICE-PC").then(|| serde_json::json!("0.3.0"));
+        assert_eq!(u, want, "{alias}");
+    }
 }
 
 #[test]
