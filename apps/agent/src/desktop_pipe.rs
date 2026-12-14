@@ -266,10 +266,20 @@ impl SessionCheck for MacUsers {
 }
 
 #[cfg(unix)]
-pub use server::{PipeServer, Uid, default_check, default_path};
+pub use server::{PipeServer, Uid, bind_or_retry, default_check, default_path};
+
+/// A failed bind of the helper socket is tried again this often...
+#[cfg(unix)]
+pub const BIND_RETRY: Duration = Duration::from_secs(2);
+/// ...until this long after the first try. At boot the agent can start before its socket
+/// folder exists: macOS empties `/var/run` and the LaunchDaemon `devicemesh.rundir` makes
+/// `/var/run/devicemesh` again, at the same time as the agent starts.
+#[cfg(unix)]
+pub const BIND_WAIT: Duration = Duration::from_secs(60);
 
 /// The helpers for the session relay when `remote_desktop` is on: the pipe server on Linux and
-/// macOS. Errors are logged; then the relay has no helper and a viewer gets `HelperGone`.
+/// macOS. When the socket cannot be made yet, it is tried again for [`BIND_WAIT`]; until then,
+/// and after a final error, the relay has no helper and a viewer gets `HelperGone`.
 #[cfg(unix)]
 pub fn start(enabled: bool) -> Option<Arc<dyn crate::desktop::Helpers>> {
     if !enabled {
@@ -279,14 +289,12 @@ pub fn start(enabled: bool) -> Option<Arc<dyn crate::desktop::Helpers>> {
         devicemesh_store::log_line!("Desktop helper socket not started: no async runtime");
         return None;
     }
-    let path = default_path();
-    match PipeServer::bind(path, default_check()) {
-        Ok(server) => Some(Arc::new(server)),
-        Err(e) => {
-            devicemesh_store::log_line!("Desktop helper socket {}: {e}", path.display());
-            None
-        }
-    }
+    Some(bind_or_retry(
+        default_path(),
+        default_check(),
+        BIND_RETRY,
+        BIND_WAIT,
+    ))
 }
 
 /// Windows: the named pipe and the helpers the agent starts (ADR 0027, Decisions 2 and 4).
@@ -308,6 +316,7 @@ mod server {
     use devicemesh_protocol::Target;
     use std::os::unix::fs::{FileTypeExt, PermissionsExt};
     use std::path::Path;
+    use std::sync::OnceLock;
     use tokio::net::UnixListener;
     use tokio::sync::watch;
 
@@ -391,6 +400,73 @@ mod server {
 
         fn open(&self, session: u32) -> HelperFuture {
             self.hub.open(session)
+        }
+    }
+
+    /// Bind `path` now; if that fails, log once and try again every `every` in the background
+    /// until `wait` has passed. The helpers are empty until a bind succeeds. Needs a tokio
+    /// runtime.
+    pub fn bind_or_retry(
+        path: &Path,
+        check: Arc<dyn SessionCheck>,
+        every: Duration,
+        wait: Duration,
+    ) -> Arc<dyn Helpers> {
+        let first = match PipeServer::bind(path, check.clone()) {
+            Ok(server) => return Arc::new(server),
+            Err(e) => e,
+        };
+        devicemesh_store::log_line!(
+            "Desktop helper socket {}: {first}; trying again every {} s for {} s",
+            path.display(),
+            every.as_secs(),
+            wait.as_secs()
+        );
+        let late = Arc::new(LateServer(OnceLock::new()));
+        let cell = Arc::downgrade(&late);
+        let path = path.to_path_buf();
+        tokio::spawn(async move {
+            let started = tokio::time::Instant::now();
+            loop {
+                tokio::time::sleep(every).await;
+                // The agent dropped the helpers: nothing to bind for.
+                let Some(late) = cell.upgrade() else { return };
+                match PipeServer::bind(&path, check.clone()) {
+                    Ok(server) => {
+                        devicemesh_store::log_line!(
+                            "Desktop helper socket {}: ready",
+                            path.display()
+                        );
+                        let _ = late.0.set(server);
+                        return;
+                    }
+                    Err(e) if started.elapsed() >= wait => {
+                        devicemesh_store::log_line!(
+                            "Desktop helper socket {}: {e}; not tried again",
+                            path.display()
+                        );
+                        return;
+                    }
+                    Err(_) => {}
+                }
+            }
+        });
+        late
+    }
+
+    /// The pipe server once a late bind succeeds; no helpers before that.
+    struct LateServer(OnceLock<PipeServer>);
+
+    impl Helpers for LateServer {
+        fn targets(&self) -> Vec<Target> {
+            self.0.get().map(PipeServer::targets).unwrap_or_default()
+        }
+
+        fn open(&self, session: u32) -> HelperFuture {
+            match self.0.get() {
+                Some(server) => server.open(session),
+                None => Box::pin(async { None }),
+            }
         }
     }
 
@@ -555,6 +631,74 @@ mod server {
             std::fs::write(&file, b"x").unwrap();
             assert!(PipeServer::bind(&file, fake_loginctl(my_uid())).is_err());
             assert!(file.exists());
+        }
+
+        #[tokio::test]
+        async fn a_socket_folder_that_comes_later_is_bound_by_the_retry() {
+            let id = Uuid::new_v4().simple().to_string();
+            let dir = Path::new("/tmp").join(format!("dmr-{}", &id[..12]));
+            std::fs::create_dir(&dir).unwrap();
+            // A file where the socket folder's parent should be: the folder cannot be made.
+            let blocker = dir.join("var");
+            std::fs::write(&blocker, b"x").unwrap();
+            let path = blocker.join("run").join("desktop.sock");
+            let helpers = bind_or_retry(
+                &path,
+                fake_loginctl(my_uid()),
+                Duration::from_millis(20),
+                Duration::from_secs(5),
+            );
+            assert!(helpers.targets().is_empty());
+            assert!(helpers.open(2).await.is_none());
+            // The folder appears (the LaunchDaemon ran): the next try listens.
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            std::fs::remove_file(&blocker).unwrap();
+            std::fs::create_dir(&blocker).unwrap();
+            let mut s = None;
+            for _ in 0..250 {
+                if let Ok(c) = UnixStream::connect(&path).await {
+                    s = Some(c);
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            let mut s = s.expect("the retry never bound the socket");
+            send(&mut s, hello("2")).await;
+            send(&mut s, FromHelper::Monitors(vec![monitor(1, true)])).await;
+            let mut listed = false;
+            for _ in 0..250 {
+                if helpers.targets().len() == 1 {
+                    listed = true;
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert!(listed, "the late server never listed the helper");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[tokio::test]
+        async fn the_retry_ends_after_the_wait() {
+            let id = Uuid::new_v4().simple().to_string();
+            let dir = Path::new("/tmp").join(format!("dmr-{}", &id[..12]));
+            std::fs::create_dir(&dir).unwrap();
+            let blocker = dir.join("var");
+            std::fs::write(&blocker, b"x").unwrap();
+            let path = blocker.join("run").join("desktop.sock");
+            let helpers = bind_or_retry(
+                &path,
+                fake_loginctl(my_uid()),
+                Duration::from_millis(10),
+                Duration::from_millis(50),
+            );
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            // Too late: the folder appears after the wait, and nothing binds any more.
+            std::fs::remove_file(&blocker).unwrap();
+            std::fs::create_dir(&blocker).unwrap();
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert!(!path.exists());
+            assert!(helpers.targets().is_empty());
+            let _ = std::fs::remove_dir_all(&dir);
         }
 
         #[tokio::test]
