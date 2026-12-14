@@ -53,3 +53,7 @@ What the code can do today:
 - Programs that run as administrator take input on Windows too, because the helper is LocalSystem (ADR 0026 point 9 no longer lists them).
 - A Linux greeter and a Linux desktop without `logind` cannot be shared. The agent logs why.
 - Tests: Linux runs the socket, the peer check, the session table and a fake helper in CI. The `loginctl` parsing is a function with the command output as input. The Windows crate is built and linted on the Windows CI runner; starting a helper in another session needs the owner's device.
+
+## Progress
+
+- 2026-12-14: the messages of points 6 and 7 and the helper pipe are in `crates/protocol/src/desktop.rs` and `desktop_pipe.rs`; the agent has the `Helpers` interface that the pipe server implements (`apps/agent/src/desktop.rs`).
