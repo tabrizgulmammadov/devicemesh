@@ -268,7 +268,7 @@ impl Bot {
     }
 
     /// The newest release, if it is newer than the agent the device last reported.
-    fn update_offer(&self, d: &DeviceRecord) -> Option<Version> {
+    pub(crate) fn update_offer(&self, d: &DeviceRecord) -> Option<Version> {
         let latest = self.latest_release?;
         let running = d
             .agent_version
