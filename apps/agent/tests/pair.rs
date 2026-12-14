@@ -75,6 +75,10 @@ fn pair_queues_a_request_that_the_bot_side_accepts() {
         fingerprint(&key_from_text(&req.device_public_key).unwrap()),
         out.fingerprint
     );
+    assert_eq!(
+        out.controller_fingerprint,
+        fingerprint(&code.controller_key)
+    );
 }
 
 #[test]

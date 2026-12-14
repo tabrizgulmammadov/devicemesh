@@ -42,7 +42,7 @@ if [ ! -e "$data/secret" ]; then
     if [ -t 0 ]; then stty echo; fi
     echo
     umask 077
-    DEVICEMESH_MAIL_PASSWORD=$password "$bin" --config "$data" pair "$code" \
+    DEVICEMESH_MAIL_PASSWORD=$password DEVICEMESH_PAIR_CODE=$code "$bin" --config "$data" pair \
         --alias "$alias" --mail "$mail" --smtp "$smtp" || fail "Pairing failed. Run devicemesh-pair again with a new code."
     password=""
 fi

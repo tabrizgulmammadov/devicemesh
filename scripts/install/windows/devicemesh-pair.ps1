@@ -31,11 +31,13 @@ try {
         $code = Read-Host "Pairing code"
         $secure = Read-Host "Mailbox app password" -AsSecureString
         $env:DEVICEMESH_MAIL_PASSWORD = [Net.NetworkCredential]::new("", $secure).Password
+        $env:DEVICEMESH_PAIR_CODE = $code
         try {
-            & $Exe --config $DataDir pair $code --alias $Alias --mail $Mail --smtp $Smtp
+            & $Exe --config $DataDir pair --alias $Alias --mail $Mail --smtp $Smtp
             if ($LASTEXITCODE -ne 0) { throw "Pairing failed. Run devicemesh-pair.ps1 again with a new code." }
         } finally {
             Remove-Item Env:DEVICEMESH_MAIL_PASSWORD -ErrorAction SilentlyContinue
+            Remove-Item Env:DEVICEMESH_PAIR_CODE -ErrorAction SilentlyContinue
         }
     }
     & sc.exe config $Name start= auto | Out-Null
