@@ -11,6 +11,11 @@ publish.workspace = true
 
 [dependencies]
 minisign-verify = "0.3.2"
+serde = { version = "1.0.229", optional = true }
+
+[features]
+# `Version` as the text `X.Y.Z`, for the update command of the protocol.
+serde = ["dep:serde"]
 
 [lints]
 workspace = true

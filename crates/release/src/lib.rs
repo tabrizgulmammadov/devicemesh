@@ -42,6 +42,21 @@ impl fmt::Display for Version {
     }
 }
 
+#[cfg(feature = "serde")]
+impl serde::Serialize for Version {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_str(self)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for Version {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let text = <std::borrow::Cow<'de, str>>::deserialize(d)?;
+        Version::parse(&text).ok_or_else(|| serde::de::Error::custom("version is not X.Y.Z"))
+    }
+}
+
 /// Package kind of a release file (ADR 0017).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {

@@ -1,4 +1,8 @@
-//! Update helper (ADR 0024): `devicemesh-agent --config DATA update-helper WORK`.
+//! Signed self-update (ADR 0024). Two sides in one file:
+//!
+//! - The agent ([`offer`]) downloads a release file and its signature from the public release
+//!   repository, checks them, leaves them in `DATA/update` and starts the helper.
+//! - The helper ([`run`]): `devicemesh-agent --config DATA update-helper WORK`.
 //!
 //! The OS starts it as root or SYSTEM when the agent asks, never as the agent account. It trusts
 //! nothing in the agent's update folder `DATA/update`: it reads the requested version there, copies
@@ -16,6 +20,11 @@ pub const RELEASE_KEY: Option<&str> = option_env!("DEVICEMESH_RELEASE_KEY");
 
 /// The Windows service name of the helper; the agent may only start it.
 pub const WINDOWS_SERVICE: &str = "DeviceMeshUpdate";
+
+/// The public release repository (docs/RELEASE_REPOSITORY.md). The host is not trusted: only the
+/// signature with [`RELEASE_KEY`] decides. One release per version, tag `vX.Y.Z`.
+pub const RELEASES: &str =
+    "https://github.com/tabrizgulmammadov/devicemesh-releases/releases/download";
 
 /// The file in the update folder that names the wanted version, one line `X.Y.Z`.
 pub const REQUEST: &str = "request";
@@ -206,4 +215,177 @@ pub fn run(data_dir: &Path, work: &Path) -> Result<Version, String> {
         ));
     }
     Ok(version)
+}
+
+/// Agent side of an update: download, check, leave the files for the helper and start it.
+/// Returns the text of the command result. The installer then restarts this agent.
+pub async fn offer(data_dir: &Path, version: Version) -> Result<String, String> {
+    let key = RELEASE_KEY.ok_or("this build has no release key (docs/minisign.pub)")?;
+    let running = Version::parse(crate::AGENT_VERSION).ok_or("running version is not X.Y.Z")?;
+    // `accept` checks this too; asking first saves a download.
+    if version <= running {
+        return Err(format!("version {version} is not newer than {running}"));
+    }
+    let kind = tokio::task::spawn_blocking(this_kind)
+        .await
+        .map_err(|e| e.to_string())??;
+    let arch = std::env::consts::ARCH;
+    let name = asset_name(version, kind, arch).ok_or("no release file is built for this device")?;
+
+    let client = client()?;
+    let base = format!("{RELEASES}/v{version}");
+    let bytes = fetch(&client, &format!("{base}/{name}"), MAX_FILE)
+        .await?
+        .ok_or_else(|| format!("release v{version} has no {name}"))?;
+    // The release workflow writes one of the two, depending on the key type.
+    let mut checked = None;
+    for signature_name in signature_names(&name) {
+        let Some(signature) =
+            fetch(&client, &format!("{base}/{signature_name}"), MAX_SIGNATURE).await?
+        else {
+            continue;
+        };
+        let signature = String::from_utf8(signature).map_err(|_| "signature is not text")?;
+        accept(key, &bytes, &signature, version, kind, arch, running).map_err(|e| e.to_string())?;
+        checked = Some((signature_name, signature));
+        break;
+    }
+    let (signature_name, signature) =
+        checked.ok_or_else(|| format!("release v{version} has no signature for {name}"))?;
+
+    stage(
+        &inbox(data_dir),
+        version,
+        &name,
+        &bytes,
+        &signature_name,
+        signature.as_bytes(),
+    )?;
+    tokio::task::spawn_blocking(start_helper)
+        .await
+        .map_err(|e| e.to_string())??;
+    Ok(format!(
+        "installing {version}; the agent restarts when the installer is done"
+    ))
+}
+
+/// HTTPS only, also after a redirect (GitHub sends release files from another host).
+fn client() -> Result<reqwest::Client, String> {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    reqwest::Client::builder()
+        .https_only(true)
+        .connect_timeout(std::time::Duration::from_secs(30))
+        .timeout(std::time::Duration::from_secs(15 * 60))
+        .user_agent(concat!("devicemesh-agent/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|e| e.to_string())
+}
+
+/// The body of `url`, at most `max` bytes. `None`: the server answered 404.
+pub async fn fetch(
+    client: &reqwest::Client,
+    url: &str,
+    max: u64,
+) -> Result<Option<Vec<u8>>, String> {
+    let fail = |e: &dyn std::fmt::Display| format!("{url}: {e}");
+    let mut response = client.get(url).send().await.map_err(|e| fail(&e))?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    if !response.status().is_success() {
+        return Err(fail(&response.status()));
+    }
+    if response.content_length().is_some_and(|n| n > max) {
+        return Err(fail(&"too large"));
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|e| fail(&e))? {
+        if (bytes.len() + chunk.len()) as u64 > max {
+            return Err(fail(&"too large"));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(Some(bytes))
+}
+
+/// Leave a checked release in the update folder. The request goes last, so it never names a file
+/// that is still being written. Older files go first.
+pub fn stage(
+    inbox: &Path,
+    version: Version,
+    name: &str,
+    file: &[u8],
+    signature_name: &str,
+    signature: &[u8],
+) -> Result<(), String> {
+    let fail = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
+    match std::fs::remove_dir_all(inbox) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(fail(inbox, e)),
+    }
+    std::fs::create_dir_all(inbox).map_err(|e| fail(inbox, e))?;
+    for (file_name, bytes) in [(name, file), (signature_name, signature)] {
+        let path = inbox.join(file_name);
+        std::fs::write(&path, bytes).map_err(|e| fail(&path, e))?;
+    }
+    let path = inbox.join(REQUEST);
+    std::fs::write(&path, format!("{version}\n")).map_err(|e| fail(&path, e))
+}
+
+/// Ask the OS to start the helper. Fixed programs and arguments; the install scripts allow the
+/// agent account exactly this (ADR 0024, "Start right").
+fn start_helper() -> Result<(), String> {
+    let (program, args) = helper_command()?;
+    let out = std::process::Command::new(&program)
+        .args(args)
+        .output()
+        .map_err(|e| format!("{program}: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{program}: {}: {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        ))
+    }
+}
+
+/// polkit allows the agent user to start this one unit. `--no-block`: the installer stops this agent.
+#[cfg(target_os = "linux")]
+fn helper_command() -> Result<(String, &'static [&'static str]), String> {
+    Ok((
+        "/usr/bin/systemctl".into(),
+        &["start", "--no-block", "devicemesh-update.service"],
+    ))
+}
+
+/// One sudoers line allows exactly this command. `-n`: fail instead of asking a password.
+#[cfg(target_os = "macos")]
+fn helper_command() -> Result<(String, &'static [&'static str]), String> {
+    Ok((
+        "/usr/bin/sudo".into(),
+        &[
+            "-n",
+            "/bin/launchctl",
+            "kickstart",
+            "system/devicemesh.update",
+        ],
+    ))
+}
+
+/// The service's security descriptor lets the agent's service SID start it.
+#[cfg(windows)]
+fn helper_command() -> Result<(String, &'static [&'static str]), String> {
+    let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    Ok((
+        format!(r"{root}\System32\sc.exe"),
+        &["start", WINDOWS_SERVICE],
+    ))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+fn helper_command() -> Result<(String, &'static [&'static str]), String> {
+    Err("no update helper on this OS".into())
 }

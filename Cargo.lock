@@ -818,6 +818,8 @@ dependencies = [
  "lettre",
  "n0-watcher",
  "netdev",
+ "reqwest",
+ "rustls",
  "serde",
  "sysinfo",
  "tokio",
@@ -864,6 +866,7 @@ dependencies = [
  "aes-gcm",
  "base64 0.23.1",
  "curve25519-dalek",
+ "devicemesh-release",
  "ed25519-dalek",
  "getrandom 0.4.3",
  "hmac",
@@ -879,6 +882,7 @@ name = "devicemesh-release"
 version = "0.1.0"
 dependencies = [
  "minisign-verify",
+ "serde",
 ]
 
 [[package]]
