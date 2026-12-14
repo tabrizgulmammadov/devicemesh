@@ -1,6 +1,9 @@
 ; Windows setup .exe of devicemesh-agent (ADR 0017), built by .github/workflows/release.yml:
 ;   makensis /DROOT=<repository root> /DVERSION=<x.y.z> /DOUT=<setup .exe> scripts\package\windows\installer.nsi
-; ROOT\target\pkg holds devicemesh-agent.exe, LICENSE.txt and THIRD_PARTY_LICENSES.txt.
+; ROOT\target\pkg holds devicemesh-agent.exe, devicemesh-desktop.exe, devicemesh-view.exe, LICENSE.txt and
+; THIRD_PARTY_LICENSES.txt.
+; Remote desktop (ADR 0026, ADR 0027): the agent starts devicemesh-desktop.exe in each session only when
+; remote_desktop = true is in its config.toml. The viewer gets a Start menu entry and the devicemesh-view:// links.
 ; The install steps are in install-agent.ps1 (ADR 0016). Pairing is the last page; silent mode (/S) skips it.
 Unicode true
 ; LZMA is CPL-1.0; zlib keeps it out of the setup file (ADR 0017).
@@ -11,6 +14,9 @@ SetCompressor zlib
 !include x64.nsh
 
 !define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\DeviceMeshAgent"
+; The devicemesh-view:// scheme for every user of this computer (Software\Classes is the same in both views).
+!define SCHEME "Software\Classes\devicemesh-view"
+!define VIEWER_LINK "$SMPROGRAMS\DeviceMesh Viewer.lnk"
 !define PS '"$WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass'
 
 Name "DeviceMesh Agent"
@@ -30,7 +36,7 @@ VIAddVersionKey "LegalCopyright" "MIT OR Apache-2.0"
 
 !define MUI_ICON "${ROOT}\assets\brand\devicemesh.ico"
 !define MUI_UNICON "${ROOT}\assets\brand\devicemesh.ico"
-!define MUI_WELCOMEPAGE_TEXT "Manage your own Windows, Linux and macOS devices from Telegram.$\r$\n$\r$\nThis setup installs the DeviceMesh agent as the service DeviceMeshAgent. The service starts after you pair this device."
+!define MUI_WELCOMEPAGE_TEXT "Manage your own Windows, Linux and macOS devices from Telegram.$\r$\n$\r$\nThis setup installs the DeviceMesh agent as the service DeviceMeshAgent. The service starts after you pair this device.$\r$\n$\r$\nIt also installs the DeviceMesh viewer (Start menu) and the desktop helper, which runs only when remote desktop is turned on in the agent's settings."
 ; A function, because MUI puts RUN_PARAMETERS in a double-quoted string and a quoted path splits it.
 !define MUI_FINISHPAGE_RUN
 !define MUI_FINISHPAGE_RUN_FUNCTION PairNow
@@ -53,6 +59,8 @@ Function .onInit
     ; The setup is 32-bit: without this, powershell.exe would be the 32-bit one with other ProgramFiles.
     ${DisableX64FSRedirection}
     SetRegView 64
+    ; The Start menu entry is for every user.
+    SetShellVarContext all
 FunctionEnd
 
 Function PairNow
@@ -63,9 +71,11 @@ FunctionEnd
 Function un.onInit
     ${DisableX64FSRedirection}
     SetRegView 64
+    SetShellVarContext all
 FunctionEnd
 
 Section "Install"
+    SetShellVarContext all
     ; File system redirection is per thread. With a window, sections run in another thread than
     ; .onInit, so turn it off here too, or $WINDIR\System32 starts the 32-bit powershell.exe.
     ${DisableX64FSRedirection}
@@ -75,6 +85,8 @@ Section "Install"
 
     SetOutPath "$INSTDIR"
     File "${ROOT}\target\pkg\devicemesh-agent.exe"
+    File "${ROOT}\target\pkg\devicemesh-desktop.exe"
+    File "${ROOT}\target\pkg\devicemesh-view.exe"
     File "${ROOT}\scripts\install\windows\install-agent.ps1"
     File "${ROOT}\scripts\install\windows\devicemesh-pair.ps1"
     File "${ROOT}\target\pkg\LICENSE.txt"
@@ -86,6 +98,12 @@ Section "Install"
     ${If} $0 != 0
         Abort "Service setup failed (install-agent.ps1 exit code $0). See the details above."
     ${EndIf}
+
+    ; The viewer opens the link it gets as its first argument (apps/viewer/src/main.rs).
+    WriteRegStr HKLM "${SCHEME}" "" "URL:DeviceMesh viewer link"
+    WriteRegStr HKLM "${SCHEME}" "URL Protocol" ""
+    WriteRegStr HKLM "${SCHEME}\shell\open\command" "" '"$INSTDIR\devicemesh-view.exe" "%1"'
+    CreateShortcut "${VIEWER_LINK}" "$INSTDIR\devicemesh-view.exe"
 
     WriteRegStr HKLM "${KEY}" "DisplayName" "DeviceMesh Agent"
     WriteRegStr HKLM "${KEY}" "DisplayVersion" "${VERSION}"
@@ -100,6 +118,7 @@ Section "Install"
 SectionEnd
 
 Section "Uninstall"
+    SetShellVarContext all
     ${DisableX64FSRedirection}
     ; Removes the service and its user right. The device identity in ProgramData stays (ADR 0016).
     nsExec::ExecToLog '${PS} -File "$INSTDIR\install-agent.ps1" -Uninstall'
@@ -107,6 +126,10 @@ Section "Uninstall"
     ${If} $0 != 0
         Abort "Service removal failed (install-agent.ps1 exit code $0). See the details above."
     ${EndIf}
+    ; install-agent.ps1 -Uninstall removed devicemesh-agent.exe and devicemesh-desktop.exe.
+    Delete "$INSTDIR\devicemesh-view.exe"
+    Delete "${VIEWER_LINK}"
+    DeleteRegKey HKLM "${SCHEME}"
     Delete "$INSTDIR\install-agent.ps1"
     Delete "$INSTDIR\devicemesh-pair.ps1"
     Delete "$INSTDIR\LICENSE.txt"

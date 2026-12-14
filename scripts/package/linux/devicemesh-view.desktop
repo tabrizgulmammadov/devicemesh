@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=DeviceMesh Viewer
+GenericName=Remote desktop viewer
+Comment=View and control your own devices through DeviceMesh
+Exec=/usr/bin/devicemesh-view %u
+TryExec=/usr/bin/devicemesh-view
+Icon=devicemesh
+Terminal=false
+Categories=Network;RemoteAccess;
+MimeType=x-scheme-handler/devicemesh-view;

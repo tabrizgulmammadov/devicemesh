@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=DeviceMesh desktop helper
+Comment=Shares this screen with the DeviceMesh agent when remote desktop is on
+Exec=/usr/libexec/devicemesh/desktop-autostart
+TryExec=/usr/bin/devicemesh-desktop
+Terminal=false
+NoDisplay=true
+X-GNOME-Autostart-enabled=true

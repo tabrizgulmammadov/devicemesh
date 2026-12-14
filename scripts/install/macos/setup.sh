@@ -1,6 +1,6 @@
 #!/bin/sh
 # Root setup steps of the macOS agent (ADR 0007, ADR 0016), shared by install-agent.sh and the .pkg (ADR 0017):
-# the _devicemesh user, the data and log folders, and the sudoers file. It does not start the agent.
+# the _devicemesh user, the data, log and socket folders, and the sudoers file. It does not start the agent.
 set -eu
 user=_devicemesh
 data="/Library/Application Support/DeviceMesh/agent"
@@ -31,6 +31,8 @@ fi
 
 install -d -o $user -g $user -m 0700 "$data"
 install -d -o $user -g $user -m 0750 "$logs"
+# The desktop helper socket folder (ADR 0027): /var/run is root's, and the agent runs as $user.
+install -d -o $user -g $user -m 0755 /var/run/devicemesh
 
 # The only privileged paths: two fixed shutdown lines (ADR 0007) and the start of the update helper
 # (ADR 0024). visudo checks the file before it goes live.
