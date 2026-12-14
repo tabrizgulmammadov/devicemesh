@@ -263,7 +263,7 @@ macOS FFI of the viewer (ADR 0026 step 7): it receives the `devicemesh-view://` 
 Other points:
 
 - The link is any string a sender of the Apple Event chose (any app on the Mac, or a web page after the browser asks). The viewer treats it as untrusted: signature, pinned bot key and expiry are checked, and the confirm screen waits for Connect. The viewer writes only a fixed line to stderr, not the link, which holds a grant.
-- Checked: `cargo clippy -p devicemesh-macurl --target x86_64-apple-darwin -D warnings` on Linux, clippy and tests on the `macos-15-intel` CI runner, and the `release` workflow's macOS install tests, which open a link with `open` and see it arrive, once to start the viewer and once in the running viewer.
+- Checked: `cargo clippy -p devicemesh-macurl --target x86_64-apple-darwin -D warnings` on Linux, clippy and tests on the `macos-15-intel` CI runner, and the `release` workflow's macOS install tests, which open a link with `open` and see it arrive, once to start the viewer and once in the running viewer (passed on arm64 and x86_64, `release` run 49390774962, PR #147).
 - Not checked: a browser opening a link on a real Mac with a display.
 
 ## How the checks ran
