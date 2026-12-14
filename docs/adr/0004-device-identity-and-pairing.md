@@ -63,7 +63,7 @@ sequenceDiagram
 What each step proves:
 
 - The MAC proves that the sender saw the pairing code from the owner's Telegram chat.
-- Sending the email proves that the sender has the mailbox app password.
+- Sending the email proves nothing: any sender can mail the mailbox. Email is only the transport; the MAC, the signature and the owner's approval are the controls. The bot reads only mail whose `From` is the mailbox, to drop noise; `From` can be forged (security audit M3, 2026-12-14).
 - The fingerprint comparison stops a second machine that also has the code.
 - Pairing uses email, so it works before any P2P path exists.
 
