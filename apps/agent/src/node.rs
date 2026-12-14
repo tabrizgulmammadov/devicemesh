@@ -106,6 +106,8 @@ pub struct Agent {
     updating: AtomicBool,
     /// This agent ran a controller command: an update helper waiting for it keeps it (ADR 0024).
     confirmed: AtomicBool,
+    /// Remote desktop grants and the running session (ADR 0026). Tests replace it.
+    pub desktop: crate::desktop::Desktop,
 }
 
 struct Inner {
@@ -192,6 +194,7 @@ impl Agent {
             rotated: Notify::new(),
             updating: AtomicBool::new(false),
             confirmed: AtomicBool::new(false),
+            desktop: crate::desktop::Desktop::new(config.remote_desktop, None),
             inner: Mutex::new(Inner {
                 controller: key_from_text(&config.controller_key)?,
                 key: secret.signing_key()?,
@@ -543,12 +546,36 @@ impl Agent {
     }
 
     /// Serve one connection until the controller closes it.
+    /// A viewer connection (ADR 0026). The grant check is in [`crate::desktop::Desktop::session`].
+    async fn desktop_session(&self, conn: Connection) -> Result<(), AgentError> {
+        let net = |e: &dyn std::fmt::Display| AgentError::Net(e.to_string());
+        if !self.desktop.enabled() {
+            conn.close(1u32.into(), b"remote desktop is off");
+            return Err(net(&"desktop connection while remote desktop is off"));
+        }
+        let viewer = devicemesh_protocol::ViewerKey(*conn.remote_id().as_bytes());
+        let (send, recv) = tokio::time::timeout(crate::desktop::HELLO_WAIT, conn.accept_bi())
+            .await
+            .map_err(|e| net(&e))?
+            .map_err(|e| net(&e))?;
+        let outcome = self
+            .desktop
+            .session(viewer, send, recv, crate::now_ms)
+            .await
+            .map_err(|e| net(&e));
+        let _ = tokio::time::timeout(Duration::from_secs(2), conn.closed()).await;
+        outcome
+    }
+
     pub async fn session(
         self: &Arc<Self>,
         conn: Connection,
         endpoint: &Endpoint,
     ) -> Result<(), AgentError> {
         let net = |e: &dyn std::fmt::Display| AgentError::Net(e.to_string());
+        if conn.alpn() == devicemesh_protocol::DESKTOP_ALPN {
+            return self.desktop_session(conn).await;
+        }
         if conn.remote_id().as_bytes() != self.controller()?.as_bytes() {
             conn.close(1u32.into(), b"not the controller");
             return Err(AgentError::Net(
@@ -784,10 +811,8 @@ impl Agent {
                     })
             }
             Op::Update(version) => self.update(version).await,
-            // The desktop session comes in ADR 0026, step 3. Until then the agent says so.
-            Op::DesktopGrant(_) | Op::DesktopStop => OpState::Failed {
-                reason: "remote desktop is not available on this agent yet".into(),
-            },
+            Op::DesktopGrant(grant) => desktop_state(self.desktop.grant(grant, cmd.issued_at)),
+            Op::DesktopStop => desktop_state(self.desktop.stop()),
             // Answered above; never runs here.
             Op::Restart | Op::Shutdown | Op::RotateKey => OpState::Failed {
                 reason: "operation outside its own path".into(),
@@ -884,6 +909,15 @@ impl From<IncomingAddr> for Source {
             IncomingAddr::Relay { endpoint_id, .. } => Self::Relay(endpoint_id),
             _ => Self::Other,
         }
+    }
+}
+
+fn desktop_state(r: Result<&'static str, String>) -> OpState {
+    match r {
+        Ok(text) => OpState::Completed {
+            output: Some(text.into()),
+        },
+        Err(reason) => OpState::Failed { reason },
     }
 }
 

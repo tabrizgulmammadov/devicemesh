@@ -99,7 +99,7 @@ flowchart LR
 
 1. Spike: `xcap` capture speed and CPU on each OS, `enigo` input, and the portal on Wayland. Results go into this ADR. Linux X11 done on 2026-12-14 (Spike results); Windows, macOS and Wayland still open.
 2. Protocol: `DESKTOP_GRANT`, the desktop ALPN and its frame and input messages, with the `protocol-change` tests. Done on 2026-12-14: `crates/protocol/src/desktop.rs`. The grant is `Op::DesktopGrant` in a normal signed command, with its own 10-minute `expires_at`; `Op::DesktopStop` ends a session. Desktop messages are binary: a tag byte and big-endian fields, at most 4 MiB, tiles at most 64×64; keys are USB HID usage IDs, the same on every OS.
-3. Agent: grant check, the session and the pipe server.
+3. Agent: grant check, the session and the pipe server. Grant check and session done on 2026-12-14 (`apps/agent/src/desktop.rs`): `remote_desktop = true` in `config.toml` turns it on; grants live in memory only, at most 4 wait, each is used once, and a viewer with another key does not use one up; one session at a time; the session ends on `desktop_stop`, the helper's `End`, 30 minutes without input or the viewer leaving; in `view` mode input is dropped in the agent. The pipe server is still open, so the agent answers a granted viewer with `End(HelperGone)` until it exists.
 4. Helper: capture, tiles, input, the consent dialog and the indicator. Windows first, then macOS and Linux.
 5. Viewer: adding the viewer, the link, the window and input.
 6. Bot: `/viewer`, `/desktop`, and the Desktop button.

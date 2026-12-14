@@ -2,7 +2,7 @@
 //! and VPN interfaces (ADR 0003, docs/NETWORKING.md).
 
 use crate::AgentError;
-use devicemesh_protocol::{ALPN, Addresses, SigningKey};
+use devicemesh_protocol::{ALPN, Addresses, DESKTOP_ALPN, SigningKey};
 use iroh::endpoint::{BindOpts, presets};
 use iroh::{Endpoint, RelayMap, RelayMode, RelayUrl, SecretKey, Watcher};
 use std::collections::HashSet;
@@ -20,7 +20,7 @@ pub async fn bind(
     Endpoint::builder(presets::Minimal)
         .relay_mode(relay_mode(relay))
         .secret_key(SecretKey::from_bytes(&key.to_bytes()))
-        .alpns(vec![ALPN.to_vec()])
+        .alpns(vec![ALPN.to_vec(), DESKTOP_ALPN.to_vec()])
         .bind_addr((Ipv4Addr::UNSPECIFIED, port))
         .map_err(|e| net(&e))?
         .bind_addr_with_opts(
