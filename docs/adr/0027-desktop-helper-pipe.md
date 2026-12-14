@@ -1,46 +1,55 @@
-# 0027. The local pipe between the agent and the desktop helper
+# 0027. Sessions, screens and the local pipe for the desktop helper
 
-- Status: Proposed (2026-12-14)
+- Status: Accepted (2026-12-14)
 - Date: 2026-12-14
-- Related: ADR 0026 (remote desktop, Plan step 3), ADR 0007 (least privilege), ADR 0015 (no `unsafe` for power), ADR 0016 (service accounts), threat "Local abuse of the pipe" in ADR 0026
+- Related: ADR 0026 (remote desktop; this ADR changes its points 1, 2, 8 and 9), ADR 0007 (least privilege), ADR 0015 (no `unsafe` for power), ADR 0016 (service accounts)
 
 ## Context
 
-ADR 0026 puts screen capture and input in a helper that runs as the signed-in user, and the network in the agent, which runs as a service (LocalSystem on Windows, root on Linux and macOS). The two talk over a local pipe. Since #123 the agent runs sessions and reaches the helper through one function; the pipe behind it is still missing.
+ADR 0026 puts screen capture and input in a helper, and the network in the agent, which runs as a service (LocalSystem on Windows, root on Linux and macOS). The two talk over a local pipe. Since #123 the agent runs sessions and reaches the helper through one function; the pipe behind it is still missing.
 
-The pipe carries the owner's keystrokes to the helper and the screen to the agent. So the agent must know that the other end is the helper of the person at the screen, not another local user or a process that took the pipe name first.
+ADR 0026 version 1 shared one screen of the signed-in user and left out the sign-in screen. The owner decided on 2026-12-14 to share without these limits (task chat: "xeyir mehdudiyye olmasin, full icaze ile islesin. Meselen istifadecinin bir nece ekrani varsa, onu option ile secib deyise bilsin. Multiple screen detection mumkun olsun").
 
 What the code can do today:
 
 - The workspace forbids `unsafe` (root `Cargo.toml`). ADR 0015 kept that rule for power operations by calling `shutdown.exe`.
-- Linux and macOS: `tokio::net::UnixStream::peer_cred()` gives the client's user id without `unsafe`. The owner of `/dev/console` (macOS) is a safe file metadata read.
-- Windows: `tokio` creates a named pipe with a custom access list only through `ServerOptions::create_with_security_attributes_raw`, which is `unsafe` (tokio 1.54.1, `src/net/windows/named_pipe.rs`). A pipe that LocalSystem creates with the default access list gives other users read access only, so the helper could not write frames. Finding which Windows session a client runs in (`GetNamedPipeClientSessionId`, `WTSGetActiveConsoleSessionId`) is also FFI.
+- Linux and macOS: `tokio::net::UnixStream::peer_cred()` gives the client's user id without `unsafe`.
+- Windows: `tokio` creates a named pipe with a custom access list only through `ServerOptions::create_with_security_attributes_raw`, which is `unsafe` (tokio 1.54.1, `src/net/windows/named_pipe.rs`). Listing sessions (`WTSEnumerateSessionsW`), finding a client's session (`GetNamedPipeClientSessionId`) and starting a process in another session (`CreateProcessAsUserW` with a duplicated token) are also FFI.
+- Only a LocalSystem process in a session can see the Windows secure desktop: the sign-in screen, the lock screen and UAC prompts. Remote control products start their helper that way.
+- `xcap` lists every monitor with its position and size (`Monitor::all`).
 
 ## Options
 
 | Option | Result | Why |
 |---|---|---|
-| A. The agent is the server on every OS. Unix: socket with a peer user check. Windows: a small separate crate with its own lint policy for the pipe access list and the session check | Proposed | The agent checks who connects, with OS facts. The `unsafe` stays in one reviewed file outside the workspace lint. |
-| B. The helper is the server, the agent connects | Rejected | Another user can create the pipe name first, and the agent cannot check the server without the same FFI. The owner's keystrokes would go to that process. |
-| C. Loopback TCP with a token file | Rejected | Any local process can reach the port. Giving only the right user the token file needs a file access list: FFI or `icacls.exe` on every session. |
+| A. The agent is the pipe server on every OS, and checks who connects with OS facts. A small Windows crate holds the FFI | Chosen | The `unsafe` stays in one reviewed crate. The agent decides which helper serves a session. |
+| B. The helper is the server, the agent connects | Rejected | Another user can create the pipe name first. The owner's keystrokes would go to that process. |
+| C. Loopback TCP with a token file | Rejected | Any local process can reach the port, and protecting the token file needs FFI too. |
 | D. No access list on Windows | Rejected | With the default list the helper cannot write, so it does not work. |
+| E. Share the console session only (the earlier proposal) | Rejected by the owner | The owner wants every session and every screen. |
 
-## Decision (proposed)
+## Decision
 
-1. **The agent is the pipe server.** The helper connects at sign-in and keeps the connection open. The agent uses the helper of the console user only. A helper of any other user is closed.
-2. **Linux.** Socket `/run/devicemesh/desktop.sock` in a directory owned by root, mode 0755; the socket is mode 0666, so the check below is the gate. The agent takes the user of the active session on `seat0` from `loginctl show-seat seat0 -p ActiveSession` and `loginctl show-session ID -p User` (commands, like `shutdown.exe` in ADR 0015), and accepts a client only with that user id (`peer_cred`).
-3. **macOS.** Socket `/var/run/devicemesh/desktop.sock`, same modes. The console user is the owner of `/dev/console`. Same `peer_cred` check.
-4. **Windows.** A new crate `crates/winpipe`, Windows only, not under the workspace `unsafe_code = "forbid"` lint, with `windows-sys`. One file, about 80 lines, two jobs: create `\\.\pipe\devicemesh-desktop` with the access list `D:P(A;;GA;;;SY)(A;;GRGW;;;IU)` (LocalSystem full, interactive users read and write), and tell whether a connected client runs in the active console session. Every `unsafe` block gets a comment on why it is sound, and the crate gets a review entry in SECURITY_AUDIT.md.
-5. **Start body.** After the check, the agent sends the helper the start body from #123 (session id and mode). The per-session token in ADR 0026 is dropped: the OS check above says who the client is, which a token sent over the same pipe cannot add.
-6. **Version 1 shares only the console session.** A Windows Remote Desktop session or a second signed-in user is not shared.
+1. **Every session can be shared.** The console session, Windows Remote Desktop sessions, and the sessions of other signed-in users. On Windows also the secure desktop (sign-in screen, lock screen, UAC prompts) and the sign-in screen when nobody is signed in.
+2. **One helper per session.**
+   - Windows: the agent starts the helper in each session itself, as LocalSystem in that session (`WTSEnumerateSessionsW`, a duplicated token with the session id set, `CreateProcessAsUserW`). It starts one for a new session and when a helper exits. The helper follows the input desktop, so it also sees the secure desktop. The Run key from ADR 0026 point 1 is not used.
+   - macOS: a LaunchAgent with `LimitLoadToSessionType` `Aqua` and `LoginWindow`, so a helper runs for each signed-in user and for the sign-in window.
+   - Linux: an XDG autostart entry, so a helper runs in each graphical session. A display manager's own screen (the greeter) is not covered: no shared way exists to run a program there.
+3. **The agent is the pipe server.** Each helper connects at start, says which session it serves, and keeps the connection. The agent checks it with OS facts and keeps a table of sessions: id, user name, console or remote, and the helper's connection. A connection that fails the check is closed.
+   - Linux: socket `/run/devicemesh/desktop.sock`, directory owned by root with mode 0755, socket mode 0666, so the check is the gate. The session's user comes from `loginctl list-sessions` and `loginctl show-session ID -p User -p Remote -p Type` (commands, like `shutdown.exe` in ADR 0015). A client is accepted only when `peer_cred` names that user.
+   - macOS: socket `/var/run/devicemesh/desktop.sock`, same modes. A client is accepted when `peer_cred` names a signed-in user (`who`) or root for the sign-in window helper.
+   - Windows: pipe `\\.\pipe\devicemesh-desktop` with the access list `D:P(A;;GA;;;SY)`: LocalSystem only, because the agent starts every helper as LocalSystem. `GetNamedPipeClientSessionId` gives the client's session, and the agent accepts only a process it started (`GetNamedPipeClientProcessId` matches a child it holds).
+4. **Windows FFI in one crate.** `crates/winsession`, Windows only, not under the workspace `unsafe_code = "forbid"` lint, with `windows-sys`. It creates the pipe, lists sessions, finds a client's session and process, and starts the helper in a session. Every `unsafe` block gets a comment on why it is sound, and the crate gets a review entry in SECURITY_AUDIT.md. The owner allowed this on 2026-12-14 ("windows ucun en yaxsi yol unsafe-dirse icaze verirem").
+5. **Screens.** The helper lists the monitors of its session (name, position, size, primary) and sends the list again when it changes. The viewer shows every session and its monitors, and the owner picks one and can switch during the session. The default is the console session (on macOS and Linux the active one) and its primary monitor. One monitor is streamed at a time.
+6. **Protocol.** `ToViewer::Targets` carries the sessions and their monitors, `ToAgent::Select { session, monitor }` picks one. A select is not input, so it also works in view mode. The agent starts the stream from the chosen session's helper and ends the stream from the previous one.
+7. **Start body.** After the check, the agent sends the helper the start body from #123 (session id and mode), plus the chosen monitor. The per-session token in ADR 0026 is dropped: the OS check says who the client is, which a token sent over the same pipe cannot add.
+8. **Consent stays.** The consent dialog and the indicator from ADR 0026 point 6 show in the shared session. On the sign-in screen nobody can answer the dialog, so it is shared only when the device's own setting allows sessions without asking; otherwise the viewer gets Denied.
 
 ## Consequences
 
 - The project gets its first own `unsafe` code, in one Windows-only crate. Dependencies already contain `unsafe` (for example `windows-services`, ADR 0016).
-- A Linux desktop without `logind` (no `loginctl`) cannot be shared. The agent logs why.
-- The tests: Linux runs the socket, the peer check and a fake helper in CI; the console user check is a function with the command output as input. Windows and macOS need the owner's devices or a CI job.
-
-## Questions for the owner
-
-1. Is one small Windows-only crate with `unsafe` (pipe access list and console session check) acceptable, as in point 4?
-2. Is sharing only the console session in version 1 right (no Remote Desktop sessions, no second signed-in user)?
+- On Windows the helper runs as LocalSystem in the user's session. A flaw in the helper's message handling would run with LocalSystem rights, so the helper accepts messages only from the agent's pipe and parses them with the bounded protocol decoders.
+- A person signed in to another session can be watched by the owner. The consent dialog shows in that session, so it is not hidden, unless the device setting says not to ask.
+- Programs that run as administrator take input on Windows too, because the helper is LocalSystem (ADR 0026 point 9 no longer lists them).
+- A Linux greeter and a Linux desktop without `logind` cannot be shared. The agent logs why.
+- Tests: Linux runs the socket, the peer check, the session table and a fake helper in CI. The `loginctl` parsing is a function with the command output as input. The Windows crate is built and linted on the Windows CI runner; starting a helper in another session needs the owner's device.
