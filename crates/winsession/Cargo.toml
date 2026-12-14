@@ -1,0 +1,39 @@
+[package]
+name = "devicemesh-winsession"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Windows FFI of DeviceMesh for the desktop helper: pipe, sessions, start in a session (ADR 0027)."
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+devicemesh-protocol = { version = "0.1.1", path = "../protocol" }
+
+[target.'cfg(windows)'.dependencies]
+tokio = { version = "1.54.1", features = ["net"] }
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_Pipes",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_Threading",
+] }
+
+[target.'cfg(windows)'.dev-dependencies]
+tokio = { version = "1.54.1", features = ["net", "rt", "macros"] }
+
+# The workspace lints, except `unsafe_code`: this crate is the one place for the
+# Windows FFI of ADR 0027 Decision 4. `[lints] workspace = true` cannot be mixed
+# with overrides, so the table is copied here. Keep it in step with the root.
+[lints.rust]
+unsafe_code = "allow"
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+undocumented_unsafe_blocks = "deny"

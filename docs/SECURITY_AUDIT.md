@@ -218,6 +218,30 @@ ADR 0024 (self-update with a separate update helper, accepted, not built) also n
 - Installers set private folder ACLs. The Windows service has only `SeShutdownPrivilege`.
 - CI downloads of minisign and nfpm are pinned by SHA-256. CI runs `cargo deny`.
 
+## Review: `crates/winsession` (2026-12-14)
+
+The first own `unsafe` code of the project (ADR 0027 Decision 4, allowed by the owner on 2026-12-14). Windows only; on other systems the crate is empty. The crate turns off the workspace `unsafe_code = "forbid"` for itself only, and denies `unsafe_op_in_unsafe_fn` and `clippy::undocumented_unsafe_blocks`, so every block has a `// SAFETY:` comment. No raw handle or pointer leaves the crate: the API returns a tokio `NamedPipeServer`, plain numbers, strings, and a `Child` that owns its process handle.
+
+| Call | Why it is sound |
+|------|-----------------|
+| `ConvertStringSecurityDescriptorToSecurityDescriptorW` | Input is a NUL-terminated UTF-16 copy of the fixed SDDL `D:P(A;;GA;;;SY)`. The descriptor goes into a guard that calls `LocalFree` once on drop, also on the error path. |
+| `ServerOptions::create_with_security_attributes_raw` (tokio) | The pointer is a local `SECURITY_ATTRIBUTES` with `bInheritHandle = 0`; its descriptor is freed only after the call returns. Windows copies the descriptor into the pipe. |
+| `GetNamedPipeClientSessionId`, `GetNamedPipeClientProcessId` | The handle is borrowed from the `NamedPipeServer` for the call; the out values are local `u32`s. |
+| `WTSEnumerateSessionsW`, `WTSQuerySessionInformationW`, `WTSFreeMemory` | Results go into a guard that calls `WTSFreeMemory` once. The session array is read as `count` entries, as documented. The user name is read as `bytes / 2` UTF-16 units up to the first NUL, the protocol as an unaligned `u16` only when the buffer holds 2 bytes. The slices do not outlive the guard. |
+| `WTSGetActiveConsoleSessionId`, `GetCurrentProcess` | No arguments. The pseudo handle needs no close. |
+| `OpenProcessToken`, `DuplicateTokenEx`, `SetTokenInformation(TokenSessionId)` | Each new handle is wrapped once in std `OwnedHandle`, so it is closed once. The session value is a local `u32` with its exact size. |
+| `CreateProcessAsUserW` | Program path, command line and `winsta0\default` are NUL-terminated UTF-16 buffers that live through the call; the command line buffer is writable. `bInheritHandles = 0`, so the helper gets no handle of the agent. Null environment and directory: the agent's own. Both returned handles go into `OwnedHandle`; the thread handle is closed at once. |
+| `WaitForSingleObject`, `GetExitCodeProcess`, `TerminateProcess` | The process handle is owned by `Child` and open while it lives. Because the handle stays open, Windows does not reuse the process id, so the agent's check "the pipe client is a process I started" cannot match a new process with an old id. |
+
+Other points:
+
+- Pipe access: only LocalSystem may open the pipe or create another instance of it. With `first_pipe_instance(true)` the agent's first create fails if any process holds the name, so a squatter is seen, not served. `reject_remote_clients(true)`.
+- Command line: a pure function with tests for spaces, quotes and trailing backslashes (the `CommandLineToArgvW` rules). A path with a quote or any NUL is refused. `lpApplicationName` is the full path, so the first token cannot pick another program.
+- Session mapping: a pure function with tests. Session 0 and sessions that are not active or connected (listener, down, disconnected) are left out.
+- Checked: Linux `cargo clippy` and `cargo test` (the pure rules), `cargo clippy --target x86_64-pc-windows-gnu -D warnings` and a test build for that target on Linux, and clippy and tests on the `windows-latest` CI runner, where a test shows that the pipe refuses an administrator that is not LocalSystem and that a second first instance fails.
+- Not checked: `client_session_and_pid` and `spawn_in_session` with a real LocalSystem caller, and the helper in another session or on the secure desktop. These need the owner's device with the agent as LocalSystem.
+- Open point: ADR 0016 installs the agent as the virtual account `NT SERVICE\DeviceMeshAgent` with only `SeShutdownPrivilege` and `SeChangeNotifyPrivilege`. `spawn_in_session` needs `SeTcbPrivilege`, `SeAssignPrimaryTokenPrivilege` and `SeIncreaseQuotaPrivilege`, and the pipe accepts only LocalSystem. The Windows install script must change to LocalSystem (ADR 0027 Context says the agent runs as LocalSystem) before the agent uses this crate.
+
 ## How the checks ran
 
 - Toolchain: rustc 1.100.1. Clippy and tests ran on `77913ae`. The code review covers `7f64ffc`.

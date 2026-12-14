@@ -57,3 +57,4 @@ What the code can do today:
 ## Progress
 
 - 2026-12-14: the messages of points 6 and 7 and the helper pipe are in `crates/protocol/src/desktop.rs` and `desktop_pipe.rs`; the agent has the `Helpers` interface that the pipe server implements (`apps/agent/src/desktop.rs`).
+- 2026-12-14: `crates/winsession` (point 4): `pipe_server`, `client_session_and_pid`, `sessions`, `spawn_in_session`, with the review in SECURITY_AUDIT.md. The agent does not use it yet. Open: the Windows install script runs the agent as `NT SERVICE\DeviceMeshAgent` (ADR 0016), not LocalSystem; it must change before the agent starts helpers.

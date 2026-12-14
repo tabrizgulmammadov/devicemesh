@@ -11,6 +11,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 - Remote desktop in the bot (ADR 0026, step 6): `/viewer add CODE` adds a viewer after you compare its fingerprint and tap Yes, `/viewer` lists them, `/viewer revoke FINGERPRINT` removes one. `/desktop NAME [view|control]` sends a grant for a stored viewer and answers with a `devicemesh-view://` link that works once within 10 minutes; `control` asks first. `/desktop NAME stop` ends a session. The device menu has a Remote desktop button for view.
 - `devicemesh-view`, the viewer app for the remote desktop (ADR 0026, step 5). It makes its own key and shows the add code for `/viewer add` with its fingerprint. It opens a `devicemesh-view://` link from the bot, shows the screen of the device and, in `control` mode, sends the mouse and the keys. Registering the `devicemesh-view://` scheme with the OS comes in step 7.
 - Protocol for sessions and monitors (ADR 0027): the agent can list every session of the device with its monitors (`Targets`), and the viewer picks one (`Select`). The helper pipe messages are defined in `devicemesh_protocol`.
+- `devicemesh-winsession`, the Windows-only crate for the desktop helper (ADR 0027, point 4): it creates the helper pipe that only LocalSystem can open, lists the sessions of the device, finds the session and process of a pipe client, and starts a program in a session. It holds the project's only `unsafe` code, reviewed in `docs/SECURITY_AUDIT.md`. The agent does not use it yet.
 
 ### Changed
 
