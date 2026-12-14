@@ -1,6 +1,7 @@
 //! `devicemesh-agent`: the background program on each managed device.
 
 pub mod desktop;
+pub mod desktop_pipe;
 pub mod mail;
 pub mod net;
 pub mod node;

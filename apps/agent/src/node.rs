@@ -194,7 +194,10 @@ impl Agent {
             rotated: Notify::new(),
             updating: AtomicBool::new(false),
             confirmed: AtomicBool::new(false),
-            desktop: crate::desktop::Desktop::new(config.remote_desktop, None),
+            desktop: crate::desktop::Desktop::new(
+                config.remote_desktop,
+                crate::desktop_pipe::start(config.remote_desktop),
+            ),
             inner: Mutex::new(Inner {
                 controller: key_from_text(&config.controller_key)?,
                 key: secret.signing_key()?,
