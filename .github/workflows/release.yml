@@ -163,6 +163,38 @@ jobs:
           test "$rc" = 124
           grep -q '^devicemesh-desktop: serving ' "$RUNNER_TEMP/helper.log"
           wait
+          # After an upgrade (ADR 0027 Progress 2026-12-14) the running helper sees its program file replaced,
+          # exits with 75 while no stream runs, and the autostart script starts the new program.
+          sudo rm -f /run/devicemesh/desktop.sock
+          sudo python3 -c 'import socket, time; s = socket.socket(socket.AF_UNIX); s.bind("/run/devicemesh/desktop.sock"); s.listen(); time.sleep(90)' &
+          listener=$!
+          sleep 2
+          log=$RUNNER_TEMP/upgrade.log
+          XDG_SESSION_TYPE=x11 XDG_SESSION_ID=1 timeout 80 $auto 2> "$log" &
+          autostart=$!
+          for _ in $(seq 20); do grep -q '^devicemesh-desktop: serving ' "$log" && break; sleep 1; done
+          sudo apt-get install -y --reinstall ./dist/*.deb
+          for _ in $(seq 40); do test "$(grep -c '^devicemesh-desktop: serving ' "$log")" -ge 2 && break; sleep 1; done
+          cat "$log"
+          grep -q '^devicemesh-desktop: the program file was replaced' "$log"
+          test "$(grep -c '^devicemesh-desktop: serving ' "$log")" = 2
+          pgrep -f '^/usr/bin/devicemesh-desktop( |$)'
+          # Stopping the helper (as the package removal does) ends the script too.
+          sudo pkill -f '^/usr/bin/devicemesh-desktop( |$)'
+          rc=0
+          wait "$autostart" || rc=$?
+          test "$rc" = 143
+          sudo kill "$listener" || true
+          wait
+          # A helper that keeps exiting with 75 is started five times in all, with a growing wait, then the script ends.
+          printf '#!/bin/sh\necho run >> "%s"\nexit 75\n' "$RUNNER_TEMP/runs" > "$RUNNER_TEMP/fake-helper"
+          chmod +x "$RUNNER_TEMP/fake-helper"
+          sed "s#^helper=.*#helper=$RUNNER_TEMP/fake-helper#" $auto > "$RUNNER_TEMP/fake-autostart"
+          test -S /run/devicemesh/desktop.sock
+          rc=0
+          XDG_SESSION_TYPE=x11 timeout 60 sh "$RUNNER_TEMP/fake-autostart" || rc=$?
+          test "$rc" = 75
+          test "$(wc -l < "$RUNNER_TEMP/runs")" = 5
           sudo rm -rf /run/devicemesh
           # Without a pairing and without arguments, devicemesh-pair refuses and starts nothing.
           if sudo devicemesh-pair </dev/null; then exit 1; fi
