@@ -1,5 +1,6 @@
 //! `devicemesh-agent`: the background program on each managed device.
 
+pub mod desktop;
 pub mod mail;
 pub mod net;
 pub mod node;
@@ -79,6 +80,9 @@ pub struct Config {
     /// Opt-in relay, the same URL as in the bot config (ADR 0003 point 4). None: relay off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relay_url: Option<iroh::RelayUrl>,
+    /// Remote desktop (ADR 0026). Off unless the person at the device turns it on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub remote_desktop: bool,
 }
 
 fn default_port() -> u16 {
@@ -262,6 +266,7 @@ pub fn pair(paths: &Paths, input: PairInput<'_>) -> Result<PairOutput, AgentErro
         listen_port: default_port(),
         stun_servers: default_stun(),
         relay_url: None,
+        remote_desktop: false,
     };
     let toml = toml::to_string(&config).map_err(|e| AgentError::Usage(e.to_string()))?;
     write_atomic(&paths.config(), toml.as_bytes())?;

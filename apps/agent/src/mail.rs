@@ -222,6 +222,7 @@ mod tests {
             listen_port: 0,
             stun_servers: Vec::new(),
             relay_url: None,
+            remote_desktop: false,
         };
         let device_id = DeviceId::new();
         let ids = types
