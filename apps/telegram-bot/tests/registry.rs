@@ -213,6 +213,23 @@ fn events_of_a_pending_device_wait_for_approval_and_apply_in_seq_order() {
 }
 
 #[test]
+fn a_pending_device_holds_at_most_the_limit_without_duplicates_and_keeps_the_newest() {
+    let mut reg = Registry::new(OwnerId::new());
+    let d = device(&mut reg, "A", false);
+    let first = ip_event(&reg, &d, d.id, NOW + 1, "198.51.100.1");
+    assert_eq!(reg.accept_event(&first), Outcome::Held);
+    assert_eq!(reg.accept_event(&first), Outcome::Held);
+    let last = HELD_LIMIT as u64 + 5;
+    for seq in 2..=last {
+        let env = ip_event(&reg, &d, d.id, NOW + seq, &format!("198.51.100.{seq}"));
+        assert_eq!(reg.accept_event(&env), Outcome::Held);
+    }
+    let outcomes = reg.approve(d.id, NOW + 1000).unwrap();
+    assert_eq!(outcomes.len(), HELD_LIMIT);
+    assert_eq!(ip_of(&reg, d.id).unwrap(), format!("198.51.100.{last}"));
+}
+
+#[test]
 fn unknown_signer_and_other_owner_are_quarantined() {
     let mut reg = Registry::new(OwnerId::new());
     let stranger = Dev {
