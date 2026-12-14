@@ -122,6 +122,8 @@ jobs:
       - name: Install test (.deb on Ubuntu 24.04)
         run: |
           set -x
+          # Not on the runner image: it checks the .desktop files and runs the postinstall's cache update.
+          sudo apt-get install -y desktop-file-utils
           sudo apt-get install -y ./dist/*.deb
           id _devicemesh
           test "$(sudo stat -c %a:%U /var/lib/devicemesh)" = 700:_devicemesh
@@ -140,12 +142,8 @@ jobs:
           grep -qx 'Exec=/usr/libexec/devicemesh/desktop-autostart' /etc/xdg/autostart/devicemesh-desktop.desktop
           grep -qx 'MimeType=x-scheme-handler/devicemesh-view;' /usr/share/applications/devicemesh-view.desktop
           test -f /usr/share/icons/hicolor/scalable/apps/devicemesh.svg
-          if command -v desktop-file-validate >/dev/null; then
-            desktop-file-validate /etc/xdg/autostart/devicemesh-desktop.desktop /usr/share/applications/devicemesh-view.desktop
-          fi
-          if command -v update-desktop-database >/dev/null; then
-            grep -q '^x-scheme-handler/devicemesh-view=devicemesh-view.desktop;' /usr/share/applications/mimeinfo.cache
-          fi
+          desktop-file-validate /etc/xdg/autostart/devicemesh-desktop.desktop /usr/share/applications/devicemesh-view.desktop
+          grep -q '^x-scheme-handler/devicemesh-view=devicemesh-view.desktop;' /usr/share/applications/mimeinfo.cache
           systemctl cat devicemesh-agent.service | grep -q '^RuntimeDirectory=devicemesh$'
           # The autostart entry starts the helper only when the agent's helper socket exists.
           auto=/usr/libexec/devicemesh/desktop-autostart
@@ -177,9 +175,7 @@ jobs:
           test ! -e /usr/bin/devicemesh-view
           test ! -e /usr/libexec/devicemesh/desktop-autostart
           test ! -e /usr/share/applications/devicemesh-view.desktop
-          if command -v update-desktop-database >/dev/null; then
-            if grep -q 'devicemesh-view' /usr/share/applications/mimeinfo.cache; then exit 1; fi
-          fi
+          if grep -q 'devicemesh-view' /usr/share/applications/mimeinfo.cache; then exit 1; fi
           sudo test -d /var/lib/devicemesh
           # The autostart entry is a conffile: it stays after remove (inert: TryExec names the removed helper)
           # and goes with purge.
