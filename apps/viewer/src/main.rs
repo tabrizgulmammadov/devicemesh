@@ -1,7 +1,9 @@
 //! `devicemesh-view`: the viewer window (ADR 0026, Decision 3).
 //!
-//! First screen: the add code for `/viewer add` with its fingerprint, and a field for the link
-//! from the bot. Session screen: the remote screen scaled to the window, the mode, pickers for the
+//! First screen: the add code for `/viewer add` with its fingerprint, a field for the link from
+//! the bot, and the pinned bot key with Forget. Confirm screen: every link, pasted or from the
+//! OS, shows the device name and the mode and dials only after Connect; the first link from a bot
+//! also shows its bot key to compare with `/viewer` (threat T31). Session screen: the remote screen scaled to the window, the mode, pickers for the
 //! session and the monitor, and Disconnect.
 //! In `control` mode the pointer, the buttons, the wheel and the keys go to the device.
 //!
@@ -11,10 +13,13 @@
 
 mod clipboard;
 
-use devicemesh_protocol::{Button, DesktopMode, SigningKey, ToAgent};
-use devicemesh_view::config::{AddCode, add_code, default_dir, load_or_create};
+use devicemesh_protocol::{Button, DesktopMode, SigningKey, ToAgent, fingerprint};
+use devicemesh_view::config::{
+    AddCode, add_code, default_dir, forget_controller, load_or_create, pinned_controller,
+};
 use devicemesh_view::keymap::hid_usage;
-use devicemesh_view::session::{Session, Status, monitor_label, parse_link, target_label};
+use devicemesh_view::session::{Session, Status, monitor_label, target_label};
+use devicemesh_view::trust::{Checked, check_link, confirm, now_ms, shown_name};
 use eframe::egui::{
     self, Color32, ColorImage, Event, EventFilter, Key, MouseWheelUnit, PointerButton, Pos2, Rect,
     RichText, Sense, TextureHandle, TextureOptions, Vec2,
@@ -49,6 +54,7 @@ fn main() -> ExitCode {
         }
     };
     let key = load_or_create(&dir);
+    let config_dir = dir.clone();
     if let Ok(key) = &key {
         // The add code is public. On a terminal it is easy to copy from here too.
         let add = add_code(key);
@@ -64,11 +70,12 @@ fn main() -> ExitCode {
     let result = eframe::run_native(
         "devicemesh-view",
         options,
-        Box::new(move |cc| {
-            let mut app = App::new(rt, key);
+        Box::new(move |_cc| {
+            let mut app = App::new(rt, key, config_dir);
+            // A link from the OS never dials by itself: it opens the confirm screen (T31).
             if let Some(link) = link {
                 app.link_text = link;
-                app.connect(&cc.egui_ctx);
+                app.open_link();
             }
             Ok(Box::new(app))
         }),
@@ -89,6 +96,10 @@ struct App {
     link_text: String,
     /// A sentence under the link field; `true` for an error.
     note: Option<(String, bool)>,
+    /// The config directory, with the pinned bot key.
+    dir: PathBuf,
+    /// A checked link on the confirm screen, waiting for Connect.
+    pending: Option<Checked>,
     running: Option<Running>,
 }
 
@@ -101,7 +112,7 @@ struct Running {
 }
 
 impl App {
-    fn new(rt: tokio::runtime::Runtime, key: Result<SigningKey, String>) -> Self {
+    fn new(rt: tokio::runtime::Runtime, key: Result<SigningKey, String>, dir: PathBuf) -> Self {
         Self {
             rt,
             key: key.map(|k| {
@@ -110,33 +121,134 @@ impl App {
             }),
             link_text: String::new(),
             note: None,
+            dir,
+            pending: None,
             running: None,
         }
     }
 
+    /// Check the link and show the confirm screen. Nothing is dialed here.
+    fn open_link(&mut self) {
+        match check_link(&self.dir, &self.link_text, now_ms()) {
+            Ok(checked) => {
+                self.note = None;
+                self.pending = Some(checked);
+            }
+            Err(e) => self.note = Some((e, true)),
+        }
+    }
+
+    /// The owner pressed Connect on the confirm screen: check again, pin on first use, dial.
     fn connect(&mut self, ctx: &egui::Context) {
+        let Some(checked) = self.pending.take() else {
+            return;
+        };
         let Ok((key, _)) = &self.key else {
             return;
         };
-        let link = match parse_link(&self.link_text) {
-            Ok(link) => link,
-            Err(e) => {
-                self.note = Some((e, true));
-                return;
-            }
-        };
+        if let Err(e) = confirm(&self.dir, &checked, now_ms()) {
+            self.note = Some((e, true));
+            return;
+        }
+        let link = &checked.link.link;
         let repaint = ctx.clone();
-        let session = Session::start(self.rt.handle(), key, &link, move || {
+        let session = Session::start(self.rt.handle(), key, link, move || {
             repaint.request_repaint();
         });
         self.note = None;
         self.running = Some(Running {
             session,
-            device: link.device_id.to_string(),
+            device: format!("{} ({})", shown_name(&link.name), link.device_id),
             texture: None,
             version: 0,
             input: Input::default(),
         });
+    }
+
+    /// Name the device and the mode before any dial (T31). On the first link from a bot, show its
+    /// key to compare with the bot's `/viewer` answer.
+    fn confirm_screen(&mut self, ui: &mut egui::Ui) {
+        let Some(checked) = &self.pending else {
+            return;
+        };
+        let link = &checked.link.link;
+        ui.heading(format!("Connect to {}?", shown_name(&link.name)));
+        ui.add_space(8.0);
+        ui.label(RichText::new(format!("Device ID: {}", link.device_id)).monospace());
+        ui.label(match link.mode {
+            DesktopMode::View => "Mode: view only. You see the screen of this device.",
+            DesktopMode::Control => {
+                "Mode: control. Your mouse and keyboard go to this device, also what you type."
+            }
+        });
+        let minutes = link.expires_at.saturating_sub(now_ms()).div_ceil(60_000);
+        ui.label(format!("The link works for about {minutes} more minutes."));
+        ui.add_space(12.0);
+        let bot_key = checked.bot_key();
+        let yes = if checked.first_use {
+            ui.label(
+                RichText::new(format!("Bot key: {bot_key}"))
+                    .monospace()
+                    .strong(),
+            );
+            ui.add(
+                egui::Label::new(
+                    "This is the first link this viewer opens. Send /viewer to your DeviceMesh \
+                     bot and compare this bot key with the one it shows. Press Trust and connect \
+                     only if they are the same: a link made by someone else would show you their \
+                     computer and send them what you type. The viewer then remembers this bot \
+                     key and opens only links that it signed.",
+                )
+                .wrap(),
+            );
+            "Trust and connect"
+        } else {
+            ui.label(format!("Signed by your bot (bot key {bot_key})."));
+            "Connect"
+        };
+        ui.add_space(12.0);
+        let (mut go, mut cancel) = (false, false);
+        ui.horizontal(|ui| {
+            go = ui.button(yes).clicked();
+            cancel = ui.button("Cancel").clicked();
+        });
+        if go {
+            self.connect(ui.ctx());
+        } else if cancel {
+            self.pending = None;
+            self.note = Some(("Cancelled. Nothing was dialed.".into(), false));
+        }
+    }
+
+    /// The pinned bot key and Forget, for a controller key change (ADR 0019).
+    fn bot_key_row(&mut self, ui: &mut egui::Ui) {
+        match pinned_controller(&self.dir) {
+            Ok(Some(key)) => {
+                ui.horizontal(|ui| {
+                    ui.label(format!(
+                        "Bot key: {}. Links signed by another key are refused.",
+                        fingerprint(&key)
+                    ));
+                    if ui.button("Forget bot key").clicked() {
+                        self.note = Some(match forget_controller(&self.dir) {
+                            Ok(()) => (
+                                "Forgotten. The next link shows its bot key to compare.".into(),
+                                false,
+                            ),
+                            Err(e) => (e, true),
+                        });
+                    }
+                });
+            }
+            Ok(None) => {
+                ui.label(
+                    "No bot key yet: the first link shows the bot key, to compare with /viewer.",
+                );
+            }
+            Err(e) => {
+                ui.colored_label(Color32::RED, e);
+            }
+        }
     }
 
     fn first_screen(&mut self, ui: &mut egui::Ui) {
@@ -186,13 +298,14 @@ impl App {
                     Err(e) => self.note = Some((e, true)),
                 }
             }
-            if ui.button("Connect").clicked() {
+            if ui.button("Open link").clicked() {
                 go = true;
             }
         });
         if go {
-            self.connect(ui.ctx());
+            self.open_link();
         }
+        self.bot_key_row(ui);
         if let Some((text, bad)) = &self.note {
             let color = if *bad {
                 Color32::RED
@@ -209,6 +322,18 @@ impl eframe::App for App {
         let mut back = false;
         if let Some(running) = &mut self.running {
             back = session_screen(ui, running);
+        } else if self.pending.is_some() {
+            egui::CentralPanel::default().show(ui, |ui| {
+                self.confirm_screen(ui);
+                if let Some((text, bad)) = &self.note {
+                    let color = if *bad {
+                        Color32::RED
+                    } else {
+                        ui.visuals().text_color()
+                    };
+                    ui.colored_label(color, text);
+                }
+            });
         } else {
             egui::CentralPanel::default().show(ui, |ui| self.first_screen(ui));
         }

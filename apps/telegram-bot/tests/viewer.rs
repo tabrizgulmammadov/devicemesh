@@ -108,7 +108,10 @@ impl T {
         )
         .unwrap();
         let token = out.start_link.rsplit_once("?start=").unwrap().1.to_owned();
-        let bot = Bot::open(&paths).unwrap();
+        let mut bot = Bot::open(&paths).unwrap();
+        // As `serve` does: the controller keys of the secret file sign viewer links.
+        let (secret, _) = load(&paths).unwrap();
+        bot.set_link_keys(secret.controller_keys().unwrap());
         let mut t = Self {
             paths,
             bot,
@@ -487,7 +490,10 @@ fn the_link_line_is_a_code_block() {
         mode: DesktopMode::View,
         addrs: vec![SocketAddr::from((Ipv4Addr::LOCALHOST, 47100))],
         relay: None,
+        name: "TEST-PC".into(),
+        expires_at: NOW + GRANT_TTL_MS,
     }
+    .sign(&generate_signing_key().unwrap())
     .to_url();
     // "é" and the emoji take one and two UTF-16 units.
     let text = format!("café 🖥 ready:\n\n{link}\n\nnot a link: devicemesh-view://x");
@@ -608,7 +614,18 @@ async fn a_view_grant_reaches_the_agent_and_the_link_opens_that_session() {
         .lines()
         .find(|l| l.starts_with("devicemesh-view://"))
         .unwrap();
-    let link = ViewerLink::parse(line).unwrap();
+    let signed = SignedViewerLink::parse(line).unwrap();
+    // Signed with the controller key, which `/viewer` names for the owner to compare (T31).
+    let (secret, _) = load(&t.paths).unwrap();
+    let controller = secret.controller_key().unwrap().verifying_key();
+    assert_eq!(signed.controller, controller);
+    assert_eq!(signed.check(Some(&controller), agent::now_ms()), Ok(()));
+    let bot_key = format!("Bot key: {}.", fingerprint(&controller));
+    assert!(reply.contains(&bot_key), "{reply}");
+    assert!(t.say("/viewer").contains(&bot_key));
+    let link = signed.link;
+    assert_eq!(link.name, "TEST-PC");
+    assert_eq!(link.expires_at, grant.expires_at);
     assert_eq!(link.device_id, id);
     assert_eq!(link.mode, DesktopMode::View);
     assert_eq!(link.relay, None);
@@ -671,5 +688,18 @@ async fn with_remote_desktop_off_the_reply_gives_the_reason() {
         reply.starts_with("TEST-PC did not open remote desktop: ") && reply.contains("off"),
         "{reply}"
     );
+    assert!(!reply.contains("devicemesh-view://"), "{reply}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_the_controller_key_no_unsigned_link_is_sent() {
+    let mut t = T::with_clock(agent::now_ms);
+    real_agent(&mut t, true).await;
+    let (_, code) = viewer();
+    t.add_viewer(&code);
+    t.bot.set_link_keys(Vec::new());
+    assert_eq!(t.send("/desktop TEST-PC"), None);
+    let reply = dial_reply(&mut t).await;
+    assert!(reply.contains("could not sign the viewer link"), "{reply}");
     assert!(!reply.contains("devicemesh-view://"), "{reply}");
 }

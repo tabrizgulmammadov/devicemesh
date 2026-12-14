@@ -117,8 +117,9 @@ impl Bot {
     }
 
     fn viewer_list(&self, now_ms: u64) -> String {
+        let bot_key = self.bot_key_line();
         if self.state.viewers.is_empty() {
-            return NO_VIEWER.into();
+            return format!("{NO_VIEWER}\n\n{bot_key}");
         }
         let mut text = format!("Viewers: {}", self.state.viewers.len());
         for v in &self.state.viewers {
@@ -128,8 +129,20 @@ impl Bot {
                 ago(now_ms, v.added_at)
             ));
         }
-        text.push_str("\n\nTo remove one, send /viewer revoke FINGERPRINT.");
+        text.push_str("\n\nTo remove one, send /viewer revoke FINGERPRINT.\n\n");
+        text.push_str(&bot_key);
         text
+    }
+
+    /// The fingerprint of the key that signs viewer links, for the owner to compare with the one
+    /// the viewer shows the first time (threat T31).
+    fn bot_key_line(&self) -> String {
+        let (current, _) = self.controller_keys();
+        format!(
+            "Bot key: {}. The first time DeviceMesh Viewer opens a link from this bot, it shows \
+             a bot key: trust it only if it is the same.",
+            fingerprint(&current)
+        )
     }
 
     /// Show the fingerprint and ask. Only Yes stores the key (ADR 0026, Decision 3).
@@ -425,6 +438,13 @@ impl Bot {
         let name = self.name(dial.target.device_id);
         match (dial.op, &r.state) {
             (Op::DesktopGrant(g), OpState::Completed { .. }) => {
+                let Some(signer) = self.link_key() else {
+                    return Some(format!(
+                        "{name} is ready for remote desktop, but the bot could not sign the \
+                         viewer link: its controller key is not loaded. Restart the bot, then \
+                         send /desktop again."
+                    ));
+                };
                 let link = ViewerLink {
                     device_id: dial.target.device_id,
                     device_key: dial.target.key,
@@ -432,7 +452,11 @@ impl Bot {
                     mode: g.mode,
                     addrs: dial.target.addrs.clone(),
                     relay: dial.target.relay.as_ref().map(ToString::to_string),
-                };
+                    name: name.clone(),
+                    expires_at: g.expires_at,
+                }
+                .sign(signer);
+                let bot_key = fingerprint(&signer.verifying_key());
                 let viewer = VerifyingKey::from_bytes(&g.viewer_key.0)
                     .map_or_else(|_| "?".into(), |k| fingerprint(&k));
                 let mode = match g.mode {
@@ -442,6 +466,9 @@ impl Bot {
                 Some(format!(
                     "{name} is ready for remote desktop, {mode}. Open this link in DeviceMesh \
                      Viewer {viewer}. It works once, within 10 minutes:\n\n{}\n\n\
+                     The viewer names the device and the mode and asks before it connects. \
+                     Bot key: {bot_key}. The first time, the viewer shows a bot key: trust it \
+                     only if it is the same.\n\n\
                      The device may ask the person there to allow it. {NOT_COVERED}",
                     link.to_url()
                 ))

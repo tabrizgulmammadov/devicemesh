@@ -500,6 +500,9 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
     bot.relay = config.relay_url.clone();
     bot.mailbox = Some(config.mail_address.clone());
     let mut controllers = bind_controllers(&bot, &secret, config.relay_url.as_ref()).await?;
+    // Viewer links are signed with the current controller key (threat T31). While a change is
+    // open the bot holds both keys, so it can sign with the new one once the change ends.
+    bot.set_link_keys(controllers.iter().map(|(k, _)| k.clone()).collect());
     let (done_tx, mut done_rx) = tokio::sync::mpsc::unbounded_channel();
     let done_tx: Done = done_tx;
     let (api_tx, mut api_rx) = tokio::sync::mpsc::channel::<live::Call>(16);
@@ -580,6 +583,7 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
                         .cloned()
                         .partition(|(k, _)| k.verifying_key() == current);
                     controllers = Arc::new(kept);
+                    bot.set_link_keys(controllers.iter().map(|(k, _)| k.clone()).collect());
                     tokio::spawn(async move {
                         for (_, ep) in old {
                             ep.close().await;
