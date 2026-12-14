@@ -1,0 +1,37 @@
+[package]
+name = "devicemesh-macurl"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "macOS FFI of DeviceMesh for the viewer: links that macOS opens, as Apple Events (ADR 0026 step 7)."
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# Both crates are already in Cargo.lock on macOS through eframe, arboard and glutin.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.5"
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "NSAppleEventDescriptor",
+    "NSAppleEventManager",
+    "NSNotification",
+    "NSString",
+] }
+
+[[test]]
+name = "install"
+harness = false
+
+# The workspace lints, except `unsafe_code`: this crate is the one place for the
+# macOS FFI of the viewer, as crates/winsession is for Windows. `[lints] workspace = true`
+# cannot be mixed with overrides, so the table is copied here. Keep it in step with the root.
+[lints.rust]
+unsafe_code = "allow"
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+undocumented_unsafe_blocks = "deny"

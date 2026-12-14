@@ -1,7 +1,8 @@
 name: release
 
 # ADR 0017: agent packages for Windows, Linux and macOS, signed with minisign (ADR 0010).
-# Each package also holds the desktop helper devicemesh-desktop and the viewer devicemesh-view (ADR 0026 step 7).
+# Each package also holds the desktop helper devicemesh-desktop and the viewer devicemesh-view (ADR 0026 step 7);
+# on macOS the viewer is the app /Applications/DeviceMesh Viewer.app, so devicemesh-view:// links open it.
 # A v* tag builds, install-tests, signs and publishes a GitHub release.
 # A pull request that touches the packaging does the same with a throwaway signing key and publishes nothing.
 on:
@@ -285,12 +286,29 @@ jobs:
       - name: Build the .pkg
         run: |
           root=target/pkgroot scripts=target/pkgscripts res=target/pkgres
+          app="$root/Applications/DeviceMesh Viewer.app"
           mkdir -p dist "$res" "$scripts" "$root/usr/local/bin" "$root/usr/local/share/devicemesh" \
-            "$root/usr/local/share/doc/devicemesh-agent" "$root/Library/LaunchAgents"
-          for b in devicemesh-agent devicemesh-desktop devicemesh-view; do
+            "$root/usr/local/share/doc/devicemesh-agent" "$root/Library/LaunchAgents" "$app/Contents/MacOS"
+          for b in devicemesh-agent devicemesh-desktop; do
             install -m 0755 "target/${{ matrix.target }}/release/$b" "$root/usr/local/bin/"
             test "$(lipo -archs "$root/usr/local/bin/$b")" = ${{ matrix.arch }}
           done
+          # The viewer is an app bundle: macOS opens devicemesh-view:// links only with one (ADR 0026 step 7).
+          # The link comes as an Apple Event, which the viewer handles (crates/macurl).
+          view="$app/Contents/MacOS/devicemesh-view"
+          install -m 0755 "target/${{ matrix.target }}/release/devicemesh-view" "$view"
+          test "$(lipo -archs "$view")" = ${{ matrix.arch }}
+          # The minimum macOS of the program, from LC_BUILD_VERSION (or LC_VERSION_MIN_MACOSX).
+          minos=$(otool -l "$view" | awk '/LC_BUILD_VERSION/ {b = 1} b && $1 == "minos" {print $2; exit}
+            /LC_VERSION_MIN_MACOSX/ {v = 1} v && $1 == "version" {print $2; exit}')
+          test -n "$minos"
+          sed -e "s/@VERSION@/$VERSION/g" -e "s/@MINOS@/$minos/g" scripts/package/macos/viewer-Info.plist \
+            > "$app/Contents/Info.plist"
+          plutil -lint "$app/Contents/Info.plist"
+          if grep -q @ "$app/Contents/Info.plist"; then exit 1; fi
+          codesign --force --sign - "$app"
+          codesign --verify --strict "$app"
+          ln -s "/Applications/DeviceMesh Viewer.app/Contents/MacOS/devicemesh-view" "$root/usr/local/bin/devicemesh-view"
           # The desktop helper for each session (ADR 0027); it runs only while the agent's helper socket exists.
           plutil -lint scripts/install/macos/devicemesh.desktop.plist
           install -m 0644 scripts/install/macos/devicemesh.desktop.plist "$root/Library/LaunchAgents/"
@@ -301,11 +319,18 @@ jobs:
           install -m 0644 LICENSE-MIT LICENSE-APACHE target/pkg/THIRD_PARTY_LICENSES.txt \
             "$root/usr/local/share/doc/devicemesh-agent/"
           install -m 0755 scripts/package/macos/postinstall scripts/install/macos/setup.sh "$scripts/"
-          pkgbuild --root "$root" --scripts "$scripts" --identifier "$PKG_ID" --version "$VERSION" \
-            --install-location / --ownership recommended target/devicemesh-agent.pkg
+          # Install the app where it is, not over another copy with the same bundle ID elsewhere.
+          pkgbuild --analyze --root "$root" target/component.plist
+          test "$(/usr/libexec/PlistBuddy -c 'Print :0:RootRelativeBundlePath' target/component.plist)" = \
+            "Applications/DeviceMesh Viewer.app"
+          if /usr/libexec/PlistBuddy -c 'Print :1' target/component.plist; then exit 1; fi
+          /usr/libexec/PlistBuddy -c 'Set :0:BundleIsRelocatable false' target/component.plist
+          pkgbuild --root "$root" --component-plist target/component.plist --scripts "$scripts" \
+            --identifier "$PKG_ID" --version "$VERSION" --install-location / --ownership recommended \
+            target/devicemesh-agent.pkg
 
           printf '%s\n\n%s\n\n%s\n\n%s\n' "Manage your own Windows, Linux and macOS devices from Telegram." \
-            "This package installs the DeviceMesh agent as the LaunchDaemon devicemesh.agent, the desktop helper (it runs only when remote desktop is on) and the viewer devicemesh-view. The agent starts after you pair this device:" \
+            "This package installs the DeviceMesh agent as the LaunchDaemon devicemesh.agent, the desktop helper (it runs only when remote desktop is on) and the viewer app DeviceMesh Viewer (also the command devicemesh-view). The agent starts after you pair this device:" \
             "sudo devicemesh-pair --alias NAME --mail ADDRESS --smtp HOST:PORT" \
             "https://github.com/tabrizgulmammadov/devicemesh" > "$res/welcome.txt"
           cat LICENSE-MIT LICENSE-APACHE > "$res/license.txt"
@@ -331,7 +356,36 @@ jobs:
           # Remote desktop files (ADR 0026 step 7): the helper is not running, because there is no helper socket.
           out=$(/usr/local/bin/devicemesh-desktop --version)
           grep -qx "devicemesh-desktop $VERSION" <<<"$out"
-          test -x /usr/local/bin/devicemesh-view
+          # The viewer app and its link scheme (ADR 0026 step 7).
+          app="/Applications/DeviceMesh Viewer.app"
+          view="$app/Contents/MacOS/devicemesh-view"
+          test -x "$view"
+          test "$(readlink /usr/local/bin/devicemesh-view)" = "$view"
+          plutil -lint "$app/Contents/Info.plist"
+          test "$(defaults read "$app/Contents/Info" CFBundleIdentifier)" = io.github.tabrizgulmammadov.devicemesh.viewer
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleURLTypes:0:CFBundleURLSchemes:0' "$app/Contents/Info.plist")" = \
+            devicemesh-view
+          codesign --verify --strict "$app"
+          lsregister=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+          "$lsregister" -dump > /tmp/lsdump.txt
+          grep 'devicemesh-view:' /tmp/lsdump.txt
+          # A link starts the app and reaches it as an Apple Event; a second link goes to the running viewer.
+          # The link is not valid, so the viewer only shows an error: nothing is dialed.
+          link='devicemesh-view://connect?install-test'
+          count() { grep -c 'a link from macOS' /tmp/view.err 2>/dev/null || true; }
+          open --stderr /tmp/view.err "$link"
+          for _ in $(seq 60); do [ "$(count)" = 1 ] && break; sleep 0.5; done
+          cat /tmp/view.err
+          test "$(count)" = 1
+          if pgrep -f "$view" >/dev/null; then
+            open "$link"
+            for _ in $(seq 60); do [ "$(count)" = 2 ] && break; sleep 0.5; done
+            test "$(count)" = 2
+            test "$(pgrep -f "$view" | wc -l | tr -d ' ')" = 1
+            pkill -f "$view"
+          else
+            echo "The viewer ended after the first link, so the link to a running viewer is not tested here."
+          fi
           plutil -lint /Library/LaunchAgents/devicemesh.desktop.plist
           test "$(stat -f %Su:%Lp /Library/LaunchAgents/devicemesh.desktop.plist)" = root:644
           test "$(stat -f %Su:%Lp /var/run/devicemesh)" = _devicemesh:755
@@ -373,7 +427,8 @@ jobs:
           sudo devicemesh-uninstall
           test ! -e /usr/local/bin/devicemesh-agent
           test ! -e /usr/local/bin/devicemesh-desktop
-          test ! -e /usr/local/bin/devicemesh-view
+          test ! -L /usr/local/bin/devicemesh-view
+          test ! -e "$app"
           test ! -e /usr/local/bin/devicemesh-remote-desktop
           test ! -e /Library/LaunchAgents/devicemesh.desktop.plist
           test ! -e /var/run/devicemesh

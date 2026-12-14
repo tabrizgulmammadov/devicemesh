@@ -21,3 +21,10 @@ if [ "$console" != 0 ]; then
     launchctl bootout "gui/$console/devicemesh.desktop" 2>/dev/null || true
     launchctl bootstrap "gui/$console" /Library/LaunchAgents/devicemesh.desktop.plist 2>/dev/null || true
 fi
+
+# The viewer app (ADR 0026 step 7): register its devicemesh-view:// links with Launch Services for the
+# user at the screen now. Launch Services keeps one list per user and also finds the app by itself.
+lsregister=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+if [ "$console" != 0 ]; then
+    launchctl asuser "$console" sudo -u "#$console" "$lsregister" -f "/Applications/DeviceMesh Viewer.app" 2>/dev/null || true
+fi

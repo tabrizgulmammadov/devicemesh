@@ -3,8 +3,10 @@
 //! First screen: the add code for `/viewer add` with its fingerprint, a field for the link from
 //! the bot, and the pinned bot key with Forget. Confirm screen: every link, pasted or from the
 //! OS, shows the device name and the mode and dials only after Connect; the first link from a bot
-//! also shows its bot key to compare with `/viewer` (threat T31). Session screen: the remote screen scaled to the window, the mode, pickers for the
-//! session and the monitor, and Disconnect.
+//! also shows its bot key to compare with `/viewer` (threat T31). On macOS a link comes as an
+//! Apple Event, also to a viewer that is already running (`devicemesh-macurl`). Session screen:
+//! the remote screen scaled to the window, the mode, pickers for the session and the monitor, and
+//! Disconnect.
 //! In `control` mode the pointer, the buttons, the wheel and the keys go to the device.
 //!
 //! Usage: `devicemesh-view [--config DIR] [LINK]`.
@@ -27,6 +29,7 @@ use eframe::egui::{
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::{Arc, OnceLock, mpsc};
 
 /// Wheel points that make one notch, for touchpads that report points.
 const POINTS_PER_NOTCH: f32 = 50.0;
@@ -41,7 +44,10 @@ fn main() -> ExitCode {
         }
         _ => default_dir(),
     };
-    let link = args.into_iter().next();
+    // Older macOS adds `-psn_…` when it starts an app from the Finder.
+    let link = args.into_iter().find(|a| !a.starts_with("-psn_"));
+    let repaint: Arc<OnceLock<egui::Context>> = Arc::default();
+    let os_links = os_links(repaint.clone());
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -70,8 +76,9 @@ fn main() -> ExitCode {
     let result = eframe::run_native(
         "devicemesh-view",
         options,
-        Box::new(move |_cc| {
-            let mut app = App::new(rt, key, config_dir);
+        Box::new(move |cc| {
+            let _ = repaint.set(cc.egui_ctx.clone());
+            let mut app = App::new(rt, key, config_dir, os_links);
             // A link from the OS never dials by itself: it opens the confirm screen (T31).
             if let Some(link) = link {
                 app.link_text = link;
@@ -89,6 +96,24 @@ fn main() -> ExitCode {
     }
 }
 
+/// Links that the OS hands to the running viewer. On macOS they come as Apple Events, also to a
+/// viewer that is already open; elsewhere the OS starts a viewer with the link in `argv`.
+fn os_links(repaint: Arc<OnceLock<egui::Context>>) -> mpsc::Receiver<String> {
+    let (tx, rx) = mpsc::channel();
+    #[cfg(target_os = "macos")]
+    devicemesh_macurl::install(move |link| {
+        // Not the link itself: it is a grant. The release install test looks for this line.
+        eprintln!("devicemesh-view: a link from macOS");
+        let _ = tx.send(link);
+        if let Some(ctx) = repaint.get() {
+            ctx.request_repaint();
+        }
+    });
+    #[cfg(not(target_os = "macos"))]
+    drop((tx, repaint));
+    rx
+}
+
 struct App {
     rt: tokio::runtime::Runtime,
     /// The viewer key, or why it could not be read.
@@ -101,6 +126,8 @@ struct App {
     /// A checked link on the confirm screen, waiting for Connect.
     pending: Option<Checked>,
     running: Option<Running>,
+    /// Links from the OS while the viewer runs.
+    os_links: mpsc::Receiver<String>,
 }
 
 struct Running {
@@ -112,7 +139,12 @@ struct Running {
 }
 
 impl App {
-    fn new(rt: tokio::runtime::Runtime, key: Result<SigningKey, String>, dir: PathBuf) -> Self {
+    fn new(
+        rt: tokio::runtime::Runtime,
+        key: Result<SigningKey, String>,
+        dir: PathBuf,
+        os_links: mpsc::Receiver<String>,
+    ) -> Self {
         Self {
             rt,
             key: key.map(|k| {
@@ -124,7 +156,19 @@ impl App {
             dir,
             pending: None,
             running: None,
+            os_links,
         }
+    }
+
+    /// A link from the OS while the viewer runs: the same confirm screen, also over a session.
+    fn open_os_link(&mut self, link: String, ctx: &egui::Context) {
+        if let Some(running) = &mut self.running {
+            // Nothing stays pressed on the device while the confirm screen is shown.
+            running.input.release_all(&running.session);
+        }
+        self.link_text = link;
+        self.open_link();
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
     }
 
     /// Check the link and show the confirm screen. Nothing is dialed here.
@@ -183,6 +227,9 @@ impl App {
         });
         let minutes = link.expires_at.saturating_sub(now_ms()).div_ceil(60_000);
         ui.label(format!("The link works for about {minutes} more minutes."));
+        if let Some(running) = &self.running {
+            ui.label(format!("Connect ends the session with {}.", running.device));
+        }
         ui.add_space(12.0);
         let bot_key = checked.bot_key();
         let yes = if checked.first_use {
@@ -319,10 +366,11 @@ impl App {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        while let Ok(link) = self.os_links.try_recv() {
+            self.open_os_link(link, ui.ctx());
+        }
         let mut back = false;
-        if let Some(running) = &mut self.running {
-            back = session_screen(ui, running);
-        } else if self.pending.is_some() {
+        if self.pending.is_some() {
             egui::CentralPanel::default().show(ui, |ui| {
                 self.confirm_screen(ui);
                 if let Some((text, bad)) = &self.note {
@@ -334,6 +382,8 @@ impl eframe::App for App {
                     ui.colored_label(color, text);
                 }
             });
+        } else if let Some(running) = &mut self.running {
+            back = session_screen(ui, running);
         } else {
             egui::CentralPanel::default().show(ui, |ui| self.first_screen(ui));
         }

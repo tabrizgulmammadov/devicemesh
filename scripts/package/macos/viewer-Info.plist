@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Info.plist of /Applications/DeviceMesh Viewer.app (ADR 0026 step 7). macOS opens devicemesh-view://
+     links only with an app bundle that names the scheme here. release.yml fills in @VERSION@ and
+     @MINOS@ (the minimum macOS of the built program). -->
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleDisplayName</key>
+	<string>DeviceMesh Viewer</string>
+	<key>CFBundleExecutable</key>
+	<string>devicemesh-view</string>
+	<key>CFBundleIdentifier</key>
+	<string>io.github.tabrizgulmammadov.devicemesh.viewer</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>DeviceMesh Viewer</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>@VERSION@</string>
+	<key>CFBundleVersion</key>
+	<string>@VERSION@</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>DeviceMesh viewer link</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>devicemesh-view</string>
+			</array>
+		</dict>
+	</array>
+	<key>LSMinimumSystemVersion</key>
+	<string>@MINOS@</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+</dict>
+</plist>

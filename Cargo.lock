@@ -1236,6 +1236,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "devicemesh-macurl"
+version = "0.1.1"
+dependencies = [
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
+]
+
+[[package]]
 name = "devicemesh-protocol"
 version = "0.1.1"
 dependencies = [
@@ -1275,6 +1283,7 @@ version = "0.1.1"
 dependencies = [
  "devicemesh-agent",
  "devicemesh-bot",
+ "devicemesh-macurl",
  "devicemesh-protocol",
  "devicemesh-store",
  "eframe",
