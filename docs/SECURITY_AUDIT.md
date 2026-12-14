@@ -46,7 +46,7 @@ connection, local files, and the release pipeline.
 | L1 | Low | `apps/telegram-bot/src/registry.rs:65`, `249` | Held events for a pending device have no limit and go to `state.json`. **Fixed:** at most 32 per device, newest kept, no duplicates. |
 | L2 | Low | `crates/store/src/lib.rs:188`, `255-261`, `crates/store/src/log.rs:67` | Private files can get a wrong mode. Journals and logs have no 0600 mode. **Fixed:** a left `.tmp` file or link is removed and the file is made new with 0600; journals and logs get 0600 on open. |
 | L3 | Low | `devicemesh-releases` `README.md:25-26`, `76` | The public releases README states controls that are not on. |
-| L4 | Low | `docs/THREAT_MODEL.md` T4, T21, `docs/SECURITY.md:3` | Docs state controls that do not exist. |
+| L4 | Low | `docs/THREAT_MODEL.md` T4, T21, `docs/SECURITY.md:3` | Docs state controls that do not exist. **Fixed:** T4, T21 and the `SECURITY.md` status now say what is built. |
 | L5 | Low | `apps/telegram-bot/src/live.rs:183`, `216-233` | Requests without valid initData use up the global rate limit. |
 | L6 | Low | `apps/telegram-bot/src/lib.rs:787` | `/start <token>` moves the owner with no message to the old owner chat. |
 | L7 | Low | `scripts/install/linux/devicemesh-pair.sh:45`, macOS and Windows pair scripts | The pairing code is on the command line. |
