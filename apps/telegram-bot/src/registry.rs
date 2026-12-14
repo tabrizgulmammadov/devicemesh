@@ -14,6 +14,10 @@ use std::net::IpAddr;
 /// How many event IDs per device are kept for duplicate detection.
 const SEEN_LIMIT: usize = 4096;
 
+/// Events held for one pending device, newest kept. Each envelope is at most 64 KiB, so this caps
+/// what one paired but unapproved device can add to `state.json` (audit L1).
+pub const HELD_LIMIT: usize = 32;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Field<T> {
     pub value: T,
@@ -246,7 +250,12 @@ impl Registry {
                 };
             }
             AuthState::Pending => {
-                rec.held.push(env.clone());
+                if !rec.held.contains(env) {
+                    if rec.held.len() >= HELD_LIMIT {
+                        rec.held.remove(0);
+                    }
+                    rec.held.push(env.clone());
+                }
                 return Outcome::Held;
             }
             AuthState::Authorized => {}
