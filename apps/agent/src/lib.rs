@@ -1,9 +1,11 @@
 //! `devicemesh-agent`: the background program on each managed device.
 
 pub mod mail;
+pub mod net;
 pub mod node;
 pub mod ops;
 pub mod power;
+pub mod slots;
 pub mod stun;
 
 use devicemesh_protocol::{
