@@ -1,6 +1,6 @@
 # 0024. Signed self-update with rollback
 
-- Status: Proposed (2026-12-13). Needs the owner's decision on the update source, and the release key.
+- Status: Proposed (2026-12-13). Update source chosen by the owner on 2026-12-14: B, a separate public release repository ("Public repo yaradib eslinde hazir executable numunelerini ve ferqli versiyalarini saxliya bilerik. En yaxsidi public repo daxilinden olsun."). Still waits for the release key and the build path.
 - Date: 2026-12-13
 - Related: ADR 0007 (least privilege), ADR 0010 (release integrity, "Automatic update in MVP: Rejected"), ADR 0017 (release packages), ROADMAP Phase 5
 
@@ -35,6 +35,13 @@ The parts that are the same for both:
 4. The agent keeps the old program as `devicemesh-agent.old`, puts the new one in place and exits; the service manager starts the new one.
 5. Rollback: the new agent must reach the bot (a `Hello` with its new version) within 10 minutes. A small start check in the old program's place (or the service's own restart limit) puts `.old` back after three failed starts. The bot reports the version after the update, or the rollback.
 6. The same for the bot later, with a manual step only: the bot cannot restart its own host safely without the owner.
+
+## Owner decision, 2026-12-14
+
+Source B with a separate public repository, `devicemesh-releases`. The source repository stays private. The release repository holds only the signed release files and `SHA256SUMS`, one GitHub release per version, so older versions stay available for a rollback.
+
+- A device reads the newest release from the public repository over HTTPS and downloads the file for its OS and CPU. The host is not trusted: only the minisign signature with the built-in release key decides.
+- The owner creates the repository, because this session cannot create one. Not checked yet: who builds and uploads the files while CI in the private repository is stopped by billing.
 
 ## Consequences
 
