@@ -177,3 +177,42 @@ fn a_secret_write_leaves_no_backup_copy() {
     assert!(!PathBuf::from(format!("{}.bak", p.display())).exists());
     assert_eq!(load_json::<Rec>(&p).unwrap(), Loaded::Primary(Rec { n: 2 }));
 }
+
+#[cfg(unix)]
+fn mode(p: &std::path::Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    fs::symlink_metadata(p).unwrap().permissions().mode() & 0o777
+}
+
+#[cfg(unix)]
+#[test]
+fn a_state_write_is_0600_even_over_a_left_tmp_file_and_does_not_follow_a_link() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp_dir();
+    let p = dir.join("state.json");
+    let tmp = dir.join("state.json.tmp");
+    fs::write(&tmp, "old").unwrap();
+    fs::set_permissions(&tmp, fs::Permissions::from_mode(0o644)).unwrap();
+    save_json(&p, &Rec { n: 1 }).unwrap();
+    assert_eq!(mode(&p), 0o600);
+
+    let other = dir.join("other.txt");
+    fs::write(&other, "keep").unwrap();
+    std::os::unix::fs::symlink(&other, &tmp).unwrap();
+    save_json(&p, &Rec { n: 2 }).unwrap();
+    assert_eq!(fs::read_to_string(&other).unwrap(), "keep");
+    assert_eq!(load_json::<Rec>(&p).unwrap(), Loaded::Primary(Rec { n: 2 }));
+    assert_eq!(mode(&p), 0o600);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_journal_is_0600_also_when_an_older_version_made_it_readable() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = temp_dir().join("journal.jsonl");
+    drop(Journal::open::<Rec>(&p).unwrap());
+    assert_eq!(mode(&p), 0o600);
+    fs::set_permissions(&p, fs::Permissions::from_mode(0o644)).unwrap();
+    drop(Journal::open::<Rec>(&p).unwrap());
+    assert_eq!(mode(&p), 0o600);
+}

@@ -200,7 +200,7 @@ impl Journal {
             f.set_len(good_len as u64)?;
             f.sync_all()?;
         }
-        let file = OpenOptions::new().create(true).append(true).open(path)?;
+        let file = make_private(OpenOptions::new().create(true).append(true).open(path)?)?;
         Ok((
             Self {
                 path: path.to_owned(),
@@ -265,12 +265,25 @@ fn parse_line<T: DeserializeOwned>(line: &[u8]) -> Option<T> {
     serde_json::from_slice(json).ok()
 }
 
-/// Create a file that only the owner account can read (mode 0600 on Unix).
+/// Create a new file that only the owner account can read (mode 0600 on Unix).
+/// A file or link left at `path` is removed first: `create_new` then makes a fresh file with
+/// that mode and does not follow a link (audit L2).
 // shortcut: on Windows the file inherits the directory ACL; the installer sets that ACL (ADR 0007), phase 1 step 9.
 fn create_private(path: &Path) -> io::Result<File> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
     let mut opts = OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
+    opts.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
     opts.open(path)
+}
+
+/// Set mode 0600 on an open file (Unix), also on one an older version made with the umask mode.
+pub(crate) fn make_private(file: File) -> io::Result<File> {
+    #[cfg(unix)]
+    file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+    Ok(file)
 }
