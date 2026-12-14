@@ -1,6 +1,6 @@
 # 0026. Remote desktop: a helper in the user's session, a viewer app, iroh only
 
-- Status: Proposed
+- Status: Accepted (2026-12-14, the owner in the task chat: "Qəbul edirəm", answering whether ADR 0026 is accepted as written, with the three open questions answered as the ADR proposes)
 - Date: 2026-12-14
 - Related: ROADMAP Phase 4, ADR 0001 (owner-hosted controller), ADR 0003 (iroh), ADR 0006 (signed commands), ADR 0007 (least privilege), ADR 0010 (supply chain), ADR 0016 (service accounts), threats T1, T11, T19, T24
 
@@ -105,7 +105,7 @@ flowchart LR
 6. Bot: `/viewer`, `/desktop`, and the Desktop button.
 7. Packages, the install option, docs and the threat model.
 
-## Open questions for the owner
+## Questions the owner answered on 2026-12-14 (accepted as proposed)
 
 1. Is the default "ask each time", with "unattended" allowed only as a local setting on the device, right?
 2. Is a desktop viewer app enough for now, so no phone viewer yet?
