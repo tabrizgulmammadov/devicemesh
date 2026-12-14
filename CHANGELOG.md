@@ -7,6 +7,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 ### Added
 
 - Network lab: `scripts/lab/nat-lab.sh` runs a real agent behind real NAT rules in Linux network namespaces (symmetric NAT, CGNAT, UDP blocked, IPv6, a bot behind its own NAT) and dials it from the bot.
+- Protocol for the remote desktop (ADR 0026, step 2): the `desktop_grant` and `desktop_stop` operations and the viewer-to-agent message format. Agents answer both with "not available yet" until the session code comes.
 
 ### Changed
 

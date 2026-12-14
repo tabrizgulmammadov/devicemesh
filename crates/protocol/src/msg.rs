@@ -140,6 +140,11 @@ pub enum Op {
     RotateKey,
     /// Install this signed release (ADR 0024). An older agent fails to parse it and closes the connection.
     Update(devicemesh_release::Version),
+    /// Let one viewer open one desktop session (ADR 0026). An older agent fails to parse it and
+    /// closes the connection.
+    DesktopGrant(crate::DesktopGrant),
+    /// End the running desktop session and drop unused grants (ADR 0026).
+    DesktopStop,
 }
 
 impl Op {

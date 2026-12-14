@@ -1,0 +1,420 @@
+//! Remote desktop wire types (ADR 0026).
+//!
+//! The grant travels as a signed [`crate::Command`] on the normal channel. The screen and the
+//! input travel on their own iroh connection with [`DESKTOP_ALPN`], dialed by the viewer with its
+//! own key. Messages there are small binary bodies: one tag byte, then fixed big-endian fields.
+//! The transport puts each body on the wire with a `u32` big-endian length in front.
+
+use crate::Error;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+/// iroh ALPN of the viewer-to-agent desktop connection.
+pub const DESKTOP_ALPN: &[u8] = b"devicemesh/desktop/1";
+
+/// Longest life of a grant, from the command's `issued_at`.
+pub const GRANT_TTL_MS: u64 = 10 * 60_000;
+
+/// Width and height of a full tile in pixels. Edge tiles can be smaller.
+pub const TILE_SIZE: u16 = 64;
+
+/// Most frames a second the helper sends.
+pub const MAX_FPS: u32 = 15;
+
+/// Largest body on the desktop connection, length prefix not counted.
+pub const MAX_DESKTOP_MESSAGE: usize = 4 * 1024 * 1024;
+
+/// Largest compressed tile: raw BGRA plus the zstd worst-case overhead, rounded up.
+pub const MAX_TILE_BYTES: usize = TILE_SIZE as usize * TILE_SIZE as usize * 4 + 1024;
+
+/// What the viewer may do in a session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DesktopMode {
+    View,
+    Control,
+}
+
+impl DesktopMode {
+    pub fn allows_input(self) -> bool {
+        self == DesktopMode::Control
+    }
+}
+
+/// The viewer's public key (its iroh endpoint key). Base64url in JSON.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ViewerKey(pub [u8; 32]);
+
+impl Serialize for ViewerKey {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&crate::b64::encode(&self.0))
+    }
+}
+
+impl<'de> Deserialize<'de> for ViewerKey {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(d)?;
+        crate::b64::decode_array::<32>(&text)
+            .map(ViewerKey)
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+/// Permission for one viewer to open one session (ADR 0026, Decision 4).
+/// The agent uses a grant once and runs one session at a time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DesktopGrant {
+    pub viewer_key: ViewerKey,
+    pub mode: DesktopMode,
+    pub expires_at: u64,
+    pub session_id: Uuid,
+}
+
+/// Why the agent refused a viewer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GrantRefusal {
+    /// `expires_at` is not after `issued_at`, or more than [`GRANT_TTL_MS`] after it.
+    BadLifetime,
+    Expired,
+    WrongViewer,
+    WrongSession,
+}
+
+impl DesktopGrant {
+    /// Check a grant when a viewer connects. `issued_at` is from the command that carried the
+    /// grant; `dialer` is the key iroh authenticated; `session_id` is from the viewer's `Hello`.
+    /// Single use is the agent's state, not checked here.
+    pub fn check(
+        &self,
+        issued_at: u64,
+        dialer: &ViewerKey,
+        session_id: Uuid,
+        now_ms: u64,
+    ) -> Result<(), GrantRefusal> {
+        if self.expires_at <= issued_at || self.expires_at - issued_at > GRANT_TTL_MS {
+            return Err(GrantRefusal::BadLifetime);
+        }
+        if now_ms > self.expires_at {
+            return Err(GrantRefusal::Expired);
+        }
+        if *dialer != self.viewer_key {
+            return Err(GrantRefusal::WrongViewer);
+        }
+        if session_id != self.session_id {
+            return Err(GrantRefusal::WrongSession);
+        }
+        Ok(())
+    }
+}
+
+/// One changed rectangle: raw BGRA rows, compressed with zstd.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tile {
+    pub x: u16,
+    pub y: u16,
+    /// 1 to [`TILE_SIZE`].
+    pub w: u16,
+    /// 1 to [`TILE_SIZE`].
+    pub h: u16,
+    pub zstd: Vec<u8>,
+}
+
+/// Why a session ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EndReason {
+    Denied,
+    Idle,
+    StoppedByOwner,
+    StoppedAtDevice,
+    HelperGone,
+}
+
+/// Agent to viewer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ToViewer {
+    /// Size of the shared monitor. Sent first, and again when it changes.
+    Screen {
+        width: u16,
+        height: u16,
+    },
+    /// Tiles that changed in one frame.
+    Frame {
+        number: u32,
+        tiles: Vec<Tile>,
+    },
+    End(EndReason),
+}
+
+/// Mouse buttons.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Button {
+    Left,
+    Right,
+    Middle,
+}
+
+/// Viewer to agent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToAgent {
+    /// First message: the session of the grant.
+    Hello {
+        session_id: Uuid,
+    },
+    MouseMove {
+        x: u16,
+        y: u16,
+    },
+    Button {
+        button: Button,
+        down: bool,
+    },
+    Wheel {
+        dx: i16,
+        dy: i16,
+    },
+    /// `code` is a USB HID usage ID on the keyboard page (0x07), the same on every OS.
+    Key {
+        code: u16,
+        down: bool,
+    },
+}
+
+impl ToAgent {
+    /// `true` for input events, which the agent drops in [`DesktopMode::View`].
+    pub fn is_input(&self) -> bool {
+        !matches!(self, ToAgent::Hello { .. })
+    }
+}
+
+const T_SCREEN: u8 = 0x01;
+const T_FRAME: u8 = 0x02;
+const T_END: u8 = 0x03;
+const T_HELLO: u8 = 0x10;
+const T_MOVE: u8 = 0x11;
+const T_BUTTON: u8 = 0x12;
+const T_WHEEL: u8 = 0x13;
+const T_KEY: u8 = 0x14;
+
+impl ToViewer {
+    pub fn encode(&self) -> Result<Vec<u8>, Error> {
+        let mut out = Vec::new();
+        match self {
+            ToViewer::Screen { width, height } => {
+                out.push(T_SCREEN);
+                out.extend(width.to_be_bytes());
+                out.extend(height.to_be_bytes());
+            }
+            ToViewer::Frame { number, tiles } => {
+                out.push(T_FRAME);
+                out.extend(number.to_be_bytes());
+                let count = u16::try_from(tiles.len()).map_err(|_| Error::TooLarge)?;
+                out.extend(count.to_be_bytes());
+                for t in tiles {
+                    check_tile(t)?;
+                    out.extend(t.x.to_be_bytes());
+                    out.extend(t.y.to_be_bytes());
+                    out.push(t.w as u8);
+                    out.push(t.h as u8);
+                    out.extend((t.zstd.len() as u32).to_be_bytes());
+                    out.extend(&t.zstd);
+                }
+            }
+            ToViewer::End(reason) => {
+                out.push(T_END);
+                out.push(match reason {
+                    EndReason::Denied => 0,
+                    EndReason::Idle => 1,
+                    EndReason::StoppedByOwner => 2,
+                    EndReason::StoppedAtDevice => 3,
+                    EndReason::HelperGone => 4,
+                });
+            }
+        }
+        if out.len() > MAX_DESKTOP_MESSAGE {
+            return Err(Error::TooLarge);
+        }
+        Ok(out)
+    }
+
+    pub fn decode(body: &[u8]) -> Result<Self, Error> {
+        let mut r = Reader::new(body)?;
+        let msg = match r.u8()? {
+            T_SCREEN => ToViewer::Screen {
+                width: r.u16()?,
+                height: r.u16()?,
+            },
+            T_FRAME => {
+                let number = r.u32()?;
+                let count = r.u16()?;
+                let mut tiles = Vec::new();
+                for _ in 0..count {
+                    let tile = Tile {
+                        x: r.u16()?,
+                        y: r.u16()?,
+                        w: u16::from(r.u8()?),
+                        h: u16::from(r.u8()?),
+                        zstd: {
+                            let len = r.u32()? as usize;
+                            r.bytes(len)?.to_vec()
+                        },
+                    };
+                    check_tile(&tile)?;
+                    tiles.push(tile);
+                }
+                ToViewer::Frame { number, tiles }
+            }
+            T_END => ToViewer::End(match r.u8()? {
+                0 => EndReason::Denied,
+                1 => EndReason::Idle,
+                2 => EndReason::StoppedByOwner,
+                3 => EndReason::StoppedAtDevice,
+                4 => EndReason::HelperGone,
+                _ => return Err(malformed("end reason")),
+            }),
+            _ => return Err(malformed("message tag")),
+        };
+        r.finish()?;
+        Ok(msg)
+    }
+}
+
+impl ToAgent {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        match *self {
+            ToAgent::Hello { session_id } => {
+                out.push(T_HELLO);
+                out.extend(session_id.as_bytes());
+            }
+            ToAgent::MouseMove { x, y } => {
+                out.push(T_MOVE);
+                out.extend(x.to_be_bytes());
+                out.extend(y.to_be_bytes());
+            }
+            ToAgent::Button { button, down } => {
+                out.push(T_BUTTON);
+                out.push(match button {
+                    Button::Left => 0,
+                    Button::Right => 1,
+                    Button::Middle => 2,
+                });
+                out.push(u8::from(down));
+            }
+            ToAgent::Wheel { dx, dy } => {
+                out.push(T_WHEEL);
+                out.extend(dx.to_be_bytes());
+                out.extend(dy.to_be_bytes());
+            }
+            ToAgent::Key { code, down } => {
+                out.push(T_KEY);
+                out.extend(code.to_be_bytes());
+                out.push(u8::from(down));
+            }
+        }
+        out
+    }
+
+    pub fn decode(body: &[u8]) -> Result<Self, Error> {
+        let mut r = Reader::new(body)?;
+        let msg = match r.u8()? {
+            T_HELLO => {
+                let bytes = r.bytes(16)?;
+                let mut id = [0u8; 16];
+                id.copy_from_slice(bytes);
+                ToAgent::Hello {
+                    session_id: Uuid::from_bytes(id),
+                }
+            }
+            T_MOVE => ToAgent::MouseMove {
+                x: r.u16()?,
+                y: r.u16()?,
+            },
+            T_BUTTON => ToAgent::Button {
+                button: match r.u8()? {
+                    0 => Button::Left,
+                    1 => Button::Right,
+                    2 => Button::Middle,
+                    _ => return Err(malformed("button")),
+                },
+                down: r.bool()?,
+            },
+            T_WHEEL => ToAgent::Wheel {
+                dx: r.u16()? as i16,
+                dy: r.u16()? as i16,
+            },
+            T_KEY => ToAgent::Key {
+                code: r.u16()?,
+                down: r.bool()?,
+            },
+            _ => return Err(malformed("message tag")),
+        };
+        r.finish()?;
+        Ok(msg)
+    }
+}
+
+fn check_tile(t: &Tile) -> Result<(), Error> {
+    if t.w == 0 || t.h == 0 || t.w > TILE_SIZE || t.h > TILE_SIZE {
+        return Err(malformed("tile size"));
+    }
+    if t.zstd.len() > MAX_TILE_BYTES {
+        return Err(Error::TooLarge);
+    }
+    Ok(())
+}
+
+fn malformed(what: &str) -> Error {
+    Error::Malformed(format!("desktop: {what}"))
+}
+
+struct Reader<'a> {
+    rest: &'a [u8],
+}
+
+impl<'a> Reader<'a> {
+    fn new(body: &'a [u8]) -> Result<Self, Error> {
+        if body.len() > MAX_DESKTOP_MESSAGE {
+            return Err(Error::TooLarge);
+        }
+        Ok(Reader { rest: body })
+    }
+
+    fn bytes(&mut self, n: usize) -> Result<&'a [u8], Error> {
+        if n > self.rest.len() {
+            return Err(malformed("truncated"));
+        }
+        let (head, tail) = self.rest.split_at(n);
+        self.rest = tail;
+        Ok(head)
+    }
+
+    fn u8(&mut self) -> Result<u8, Error> {
+        Ok(self.bytes(1)?[0])
+    }
+
+    fn u16(&mut self) -> Result<u16, Error> {
+        let b = self.bytes(2)?;
+        Ok(u16::from_be_bytes([b[0], b[1]]))
+    }
+
+    fn u32(&mut self) -> Result<u32, Error> {
+        let b = self.bytes(4)?;
+        Ok(u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+    }
+
+    fn bool(&mut self) -> Result<bool, Error> {
+        match self.u8()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(malformed("bool")),
+        }
+    }
+
+    fn finish(self) -> Result<(), Error> {
+        if self.rest.is_empty() {
+            Ok(())
+        } else {
+            Err(malformed("trailing bytes"))
+        }
+    }
+}

@@ -108,6 +108,7 @@ Rules:
 ### Email privacy (ADR 0023)
 
 - [x] The agent's mail body is sealed to the pinned controller key: the addresses are not in the mail, the bot opens it with that key and the signature still verifies. Another controller key cannot open it. During a key change the bot opens mail to the old or the new key. A changed body, a low-order ephemeral key and a body to another key are rejected. A plain body from an older agent is still read. (`crates/protocol/tests/protocol.rs`, `src/sealed.rs`, `apps/agent/tests/pair.rs`, `apps/telegram-bot/tests/mail.rs`, Linux, 2026-12-13)
+- [x] Remote desktop protocol (ADR 0026): the grant has a fixed JSON shape and verifies in a signed command; a grant counts only for its viewer key and session, inside its 10-minute life; only `control` allows input; every desktop message round-trips; truncated bodies, trailing bytes, unknown tags, tiles over 64×64 or over the size limit are refused; an agent without the session answers a grant with a reason. (`crates/protocol/tests/desktop.rs`, `apps/telegram-bot/tests/connection.rs`, Linux, 2026-12-14)
 - [ ] A sealed event through real Gmail reaches the bot and updates the registry.
 
 ### Telegram

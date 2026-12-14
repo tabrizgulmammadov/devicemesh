@@ -3,6 +3,7 @@
 //! Both applications must use this crate for signing and verification, so that
 //! the two sides can never disagree about what a valid message is.
 
+mod desktop;
 mod envelope;
 mod ids;
 mod msg;
@@ -11,6 +12,10 @@ mod rotate;
 mod rules;
 mod sealed;
 
+pub use desktop::{
+    Button, DESKTOP_ALPN, DesktopGrant, DesktopMode, EndReason, GRANT_TTL_MS, GrantRefusal,
+    MAX_DESKTOP_MESSAGE, MAX_FPS, MAX_TILE_BYTES, TILE_SIZE, Tile, ToAgent, ToViewer, ViewerKey,
+};
 pub use ed25519_dalek::{SigningKey, VerifyingKey};
 pub use envelope::{
     ARMOR_BEGIN, ARMOR_END, Envelope, FromDevice, Kind, MAX_ENVELOPE_BYTES, SCHEMA_VERSION,
@@ -24,6 +29,8 @@ pub use pairing::{PairingCode, pair_mac};
 pub use rotate::{ControllerKeyChange, KeyRotation};
 pub use rules::{CLOCK_SKEW_MS, MAX_COMMAND_TTL_MS, check_command, next_seq};
 pub use sealed::{SEALED_BEGIN, SEALED_END};
+/// The session id type of [`DesktopGrant`].
+pub use uuid::Uuid;
 
 /// iroh ALPN of the bot-to-agent connection. A new wire format gets a new value.
 pub const ALPN: &[u8] = b"devicemesh/1";

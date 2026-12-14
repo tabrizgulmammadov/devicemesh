@@ -135,6 +135,27 @@ async fn wait_unacked(s: &Setup, target: &Target, ep: &iroh::Endpoint, id: Comma
     panic!("no final result for {id} in Hello");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn desktop_ops_fail_with_a_reason_until_the_session_exists() {
+    let s = start_agent().await;
+    let ep = dial::bind(&s.controller, None).await.unwrap();
+    let grant = devicemesh_protocol::DesktopGrant {
+        viewer_key: devicemesh_protocol::ViewerKey([1; 32]),
+        mode: devicemesh_protocol::DesktopMode::View,
+        expires_at: now_ms() + devicemesh_protocol::GRANT_TTL_MS,
+        session_id: devicemesh_protocol::Uuid::from_u128(1),
+    };
+    for op in [Op::DesktopGrant(grant), Op::DesktopStop] {
+        let r = ask(&s, &s.target, &ep, op, CommandId::new(), &[])
+            .await
+            .result;
+        assert!(
+            matches!(&r.state, OpState::Failed { reason } if reason.contains("remote desktop")),
+            "{op:?}: {r:?}"
+        );
+    }
+}
+
 static OS_CALLS: AtomicU32 = AtomicU32::new(0);
 
 #[tokio::test(flavor = "multi_thread")]
