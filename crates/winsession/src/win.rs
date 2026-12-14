@@ -33,10 +33,15 @@ use windows_sys::Win32::System::RemoteDesktop::{
     WTSConnected, WTSEnumerateSessionsW, WTSFreeMemory, WTSGetActiveConsoleSessionId,
     WTSQuerySessionInformationW, WTSUserName,
 };
+use windows_sys::Win32::System::StationsAndDesktops::{
+    CloseDesktop, DESKTOP_ACCESS_FLAGS, DESKTOP_JOURNALPLAYBACK, DESKTOP_READOBJECTS,
+    DESKTOP_WRITEOBJECTS, GetThreadDesktop, GetUserObjectInformationW, HDESK, OpenInputDesktop,
+    SetThreadDesktop, UOI_NAME,
+};
 use windows_sys::Win32::System::Threading::{
     CREATE_NO_WINDOW, CREATE_SUSPENDED, CreateProcessAsUserW, GetCurrentProcess,
-    GetExitCodeProcess, INFINITE, OpenProcessToken, PROCESS_INFORMATION, ResumeThread,
-    STARTUPINFOW, TerminateProcess, WaitForSingleObject,
+    GetCurrentThreadId, GetExitCodeProcess, INFINITE, OpenProcessToken, PROCESS_INFORMATION,
+    ResumeThread, STARTUPINFOW, TerminateProcess, WaitForSingleObject,
 };
 
 use crate::rules;
@@ -618,6 +623,205 @@ fn query(session: u32, class: WTS_INFO_CLASS) -> io::Result<(WtsMemory, usize)> 
     Ok((WtsMemory(buffer.cast()), bytes as usize))
 }
 
+/// The rights the helper asks for on the input desktop: read the screen and
+/// windows (`DESKTOP_READOBJECTS`, for `BitBlt` from the desktop window, the
+/// foreground window and the cursor), change objects on it
+/// (`DESKTOP_WRITEOBJECTS`) and play input into it (`DESKTOP_JOURNALPLAYBACK`,
+/// which `SendInput` needs). Not asked for: creating windows or menus, hooks,
+/// enumerating, switching the desktop, and changing its access list or owner.
+const INPUT_DESKTOP_ACCESS: DESKTOP_ACCESS_FLAGS =
+    DESKTOP_READOBJECTS | DESKTOP_WRITEOBJECTS | DESKTOP_JOURNALPLAYBACK;
+
+/// The name of the desktop that takes input now in this process's window
+/// station, such as `Default` or `Winlogon` (the secure desktop: sign-in, lock
+/// screen, UAC prompts, Ctrl+Alt+Del).
+///
+/// # Errors
+///
+/// Fails when the input desktop cannot be opened, for example in session 0
+/// or a window station without one (access denied), or the name cannot be read.
+pub fn input_desktop_name() -> io::Result<String> {
+    let input = DesktopHandle::open_input()?;
+    desktop_name(input.0)
+}
+
+/// Keeps the calling thread on the desktop that takes input (ADR 0027
+/// Decision 2), so a screen capture (GDI) and `SendInput` from this thread act
+/// on the desktop that shows: `Default`, or `Winlogon` while the sign-in
+/// screen, the lock screen, a UAC prompt or Ctrl+Alt+Del shows.
+///
+/// `SetThreadDesktop` fails on a thread that owns a window or a hook, so use
+/// it on a thread without windows, such as the helper's stream thread. The
+/// value is tied to the thread that made it (it is neither `Send` nor `Sync`).
+/// When it drops, the thread goes back to its first desktop and the handle
+/// this value opened is closed.
+#[derive(Debug)]
+pub struct InputDesktop {
+    /// The thread's desktop when this value was made. From `GetThreadDesktop`,
+    /// so it is not closed.
+    first: HDESK,
+    first_name: String,
+    /// The desktop this value opened and set on the thread, while the thread
+    /// is not on its first desktop.
+    opened: Option<DesktopHandle>,
+    /// The name of the thread's desktop now.
+    name: String,
+}
+
+impl InputDesktop {
+    /// Starts with the calling thread's desktop.
+    ///
+    /// # Errors
+    ///
+    /// Fails when Windows gives no desktop or name for the thread.
+    pub fn new() -> io::Result<Self> {
+        // SAFETY: no pointers; the id is the calling thread's own.
+        let first = unsafe { GetThreadDesktop(GetCurrentThreadId()) };
+        if first.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let first_name = desktop_name(first)?;
+        Ok(Self {
+            first,
+            name: first_name.clone(),
+            first_name,
+            opened: None,
+        })
+    }
+
+    /// The name of the thread's desktop now.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Whether the thread is on the signed-in user's desktop (`Default`), not
+    /// on the secure desktop or another one.
+    pub fn is_user_desktop(&self) -> bool {
+        rules::is_user_desktop(&self.name)
+    }
+
+    /// Opens the input desktop and, when it is another desktop than the
+    /// thread's, sets it on the thread. Returns whether the thread moved.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the input desktop cannot be opened or named, or
+    /// `SetThreadDesktop` fails (for example because the thread owns a
+    /// window). The thread then stays on its desktop.
+    pub fn follow(&mut self) -> io::Result<bool> {
+        let input = DesktopHandle::open_input()?;
+        let name = desktop_name(input.0)?;
+        match rules::step(&name, &self.name, &self.first_name) {
+            // `input` closes here: it is a second handle to the thread's desktop.
+            rules::Step::Stay => return Ok(false),
+            rules::Step::BackToFirst => {
+                // SAFETY: `first` came from GetThreadDesktop for this thread and
+                // is never closed, so it is still a valid desktop handle; the
+                // value is not Send, so this runs on that thread.
+                if unsafe { SetThreadDesktop(self.first) } == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                // The thread left the opened desktop, so its handle can close.
+                self.opened = None;
+            }
+            rules::Step::Switch => {
+                // SAFETY: `input` is an open desktop handle with the rights of
+                // INPUT_DESKTOP_ACCESS; it stays open while it is the thread's
+                // desktop, because `self.opened` keeps it until the thread moves.
+                if unsafe { SetThreadDesktop(input.0) } == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                // The old opened desktop, if any, is no longer the thread's.
+                self.opened = Some(input);
+            }
+        }
+        self.name = name;
+        Ok(true)
+    }
+}
+
+impl Drop for InputDesktop {
+    fn drop(&mut self) {
+        if self.opened.is_some() {
+            // SAFETY: as in `follow`. If this fails the handle below cannot
+            // close either; Windows closes it when the process ends.
+            unsafe { SetThreadDesktop(self.first) };
+        }
+        self.opened = None;
+    }
+}
+
+/// A desktop handle this crate opened, closed once with `CloseDesktop`.
+#[derive(Debug)]
+struct DesktopHandle(HDESK);
+
+impl DesktopHandle {
+    /// The input desktop of this process's window station, with
+    /// [`INPUT_DESKTOP_ACCESS`], not inherited by child processes.
+    fn open_input() -> io::Result<Self> {
+        // SAFETY: no pointers; flags 0 (no other-account hooks) and no inheritance.
+        let raw = unsafe { OpenInputDesktop(0, 0, INPUT_DESKTOP_ACCESS) };
+        if raw.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self(raw))
+    }
+
+    /// Closes the handle and says whether Windows closed it.
+    #[cfg(test)]
+    fn close(self) -> io::Result<()> {
+        let raw = std::mem::ManuallyDrop::new(self).0;
+        // SAFETY: the handle came from OpenInputDesktop and is closed once: the
+        // ManuallyDrop keeps Drop from closing it again.
+        if unsafe { CloseDesktop(raw) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+}
+
+impl Drop for DesktopHandle {
+    fn drop(&mut self) {
+        // SAFETY: the handle came from OpenInputDesktop and is closed once. It
+        // fails for a desktop that a thread of this process still uses; callers
+        // move the thread away first.
+        unsafe { CloseDesktop(self.0) };
+    }
+}
+
+/// The name of a desktop (`UOI_NAME`).
+fn desktop_name(desktop: HDESK) -> io::Result<String> {
+    // Desktop names are short; one retry with the size Windows asks for
+    // covers a longer one.
+    let mut name = vec![0u16; 64];
+    for _ in 0..2 {
+        let bytes = u32::try_from(name.len() * 2).map_err(io::Error::other)?;
+        let mut needed = 0u32;
+        // SAFETY: `desktop` is an open desktop handle for this call; `name` is
+        // writable for `bytes` bytes and `needed` is a valid out pointer.
+        let ok = unsafe {
+            GetUserObjectInformationW(
+                desktop,
+                UOI_NAME,
+                name.as_mut_ptr().cast::<c_void>(),
+                bytes,
+                &mut needed,
+            )
+        };
+        if ok != 0 {
+            let end = name.iter().position(|&u| u == 0).unwrap_or(name.len());
+            return Ok(String::from_utf16_lossy(&name[..end]));
+        }
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() != Some(ERROR_INSUFFICIENT_BUFFER as i32) {
+            return Err(error);
+        }
+        // `needed` is in bytes, the NUL included.
+        name = vec![0u16; (needed as usize).div_ceil(2).max(name.len() + 1)];
+    }
+    Err(io::Error::other("the desktop name does not fit"))
+}
+
 /// Memory from a WTS function, freed with `WTSFreeMemory`.
 struct WtsMemory(*mut c_void);
 
@@ -705,5 +909,38 @@ mod tests {
             );
         }
         assert_eq!(names(&token), ["SeChangeNotifyPrivilege"]);
+    }
+
+    /// `OpenInputDesktop` fails with access denied where the process has no
+    /// interactive window station, as in session 0 or a service's own station.
+    /// The CI runner usually runs the tests in an interactive session, where
+    /// the input desktop is `Default`; elsewhere the check is skipped.
+    fn input_or_skip() -> Option<DesktopHandle> {
+        match DesktopHandle::open_input() {
+            Ok(handle) => Some(handle),
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                eprintln!("skipped: no input desktop for this process ({e})");
+                None
+            }
+            Err(e) => panic!("OpenInputDesktop: {e}"),
+        }
+    }
+
+    // A second handle to the desktop the thread is on (the process's first
+    // desktop) closes, so `InputDesktop::follow` leaks no handle when nothing
+    // changed.
+    #[test]
+    fn a_second_handle_to_the_threads_desktop_closes() {
+        let Some(input) = input_or_skip() else {
+            return;
+        };
+        let name = match desktop_name(input.0) {
+            Ok(name) => name,
+            Err(e) => panic!("name: {e}"),
+        };
+        assert!(!name.is_empty());
+        if let Err(e) = input.close() {
+            panic!("CloseDesktop on {name}: {e}");
+        }
     }
 }
