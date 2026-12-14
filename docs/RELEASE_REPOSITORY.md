@@ -28,19 +28,22 @@ Done by the owner on 2026-12-14. This session could not create a repository: the
 
 ## State on 2026-12-14
 
-The first commit (README with the trust model and the check steps, SECURITY.md, both licenses) is on `main`. Read through the GitHub API the same day:
+The owner did the settings on 2026-12-14. Read through the GitHub API the same day, after that:
 
 | Item | State |
 |------|-------|
 | Visibility | Public |
-| 1. Release immutability | Off: owner step |
-| 2. Actions | Could not be read from this session: owner step |
-| 3, 4. Rulesets | None: owner step |
-| 5. Wiki, Projects | On: owner step. Discussions off. |
-| 6, 7. Collaborators, secrets | Could not be read from this session: owner check |
-| Private vulnerability reporting | Off: owner step, because SECURITY.md points to it |
+| 1. Release immutability | On |
+| 2. Actions | Cannot be read from this session: owner check |
+| 3. Branch ruleset `protect-main` (default branch) | Active: blocks deletion and force push. No bypass. |
+| 4. Tag ruleset `protect-tags` (`refs/tags/v*`) | Active: blocks deletion, update and force push. No bypass. |
+| 5. Wiki, Projects, Discussions | Off. Issues on. |
+| 6, 7. Collaborators, secrets | Cannot be read from this session: owner check |
+| Private vulnerability reporting | On |
 | Secret scanning and push protection | On |
-| Description and topics | Empty: owner step |
+| Description and topics | Set. Topics: `devicemesh`, `minisign`, `releases`, `signed-releases`. |
+
+The README and `SECURITY.md` state immutable releases and private reporting as on again (devicemesh-releases PR #2).
 
 This session cannot change repository settings: the proxy answered `Repository settings writes are not permitted` on 2026-12-14.
 
