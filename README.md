@@ -68,6 +68,7 @@ There is no release yet. Until the installer packages exist ([ADR 0017](docs/adr
 | Architecture | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) |
 | Security model | [docs/SECURITY.md](docs/SECURITY.md) |
 | Threat model | [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) |
+| Security audit (open findings) | [docs/SECURITY_AUDIT.md](docs/SECURITY_AUDIT.md) |
 | Networking | [docs/NETWORKING.md](docs/NETWORKING.md) |
 | Email | [docs/EMAIL_INTEGRATION.md](docs/EMAIL_INTEGRATION.md) |
 | Telegram | [docs/TELEGRAM_INTEGRATION.md](docs/TELEGRAM_INTEGRATION.md) |
