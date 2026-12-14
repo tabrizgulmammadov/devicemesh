@@ -694,7 +694,10 @@ mod server {
         }
 
         fn fixture() -> Fixture {
-            let dir = std::env::temp_dir().join(format!("dm-pipe-{}", Uuid::new_v4().simple()));
+            // Not temp_dir(): on macOS it is a long path under /var/folders, and a
+            // socket path must fit in sun_path (104 bytes there).
+            let id = Uuid::new_v4().simple().to_string();
+            let dir = std::path::Path::new("/tmp").join(format!("dmp-{}", &id[..12]));
             let path = dir.join("run").join("desktop.sock");
             let server = Arc::new(PipeServer::bind(&path, fake_loginctl(my_uid())).unwrap());
             Fixture { server, path, dir }
