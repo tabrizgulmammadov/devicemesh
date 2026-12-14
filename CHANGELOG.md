@@ -7,6 +7,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 ### Fixed
 
 - `devicemesh-bot init` and `set-mail-password` refuse a bot token or mail password that was not pasted whole. The Windows bot install script says to paste with a right click.
+- `devicemesh-bot` says that a needed variable such as `DEVICEMESH_BACKUP_PASSPHRASE` is not set or is empty, in place of a bare "set NAME".
 
 ## [0.1.0] - 2026-12-14
 

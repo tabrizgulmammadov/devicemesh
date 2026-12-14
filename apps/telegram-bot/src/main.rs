@@ -201,8 +201,15 @@ fn take_flag(args: &mut Vec<String>, flag: &str) -> Option<String> {
     Some(value)
 }
 
+/// An empty value counts as missing: PowerShell removes a variable set to "", for example
+/// after a hidden prompt that got no input.
 fn env(name: &str) -> Result<String, String> {
-    std::env::var(name).map_err(|_| format!("set {name}"))
+    match std::env::var(name) {
+        Ok(v) if !v.is_empty() => Ok(v),
+        _ => Err(format!(
+            "{name} is not set or is empty; set it and run the command again"
+        )),
+    }
 }
 
 /// Hold an IMAP IDLE session and wake the main loop on new mail. A server without IDLE ends it;
