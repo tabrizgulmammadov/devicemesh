@@ -58,9 +58,9 @@ Windows local test of both programs: `powershell -ExecutionPolicy Bypass -File s
 
 ## Release
 
-The `release` workflow (ADR 0017) runs on a `v*` tag. It signs each package and `SHA256SUMS` with minisign (ADR 0010). One time, the owner makes the release key on their own computer, so the only copy of the private key is theirs and the CI secret:
+The `release` workflow (ADR 0017) runs on a `v*` tag. It signs each package and `SHA256SUMS` with minisign (ADR 0010). One time, the owner makes the release key on their own computer, so the only copy of the private key is theirs and the CI secret. [RELEASE_KEY.md](RELEASE_KEY.md) has these steps as commands for Windows, Linux and macOS:
 
-1. Install minisign 2 (`winget install jedisct1.minisign`, `brew install minisign` or `apt install minisign`).
+1. Install minisign 2 (`winget install jedisct1.minisign`, `brew install minisign`, or the official 2.0.1 build on Linux, because distribution packages are often 0.x).
 2. Make the key pair with no password, because CI signs without a prompt: `minisign -G -W -p minisign.pub -s minisign.key`.
 3. Copy `minisign.pub` to `docs/minisign.pub` and commit it.
 4. Add the whole content of `minisign.key` as the repository secret `MINISIGN_KEY` (Settings, Secrets and variables, Actions).
