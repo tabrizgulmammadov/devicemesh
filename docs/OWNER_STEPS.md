@@ -31,12 +31,13 @@ Each decision only needs your answer in the chat.
 
 1. **Self-update install rights (ADR 0024).** Decided on 2026-12-14: a separate update helper (A). Nothing to do here. Its real-device tests come to section 7 when it is built.
 2. **How release files reach `devicemesh-releases`.** Decided on 2026-12-14: A, by hand. The commands are in [RELEASE_REPOSITORY.md](RELEASE_REPOSITORY.md), Publish a release by hand. The options were:
-   - **A. By hand (recommended to start).** After each release: download the files of the private release, then upload them: `gh release create vX.Y.Z FILES --repo tabrizgulmammadov/devicemesh-releases --title "DeviceMesh agent X.Y.Z"`. No new secret.
-   - **B. By the workflow.** A fine-grained token with "Contents: Read and write" on `devicemesh-releases` only, saved as a secret in the private repository. The workflow then uploads too. One more secret to protect.
+   - **A. By hand (recommended to start).** After each release: download the files of the source repository's release, then upload them: `gh release create vX.Y.Z FILES --repo tabrizgulmammadov/devicemesh-releases --title "DeviceMesh agent X.Y.Z"`. No new secret.
+   - **B. By the workflow.** A fine-grained token with "Contents: Read and write" on `devicemesh-releases` only, saved as a secret in the source repository. The workflow then uploads too. One more secret to protect.
 
 ## 2. Accounts and settings
 
-1. **GitHub Actions billing.** CI in the private repository stops on billing since 2026-12-13. Open GitHub, Settings, Billing and plans, and fix the payment method or the Actions budget. Then open the repository, Actions, the last `ci` run on `main`, and press "Re-run all jobs". Check: `ci` is green on Windows, Linux and macOS. (Menu names not verified on your account.)
+1. **GitHub Actions billing.** Not needed any more. CI stopped on billing from 2026-12-13 while the repository was private. The owner made it public on 2026-12-14, and standard GitHub-hosted runners are free for public repositories. Check: the last `ci` run on `main` is green on Windows, Linux and macOS.
+   - Recommended for a public repository: Settings, Actions, General, "Fork pull request workflows from outside collaborators": "Require approval for all external contributors". (Menu names not verified on your account.)
 2. **`devicemesh-releases` settings.** Done on 2026-12-14; see the state in [RELEASE_REPOSITORY.md](RELEASE_REPOSITORY.md). Only Actions, collaborators and secrets cannot be checked from here. The steps, kept for reference: follow the checklist in [RELEASE_REPOSITORY.md](RELEASE_REPOSITORY.md), items 1 to 8. Also:
    - Repository page, About (gear icon): description `Signed release files of DeviceMesh for Windows, Linux and macOS. One release per version. Verify each file with minisign before you install it. No source code.` Topics: `devicemesh`, `releases`, `minisign`, `signed-releases`, `windows`, `linux`, `macos`.
    - Settings, Code security: turn on "Private vulnerability reporting". Its `SECURITY.md` points to it.
@@ -130,5 +131,5 @@ After section 7 works: on a second computer, `devicemesh-bot restore --from FILE
 ## 11. Later
 
 1. **External security review** (ROADMAP Phase 5). Choose a reviewer. Give them [THREAT_MODEL.md](THREAT_MODEL.md), [SECURITY.md](SECURITY.md) and read access to the source.
-2. **Windows code signing.** SignPath Foundation is free only for a public source repository with a first release (ADR 0017). The source repository is private, so this waits for your decision to make it public.
+2. **Windows code signing.** SignPath Foundation is free only for a public source repository with a first release (ADR 0017). The source repository is public since 2026-12-14, so this waits only for the first release.
 3. **Remote desktop** (ROADMAP Phase 4). It starts only after your separate approval.

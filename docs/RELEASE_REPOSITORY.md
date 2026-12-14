@@ -1,6 +1,6 @@
 # Public release repository
 
-Decision: ADR 0024, owner choice of 2026-12-14. The source repository stays private. A separate public repository, `tabrizgulmammadov/devicemesh-releases`, holds only signed release files, one GitHub release per version.
+Decision: ADR 0024, owner choice of 2026-12-14. The source repository `tabrizgulmammadov/devicemesh` was private then; the owner made it public on 2026-12-14 ("Mənbə repo public olsun"). The separate release repository stays: a device reads only signed release files from it, never the source repository. The public repository, `tabrizgulmammadov/devicemesh-releases`, holds only signed release files, one GitHub release per version.
 
 Security does not come from the host. A device accepts a file only if its minisign signature verifies with the release key built into the agent (ADR 0010). The settings below make it harder to change or remove a published file, and keep the repository free of code and secrets.
 
@@ -23,7 +23,7 @@ Done by the owner on 2026-12-14. This session could not create a repository: the
 | 4 | Settings, Rules, a tag ruleset for `v*` | Block updates and deletion | Same for tags, also before immutability applies. | Not verified on this account |
 | 5 | Settings, General, Features | Wiki, Projects and Discussions off | Less to watch. Issues can stay on for download problems. | Not verified on this account |
 | 6 | Settings, Collaborators | Nobody else | Only the owner publishes. | |
-| 7 | Settings, Secrets | None | The release key never goes here. CI in the private repository signs (docs/DEVELOPMENT.md, Release). | |
+| 7 | Settings, Secrets | None | The release key never goes here. CI in the source repository signs (docs/DEVELOPMENT.md, Release). | |
 | 8 | The owner's GitHub account | Two-factor sign-in on | Whoever controls the account controls the files; the signature check still stops a changed file. | |
 
 ## State on 2026-12-14
@@ -56,9 +56,9 @@ This session cannot change repository settings: the proxy answered `Repository s
 
 ## Publish a release by hand
 
-Decided by the owner on 2026-12-14: by hand ("Əl ilə", docs/OWNER_STEPS.md 1.2). No token for this repository exists anywhere. The `release` workflow in the private repository still builds and signs, so CI must work there.
+Decided by the owner on 2026-12-14: by hand ("Əl ilə", docs/OWNER_STEPS.md 1.2). No token for this repository exists anywhere. The `release` workflow in the source repository still builds and signs, so CI must work there.
 
-After the `release` workflow is green for tag `vX.Y.Z`, run the script for your OS from a clone of the source repository `devicemesh` on your own computer. It downloads the private release, checks every file with minisign 2 and `docs/minisign.pub`, stops if one does not verify, lists the files, asks once, then creates the release here.
+After the `release` workflow is green for tag `vX.Y.Z`, run the script for your OS from a clone of the source repository `devicemesh` on your own computer. It downloads the release of the source repository, checks every file with minisign 2 and `docs/minisign.pub`, stops if one does not verify, lists the files, asks once, then creates the release here.
 
 - Windows: `powershell -ExecutionPolicy Bypass -File scripts\release\publish-release.ps1 X.Y.Z`
 - Linux and macOS: `sh scripts/release/publish-release.sh X.Y.Z`

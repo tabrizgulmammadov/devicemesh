@@ -9,7 +9,7 @@ The steps are the same on each OS:
 1. Install minisign 2.
 2. Make the key pair with no password, because CI signs without a prompt.
 3. Send the content of `minisign.pub`. It goes into `docs/minisign.pub` and the README of `devicemesh-releases`.
-4. Save the whole content of `minisign.key` as the secret `MINISIGN_KEY` of the private repository.
+4. Save the whole content of `minisign.key` as the secret `MINISIGN_KEY` of the source repository `devicemesh`.
 5. Keep one backup of `minisign.key` offline. Never commit it, never paste it in a chat, never send it to anyone.
 
 ## Windows (PowerShell)

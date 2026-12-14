@@ -1,6 +1,6 @@
 # 0024. Signed self-update with rollback
 
-- Status: Accepted (2026-12-14). Proposed 2026-12-13. Update source chosen by the owner on 2026-12-14: B, a separate public release repository ("Public repo yaradib eslinde hazir executable numunelerini ve ferqli versiyalarini saxliya bilerik. En yaxsidi public repo daxilinden olsun."). Install rights chosen on 2026-12-14: a separate update helper ("1-cini yeni ayrica yenileme komekcisi olsun."). The release public key exists since 2026-12-14; it still waits for the first releases.
+- Status: Accepted (2026-12-14). Proposed 2026-12-13. Update source chosen by the owner on 2026-12-14: B, a separate public release repository ("Public repo yaradib eslinde hazir executable numunelerini ve ferqli versiyalarini saxliya bilerik. En yaxsidi public repo daxilinden olsun."). Install rights chosen on 2026-12-14: a separate update helper ("1-cini yeni ayrica yenileme komekcisi olsun."). The release public key exists since 2026-12-14; it still waits for the first releases. The source repository became public on 2026-12-14 ("Mənbə repo public olsun"); the decision stands, see Update below.
 - Date: 2026-12-13
 - Related: ADR 0007 (least privilege), ADR 0010 (release integrity, "Automatic update in MVP: Rejected"), ADR 0017 (release packages), ROADMAP Phase 5
 
@@ -38,7 +38,7 @@ The parts that are the same for both:
 
 ## Owner decision, 2026-12-14
 
-Source B with a separate public repository, `devicemesh-releases`. The source repository stays private. The release repository holds only the signed release files and `SHA256SUMS`, one GitHub release per version, so older versions stay available for a rollback.
+Source B with a separate public repository, `devicemesh-releases`. The source repository stayed private at the time of this decision; it is public since 2026-12-14 (see Update). The release repository holds only the signed release files and `SHA256SUMS`, one GitHub release per version, so older versions stay available for a rollback.
 
 - A device reads the newest release from the public repository over HTTPS and downloads the file for its OS and CPU. The host is not trusted: only the minisign signature with the built-in release key decides.
 - The owner creates the repository, because this session cannot create one (GitHub API 403, 2026-12-14). Settings and checks: docs/RELEASE_REPOSITORY.md. Not checked yet: who builds and uploads the files while CI in the private repository is stopped by billing.
@@ -88,3 +88,7 @@ Build order, one small pull request each: release signature check (a crate share
 
 1. Make the release key (docs/DEVELOPMENT.md, Release), so the agent and the helper can carry it. Done 2026-12-14: `docs/minisign.pub`.
 2. Who builds and uploads the release files while CI is stopped by billing (docs/OWNER_STEPS.md, 1.2). Decided 2026-12-14: A, by hand ("Əl ilə"). The workflow in the private repository builds and signs; the owner uploads (docs/RELEASE_REPOSITORY.md, Publish a release by hand).
+
+## Update 2026-12-14: source repository public
+
+The owner made `tabrizgulmammadov/devicemesh` public. Option A (releases in the source repository) would now work without a token. Source B stays: the release repository holds only signed files, a device never reads the source repository, and docs, scripts and the agent already use `devicemesh-releases`. The facts above that say "private" describe 2026-12-13.
