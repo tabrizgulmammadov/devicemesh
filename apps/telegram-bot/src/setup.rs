@@ -7,7 +7,7 @@ use devicemesh_protocol::{
     OwnerId, SigningKey, VerifyingKey, bytes_to_text, fingerprint, generate_signing_key,
     key_to_text, random_bytes, secret_key_from_text, secret_key_to_text,
 };
-use devicemesh_store::{Journal, Loaded, StoreError, load_json, save_json, write_atomic};
+use devicemesh_store::{Journal, Loaded, StoreError, load_json, save_secret_json, write_atomic};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -202,7 +202,7 @@ pub fn init(paths: &Paths, input: InitInput<'_>) -> Result<InitOutput, BotError>
 
     let key = generate_signing_key()?;
     let owner_id = OwnerId::new();
-    save_json(
+    save_secret_json(
         &paths.secret(),
         &Secret {
             controller_key: secret_key_to_text(&key),
@@ -303,7 +303,7 @@ pub fn rotate_controller_key(paths: &Paths, now_ms: u64) -> Result<ControllerCha
             None => generate_signing_key()?,
         };
         secret.new_controller_key = Some(secret_key_to_text(&key));
-        save_json(&paths.secret(), &secret)?;
+        save_secret_json(&paths.secret(), &secret)?;
         bot.start_controller_change(&key.verifying_key(), now_ms)?;
         true
     };
@@ -329,7 +329,7 @@ pub fn finish_controller_key(paths: &Paths, now_ms: u64) -> Result<Vec<String>, 
     tidy_secret(&mut secret, &bot)?;
     let stranded = bot.finish_controller_change(now_ms)?;
     tidy_secret(&mut secret, &bot)?;
-    save_json(&paths.secret(), &secret)?;
+    save_secret_json(&paths.secret(), &secret)?;
     Ok(stranded.into_iter().map(|id| bot.name(id)).collect())
 }
 
@@ -342,7 +342,7 @@ pub fn finish_controller_key_in_run(
     let (mut secret, _) = load(paths)?;
     bot.finish_controller_change(now_ms)?;
     tidy_secret(&mut secret, bot)?;
-    Ok(save_json(&paths.secret(), &secret)?)
+    Ok(save_secret_json(&paths.secret(), &secret)?)
 }
 
 /// `devicemesh-bot set-mail-password`: replace the mailbox app password, for
@@ -353,7 +353,7 @@ pub fn set_mail_password(paths: &Paths, password: String) -> Result<(), BotError
     }
     let (mut secret, _) = load(paths)?;
     secret.mail_password = password;
-    Ok(save_json(&paths.secret(), &secret)?)
+    Ok(save_secret_json(&paths.secret(), &secret)?)
 }
 
 /// Read the secret and the config. Used by every command after `init`.

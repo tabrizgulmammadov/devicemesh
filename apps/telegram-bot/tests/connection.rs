@@ -824,6 +824,19 @@ async fn rotate_key_answers_with_a_proof_mails_it_and_the_agent_moves_to_the_new
             .unwrap()
             .contains("rotating")
     );
+    // No file in the agent folder keeps the old private key, a `.bak` copy included (audit M1).
+    let old_private = secret_key_to_text(&secret.signing_key().unwrap());
+    for f in std::fs::read_dir(&paths.dir).unwrap() {
+        let p = f.unwrap().path();
+        if p.is_file() {
+            let text = String::from_utf8_lossy(&std::fs::read(&p).unwrap()).into_owned();
+            assert!(
+                !text.contains(&old_private),
+                "{} holds the old key",
+                p.display()
+            );
+        }
+    }
     let mailed: Vec<Event> = pending(&paths)
         .unwrap()
         .iter()

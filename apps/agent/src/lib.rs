@@ -14,7 +14,7 @@ use devicemesh_protocol::{
     SigningKey, fingerprint, generate_signing_key, key_from_text, key_to_text, pair_mac,
     secret_key_from_text, secret_key_to_text,
 };
-use devicemesh_store::{Journal, Loaded, StoreError, load_json, save_json, write_atomic};
+use devicemesh_store::{Journal, Loaded, StoreError, load_json, save_secret_json, write_atomic};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -239,7 +239,7 @@ pub fn pair(paths: &Paths, input: PairInput<'_>) -> Result<PairOutput, AgentErro
 
     let key = generate_signing_key()?;
     let device_id = DeviceId::new();
-    save_json(
+    save_secret_json(
         &paths.secret(),
         &Secret {
             device_id,

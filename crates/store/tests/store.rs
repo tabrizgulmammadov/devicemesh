@@ -168,3 +168,12 @@ fn crash_during_rotation_keeps_one_complete_journal() {
     assert_eq!(read(&p), [Rec { n: 9 }]);
     assert!(!new.exists());
 }
+
+#[test]
+fn a_secret_write_leaves_no_backup_copy() {
+    let p = temp_dir().join("secret");
+    save_secret_json(&p, &Rec { n: 1 }).unwrap();
+    save_secret_json(&p, &Rec { n: 2 }).unwrap();
+    assert!(!PathBuf::from(format!("{}.bak", p.display())).exists());
+    assert_eq!(load_json::<Rec>(&p).unwrap(), Loaded::Primary(Rec { n: 2 }));
+}
