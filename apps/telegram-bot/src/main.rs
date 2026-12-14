@@ -583,6 +583,18 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
                     "Owner bound: Telegram user ID {id}. If the bot did not answer you, run `rebind-owner`."
                 );
                 set_menu(&tg, &config, id).await;
+                // Tell the old owner, so a leaked link cannot take the bot without a sign (audit L6).
+                // A private chat ID is the user ID (ADR 0009).
+                if let Some(old) = owner {
+                    outbox.push(
+                        old,
+                        "This Telegram account no longer controls this DeviceMesh bot: \
+                         another account opened a /start link. If you did not make that link, \
+                         run `rebind-owner` on the controller host."
+                            .into(),
+                        Keys::Inline(Vec::new()),
+                    );
+                }
             }
             let keys = bot.take_keys();
             if let Some(reply) = reply {
