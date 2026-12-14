@@ -24,6 +24,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 - Update button in `/menu` (ADR 0024, ADR 0025): "Update to X.Y.Z" when the newest release in `devicemesh-releases` is newer than the device agent. The bot reads that version every 6 hours. The Mini App device sheet shows the same button.
 - Update report (ADR 0024): after an update the bot checks the agent version quietly every few minutes and says when the device runs the new version, or that it did not within 20 minutes.
 - Release public key `docs/minisign.pub` (minisign 2 SLH-DSA, key ID `CBA80A1DE11D3C70`). Agent builds now carry it, so they offer the signed update.
+- `scripts/release/publish-release.ps1` and `.sh`: copy a signed release to `devicemesh-releases` by hand after checking every file with minisign 2 (owner decision of 2026-12-14).
 - Update rollback (ADR 0024): the helper keeps a copy of the agent program and puts it back when the new agent does not run a command from the bot within 10 minutes.
 
 ### Changed
