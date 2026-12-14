@@ -1,11 +1,20 @@
 //! Windows and macOS: capture with `xcap`, input with `enigo`.
 //!
-//! Not covered yet: on Windows the helper does not follow the input desktop (sign-in screen,
-//! lock screen, UAC prompts, ADR 0027 point 2); on macOS capture and input need the Screen
-//! Recording and Accessibility permissions, which the person grants in System Settings.
+//! Windows: the stream thread follows the input desktop (`Default`, or `Winlogon` for the sign-in
+//! screen, the lock screen, UAC prompts and Ctrl+Alt+Del; ADR 0027 point 2) through
+//! `devicemesh_winsession::InputDesktop`. Neither crate keeps desktop state of its own: `xcap`
+//! (without its `wgc` feature) takes a new screen DC of `GetDesktopWindow()` for each capture, and
+//! `enigo` calls `SendInput` and reads the foreground window per event, both on the calling
+//! thread's desktop. So setting the thread's desktop before each call is enough, and the cached
+//! `xcap::Monitor` values stay valid: monitors belong to the session, not to a desktop.
+//!
+//! Not covered yet: on macOS capture and input need the Screen Recording and Accessibility
+//! permissions, which the person grants in System Settings.
 
 use crate::capture::{Capturer, Frame};
 use crate::control::Backend;
+#[cfg(windows)]
+use crate::desktop::{Desktop, DesktopKind};
 use crate::input::InputSink;
 use crate::keys::{Key, Side};
 use devicemesh_protocol::{Button, Monitor};
@@ -30,6 +39,33 @@ impl Backend for Native {
         };
         let enigo = Enigo::new(&settings).map_err(|e| format!("input: {e}"))?;
         Ok(Box::new(EnigoInput(enigo)))
+    }
+
+    #[cfg(windows)]
+    fn desktop(&self) -> Result<Box<dyn Desktop>, String> {
+        let desktop =
+            devicemesh_winsession::InputDesktop::new().map_err(|e| format!("desktop: {e}"))?;
+        Ok(Box::new(InputDesktop(desktop)))
+    }
+}
+
+/// The stream thread's desktop, kept on the input desktop. The stream thread has no windows (the
+/// dialog and the indicator run on the main thread), so `SetThreadDesktop` can move it.
+#[cfg(windows)]
+struct InputDesktop(devicemesh_winsession::InputDesktop);
+
+#[cfg(windows)]
+impl Desktop for InputDesktop {
+    fn follow(&mut self) -> Result<DesktopKind, String> {
+        let moved = self.0.follow().map_err(|e| e.to_string())?;
+        if moved {
+            crate::log(&format!("the input desktop is now {}", self.0.name()));
+        }
+        Ok(if self.0.is_user_desktop() {
+            DesktopKind::User
+        } else {
+            DesktopKind::Other
+        })
     }
 }
 

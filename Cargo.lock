@@ -1226,6 +1226,7 @@ name = "devicemesh-desktop"
 version = "0.1.1"
 dependencies = [
  "devicemesh-protocol",
+ "devicemesh-winsession",
  "eframe",
  "enigo",
  "tokio",

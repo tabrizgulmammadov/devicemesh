@@ -133,8 +133,9 @@ pub enum EndReason {
     DeniedAtDevice,
     /// Nobody answered the consent dialog within 30 seconds.
     NotAnswered,
-    /// The sign-in screen is shared only when the device allows sessions without asking
-    /// (ADR 0027, Decision 8).
+    /// The sign-in screen, and on Windows the secure desktop (lock screen, UAC prompts,
+    /// Ctrl+Alt+Del), is shared only when the device allows sessions without asking (ADR 0027,
+    /// Decision 8).
     SignInNotAllowed,
 }
 
