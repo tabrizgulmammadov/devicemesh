@@ -231,12 +231,12 @@ fn post(origin: &str, path: &str, body: &str) -> String {
     )
 }
 
-#[tokio::test]
-async fn the_endpoint_passes_page_requests_to_the_bot_and_refuses_the_rest() {
+/// An endpoint whose main loop answers each call with its action.
+async fn endpoint() -> std::net::SocketAddr {
     let listener = live::bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
     let addr = listener.local_addr().unwrap();
     let (tx, mut rx) = tokio::sync::mpsc::channel::<live::Call>(4);
-    tokio::spawn(live::serve(listener, ORIGIN.into(), tx));
+    tokio::spawn(live::serve(listener, ORIGIN.into(), TOKEN.into(), tx));
     tokio::spawn(async move {
         while let Some(call) = rx.recv().await {
             let body =
@@ -244,12 +244,23 @@ async fn the_endpoint_passes_page_requests_to_the_bot_and_refuses_the_rest() {
             let _ = call.answer.send((200, body.to_string()));
         }
     });
+    addr
+}
 
-    let ok = http(
-        addr,
-        post(ORIGIN, "/v1", r#"{"init_data":"abc","action":"x"}"#),
-    )
-    .await;
+/// A page request body with initData that Telegram signed just now.
+fn page_body(token: &str, action: &str) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let data = signed(token, &fields(&user(OWNER), now));
+    serde_json::json!({ "init_data": data, "action": action }).to_string()
+}
+
+#[tokio::test]
+async fn the_endpoint_passes_page_requests_to_the_bot_and_refuses_the_rest() {
+    let addr = endpoint().await;
+    let ok = http(addr, post(ORIGIN, "/v1", &page_body(TOKEN, "x"))).await;
     assert!(ok.starts_with("HTTP/1.1 200"), "{ok}");
     assert!(
         ok.contains("access-control-allow-origin: https://owner.github.io"),
@@ -279,6 +290,30 @@ async fn the_endpoint_passes_page_requests_to_the_bot_and_refuses_the_rest() {
     );
     let too_big = http(addr, post(ORIGIN, "/v1", &big)).await;
     assert!(too_big.starts_with("HTTP/1.1 413"), "{too_big}");
+    let unsigned = http(
+        addr,
+        post(ORIGIN, "/v1", r#"{"init_data":"abc","action":"x"}"#),
+    )
+    .await;
+    assert!(unsigned.starts_with("HTTP/1.1 401"), "{unsigned}");
+    let forged = http(addr, post(ORIGIN, "/v1", &page_body("999:other", "x"))).await;
+    assert!(forged.starts_with("HTTP/1.1 401"), "{forged}");
+}
+
+#[tokio::test]
+async fn requests_without_valid_init_data_do_not_use_up_the_rate_limit() {
+    let addr = endpoint().await;
+    for _ in 0..live::RATE_PER_MINUTE + 5 {
+        let bad = http(addr, post(ORIGIN, "/v1", &page_body("999:other", "x"))).await;
+        assert!(bad.starts_with("HTTP/1.1 401"), "{bad}");
+    }
+    let ok = http(addr, post(ORIGIN, "/v1", &page_body(TOKEN, "x"))).await;
+    assert!(ok.starts_with("HTTP/1.1 200"), "{ok}");
+    for _ in 1..live::RATE_PER_MINUTE {
+        http(addr, post(ORIGIN, "/v1", &page_body(TOKEN, "x"))).await;
+    }
+    let over = http(addr, post(ORIGIN, "/v1", &page_body(TOKEN, "x"))).await;
+    assert!(over.starts_with("HTTP/1.1 429"), "{over}");
 }
 
 #[tokio::test]

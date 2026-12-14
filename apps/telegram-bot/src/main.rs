@@ -484,7 +484,12 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
             .await
             .map_err(|e| format!("Mini App endpoint on {addr}: {e}"))?;
         let origin = live::origin_of(base).ok_or("miniapp_url has no origin")?;
-        tokio::spawn(live::serve(listener, origin, api_tx.clone()));
+        tokio::spawn(live::serve(
+            listener,
+            origin,
+            secret.bot_token.clone(),
+            api_tx.clone(),
+        ));
         devicemesh_store::log_line!(
             "Live Mini App endpoint on http://{addr}; Tailscale Funnel publishes it."
         );
