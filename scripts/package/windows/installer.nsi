@@ -56,6 +56,7 @@ Function .onInit
 FunctionEnd
 
 Function PairNow
+    ${DisableX64FSRedirection}
     Exec '${PS} -File "$INSTDIR\devicemesh-pair.ps1" -Pause'
 FunctionEnd
 
@@ -65,6 +66,9 @@ Function un.onInit
 FunctionEnd
 
 Section "Install"
+    ; File system redirection is per thread. With a window, sections run in another thread than
+    ; .onInit, so turn it off here too, or $WINDIR\System32 starts the 32-bit powershell.exe.
+    ${DisableX64FSRedirection}
     ; An upgrade replaces a running binary; the script starts it again if the device is paired.
     nsExec::ExecToLog '${PS} -Command "Stop-Service -Name DeviceMeshAgent -Force -ErrorAction SilentlyContinue"'
     Pop $0
@@ -96,6 +100,7 @@ Section "Install"
 SectionEnd
 
 Section "Uninstall"
+    ${DisableX64FSRedirection}
     ; Removes the service and its user right. The device identity in ProgramData stays (ADR 0016).
     nsExec::ExecToLog '${PS} -File "$INSTDIR\install-agent.ps1" -Uninstall'
     Pop $0

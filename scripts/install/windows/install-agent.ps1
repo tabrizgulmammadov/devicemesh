@@ -21,6 +21,10 @@ trap {
         Add-Content -Encoding UTF8 (Join-Path $env:TEMP "devicemesh-install.log") -ErrorAction SilentlyContinue
     break
 }
+# A 32-bit PowerShell sees "Program Files (x86)" as $env:ProgramFiles and would miss the program.
+if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) {
+    throw "Run this script with the 64-bit PowerShell: $env:WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe"
+}
 
 $Name = "DeviceMeshAgent"
 $Account = "NT SERVICE\$Name"
