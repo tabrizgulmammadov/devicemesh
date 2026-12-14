@@ -595,6 +595,10 @@ jobs:
           $command = (Get-Item "$scheme\shell\open\command").GetValue("")
           if ($command -ne "`"$dir\devicemesh-view.exe`" `"%1`"") { throw "Link command is '$command'." }
           if (-not (Test-Path $viewerLink)) { throw "No Start menu entry for the viewer." }
+          $icon = (Get-Item "$scheme\DefaultIcon").GetValue("")
+          if ($icon -ne "$dir\devicemesh.ico" -or -not (Test-Path $icon)) { throw "Link icon is '$icon'." }
+          $lnkIcon = (New-Object -ComObject WScript.Shell).CreateShortcut($viewerLink).IconLocation
+          if ($lnkIcon -notlike "$dir\devicemesh.ico,*") { throw "Start menu icon is '$lnkIcon'." }
 
           # Remote desktop on and off (ADR 0026 step 7) in a paired device's file: comments and other lines stay,
           # the file keeps the data folder's ACL, and the service account follows the setting (ADR 0027).
@@ -627,7 +631,7 @@ jobs:
           if (Test-Right $sid) { throw "The shutdown right is still granted." }
           if (Test-Path $key) { throw "Uninstall entry still exists." }
           if (Test-Path "$dir\devicemesh-agent.exe") { throw "Binary still exists." }
-          foreach ($f in "devicemesh-desktop.exe", "devicemesh-view.exe", "devicemesh-remote-desktop.ps1") {
+          foreach ($f in "devicemesh-desktop.exe", "devicemesh-view.exe", "devicemesh-remote-desktop.ps1", "devicemesh.ico") {
             if (Test-Path "$dir\$f") { throw "$f still exists." }
           }
           if (Test-Path $scheme) { throw "The devicemesh-view link scheme is still registered." }
