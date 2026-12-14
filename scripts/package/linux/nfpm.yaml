@@ -26,7 +26,8 @@ overrides:
     recommends: [libx11-6, libx11-xcb1, libxcursor1, libxi6, libxkbcommon-x11-0, libfontconfig1]
     suggests: [libegl1, libgl1]
   rpm:
-    depends: [systemd, "polkit >= 121", shadow-utils]
+    # util-linux: runuser for devicemesh-remote-desktop (Debian has it as an essential package).
+    depends: [systemd, "polkit >= 121", shadow-utils, util-linux]
     recommends: [libX11, libX11-xcb, libXcursor, libXi, libxkbcommon-x11, fontconfig]
     suggests: [libglvnd-egl, libglvnd-glx]
 
@@ -42,6 +43,9 @@ contents:
     file_info: {mode: 0755}
   - src: scripts/install/linux/devicemesh-pair.sh
     dst: /usr/bin/devicemesh-pair
+    file_info: {mode: 0755}
+  - src: scripts/install/linux/devicemesh-remote-desktop.sh
+    dst: /usr/bin/devicemesh-remote-desktop
     file_info: {mode: 0755}
   - src: target/pkg/devicemesh-agent.service
     dst: /usr/lib/systemd/system/devicemesh-agent.service

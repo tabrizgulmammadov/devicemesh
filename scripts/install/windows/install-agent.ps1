@@ -7,7 +7,8 @@
 # -Uninstall removes the service and its user right. It keeps the data directory (the device identity).
 # Remote desktop (ADR 0027): with remote_desktop = true in <data>\config.toml the service runs as LocalSystem,
 # because only LocalSystem can start the desktop helper in each session. Otherwise it runs as the virtual account
-# NT SERVICE\DeviceMeshAgent (ADR 0016). After you change that line, run this script again.
+# NT SERVICE\DeviceMeshAgent (ADR 0016). After you change that line, run this script again
+# (devicemesh-remote-desktop.ps1 on|off changes the line and runs it).
 # devicemesh-desktop.exe next to -Binary is copied too.
 # Safe to run again: each step converges to the same end state.
 param(

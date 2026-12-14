@@ -4,6 +4,7 @@
 ; THIRD_PARTY_LICENSES.txt.
 ; Remote desktop (ADR 0026, ADR 0027): the agent starts devicemesh-desktop.exe in each session only when
 ; remote_desktop = true is in its config.toml. The viewer gets a Start menu entry and the devicemesh-view:// links.
+; The unticked option "Allow remote desktop" (/REMOTEDESKTOP=1 in silent mode) runs devicemesh-remote-desktop.ps1 on.
 ; The install steps are in install-agent.ps1 (ADR 0016). Pairing is the last page; silent mode (/S) skips it.
 Unicode true
 ; LZMA is CPL-1.0; zlib keeps it out of the setup file (ADR 0017).
@@ -12,6 +13,8 @@ SetCompressor zlib
 !include MUI2.nsh
 !include LogicLib.nsh
 !include x64.nsh
+!include FileFunc.nsh
+!include Sections.nsh
 
 !define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\DeviceMeshAgent"
 ; The devicemesh-view:// scheme for every user of this computer (Software\Classes is the same in both views).
@@ -45,23 +48,14 @@ VIAddVersionKey "LegalCopyright" "MIT OR Apache-2.0"
 
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_LICENSE "${ROOT}\target\pkg\LICENSE.txt"
+!define MUI_COMPONENTSPAGE_NODESC
+!define MUI_COMPONENTSPAGE_TEXT_TOP "Allow remote desktop lets the owner view or control this computer. It stays off unless you tick it, and the person at the screen is asked before each session."
+!insertmacro MUI_PAGE_COMPONENTS
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
-
-Function .onInit
-    ${IfNot} ${RunningX64}
-        MessageBox MB_ICONSTOP "DeviceMesh Agent needs 64-bit Windows (x86_64)."
-        Abort
-    ${EndIf}
-    ; The setup is 32-bit: without this, powershell.exe would be the 32-bit one with other ProgramFiles.
-    ${DisableX64FSRedirection}
-    SetRegView 64
-    ; The Start menu entry is for every user.
-    SetShellVarContext all
-FunctionEnd
 
 Function PairNow
     ${DisableX64FSRedirection}
@@ -74,7 +68,8 @@ Function un.onInit
     SetShellVarContext all
 FunctionEnd
 
-Section "Install"
+Section "DeviceMesh agent" SecAgent
+    SectionIn RO
     SetShellVarContext all
     ; File system redirection is per thread. With a window, sections run in another thread than
     ; .onInit, so turn it off here too, or $WINDIR\System32 starts the 32-bit powershell.exe.
@@ -89,6 +84,7 @@ Section "Install"
     File "${ROOT}\target\pkg\devicemesh-view.exe"
     File "${ROOT}\scripts\install\windows\install-agent.ps1"
     File "${ROOT}\scripts\install\windows\devicemesh-pair.ps1"
+    File "${ROOT}\scripts\install\windows\devicemesh-remote-desktop.ps1"
     File "${ROOT}\target\pkg\LICENSE.txt"
     File "${ROOT}\target\pkg\THIRD_PARTY_LICENSES.txt"
     WriteUninstaller "$INSTDIR\uninstall.exe"
@@ -117,6 +113,37 @@ Section "Install"
     WriteRegDWORD HKLM "${KEY}" "NoRepair" 1
 SectionEnd
 
+; Unticked by default (ADR 0026): it turns remote desktop on, it never turns it off. The script writes
+; remote_desktop = true into config.toml (pairing keeps it) and runs the service as LocalSystem (ADR 0027).
+Section /o "Allow remote desktop" SecRemoteDesktop
+    ${DisableX64FSRedirection}
+    nsExec::ExecToLog '${PS} -File "$INSTDIR\devicemesh-remote-desktop.ps1" on'
+    Pop $0
+    ${If} $0 != 0
+        Abort "Turning on remote desktop failed (devicemesh-remote-desktop.ps1 exit code $0). See the details above."
+    ${EndIf}
+SectionEnd
+
+Function .onInit
+    ${IfNot} ${RunningX64}
+        MessageBox MB_ICONSTOP "DeviceMesh Agent needs 64-bit Windows (x86_64)."
+        Abort
+    ${EndIf}
+    ; The setup is 32-bit: without this, powershell.exe would be the 32-bit one with other ProgramFiles.
+    ${DisableX64FSRedirection}
+    SetRegView 64
+    ; The Start menu entry is for every user.
+    SetShellVarContext all
+    ; Silent mode has no components page: /REMOTEDESKTOP=1 ticks the option.
+    ${GetParameters} $R0
+    ClearErrors
+    ${GetOptions} $R0 "/REMOTEDESKTOP=" $R1
+    ${IfNot} ${Errors}
+    ${AndIf} $R1 == "1"
+        SectionSetFlags ${SecRemoteDesktop} ${SF_SELECTED}
+    ${EndIf}
+FunctionEnd
+
 Section "Uninstall"
     SetShellVarContext all
     ${DisableX64FSRedirection}
@@ -132,6 +159,7 @@ Section "Uninstall"
     DeleteRegKey HKLM "${SCHEME}"
     Delete "$INSTDIR\install-agent.ps1"
     Delete "$INSTDIR\devicemesh-pair.ps1"
+    Delete "$INSTDIR\devicemesh-remote-desktop.ps1"
     Delete "$INSTDIR\LICENSE.txt"
     Delete "$INSTDIR\THIRD_PARTY_LICENSES.txt"
     Delete "$INSTDIR\uninstall.exe"

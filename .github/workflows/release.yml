@@ -166,6 +166,30 @@ jobs:
           # Without a pairing and without arguments, devicemesh-pair refuses and starts nothing.
           if sudo devicemesh-pair </dev/null; then exit 1; fi
           if systemctl is-active --quiet devicemesh-agent.service; then exit 1; fi
+          # Remote desktop on and off (ADR 0026 step 7). Off by default: no config.toml before pairing.
+          cfg=/var/lib/devicemesh/config.toml
+          sudo test ! -e $cfg
+          if sudo devicemesh-remote-desktop maybe; then exit 1; fi
+          if sudo devicemesh-remote-desktop on --consent yes; then exit 1; fi
+          sudo test ! -e $cfg
+          # Before pairing it writes only its lines, with the owner and mode that pairing gives the file.
+          sudo devicemesh-remote-desktop on
+          test "$(sudo cat $cfg)" = "remote_desktop = true"
+          test "$(sudo stat -c %a:%U $cfg)" = 600:_devicemesh
+          # A paired device's file: comments, other lines, owner and mode stay.
+          printf '# kept\nalias = "PC"\nremote_desktop = true # old\n\n[table]\nk = 1\n' | sudo tee $cfg >/dev/null
+          sudo chown _devicemesh:_devicemesh $cfg
+          sudo chmod 640 $cfg
+          sudo devicemesh-remote-desktop off --consent allow
+          test "$(sudo cat $cfg)" = "$(printf '# kept\nalias = "PC"\nremote_desktop = false\n\nremote_desktop_consent = "allow"\n[table]\nk = 1')"
+          test "$(sudo stat -c %a:%U $cfg)" = 640:_devicemesh
+          sudo devicemesh-remote-desktop on --consent ask
+          sudo grep -qx 'remote_desktop = true' $cfg
+          sudo grep -qx 'remote_desktop_consent = "ask"' $cfg
+          sudo cat $cfg | python3 -c 'import sys, tomllib; tomllib.load(sys.stdin.buffer)'
+          # Not paired: a stopped agent stays stopped (a running one is restarted).
+          if systemctl is-active --quiet devicemesh-agent.service; then exit 1; fi
+          sudo rm $cfg
           # Install again (upgrade path), then remove: the identity folder stays.
           sudo apt-get install -y --reinstall ./dist/*.deb
           sudo apt-get remove -y devicemesh-agent
@@ -173,6 +197,7 @@ jobs:
           test ! -e /usr/lib/systemd/system/devicemesh-agent.service
           test ! -e /usr/bin/devicemesh-desktop
           test ! -e /usr/bin/devicemesh-view
+          test ! -e /usr/bin/devicemesh-remote-desktop
           test ! -e /usr/libexec/devicemesh/desktop-autostart
           test ! -e /usr/share/applications/devicemesh-view.desktop
           if grep -q 'devicemesh-view' /usr/share/applications/mimeinfo.cache; then exit 1; fi
@@ -199,11 +224,22 @@ jobs:
             test -f /etc/xdg/autostart/devicemesh-desktop.desktop
             test -f /usr/share/applications/devicemesh-view.desktop
             rpm -q --recommends devicemesh-agent | grep -qx libxkbcommon-x11
+            # Remote desktop on and off without systemd (ADR 0026 step 7).
+            cfg=/var/lib/devicemesh/config.toml
+            devicemesh-remote-desktop on --consent allow
+            test "$(stat -c %a:%U $cfg)" = 600:_devicemesh
+            grep -qx "remote_desktop = true" $cfg
+            grep -qx "remote_desktop_consent = \"allow\"" $cfg
+            devicemesh-remote-desktop off
+            grep -qx "remote_desktop = false" $cfg
+            grep -qx "remote_desktop_consent = \"allow\"" $cfg
+            rm $cfg
             dnf reinstall -y /dist/*.rpm
             dnf remove -y devicemesh-agent
             test ! -e /usr/bin/devicemesh-agent
             test ! -e /usr/bin/devicemesh-desktop
             test ! -e /usr/bin/devicemesh-view
+            test ! -e /usr/bin/devicemesh-remote-desktop
             test ! -e /etc/xdg/autostart/devicemesh-desktop.desktop
             test ! -e /usr/share/applications/devicemesh-view.desktop
             test -d /var/lib/devicemesh'
@@ -259,6 +295,7 @@ jobs:
           plutil -lint scripts/install/macos/devicemesh.desktop.plist
           install -m 0644 scripts/install/macos/devicemesh.desktop.plist "$root/Library/LaunchAgents/"
           install -m 0755 scripts/install/macos/devicemesh-pair.sh "$root/usr/local/bin/devicemesh-pair"
+          install -m 0755 scripts/install/macos/devicemesh-remote-desktop.sh "$root/usr/local/bin/devicemesh-remote-desktop"
           install -m 0755 scripts/install/macos/uninstall.sh "$root/usr/local/bin/devicemesh-uninstall"
           install -m 0644 scripts/install/macos/devicemesh.agent.plist "$root/usr/local/share/devicemesh/"
           install -m 0644 LICENSE-MIT LICENSE-APACHE target/pkg/THIRD_PARTY_LICENSES.txt \
@@ -313,6 +350,23 @@ jobs:
           test ! -e /Library/LaunchDaemons/devicemesh.agent.plist
           if sudo launchctl print system/devicemesh.agent >/dev/null 2>&1; then exit 1; fi
           if sudo devicemesh-pair </dev/null; then exit 1; fi
+          # Remote desktop on and off (ADR 0026 step 7). Off by default: no config.toml before pairing.
+          cfg="$data/config.toml"
+          sudo test ! -e "$cfg"
+          if sudo devicemesh-remote-desktop maybe; then exit 1; fi
+          sudo devicemesh-remote-desktop on --consent allow
+          test "$(sudo cat "$cfg")" = "$(printf 'remote_desktop = true\nremote_desktop_consent = "allow"')"
+          test "$(sudo stat -f %Lp:%Su "$cfg")" = 600:_devicemesh
+          # A paired device's file: comments, other lines, owner and mode stay.
+          printf '# kept\nalias = "PC"\nremote_desktop = true\n[table]\nk = 1\n' | sudo tee "$cfg" >/dev/null
+          sudo chown _devicemesh:_devicemesh "$cfg"
+          sudo chmod 640 "$cfg"
+          sudo devicemesh-remote-desktop off
+          test "$(sudo cat "$cfg")" = "$(printf '# kept\nalias = "PC"\nremote_desktop = false\n[table]\nk = 1')"
+          test "$(sudo stat -f %Lp:%Su "$cfg")" = 640:_devicemesh
+          # Not paired: the daemon is not loaded, so nothing starts.
+          if sudo launchctl print system/devicemesh.agent >/dev/null 2>&1; then exit 1; fi
+          sudo rm "$cfg"
           pkgutil --pkg-info "$PKG_ID"
           # Install again (upgrade path), then remove: the identity folder stays.
           sudo installer -pkg "$pkg" -target /
@@ -320,6 +374,7 @@ jobs:
           test ! -e /usr/local/bin/devicemesh-agent
           test ! -e /usr/local/bin/devicemesh-desktop
           test ! -e /usr/local/bin/devicemesh-view
+          test ! -e /usr/local/bin/devicemesh-remote-desktop
           test ! -e /Library/LaunchAgents/devicemesh.desktop.plist
           test ! -e /var/run/devicemesh
           test ! -e /Library/LaunchDaemons/devicemesh.rundir.plist
@@ -375,11 +430,28 @@ jobs:
           $dir = Join-Path $env:ProgramFiles "DeviceMesh"
           $key = "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\DeviceMeshAgent"
           $data = Join-Path $env:ProgramData "DeviceMesh\agent"
+          $cfg = Join-Path $data "config.toml"
           $scheme = "HKLM:\Software\Classes\devicemesh-view"
           $viewerLink = Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\Programs\DeviceMesh Viewer.lnk"
           function Test-Right([string]$Sid) {
             secedit.exe /export /cfg "$env:RUNNER_TEMP\rights.inf" /areas USER_RIGHTS | Out-Null
             [bool](Select-String -Path "$env:RUNNER_TEMP\rights.inf" -Pattern "^SeShutdownPrivilege\s*=.*(\*$Sid|DeviceMeshAgent)")
+          }
+          function Test-Account([string]$Account, [bool]$Tcb) {
+            $svc = Get-CimInstance Win32_Service -Filter "Name='DeviceMeshAgent'"
+            if ($svc.StartName -ne $Account) { throw "Service account is $($svc.StartName), expected $Account." }
+            # Not paired: the service stays stopped.
+            if ($svc.State -ne "Stopped") { throw "Service is $($svc.State)." }
+            if ([bool](sc.exe qprivs DeviceMeshAgent | Select-String "SeTcbPrivilege") -ne $Tcb) { throw "SeTcbPrivilege is not $Tcb." }
+          }
+          function Test-Config([string]$Want) {
+            $text = [IO.File]::ReadAllText($cfg)
+            if ($text -cne $Want) { throw "config.toml is '$text', expected '$Want'." }
+          }
+          function Invoke-RemoteDesktop([string[]]$Arguments) {
+            & "$env:WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass `
+              -File "$dir\devicemesh-remote-desktop.ps1" @Arguments
+            if ($LASTEXITCODE -ne 0) { throw "devicemesh-remote-desktop.ps1 $Arguments exit code $LASTEXITCODE" }
           }
           function Invoke-Setup([string]$File, [string[]]$Arguments) {
             $p = Start-Process -FilePath $File -ArgumentList $Arguments -Wait -PassThru
@@ -397,6 +469,8 @@ jobs:
           Invoke-Setup $setup @("/S")
           $svc = Get-CimInstance Win32_Service -Filter "Name='DeviceMeshAgent'"
           if ($svc.StartName -ne "NT SERVICE\DeviceMeshAgent") { throw "Service account is $($svc.StartName)." }
+          # Remote desktop is off by default: no config.toml before pairing.
+          if (Test-Path $cfg) { throw "The setup wrote config.toml." }
           # Registered, not started: manual start until devicemesh-pair.ps1 (ADR 0017).
           if ($svc.StartMode -ne "Manual" -or $svc.State -ne "Stopped") { throw "Service is $($svc.StartMode), $($svc.State)." }
           if (-not (sc.exe qprivs DeviceMeshAgent | Select-String "SeShutdownPrivilege")) { throw "No SeShutdownPrivilege." }
@@ -418,14 +492,38 @@ jobs:
           if ($command -ne "`"$dir\devicemesh-view.exe`" `"%1`"") { throw "Link command is '$command'." }
           if (-not (Test-Path $viewerLink)) { throw "No Start menu entry for the viewer." }
 
-          # Install again (upgrade path), then uninstall: the identity folder stays.
+          # Remote desktop on and off (ADR 0026 step 7) in a paired device's file: comments and other lines stay,
+          # the file keeps the data folder's ACL, and the service account follows the setting (ADR 0027).
+          & "$env:WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass `
+            -File "$dir\devicemesh-remote-desktop.ps1" maybe 2>$null
+          if ($LASTEXITCODE -eq 0) { throw "devicemesh-remote-desktop.ps1 took an unknown state." }
+          [IO.File]::WriteAllText($cfg, "# kept`nalias = `"PC`"`n[table]`nk = 1`n")
+          $acl = (Get-Acl $cfg).AccessToString
+          Invoke-RemoteDesktop @("on", "-Consent", "allow")
+          Test-Config "# kept`nalias = `"PC`"`nremote_desktop = true`nremote_desktop_consent = `"allow`"`n[table]`nk = 1`n"
+          if ((Get-Acl $cfg).AccessToString -ne $acl) { throw "The config.toml ACL changed." }
+          Test-Account "LocalSystem" $true
+          Invoke-RemoteDesktop @("off")
+          Test-Config "# kept`nalias = `"PC`"`nremote_desktop = false`nremote_desktop_consent = `"allow`"`n[table]`nk = 1`n"
+          if ((Get-Acl $cfg).AccessToString -ne $acl) { throw "The config.toml ACL changed." }
+          Test-Account "NT SERVICE\DeviceMeshAgent" $false
+          Remove-Item $cfg
+
+          # Install again (upgrade path) with "Allow remote desktop" before pairing: config.toml gets only the
+          # line, which pairing keeps. A later setup without the option leaves it on. Then uninstall: the
+          # identity folder stays.
+          Invoke-Setup $setup @("/S", "/REMOTEDESKTOP=1")
+          Test-Config "remote_desktop = true`n"
+          Test-Account "LocalSystem" $true
           Invoke-Setup $setup @("/S")
+          Test-Config "remote_desktop = true`n"
+          Test-Account "LocalSystem" $true
           Invoke-Setup "$dir\uninstall.exe" @("/S", "_?=$dir")
           if (Get-Service -Name DeviceMeshAgent -ErrorAction SilentlyContinue) { throw "Service still exists." }
           if (Test-Right $sid) { throw "The shutdown right is still granted." }
           if (Test-Path $key) { throw "Uninstall entry still exists." }
           if (Test-Path "$dir\devicemesh-agent.exe") { throw "Binary still exists." }
-          foreach ($f in "devicemesh-desktop.exe", "devicemesh-view.exe") {
+          foreach ($f in "devicemesh-desktop.exe", "devicemesh-view.exe", "devicemesh-remote-desktop.ps1") {
             if (Test-Path "$dir\$f") { throw "$f still exists." }
           }
           if (Test-Path $scheme) { throw "The devicemesh-view link scheme is still registered." }
