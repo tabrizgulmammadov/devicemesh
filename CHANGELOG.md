@@ -31,6 +31,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 - CI: a newer `ci` run on the same branch or pull request cancels the older one.
 - macOS: the desktop helper socket folder `/var/run/devicemesh` comes back after a restart. macOS empties `/var/run` at every boot, so the agent could not make its helper socket until `setup.sh` ran again. `setup.sh` now installs the root LaunchDaemon `devicemesh.rundir`, which makes the folder at each boot, and `devicemesh-uninstall` removes it. With `remote_desktop` on, an agent that cannot make its socket at start (on any Unix) logs it once and tries again every 2 s for 60 s instead of giving up.
 - CI: a manual `desktop-measure` workflow runs the remote desktop spike on Windows, macOS and Linux (Xvfb). The spike prints an error line for a measure that fails, in place of a panic.
+- Windows desktop helper: the agent starts `devicemesh-desktop.exe` with only `SeChangeNotifyPrivilege` in its token. Every other privilege the agent's LocalSystem token holds, such as `SeTcbPrivilege`, `SeAssignPrimaryTokenPrivilege` and `SeDebugPrivilege`, is removed before the helper starts and cannot be enabled again; the helper still runs as SYSTEM, so it can still reach the sign-in and lock screen. If a privilege cannot be removed, the helper is not started.
 
 ### Fixed
 
