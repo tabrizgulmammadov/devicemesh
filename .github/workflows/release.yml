@@ -222,10 +222,14 @@ jobs:
         include:
           - target: aarch64-apple-darwin
             arch: arm64
-          # Cross build on the Apple silicon runner (ADR 0017).
+            runner: macos-latest
+          # Native build and install test on the Intel image (ADR 0017). It also keeps one job off
+          # the arm64 pool, which was full on 2026-12-14.
           - target: x86_64-apple-darwin
             arch: x86_64
-    runs-on: macos-latest
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
       PKG_ID: io.github.tabrizgulmammadov.devicemesh.agent

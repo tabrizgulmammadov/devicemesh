@@ -22,8 +22,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        # macOS on the Intel image: on 2026-12-14 GitHub's Apple silicon (arm64) pool was full, and
+        # `macos-latest` jobs were cancelled with "The job was not acquired by Runner of type hosted
+        # even after multiple attempts". The Intel pool is separate. The arm64 build still runs in
+        # the release workflow.
+        os: [windows-latest, ubuntu-latest, macos-15-intel]
     runs-on: ${{ matrix.os }}
+    # A stuck job ends here, not after GitHub's 6 hours.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch, 2026-12-14
