@@ -230,3 +230,34 @@ fn remote_desktop_consent_is_ask_unless_config_toml_says_allow() {
         }
     }
 }
+
+#[test]
+fn pairing_keeps_the_remote_desktop_lines_written_before_it() {
+    // devicemesh-remote-desktop and the setup's "Allow remote desktop" may run before pairing.
+    let paths = Paths::new(temp_dir());
+    std::fs::create_dir_all(&paths.dir).unwrap();
+    std::fs::write(
+        paths.config(),
+        "# set at install\nremote_desktop = true\nremote_desktop_consent = \"allow\"\n",
+    )
+    .unwrap();
+    let text = code().encode();
+    pair(&paths, input(&text)).unwrap();
+    let config = load(&paths).unwrap().1;
+    assert!(config.remote_desktop);
+    assert_eq!(config.remote_desktop_consent, Consent::Allow);
+
+    // A file that is not TOML stops pairing before the identity is made.
+    let paths = Paths::new(temp_dir());
+    std::fs::create_dir_all(&paths.dir).unwrap();
+    std::fs::write(paths.config(), "remote_desktop = maybe\n").unwrap();
+    assert!(pair(&paths, input(&text)).is_err());
+    assert!(!paths.secret().exists());
+
+    // Without a file, remote desktop stays off.
+    let paths = Paths::new(temp_dir());
+    pair(&paths, input(&text)).unwrap();
+    let config = load(&paths).unwrap().1;
+    assert!(!config.remote_desktop);
+    assert_eq!(config.remote_desktop_consent, Consent::Ask);
+}

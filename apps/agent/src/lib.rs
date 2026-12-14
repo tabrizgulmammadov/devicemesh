@@ -250,6 +250,7 @@ pub fn pair(paths: &Paths, input: PairInput<'_>) -> Result<PairOutput, AgentErro
             paths.dir.display()
         )));
     }
+    let preset = remote_desktop_before_pairing(paths)?;
     std::fs::create_dir_all(&paths.dir).map_err(StoreError::Io)?;
 
     let key = generate_signing_key()?;
@@ -274,8 +275,8 @@ pub fn pair(paths: &Paths, input: PairInput<'_>) -> Result<PairOutput, AgentErro
         listen_port: default_port(),
         stun_servers: default_stun(),
         relay_url: None,
-        remote_desktop: false,
-        remote_desktop_consent: Consent::Ask,
+        remote_desktop: preset.remote_desktop,
+        remote_desktop_consent: preset.remote_desktop_consent,
     };
     let toml = toml::to_string(&config).map_err(|e| AgentError::Usage(e.to_string()))?;
     write_atomic(&paths.config(), toml.as_bytes())?;
@@ -311,6 +312,25 @@ pub fn pair(paths: &Paths, input: PairInput<'_>) -> Result<PairOutput, AgentErro
         fingerprint: fingerprint(&public),
         controller_fingerprint: fingerprint(&code.controller_key),
     })
+}
+
+/// The remote desktop lines of a `config.toml` written before pairing (`devicemesh-remote-desktop` or the
+/// setup's "Allow remote desktop", ADR 0026 step 7). Pairing writes a new file and keeps only these two.
+#[derive(Default, Deserialize)]
+struct RemoteDesktopLines {
+    #[serde(default)]
+    remote_desktop: bool,
+    #[serde(default)]
+    remote_desktop_consent: Consent,
+}
+
+fn remote_desktop_before_pairing(paths: &Paths) -> Result<RemoteDesktopLines, AgentError> {
+    match std::fs::read_to_string(paths.config()) {
+        Ok(text) => toml::from_str(&text)
+            .map_err(|e| AgentError::Usage(format!("{}: {e}", paths.config().display()))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(RemoteDesktopLines::default()),
+        Err(e) => Err(StoreError::Io(e).into()),
+    }
 }
 
 pub(crate) fn queue(paths: &Paths, item: OutboxItem) -> Result<(), AgentError> {

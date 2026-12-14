@@ -19,7 +19,8 @@ rm -rf "/Library/Application Support/DeviceMesh/update"
 rm -f /Library/LaunchDaemons/$label.plist /Library/LaunchDaemons/devicemesh.update.plist \
     /Library/LaunchDaemons/devicemesh.rundir.plist /etc/sudoers.d/devicemesh \
     /Library/LaunchAgents/devicemesh.desktop.plist /usr/local/bin/devicemesh-agent /usr/local/bin/devicemesh-pair \
-    /usr/local/bin/devicemesh-uninstall /usr/local/bin/devicemesh-desktop /usr/local/bin/devicemesh-view
+    /usr/local/bin/devicemesh-uninstall /usr/local/bin/devicemesh-desktop /usr/local/bin/devicemesh-view \
+    /usr/local/bin/devicemesh-remote-desktop
 rm -rf /usr/local/share/devicemesh /usr/local/share/doc/devicemesh-agent
 pkgutil --forget io.github.tabrizgulmammadov.devicemesh.agent >/dev/null 2>&1 || true
 echo "devicemesh-agent removed. The device identity stays in $data; revoke the device in Telegram before you delete it."
