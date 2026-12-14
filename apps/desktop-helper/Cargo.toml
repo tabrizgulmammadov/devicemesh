@@ -1,0 +1,45 @@
+# Outside the main workspace for now, with its own lock file: `xcap` (Windows and macOS) brings
+# `target-lexicon` (Apache-2.0 WITH LLVM-exception) through its Linux dependencies, and
+# `cargo deny check` counts those for every target. It joins the workspace when deny.toml has an
+# exception for that crate (docs/adr/0027-desktop-helper-pipe.md, Progress).
+# Checks: run cargo fmt, clippy, test and deny in this directory (docs/DEVELOPMENT.md).
+[package]
+name = "devicemesh-desktop"
+version = "0.1.1"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+rust-version = "1.100"
+description = "Desktop helper of DeviceMesh: runs in a user's session, captures a monitor as tiles and applies input for the agent."
+authors = ["Tabriz Gulmammadov"]
+repository = "https://github.com/tabrizgulmammadov/devicemesh"
+publish = false
+keywords = ["remote-desktop", "devices", "self-hosted"]
+categories = ["command-line-utilities"]
+
+[dependencies]
+devicemesh-protocol = { version = "0.1.1", path = "../../crates/protocol" }
+tokio = { version = "1.54.1", features = ["rt", "macros", "time", "sync", "io-util", "net"] }
+zstd = { version = "0.14.5", default-features = false }
+
+# Linux: X11 through the X protocol in Rust (one connection, XTEST for input). No C library and
+# no system package at build time. xcap and enigo are not used here: on Linux xcap always pulls
+# PipeWire and Wayland (C libraries, `target-lexicon` at build time) and enigo links libxkbcommon.
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+x11rb = { version = "0.13.2", features = ["randr", "xtest"] }
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+xcap = "0.10.1"
+enigo = { version = "0.6.1", default-features = false }
+
+[dev-dependencies]
+tokio = { version = "1.54.1", features = ["test-util"] }
+
+[workspace]
+
+# The same lints as the main workspace.
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
