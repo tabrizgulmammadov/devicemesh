@@ -1,4 +1,4 @@
-# Copy a signed release from the private repository to devicemesh-releases, by hand
+# Copy a signed release from the source repository to devicemesh-releases, by hand
 # (owner decision of 2026-12-14, docs/RELEASE_REPOSITORY.md). Windows.
 #   powershell -ExecutionPolicy Bypass -File scripts\release\publish-release.ps1 0.1.0
 # Needs: gh (signed in), minisign 2, this repository with docs\minisign.pub.
@@ -11,7 +11,14 @@ if ($v -notmatch '^\d+\.\d+\.\d+$') { throw 'The version must be X.Y.Z.' }
 $pub = Join-Path $PSScriptRoot '..\..\docs\minisign.pub'
 if (-not (Test-Path $pub)) { throw "$pub is missing." }
 $pub = (Resolve-Path $pub).Path
-if (-not ((minisign -v 2>&1 | Out-String) -match '^minisign 2')) { throw 'minisign 2 is needed (docs\RELEASE_KEY.md).' }
+# winget puts minisign in its Links folder, which an already open window does not have in PATH yet.
+$minisign = (Get-Command minisign -ErrorAction SilentlyContinue).Source
+if (-not $minisign) {
+    $linked = Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links\minisign.exe'
+    if (Test-Path $linked) { $minisign = $linked }
+}
+if (-not $minisign) { throw 'minisign is not installed. Run: winget install jedisct1.minisign, then open a new PowerShell window.' }
+if (-not ((& $minisign -v 2>&1 | Out-String) -match '^minisign 2')) { throw "$minisign is not minisign 2 (docs\RELEASE_KEY.md)." }
 
 $dir = Join-Path ([IO.Path]::GetTempPath()) "dm-release-$v-$(Get-Random)"
 New-Item -ItemType Directory -Path $dir | Out-Null
@@ -20,7 +27,7 @@ if ($LASTEXITCODE -ne 0) { throw "Download of v$v failed." }
 
 $files = @(Get-ChildItem -File -Path $dir | Where-Object { $_.Extension -ne '.minisig2' -and $_.Extension -ne '.minisig' })
 foreach ($f in $files) {
-    minisign -V -q -m $f.FullName -p $pub
+    & $minisign -V -q -m $f.FullName -p $pub
     if ($LASTEXITCODE -ne 0) { throw "The signature of $($f.Name) does not verify. Nothing was published." }
     Write-Host "verified: $($f.Name)"
 }

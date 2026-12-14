@@ -1,5 +1,5 @@
 #!/bin/sh
-# Copy a signed release from the private repository to devicemesh-releases, by hand
+# Copy a signed release from the source repository to devicemesh-releases, by hand
 # (owner decision of 2026-12-14, docs/RELEASE_REPOSITORY.md). Linux and macOS.
 #   sh scripts/release/publish-release.sh 0.1.0
 # Needs: gh (signed in), minisign 2, this repository with docs/minisign.pub.
