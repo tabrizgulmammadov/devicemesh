@@ -15,6 +15,12 @@ param(
     [switch]$Uninstall
 )
 $ErrorActionPreference = "Stop"
+# A silent setup shows no details, so the first error also goes to %TEMP%\devicemesh-install.log.
+trap {
+    "$(Get-Date -Format o) $_`r`n$($_.ScriptStackTrace)" |
+        Add-Content -Encoding UTF8 (Join-Path $env:TEMP "devicemesh-install.log") -ErrorAction SilentlyContinue
+    break
+}
 
 $Name = "DeviceMeshAgent"
 $Account = "NT SERVICE\$Name"
