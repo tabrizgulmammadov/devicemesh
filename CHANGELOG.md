@@ -22,6 +22,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 - Signed `Update(version)` command (ADR 0024): the agent downloads the release file and its signature for its OS and CPU from `devicemesh-releases` over HTTPS, checks them with the built-in release key, leaves them in `DATA/update` and starts the helper. An older agent cannot read the command.
 - `/update NAME X.Y.Z` (ADR 0024): asks first like `/restart`, then sends the signed `Update` command. The bot waits up to 16 minutes for this answer.
 - Update button in `/menu` (ADR 0024, ADR 0025): "Update to X.Y.Z" when the newest release in `devicemesh-releases` is newer than the device agent. The bot reads that version every 6 hours. The Mini App device sheet shows the same button.
+- Update report (ADR 0024): after an update the bot checks the agent version quietly every few minutes and says when the device runs the new version, or that it did not within 20 minutes.
 
 ### Changed
 

@@ -531,6 +531,10 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
         let polled = tokio::select! {
             r = tg.get_updates(bot.offset()) => r,
             () = next_mail_read(&mut mail_tick, &new_mail) => {
+                for (chat, note) in bot.update_checks(now_ms())? {
+                    outbox.push(chat, note, Keys::App);
+                }
+                start_dials(&mut bot, &controllers, &done_tx);
                 poll_mail(paths, &config, &secret, &mut bot, &mut outbox, &mut labels).await?;
                 send_all(&tg, &config, &mut bot, &mut outbox).await?;
                 delete_closed_codes(&tg, &mut bot).await;
@@ -549,7 +553,9 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
                     None => None,
                 };
                 let text = bot.finish_dial(&d, result, now_ms())?;
-                if bot.awaits_result(d.command_id) {
+                // Empty: a version check that found nothing new (ADR 0024).
+                if text.is_empty() {
+                } else if bot.awaits_result(d.command_id) {
                     outbox.push_op(d.chat_id, text, Keys::App, d.command_id);
                 } else {
                     outbox.push(d.chat_id, text, Keys::App);
