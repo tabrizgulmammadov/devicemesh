@@ -2,7 +2,7 @@
 
 Everything that is still open and that the cloud workspace cannot do. It needs your accounts, your decisions or real devices and networks. State on 2026-12-14.
 
-Do the parts in order: each part needs the parts before it. After each step, send the result (the output, a screenshot or "done"). The result goes into `docs/TESTING.md` and this file.
+✅ marks a finished step. Do the parts in order: each part needs the parts before it. After each step, send the result (the output, a screenshot or "done"). The result goes into `docs/TESTING.md` and this file.
 
 ```mermaid
 flowchart LR
@@ -29,21 +29,21 @@ flowchart LR
 
 Each decision only needs your answer in the chat.
 
-1. **Self-update install rights (ADR 0024).** Decided on 2026-12-14: a separate update helper (A). Nothing to do here. Its real-device tests come to section 7 when it is built.
-2. **How release files reach `devicemesh-releases`.** Decided on 2026-12-14: A, by hand. The commands are in [RELEASE_REPOSITORY.md](RELEASE_REPOSITORY.md), Publish a release by hand. The options were:
+1. ✅ **Self-update install rights (ADR 0024).** Decided on 2026-12-14: a separate update helper (A). Nothing to do here. Its real-device tests come to section 7 when it is built.
+2. ✅ **How release files reach `devicemesh-releases`.** Decided on 2026-12-14: A, by hand. The commands are in [RELEASE_REPOSITORY.md](RELEASE_REPOSITORY.md), Publish a release by hand. The options were:
    - **A. By hand (recommended to start).** After each release: download the files of the source repository's release, then upload them: `gh release create vX.Y.Z FILES --repo tabrizgulmammadov/devicemesh-releases --title "DeviceMesh agent X.Y.Z"`. No new secret.
    - **B. By the workflow.** A fine-grained token with "Contents: Read and write" on `devicemesh-releases` only, saved as a secret in the source repository. The workflow then uploads too. One more secret to protect.
 
 ## 2. Accounts and settings
 
-1. **GitHub Actions billing.** Not needed any more. CI stopped on billing from 2026-12-13 while the repository was private. The owner made it public on 2026-12-14, and standard GitHub-hosted runners are free for public repositories. Check: the last `ci` run on `main` is green on Windows, Linux and macOS.
+1. ✅ **GitHub Actions billing.** Done on 2026-12-14, not needed any more. CI stopped on billing from 2026-12-13 while the repository was private. The owner made it public on 2026-12-14, and standard GitHub-hosted runners are free for public repositories. Checked on 2026-12-14: `ci` on `main` is green on Windows, Linux and macOS (run 49226674737).
    - Recommended for a public repository: Settings, Actions, General, "Fork pull request workflows from outside collaborators": "Require approval for all external contributors". (Menu names not verified on your account.)
-2. **`devicemesh-releases` settings.** Done on 2026-12-14; see the state in [RELEASE_REPOSITORY.md](RELEASE_REPOSITORY.md). Only Actions, collaborators and secrets cannot be checked from here. The steps, kept for reference: follow the checklist in [RELEASE_REPOSITORY.md](RELEASE_REPOSITORY.md), items 1 to 8. Also:
+2. ✅ **`devicemesh-releases` settings.** Done on 2026-12-14; see the state in [RELEASE_REPOSITORY.md](RELEASE_REPOSITORY.md). Only Actions, collaborators and secrets cannot be checked from here. The steps, kept for reference: follow the checklist in [RELEASE_REPOSITORY.md](RELEASE_REPOSITORY.md), items 1 to 8. Also:
    - Repository page, About (gear icon): description `Signed release files of DeviceMesh for Windows, Linux and macOS. One release per version. Verify each file with minisign before you install it. No source code.` Topics: `devicemesh`, `releases`, `minisign`, `signed-releases`, `windows`, `linux`, `macos`.
    - Settings, Code security: turn on "Private vulnerability reporting". Its `SECURITY.md` points to it.
    - Check: send "done"; the settings that can be read are checked again from here.
-3. **Release key.** Public key done on 2026-12-14: `docs/minisign.pub`, minisign 2 SLH-DSA, key ID `CBA80A1DE11D3C70`. The secret `MINISIGN_KEY` holds the private key of this pair, and an offline backup exists. The first pair of the same day was replaced before any release, because its private key had no backup. Follow [RELEASE_KEY.md](RELEASE_KEY.md) for your OS. Then send the content of `minisign.pub` (the public key only, never `minisign.key`). It goes into `docs/minisign.pub` and the README of `devicemesh-releases`.
-4. **First release** (after 2.1 and 2.3). On `main`: `git tag v0.1.0 && git push origin v0.1.0`. Check: the `release` workflow is green and the release has five packages, their signature files (`.minisig2`, or `.minisig` with an Ed25519 key), `SHA256SUMS` and its signature. Then publish them in `devicemesh-releases` as decision 1.2 says.
+3. ✅ **Release key.** Public key done on 2026-12-14: `docs/minisign.pub`, minisign 2 SLH-DSA, key ID `CBA80A1DE11D3C70`. The secret `MINISIGN_KEY` holds the private key of this pair, and an offline backup exists. The first pair of the same day was replaced before any release, because its private key had no backup. Follow [RELEASE_KEY.md](RELEASE_KEY.md) for your OS. Then send the content of `minisign.pub` (the public key only, never `minisign.key`). It goes into `docs/minisign.pub` and the README of `devicemesh-releases`.
+4. **First release** (after 2.1 and 2.3). In progress on 2026-12-14: the first `v0.1.0` tag ran the `release` workflow (run 49228681220); the Windows upgrade install failed, fixed in #96. Move the tag to the fixed `main`: `gh api -X DELETE repos/tabrizgulmammadov/devicemesh/git/refs/tags/v0.1.0`, then `gh api repos/tabrizgulmammadov/devicemesh/git/refs -f ref=refs/tags/v0.1.0 -f sha=<main commit>`. Check: the `release` workflow is green and the release has five packages, their signature files (`.minisig2`, or `.minisig` with an Ed25519 key), `SHA256SUMS` and its signature. Then publish them in `devicemesh-releases` as decision 1.2 says.
 
 ## 3. Bot host
 
