@@ -1,6 +1,6 @@
 # Security audit
 
-Status: findings from a code review of `main` at commit `26e3097` (2026-12-14).
+Status: findings from a code review of `main` at commit `7f64ffc` (2026-12-14).
 The refactor work fixes these findings. Each fix closes its row here.
 
 This document lists what is wrong today. The design and the accepted risks stay in
@@ -9,7 +9,7 @@ This document lists what is wrong today. The design and the accepted risks stay 
 ## Result
 
 - No critical finding. No high finding.
-- 5 medium findings, 8 low findings, 7 notes.
+- 4 medium findings, 9 low findings, 7 notes.
 - `cargo audit`: 0 vulnerabilities in 462 crates. 2 warnings for unmaintained crates.
 - `cargo deny check`: advisories, bans, licenses and sources pass.
 - `cargo clippy --workspace --all-targets --locked -- -D warnings`: pass.
@@ -43,7 +43,6 @@ connection, local files, and the release pipeline.
 | M2 | Medium | `apps/telegram-bot/src/main.rs:112-141`, `apps/telegram-bot/src/lib.rs:1305`, `881`, `1337` | The live Mini App gets the pairing code in its response. |
 | M3 | Medium | `apps/telegram-bot/src/mail.rs:289`, `docs/adr/0004-device-identity-and-pairing.md:66`, `docs/THREAT_MODEL.md` T1/T11 | Anyone can put mail in the bot's queue. The docs say a mail proves the app password. |
 | M4 | Medium | `.github/workflows/release.yml:25-235`, `ci.yml`, `bot-service.yml` | Actions use mutable tags in jobs whose output gets signed. |
-| M5 | Medium | `.github/workflows/release.yml:351` | Release signatures have no version and no target in the trusted comment. |
 | L1 | Low | `apps/telegram-bot/src/registry.rs:65`, `249` | Held events for a pending device have no limit and go to `state.json`. |
 | L2 | Low | `crates/store/src/lib.rs:188`, `255-261`, `crates/store/src/log.rs:67` | Private files can get a wrong mode. Journals and logs have no 0600 mode. |
 | L3 | Low | `devicemesh-releases` `README.md:25-26`, `76` | The public releases README states controls that are not on. |
@@ -52,6 +51,7 @@ connection, local files, and the release pipeline.
 | L6 | Low | `apps/telegram-bot/src/lib.rs:787` | `/start <token>` moves the owner with no message to the old owner chat. |
 | L7 | Low | `scripts/install/linux/devicemesh-pair.sh:45`, macOS and Windows pair scripts | The pairing code is on the command line. |
 | L8 | Low | `apps/agent/src/main.rs:203-204` | `pair` does not show the controller fingerprint. |
+| L9 | Low | `crates/release/src/lib.rs` `accept` | The caller gives the file name and the version as two values. They can disagree. |
 
 ### M1. Old private keys stay on disk after rotation
 
@@ -108,18 +108,6 @@ build that produces signed release files.
 Fix plan: pin each action to a full commit SHA with the tag in a comment.
 Dependabot already watches `github-actions` and keeps the pins current.
 
-### M5. Signatures do not bind version and target
-
-The Sign step runs `minisign -S -s "$key" -m $files SHA256SUMS` with the default trusted comment.
-The releases README and ADR 0024 step 2 expect file name, version and target in the trusted comment.
-
-Impact: when self-update ships, an older signed file or a file for another target passes the
-signature check (downgrade, substitution).
-
-Fix plan:
-1. Sign each file with `-t "file:<name> version:<version> target:<target>"`.
-2. In the future update code, check the trusted comment and keep the highest version seen.
-
 ### L1. Held events have no limit
 
 `held: Vec<Envelope>` grows with each event from a device that waits for approval. The list
@@ -142,8 +130,7 @@ journals and logs. Add a Unix test for each mode.
 
 The public `devicemesh-releases` README says:
 - "Releases are immutable" (line 26). Immutable releases are not on.
-- The trusted comment names file, version and target (line 25). See M5.
-- The agent checks the signature on update. Self-update is not built yet (ADR 0024 is accepted, no code).
+- The agent checks the signature on update. Only the check library exists (`crates/release`). No download or install code exists yet.
 - "Security, Report a vulnerability" (line 76). Private vulnerability reporting is not on.
 
 Fix plan: change the README to match today, or turn on the settings (owner step). Add the
@@ -187,6 +174,18 @@ controller key, and the user cannot see it.
 Fix plan: print the controller fingerprint from the code. The user compares it with the
 fingerprint the bot shows at init.
 
+### L9. Release check takes name and version apart
+
+`accept` compares the signed file name with `wanted` and compares `offered` with `running`.
+It does not check that `wanted` is the name for `offered`. A caller bug can accept an old
+signed file with a new version number. The minisign default trusted comment holds the file
+name, and the name holds the version and the target, so the signature itself is sound.
+
+Fix plan:
+1. Make `accept` take `offered`, `kind` and `arch`, and build the name with `asset_name` inside.
+2. The helper stores the highest installed version and uses it as `running`.
+3. Add a test: a signed `0.2.0` file offered as `0.3.0` fails.
+
 ## Notes
 
 | ID | Where | Note |
@@ -221,6 +220,6 @@ ADR 0024 (self-update with a separate update helper, accepted, not built) also n
 
 ## How the checks ran
 
-- Toolchain: rustc 1.100.1. Clippy and tests ran on `77913ae`, one hour before `26e3097`. The code review covers `26e3097`.
+- Toolchain: rustc 1.100.1. Clippy and tests ran on `77913ae`. The code review covers `7f64ffc`.
 - `cargo audit` 0.23.0, `cargo deny` 0.22.3.
 - Secret search: `grep` for bot token, `ghp_`, `AKIA`, `PRIVATE KEY` and minisign secret key patterns.
