@@ -812,6 +812,7 @@ name = "devicemesh-agent"
 version = "0.1.0"
 dependencies = [
  "devicemesh-protocol",
+ "devicemesh-release",
  "devicemesh-store",
  "iroh",
  "lettre",
