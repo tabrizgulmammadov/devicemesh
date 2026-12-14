@@ -82,6 +82,8 @@ pub fn signature_names(asset: &str) -> [String; 2] {
 pub enum Error {
     /// The release public key cannot be read.
     Key,
+    /// No release file is built for this package kind and CPU.
+    NoAsset,
     /// The signature file cannot be read, or the signature does not match the file and key.
     Signature,
     /// The trusted comment names no file, or more than one.
@@ -96,6 +98,7 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::Key => f.write_str("release key cannot be read"),
+            Error::NoAsset => f.write_str("no release file is built for this device"),
             Error::Signature => f.write_str("release signature does not match"),
             Error::Comment => f.write_str("signature names no single file"),
             Error::Name { signed, wanted } => {
@@ -111,15 +114,18 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {}
 
 /// Check a downloaded release file. `public_key` and `signature` are the text of `minisign.pub` and
-/// of the signature file. `wanted` is [`asset_name`] for the offered version on this device.
+/// of the signature file. The wanted file name is built here from `offered`, `kind` and `arch`, so
+/// a name and a version cannot disagree. Returns that name.
 pub fn accept(
     public_key: &str,
     file: &[u8],
     signature: &str,
-    wanted: &str,
     offered: Version,
+    kind: Kind,
+    arch: &str,
     running: Version,
-) -> Result<(), Error> {
+) -> Result<String, Error> {
+    let wanted = asset_name(offered, kind, arch).ok_or(Error::NoAsset)?;
     let key = minisign_verify::PublicKey::decode(public_key)
         .or_else(|_| minisign_verify::PublicKey::from_base64(public_key.trim()))
         .map_err(|_| Error::Key)?;
@@ -130,13 +136,13 @@ pub fn accept(
     if signed != wanted {
         return Err(Error::Name {
             signed: signed.to_owned(),
-            wanted: wanted.to_owned(),
+            wanted,
         });
     }
     if offered <= running {
         return Err(Error::NotNewer { running, offered });
     }
-    Ok(())
+    Ok(wanted)
 }
 
 /// The one `file:` field of a minisign trusted comment.
