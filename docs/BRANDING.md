@@ -24,6 +24,8 @@ The icon shows six devices on a hexagon, all linked to one controller in the cen
 | `assets/brand/devicemesh.svg` | Source shape, README, web |
 | `assets/brand/devicemesh-512.png`, `-256.png`, `-128.png` | README, Mini App, store listings |
 | `assets/brand/devicemesh.ico` | Windows installer and uninstaller (16 to 256 px) |
+| `assets/brand/devicemesh-256.png` (embedded) | Window icon of the viewer and the desktop helper's windows (title bar, taskbar, Dock) |
+| `DeviceMesh.icns` (made in `release.yml` from `devicemesh-512.png`) | `DeviceMesh Viewer.app` on macOS |
 | `assets/brand/bot-avatar.jpg` | Telegram bot photo, 640 x 640, full-bleed square (Telegram crops it to a circle; the Bot API accepts only JPG) |
 | `assets/brand/social-preview.png` | GitHub social preview, 1280 x 640 |
 
@@ -65,7 +67,7 @@ The script needs Pillow. The SVG and the raster files come from the same geometr
 |-------|----------------|-----------------------------|----------------|
 | Name | DeviceMesh Agent | `devicemesh-agent` | DeviceMesh Agent |
 | Identifier | Uninstall key `DeviceMeshAgent` | package `devicemesh-agent` | `io.github.tabrizgulmammadov.devicemesh.agent` |
-| Icon | `devicemesh.ico` for installer, uninstaller and Settings > Apps | none | none (a `.pkg` shows no app icon) |
+| Icon | `devicemesh.ico` for installer, uninstaller and Settings > Apps | none | none for the `.pkg` (it shows no app icon); `DeviceMesh Viewer.app` has `DeviceMesh.icns` |
 | Version | Version resource of the setup file and `DisplayVersion` | package version | `--version` |
 | Publisher or vendor | DeviceMesh | `vendor: DeviceMesh`, `maintainer: Tabriz Gulmammadov <devicemesh.app@gmail.com>` | in the welcome text |
 | Description | One line (above) | One line, then the agent description from `apps/agent/Cargo.toml` | Welcome page |

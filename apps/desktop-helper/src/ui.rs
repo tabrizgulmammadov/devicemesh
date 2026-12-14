@@ -27,6 +27,14 @@ use tokio::sync::oneshot::error::TryRecvError;
 /// How often an open window checks whether the stream still wants it.
 const POLL: Duration = Duration::from_millis(200);
 
+/// The DeviceMesh icon (docs/BRANDING.md) for the title bar, the taskbar and the Dock.
+const ICON_PNG: &[u8] = include_bytes!("../../../assets/brand/devicemesh-256.png");
+
+/// The window icon, decoded with eframe's own PNG reader. `None` keeps eframe's default.
+fn icon() -> Option<egui::IconData> {
+    eframe::icon_data::from_png_bytes(ICON_PNG).ok()
+}
+
 enum Job {
     Ask {
         mode: DesktopMode,
@@ -166,15 +174,19 @@ fn open(options: eframe::NativeOptions, app: Box<dyn eframe::App>) -> Result<(),
 }
 
 fn options(size: [f32; 2], title: &str, centered: bool) -> eframe::NativeOptions {
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title(title)
+        .with_inner_size(size)
+        .with_resizable(false)
+        .with_minimize_button(false)
+        .with_maximize_button(false)
+        .with_always_on_top()
+        .with_active(true);
+    if let Some(icon) = icon() {
+        viewport = viewport.with_icon(icon);
+    }
     eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title(title)
-            .with_inner_size(size)
-            .with_resizable(false)
-            .with_minimize_button(false)
-            .with_maximize_button(false)
-            .with_always_on_top()
-            .with_active(true),
+        viewport,
         centered,
         ..Default::default()
     }
@@ -372,6 +384,14 @@ mod tests {
             dialog_step(t0, deadline, true, Some(Answer::Allow), false),
             DialogStep::Close
         );
+    }
+
+    #[test]
+    fn the_windows_have_the_brand_icon() {
+        let icon = options([440.0, 170.0], "test", true).viewport.icon.unwrap();
+        assert_eq!((icon.width, icon.height), (256, 256));
+        assert_eq!(icon.rgba.len(), 256 * 256 * 4);
+        assert!(icon.rgba.chunks(4).any(|p| p[3] == 255));
     }
 
     #[test]
