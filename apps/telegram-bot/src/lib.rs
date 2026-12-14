@@ -1415,7 +1415,7 @@ impl Bot {
             .registry
             .devices()
             .map(|d| {
-                serde_json::json!({
+                let mut j = serde_json::json!({
                     "id": d.device_id,
                     "a": alias(d),
                     "o": d.os.as_ref().map_or("?".into(), |f| shown(&f.value)),
@@ -1431,7 +1431,15 @@ impl Bot {
                         "r": l.outcome,
                         "t": l.at,
                     })),
-                })
+                });
+                // A newer release for the page's update button (ADR 0024). Absent otherwise,
+                // so the fragment stays short.
+                if d.auth == AuthState::Authorized
+                    && let Some(v) = self.update_offer(d)
+                {
+                    j["u"] = v.to_string().into();
+                }
+                j
             })
             .collect();
         // When the open pairing code expires; the code itself stays in the chat until then (ADR 0013).
@@ -1491,7 +1499,8 @@ pub enum AppAction {
 }
 
 impl AppAction {
-    /// `{"v":2,"op":"...","dev":"<Device ID>"}`, `dev` only where the action needs it.
+    /// `{"v":2,"op":"...","dev":"<Device ID>"}`, `dev` only where the action needs it, and
+    /// `"ver":"X.Y.Z"` only with `update`.
     /// Version 1 pages asked only; they get no action, so a cached old page cannot act without a warning.
     /// Anything else, extra fields included, is None.
     pub fn parse(data: &str) -> Option<Self> {
@@ -1501,13 +1510,15 @@ impl AppAction {
             v: u32,
             op: String,
             dev: Option<DeviceId>,
+            /// Only with `update`: the version the page showed.
+            ver: Option<devicemesh_release::Version>,
         }
         // Telegram limits sendData to 4096 bytes; do not trust that here.
         if data.len() > 4096 {
             return None;
         }
         let w: Wire = serde_json::from_str(data).ok()?;
-        if w.v != 2 {
+        if w.v != 2 || (w.ver.is_some() && w.op != "update") {
             return None;
         }
         Some(match (w.op.as_str(), w.dev) {
@@ -1523,6 +1534,7 @@ impl AppAction {
             ("restart", Some(id)) => Self::Run(Op::Restart, id),
             ("shutdown", Some(id)) => Self::Run(Op::Shutdown, id),
             ("rotatekey", Some(id)) => Self::Run(Op::RotateKey, id),
+            ("update", Some(id)) => Self::Run(Op::Update(w.ver?), id),
             _ => return None,
         })
     }
