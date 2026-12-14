@@ -97,6 +97,7 @@ Invoke-Native icacls.exe @($DataDir, "/inheritance:r", "/grant:r",
 $link = $null
 if (-not $initialized) {
     Write-Host "Create the bot identity. Get the bot token from @BotFather."
+    Write-Host "Paste with a right click. Each character shows as one *: the token has about 46, a Gmail app password 16."
     $env:DEVICEMESH_BOT_TOKEN = Read-Secret "Bot token"
     $env:DEVICEMESH_MAIL_PASSWORD = Read-Secret "Mailbox app password"
     try {

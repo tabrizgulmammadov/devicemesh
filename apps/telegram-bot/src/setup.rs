@@ -172,6 +172,34 @@ fn check_username(name: &str) -> Result<&str, BotError> {
     }
 }
 
+/// A BotFather token is `<bot id>:<secret>`. A paste that failed in a hidden prompt leaves
+/// a character or two; Telegram then answers every call with "Not Found".
+fn check_bot_token(token: &str) -> Result<(), BotError> {
+    let ok = token.split_once(':').is_some_and(|(id, rest)| {
+        !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) && !rest.is_empty()
+    });
+    if ok {
+        Ok(())
+    } else {
+        Err(BotError::Usage(format!(
+            "the bot token has {} characters and is not in the form <number>:<text> that BotFather gives; paste it again",
+            token.chars().count()
+        )))
+    }
+}
+
+/// A Gmail app password has 16 letters; anything under 8 characters is a failed paste.
+fn check_mail_password(password: &str) -> Result<(), BotError> {
+    let n = password.chars().filter(|c| !c.is_whitespace()).count();
+    if n >= 8 {
+        Ok(())
+    } else {
+        Err(BotError::Usage(format!(
+            "the mail password has {n} characters; a Gmail app password has 16, paste it again"
+        )))
+    }
+}
+
 fn new_start_link(journal: &mut Journal, username: &str, now_ms: u64) -> Result<String, BotError> {
     let token = bytes_to_text(&random_bytes::<32>()?);
     journal.append(&Record::StartToken {
@@ -185,11 +213,8 @@ fn new_start_link(journal: &mut Journal, username: &str, now_ms: u64) -> Result<
 /// and return a one-time link that binds the owner's Telegram account (ADR 0004).
 pub fn init(paths: &Paths, input: InitInput<'_>) -> Result<InitOutput, BotError> {
     let username = check_username(input.bot_username)?;
-    if input.bot_token.is_empty() || input.mail_password.is_empty() {
-        return Err(BotError::Usage(
-            "bot token and mail password are required".into(),
-        ));
-    }
+    check_bot_token(&input.bot_token)?;
+    check_mail_password(&input.mail_password)?;
     std::fs::create_dir_all(&paths.dir).map_err(StoreError::Io)?;
     let (mut journal, records) = Journal::open::<Record>(&paths.journal())?;
     if !records.is_empty() || !matches!(load_json::<Secret>(&paths.secret())?, Loaded::Missing) {
@@ -348,9 +373,7 @@ pub fn finish_controller_key_in_run(
 /// `devicemesh-bot set-mail-password`: replace the mailbox app password, for
 /// example after a Google account password change revoked all app passwords.
 pub fn set_mail_password(paths: &Paths, password: String) -> Result<(), BotError> {
-    if password.is_empty() {
-        return Err(BotError::Usage("the mail password is empty".into()));
-    }
+    check_mail_password(&password)?;
     let (mut secret, _) = load(paths)?;
     secret.mail_password = password;
     Ok(save_secret_json(&paths.secret(), &secret)?)

@@ -105,6 +105,32 @@ fn init_rejects_a_username_that_is_not_a_bot_name() {
 }
 
 #[test]
+fn init_rejects_a_bot_token_or_mail_password_that_was_not_pasted_whole() {
+    // A paste that failed in a hidden prompt leaves one character (seen on Windows PowerShell 5.1).
+    for (token, password) in [
+        ("x", "app-password"),
+        ("123:", "app-password"),
+        (":abc", "app-password"),
+        ("12a:abc", "app-password"),
+        ("123:token", "x"),
+    ] {
+        let paths = Paths::new(temp_dir());
+        let r = init(
+            &paths,
+            InitInput {
+                bot_username: "devicemesh_home_bot",
+                mail_address: "a@b",
+                bot_token: token.into(),
+                mail_password: password.into(),
+                now_ms: NOW,
+            },
+        );
+        assert!(r.is_err(), "{token:?} {password:?}");
+        assert!(!paths.secret().exists(), "nothing is written");
+    }
+}
+
+#[test]
 fn start_token_binds_the_owner_once_and_survives_restart() {
     let (paths, token) = setup();
     let mut bot = Bot::open(&paths).unwrap();

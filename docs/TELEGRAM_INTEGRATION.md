@@ -9,6 +9,8 @@ Status: Phase 1. Decision: ADR 0009. Implemented (Windows tests only): `init`, `
 3. Run `devicemesh-bot run`.
 4. Open the printed link `https://t.me/<bot>?start=<token>` within 10 minutes. The bot binds your numeric Telegram user ID.
 
+`init` refuses a bot token that is not `<number>:<text>` and a mail password under 8 characters: a paste that failed in a hidden prompt leaves only a character or two. If `service.log` shows `deleteWebhook: Not Found` again and again, Telegram does not know the bot token; before any device is paired, stop the service, remove the data folder and run the install script again.
+
 If Gmail rejects the mail app password (for example after an account password change): set `DEVICEMESH_MAIL_PASSWORD` to a new app password, run `devicemesh-bot set-mail-password`, and restart `run`.
 
 If the owner loses the Telegram account: run `devicemesh-bot rebind-owner`, restart `run`, and open the new link from the new account.
