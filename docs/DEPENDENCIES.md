@@ -48,6 +48,8 @@ CRC32 for journal lines is own code in `crates/store` (about 15 lines), so no cr
 Data read on 2026-12-04 from `https://crates.io/api/v1/crates/<name>` unless a row says otherwise.
 Before you add a crate, check it again. Versions change.
 
+ADR 0026 spike (`spikes/desktop-capture`, outside the workspace, 2026-12-14): `xcap` 0.10.1 (Apache-2.0, 2026-12-12), `enigo` 0.6.1 (MIT, 2025-08-28), `zstd` 0.14.5 (BSD-3-Clause, 2026-11-24), read from crates.io on 2026-12-14. Not in any binary yet. `xcap` brings about 100 crates and needs Wayland, PipeWire and GBM development packages on Linux; build-time `target-lexicon` is `Apache-2.0 WITH LLVM-exception`. Rows go into the tables when the helper uses them (step 4).
+
 ## Runtime dependencies
 
 Maintenance: "active" means a release or a push in the last 3 months on 2026-12-04. Platforms: "all" means Windows, Linux and macOS, from the crate docs; not tested by this project.

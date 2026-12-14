@@ -49,7 +49,7 @@ Done when: all Phase 1 cases in `docs/TESTING.md` pass on all three OSes, or the
 
 ## Phase 4: remote desktop (approved by the owner on 2026-12-14)
 
-Status 2026-12-14: the owner asked to start (task chat: "anydeks kimi funksionalliq"). Design: ADR 0026, Accepted on 2026-12-14. Next: the spike (ADR 0026, Plan, step 1).
+Status 2026-12-14: the owner asked to start (task chat: "anydeks kimi funksionalliq"). Design: ADR 0026, Accepted on 2026-12-14. Spike on Linux X11 done on 2026-12-14 (ADR 0026, Spike results). Next: the protocol (ADR 0026, Plan, step 2); Windows and macOS measurements wait for a CI job or the owner's devices.
 
 - Evaluate FreeRDP (Apache-2.0) and noVNC (MPL-2.0) first. RustDesk is AGPL-3.0 and TigerVNC is GPL-2.0, so their reuse needs a license decision.
 - Visible session indicator, explicit consent, no hidden capture, no bypass of OS privacy permissions.

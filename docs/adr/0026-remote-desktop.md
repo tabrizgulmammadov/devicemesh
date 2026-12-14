@@ -97,13 +97,35 @@ flowchart LR
 
 ## Plan (each step one or more PRs, with tests where the OS allows them in CI)
 
-1. Spike: `xcap` capture speed and CPU on each OS, `enigo` input, and the portal on Wayland. Results go into this ADR.
+1. Spike: `xcap` capture speed and CPU on each OS, `enigo` input, and the portal on Wayland. Results go into this ADR. Linux X11 done on 2026-12-14 (Spike results); Windows, macOS and Wayland still open.
 2. Protocol: `DESKTOP_GRANT`, the desktop ALPN and its frame and input messages, with the `protocol-change` tests.
 3. Agent: grant check, the session and the pipe server.
 4. Helper: capture, tiles, input, the consent dialog and the indicator. Windows first, then macOS and Linux.
 5. Viewer: adding the viewer, the link, the window and input.
 6. Bot: `/viewer`, `/desktop`, and the Desktop button.
 7. Packages, the install option, docs and the threat model.
+
+## Spike results (2026-12-14, Linux X11 only)
+
+Code: `spikes/desktop-capture` (outside the workspace, not built by CI). Run on a cloud Linux machine, Xvfb 1920×1080, 4 vCPU at 2.3 GHz, release build.
+
+| Measurement | Result |
+|---|---|
+| `xcap` capture, one full frame | about 11 ms (about 85 to 93 frames a second) |
+| Tile diff, 64×64 tiles, one frame | about 1 ms |
+| zstd level 1, full frame of 8100 KiB, empty screen | 10 KiB, 13 ms |
+| zstd level 1, text like an editor | 314 KiB, 14 ms |
+| zstd level 1, photo-like content | 5654 KiB, 24 ms |
+| zstd level 3 | little smaller than level 1, slower |
+| `enigo` mouse move | works: (960,540) to (970,550) and back |
+
+Findings:
+
+- zstd tiles are fine for text and normal windows. Photos and video need a lossy codec later, as Consequences says.
+- `xcap` opens a new X connection for each capture. Up to 10 of 30 captures failed with `XcbConnError(Connection)` in one run, none in others. The helper keeps one connection on X11 (for example `x11rb` with shared memory) instead of calling `xcap` per frame.
+- Linux builds of `xcap` need `libwayland-dev`, `libxkbcommon-dev`, `libpipewire-0.3-dev`, `libegl-dev`, `libgbm-dev` and, for `enigo`, `libxdo-dev`. The binary links `libgbm`, `libwayland-client`, `libxcb` and `libdrm`. CI needs these packages before the helper joins the workspace (step 4).
+- `xcap` pulls `target-lexicon` at build time (through `pipewire` and `system-deps`). Its license is `Apache-2.0 WITH LLVM-exception`. The exception only removes conditions, so `deny.toml` gets an exception for this crate alone in step 4.
+- Not measured: Windows, macOS, Wayland through the portal, and CPU use. These need a CI job or the owner's devices.
 
 ## Questions the owner answered on 2026-12-14 (accepted as proposed)
 
