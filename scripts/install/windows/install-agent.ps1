@@ -22,6 +22,11 @@ $BinDir = Join-Path $env:ProgramFiles "DeviceMesh"
 $Exe = Join-Path $BinDir "devicemesh-agent.exe"
 $Root = Join-Path $env:ProgramData "DeviceMesh"
 $DataDir = Join-Path $Root "agent"
+# Update helper (ADR 0024): a demand-start SYSTEM service that the agent may only start. It runs from its
+# own copy of the program, so the setup can replace devicemesh-agent.exe while the helper runs it.
+$UpdateName = "DeviceMeshUpdate"
+$UpdateExe = Join-Path $BinDir "devicemesh-update.exe"
+$UpdateDir = Join-Path $Root "update"
 
 function Invoke-Native([string]$Program, [string[]]$Arguments) {
     $out = & $Program @Arguments
@@ -65,8 +70,13 @@ if ($Uninstall) {
         Stop-Service -Name $Name -Force -ErrorAction SilentlyContinue
         Invoke-Native sc.exe @("delete", $Name) | Out-Null
     }
+    if (Get-Service -Name $UpdateName -ErrorAction SilentlyContinue) {
+        Stop-Service -Name $UpdateName -Force -ErrorAction SilentlyContinue
+        Invoke-Native sc.exe @("delete", $UpdateName) | Out-Null
+    }
     Set-ShutdownRight $sid $false
-    Remove-Item -Force -ErrorAction SilentlyContinue $Exe
+    Remove-Item -Force -ErrorAction SilentlyContinue $Exe, $UpdateExe, "$UpdateExe.old"
+    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $UpdateDir
     Write-Host "$Name removed. The device identity stays in $DataDir; revoke the device in Telegram before you delete it."
     exit 0
 }
@@ -76,7 +86,7 @@ if (-not $Binary -and -not (Test-Path $Exe)) { throw "Give -Binary with the path
 # Normal users can create folders in ProgramData. A folder that someone else made first could hold a planted
 # identity with their controller key, so refuse links and folders not owned by Administrators, SYSTEM or this user.
 $trusted = @("S-1-5-32-544", "S-1-5-18", [Security.Principal.WindowsIdentity]::GetCurrent().User.Value)
-foreach ($dir in $Root, $DataDir) {
+foreach ($dir in $Root, $DataDir, $UpdateDir) {
     if (-not (Test-Path $dir)) { continue }
     $item = Get-Item -Force $dir
     if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "$dir is a link. Remove it, then run again." }
@@ -117,6 +127,34 @@ Invoke-Native icacls.exe @($DataDir, "/inheritance:r", "/grant:r",
     "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F", "*${sid}:(OI)(CI)M", "*S-1-3-4:(OI)(CI)M") | Out-Null
 
 Set-ShutdownRight $sid $true
+
+# Update helper. Never stopped here: the setup that the helper runs calls this script (-NoPair).
+# A running .exe can be renamed but not replaced, so an old copy moves aside first.
+$same = (Test-Path $UpdateExe) -and ((Get-FileHash $UpdateExe).Hash -eq (Get-FileHash $Exe).Hash)
+if (-not $same) {
+    Remove-Item -Force -ErrorAction SilentlyContinue "$UpdateExe.old"
+    if (Test-Path $UpdateExe) { Move-Item -Force $UpdateExe "$UpdateExe.old" }
+    Copy-Item -Force $Exe $UpdateExe
+}
+Remove-Item -Force -ErrorAction SilentlyContinue "$UpdateExe.old"
+New-Item -ItemType Directory -Force $UpdateDir | Out-Null
+Invoke-Native icacls.exe @($UpdateDir, "/inheritance:r", "/grant:r",
+    "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F", "*${sid}:(OI)(CI)RX") | Out-Null
+$updatePath = "\`"$UpdateExe\`" --config \`"$DataDir\`" update-helper \`"$UpdateDir\`""
+if (Get-Service -Name $UpdateName -ErrorAction SilentlyContinue) {
+    Invoke-Native sc.exe @("config", $UpdateName, "binPath=", $updatePath, "start=", "demand", "obj=", "LocalSystem") | Out-Null
+} else {
+    Invoke-Native sc.exe @("create", $UpdateName, "binPath=", $updatePath, "start=", "demand", "obj=", "LocalSystem",
+        "DisplayName=", "DeviceMesh update helper") | Out-Null
+}
+Invoke-Native sc.exe @("description", $UpdateName, "DeviceMesh update helper: installs a signed DeviceMesh release when the agent asks.") | Out-Null
+# The agent's service SID may start the helper and read its state (RP, LC), nothing else.
+$sd = ((Invoke-Native sc.exe @("sdshow", $UpdateName)) -join "").Trim()
+$ace = "(A;;RPLC;;;$sid)"
+$sd = $sd.Replace($ace, "")
+$at = $sd.IndexOf("S:")
+$sd = if ($at -ge 0) { $sd.Insert($at, $ace) } else { $sd + $ace }
+Invoke-Native sc.exe @("sdset", $UpdateName, $sd) | Out-Null
 
 if ($NoPair) {
     if ($paired) { Invoke-Native sc.exe @("start", $Name) | Out-Null }

@@ -18,7 +18,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 - Button menu in the chat (ADR 0025): `/menu` and `/start` show inline buttons for every device and action. Restart, shutdown, a new key, approve and revoke ask first. No endpoint needed.
 - Live Mini App, optional (ADR 0021): `api_listen` and `api_url` in the bot `config.toml`. With Tailscale Funnel, the page opens from the chat menu button too, stays open and shows answers. The bot checks the Telegram `initData` signature and the owner.
 - `devicemesh-release` crate (ADR 0024): checks a release file against the release key (minisign 2 SLH-DSA or Ed25519), the signed file name and the version. No downgrade. First part of the signed self-update.
-- `devicemesh-agent update-helper WORK` (ADR 0024): the update helper role, started by the OS as root or SYSTEM. It checks the requested release file again and runs the OS installer. Registered by the Linux packages (`devicemesh-update.service`, started through the polkit rule) and the macOS setup (`devicemesh.update`, started through one sudoers line). Windows and the agent side come next.
+- `devicemesh-agent update-helper WORK` (ADR 0024): the update helper role, started by the OS as root or SYSTEM. It checks the requested release file again and runs the OS installer. Registered by the Linux packages (`devicemesh-update.service`, started through the polkit rule) and the macOS setup (`devicemesh.update`, started through one sudoers line). On Windows the setup registers the demand-start service `DeviceMeshUpdate`. The agent side comes next.
 
 ### Changed
 

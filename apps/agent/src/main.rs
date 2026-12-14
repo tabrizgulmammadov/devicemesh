@@ -165,6 +165,56 @@ fn run_service(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// Windows update helper (ADR 0024): the demand-start service `DeviceMeshUpdate` as SYSTEM. One
+/// install per start; when it is done, the helper asks the SCM to stop it, so the SCM sees a clean stop.
+#[cfg(windows)]
+fn run_update_service(
+    paths: &Paths,
+    work: std::path::PathBuf,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use devicemesh_agent::update;
+    use windows_services::{Command, Service};
+    let mut worker = None;
+    Service::new()
+        .can_stop()
+        .run(|_, command| match command {
+            Command::Start => {
+                let (dir, work) = (paths.dir.clone(), work.clone());
+                worker = Some(std::thread::spawn(move || {
+                    if let Err(e) = devicemesh_store::log::to_file(
+                        work.join("helper.log"),
+                        devicemesh_store::log::MAX_LOG_BYTES,
+                    ) {
+                        devicemesh_store::log_line!("helper log not opened: {e}");
+                    }
+                    let outcome = update::run(&dir, &work);
+                    match &outcome {
+                        Ok(v) => devicemesh_store::log_line!("Installed {v}."),
+                        Err(e) => devicemesh_store::log_line!("Update failed: {e}"),
+                    }
+                    update::report(&work, &outcome, now_ms());
+                    // Not waited for: the stop runs this callback, which joins this thread.
+                    let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+                    let sc = format!(r"{root}\System32\sc.exe");
+                    if let Err(e) = std::process::Command::new(&sc)
+                        .args(["stop", update::WINDOWS_SERVICE])
+                        .spawn()
+                    {
+                        devicemesh_store::log_line!("{sc}: {e}");
+                    }
+                }));
+            }
+            Command::Stop => {
+                if let Some(worker) = worker.take() {
+                    let _ = worker.join();
+                }
+            }
+            _ => {}
+        })
+        .map_err(|_| "`update-helper` runs only under the Windows service manager")?;
+    Ok(())
+}
+
 fn take_flag(args: &mut Vec<String>, flag: &str) -> Option<String> {
     let i = args.iter().position(|a| a == flag)?;
     if i + 1 >= args.len() {
@@ -225,6 +275,7 @@ fn run(mut args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         Some("run") => runtime()?.block_on(run_agent(paths, stop_signal())),
         #[cfg(windows)]
         Some("service") => run_service(&paths),
+        #[cfg(not(windows))]
         Some("update-helper") => {
             let work = std::path::Path::new(args.get(1).ok_or(USAGE)?);
             let outcome = devicemesh_agent::update::run(&paths.dir, work);
@@ -233,6 +284,8 @@ fn run(mut args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                 .map(|v| println!("Installed {v}."))
                 .map_err(Into::into)
         }
+        #[cfg(windows)]
+        Some("update-helper") => run_update_service(&paths, args.get(1).ok_or(USAGE)?.into()),
         Some("id") => {
             let (secret, config) = load(&paths)?;
             println!("Device ID:   {}", secret.device_id);
