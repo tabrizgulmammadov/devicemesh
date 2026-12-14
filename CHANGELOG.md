@@ -9,6 +9,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 ### Changed
 
 - `devicemesh-pair` shows its steps (mail sign-in and identity, service start, device mail) and waits for the first mail result, so a wrong password or a stopped service shows at once and not only in the agent log.
+- The `/pair` message names the mailbox that the bot reads and the `devicemesh-pair` steps. The Mini App pairing banner shows when the bot last read the mailbox.
 
 ### Fixed
 

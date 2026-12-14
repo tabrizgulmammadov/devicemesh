@@ -274,6 +274,7 @@ async fn poll_mail(
             return Ok(());
         }
     };
+    bot.mail_checked_at = Some(now_ms());
     let Some(pos) = batch.position() else {
         add_labels(
             config,
@@ -497,6 +498,7 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
     }
     send_all(&tg, &config, &mut bot, &mut outbox).await?;
     bot.relay = config.relay_url.clone();
+    bot.mailbox = Some(config.mail_address.clone());
     let mut controllers = bind_controllers(&bot, &secret, config.relay_url.as_ref()).await?;
     let (done_tx, mut done_rx) = tokio::sync::mpsc::unbounded_channel();
     let done_tx: Done = done_tx;

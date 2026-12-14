@@ -159,8 +159,11 @@ function renderPairing() {
   $("pairing").hidden = !open;
   if (open) {
     const left = Math.max(1, Math.round((until - Date.now()) / 60000));
+    // When the bot last read its mailbox: a new device shows below as pending after the next read.
+    const read = typeof snap.m === "number" ? ` Mailbox last read at ${clock(snap.m)}; it is read about every 2 minutes.` : "";
     $("pairing-text").textContent =
-      `It works until ${clock(until)} (${left} min left). Copy it from the chat with the Copy code button.`;
+      `It works until ${clock(until)} (${left} min left). Copy it from the chat with the Copy code button, ` +
+      `then run devicemesh-pair on the device.${read} The device shows here as pending when its mail arrives.`;
   }
 }
 

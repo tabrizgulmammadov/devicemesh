@@ -333,6 +333,11 @@ pub struct Bot {
     taps: Vec<menu::TapAnswer>,
     /// The owner's opt-in relay from the config. Set: each reply names the path, direct or relay.
     pub relay: Option<iroh::RelayUrl>,
+    /// The mailbox that the bot reads, from the config. The pairing code message names it,
+    /// because a device that sends to another mailbox is never seen.
+    pub mailbox: Option<String>,
+    /// When the bot last read the mailbox without an error. In memory; the page shows it.
+    pub mail_checked_at: Option<u64>,
 }
 
 impl Bot {
@@ -489,6 +494,8 @@ impl Bot {
             updates: HashMap::new(),
             taps: Vec::new(),
             relay: None,
+            mailbox: None,
+            mail_checked_at: None,
         };
         bot.rotate_if_full()?;
         Ok(bot)
@@ -1015,11 +1022,18 @@ impl Bot {
             expires_at: now_ms + PAIRING_TTL_MS,
         };
         let encoded = code.encode();
+        let mailbox = self
+            .mailbox
+            .as_deref()
+            .unwrap_or("the mailbox that this bot reads");
         let text = format!(
             "Pairing code for one new device. It works once, for 10 minutes:\n\n{encoded}\n\n\
-             Tap Copy code. On the new device, run:\n\
-             devicemesh-agent pair CODE --alias NAME --mail ADDRESS --smtp HOST:PORT\n\n\
-             The agent shows a fingerprint. Compare it with the one in my next message."
+             Tap Copy code. On the new device, as an administrator:\n\
+             1. Run devicemesh-pair (Windows: devicemesh-pair.ps1) and paste the code.\n\
+             2. Mailbox: {mailbox}, with its app password.\n\
+             3. The script shows each step and says when the device mail went out.\n\n\
+             I read the mailbox about every 2 minutes. Then I send the device fingerprint: \
+             compare it with the one the script showed, then approve."
         );
         self.pairing.push(code);
         self.keys = Keys::Copy(encoded);
@@ -1563,7 +1577,9 @@ impl Bot {
             .map(|c| c.expires_at)
             .filter(|&e| e >= now_ms)
             .max();
-        serde_json::json!({ "v": 1, "t": now_ms, "d": devices, "p": pairing })
+        serde_json::json!({
+            "v": 1, "t": now_ms, "d": devices, "p": pairing, "m": self.mail_checked_at,
+        })
     }
 
     pub fn name(&self, id: DeviceId) -> String {
