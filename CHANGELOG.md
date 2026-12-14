@@ -40,6 +40,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 ### Fixed
 
 - Remote desktop: the agent no longer breaks a session when viewer input arrives while a large frame from the helper is half read. It keeps partly read messages in a buffer.
+- Viewer: a `devicemesh-view://` link that arrives during a session and fails its check (changed, signed by another bot key, or expired) now says why. Before, the session screen had no place for the note, so nothing seemed to happen. A bar under the toolbar shows the note until you press Dismiss; the remote screen is drawn below it, so clicks still land where they point.
 
 ## [0.1.1] - 2026-12-14
 
