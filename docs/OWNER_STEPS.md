@@ -37,7 +37,7 @@ Each decision only needs your answer in the chat.
 ## 2. Accounts and settings
 
 1. **GitHub Actions billing.** CI in the private repository stops on billing since 2026-12-13. Open GitHub, Settings, Billing and plans, and fix the payment method or the Actions budget. Then open the repository, Actions, the last `ci` run on `main`, and press "Re-run all jobs". Check: `ci` is green on Windows, Linux and macOS. (Menu names not verified on your account.)
-2. **`devicemesh-releases` settings.** Follow the checklist in [RELEASE_REPOSITORY.md](RELEASE_REPOSITORY.md), items 1 to 8. Also:
+2. **`devicemesh-releases` settings.** Done on 2026-12-14; see the state in [RELEASE_REPOSITORY.md](RELEASE_REPOSITORY.md). Only Actions, collaborators and secrets cannot be checked from here. The steps, kept for reference: follow the checklist in [RELEASE_REPOSITORY.md](RELEASE_REPOSITORY.md), items 1 to 8. Also:
    - Repository page, About (gear icon): description `Signed release files of DeviceMesh for Windows, Linux and macOS. One release per version. Verify each file with minisign before you install it. No source code.` Topics: `devicemesh`, `releases`, `minisign`, `signed-releases`, `windows`, `linux`, `macos`.
    - Settings, Code security: turn on "Private vulnerability reporting". Its `SECURITY.md` points to it.
    - Check: send "done"; the settings that can be read are checked again from here.
