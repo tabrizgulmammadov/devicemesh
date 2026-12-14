@@ -37,6 +37,13 @@ confidence-threshold = 0.9
 crate = "webpki-roots"
 allow = ["CDLA-Permissive-2.0"]
 
+# Build-time only: `xcap` (desktop helper, Windows and macOS) pulls it through its Linux
+# dependencies, and cargo-deny counts those for every target. Allowed by the owner on 2026-12-14
+# (docs/adr/0027-desktop-helper-pipe.md, Progress).
+[[licenses.exceptions]]
+crate = "target-lexicon"
+allow = ["Apache-2.0 WITH LLVM-exception"]
+
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
