@@ -29,3 +29,4 @@ Use the `adr` skill to add a record. Only the owner changes a status to `Accepte
 | [0023](0023-sealed-event-mail.md) | Event mail sealed to the controller key | Accepted |
 | [0024](0024-signed-self-update.md) | Signed self-update with rollback | Accepted |
 | [0025](0025-chat-button-menu.md) | Button menu in the chat | Accepted |
+| [0026](0026-remote-desktop.md) | Remote desktop: a helper in the user's session, a viewer app, iroh only | Proposed |
