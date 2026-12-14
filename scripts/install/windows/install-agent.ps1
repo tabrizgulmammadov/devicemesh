@@ -15,6 +15,12 @@ param(
     [switch]$Uninstall
 )
 $ErrorActionPreference = "Stop"
+# A silent setup shows no details, so the first error also goes to %TEMP%\devicemesh-install.log.
+trap {
+    "$(Get-Date -Format o) $_`r`n$($_.ScriptStackTrace)" |
+        Add-Content -Encoding UTF8 (Join-Path $env:TEMP "devicemesh-install.log") -ErrorAction SilentlyContinue
+    break
+}
 
 $Name = "DeviceMeshAgent"
 $Account = "NT SERVICE\$Name"
@@ -32,6 +38,13 @@ function Invoke-Native([string]$Program, [string[]]$Arguments) {
     $out = & $Program @Arguments
     if ($LASTEXITCODE -ne 0) { throw "$Program $($Arguments -join ' ') failed ($LASTEXITCODE): $out" }
     $out
+}
+
+# Get-FileHash is a script cmdlet that does not load when the 32-bit setup starts this script, so use .NET.
+function Get-Sha256([string]$Path) {
+    $stream = [IO.File]::OpenRead($Path)
+    try { [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($stream)) }
+    finally { $stream.Dispose() }
 }
 
 # Add or remove the service SID in the user right "Shut down the system". The template changes only this right.
@@ -130,7 +143,7 @@ Set-ShutdownRight $sid $true
 
 # Update helper. Never stopped here: the setup that the helper runs calls this script (-NoPair).
 # A running .exe can be renamed but not replaced, so an old copy moves aside first.
-$same = (Test-Path $UpdateExe) -and ((Get-FileHash $UpdateExe).Hash -eq (Get-FileHash $Exe).Hash)
+$same = (Test-Path $UpdateExe) -and ((Get-Sha256 $UpdateExe) -eq (Get-Sha256 $Exe))
 if (-not $same) {
     Remove-Item -Force -ErrorAction SilentlyContinue "$UpdateExe.old"
     if (Test-Path $UpdateExe) { Move-Item -Force $UpdateExe "$UpdateExe.old" }

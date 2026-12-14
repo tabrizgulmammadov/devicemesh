@@ -269,6 +269,8 @@ jobs:
           function Invoke-Setup([string]$File, [string[]]$Arguments) {
             $p = Start-Process -FilePath $File -ArgumentList $Arguments -Wait -PassThru
             if ($p.ExitCode -eq 0) { return }
+            $log = Join-Path $env:TEMP "devicemesh-install.log"
+            if (Test-Path $log) { Get-Content $log; Remove-Item $log }
             # A silent setup shows no details: run the step it runs, to print the error.
             if (Test-Path "$dir\install-agent.ps1") {
               & "$env:WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass `
