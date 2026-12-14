@@ -47,9 +47,9 @@ Done when: all Phase 1 cases in `docs/TESTING.md` pass on all three OSes, or the
 - More operations, each with its own ADR and threat review.
 - Better Telegram UX (the Mini App moved to Phase 1, item 11). Button menu in the chat (ADR 0025). Status: done 2026-12-14 (Linux tests); a real Telegram chat: not checked.
 
-## Phase 4: remote desktop (needs a separate approval)
+## Phase 4: remote desktop (approved by the owner on 2026-12-14)
 
-Status 2026-12-14: the owner asked to start (task chat: "anydeks kimi funksionalliq"). Design: ADR 0026, Proposed, waits for the owner's acceptance before any code.
+Status 2026-12-14: the owner asked to start (task chat: "anydeks kimi funksionalliq"). Design: ADR 0026, Accepted on 2026-12-14. Next: the spike (ADR 0026, Plan, step 1).
 
 - Evaluate FreeRDP (Apache-2.0) and noVNC (MPL-2.0) first. RustDesk is AGPL-3.0 and TigerVNC is GPL-2.0, so their reuse needs a license decision.
 - Visible session indicator, explicit consent, no hidden capture, no bypass of OS privacy permissions.
