@@ -266,7 +266,7 @@ impl SessionCheck for MacUsers {
 }
 
 #[cfg(unix)]
-pub use server::{PipeServer, default_check, default_path};
+pub use server::{PipeServer, Uid, default_check, default_path};
 
 /// The helpers for the session relay when `remote_desktop` is on: the pipe server on Linux and
 /// macOS. Errors are logged; then the relay has no helper and a viewer gets `HelperGone`.
@@ -289,8 +289,13 @@ pub fn start(enabled: bool) -> Option<Arc<dyn crate::desktop::Helpers>> {
     }
 }
 
-/// Windows has its own pipe (ADR 0027, Decision 4), not built yet.
-#[cfg(not(unix))]
+/// Windows: the named pipe and the helpers the agent starts (ADR 0027, Decisions 2 and 4).
+#[cfg(windows)]
+pub fn start(enabled: bool) -> Option<Arc<dyn crate::desktop::Helpers>> {
+    crate::desktop_win::start(enabled)
+}
+
+#[cfg(not(any(unix, windows)))]
 pub fn start(_enabled: bool) -> Option<Arc<dyn crate::desktop::Helpers>> {
     None
 }
@@ -298,15 +303,13 @@ pub fn start(_enabled: bool) -> Option<Arc<dyn crate::desktop::Helpers>> {
 #[cfg(unix)]
 mod server {
     use super::*;
-    use crate::desktop::{HelperFuture, HelperIo, Helpers, read_body, write_body};
-    use devicemesh_protocol::{FromHelper, MAX_TARGETS, Monitor, Target, ToHelper, Uuid};
-    use std::collections::HashMap;
+    use crate::desktop::{HelperFuture, Helpers};
+    use crate::desktop_hub::{Gate, Hub};
+    use devicemesh_protocol::Target;
     use std::os::unix::fs::{FileTypeExt, PermissionsExt};
     use std::path::Path;
-    use std::sync::Mutex;
-    use tokio::net::unix::OwnedWriteHalf;
-    use tokio::net::{UnixListener, UnixStream};
-    use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot, watch};
+    use tokio::net::UnixListener;
+    use tokio::sync::watch;
 
     /// The socket path of ADR 0027, Decision 3.
     pub fn default_path() -> &'static Path {
@@ -327,36 +330,27 @@ mod server {
         }
     }
 
-    struct Entry {
-        session: u32,
-        os_session: String,
-        uid: u32,
-        checked: Checked,
-        monitors: Vec<Monitor>,
-        control: Arc<tokio::sync::Mutex<OwnedWriteHalf>>,
+    /// A socket client's user id (`peer_cred`).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Uid(pub u32);
+
+    impl std::fmt::Display for Uid {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "uid {}", self.0)
+        }
     }
 
-    struct Table {
-        next: u32,
-        entries: Vec<Entry>,
-    }
+    struct ByUid(Arc<dyn SessionCheck>);
 
-    /// An `open()` that waits for its stream connection.
-    struct Waiting {
-        uid: u32,
-        tx: oneshot::Sender<UnixStream>,
-    }
-
-    struct Shared {
-        check: Arc<dyn SessionCheck>,
-        table: Mutex<Table>,
-        waiting: Mutex<HashMap<u64, Waiting>>,
-        handshakes: Arc<Semaphore>,
+    impl Gate<Uid> for ByUid {
+        fn check(&self, os_session: &str, peer: &Uid) -> Result<Checked, String> {
+            self.0.check(os_session, peer.0)
+        }
     }
 
     /// The pipe server. Dropping it stops accepting and closes every helper connection.
     pub struct PipeServer {
-        shared: Arc<Shared>,
+        hub: Arc<Hub<Uid>>,
         /// Its tasks end when this sender is dropped.
         _stop: watch::Sender<()>,
     }
@@ -383,164 +377,24 @@ mod server {
             }
             let listener = UnixListener::bind(path)?;
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o666))?;
-            let shared = Arc::new(Shared {
-                check,
-                table: Mutex::new(Table {
-                    next: 1,
-                    entries: Vec::new(),
-                }),
-                waiting: Mutex::new(HashMap::new()),
-                handshakes: Arc::new(Semaphore::new(MAX_HANDSHAKES)),
-            });
+            let hub = Hub::new(Arc::new(ByUid(check)));
             let (stop, stopped) = watch::channel(());
-            tokio::spawn(accept(listener, shared.clone(), stopped));
-            Ok(Self {
-                shared,
-                _stop: stop,
-            })
+            tokio::spawn(accept(listener, hub.clone(), stopped));
+            Ok(Self { hub, _stop: stop })
         }
     }
 
     impl Helpers for PipeServer {
         fn targets(&self) -> Vec<Target> {
-            let Ok(table) = self.shared.table.lock() else {
-                return Vec::new();
-            };
-            table
-                .entries
-                .iter()
-                .map(|e| Target {
-                    session: e.session,
-                    kind: e.checked.kind,
-                    user: e.checked.user.clone(),
-                    monitors: e.monitors.clone(),
-                })
-                .collect()
+            self.hub.targets()
         }
 
         fn open(&self, session: u32) -> HelperFuture {
-            let shared = self.shared.clone();
-            Box::pin(async move {
-                match shared.open(session).await {
-                    Ok(io) => Some(io),
-                    Err(e) => {
-                        devicemesh_store::log_line!("Desktop helper stream not opened: {e}");
-                        None
-                    }
-                }
-            })
+            self.hub.open(session)
         }
     }
 
-    /// 64 random bits from the OS generator (a v4 UUID's two halves, so the fixed bits mix).
-    fn nonce() -> u64 {
-        let (a, b) = Uuid::new_v4().as_u64_pair();
-        a ^ b
-    }
-
-    impl Shared {
-        async fn open(&self, session: u32) -> Result<Box<dyn HelperIo>, String> {
-            let (uid, control) = {
-                let table = self.table.lock().map_err(|_| "lock poisoned")?;
-                let e = table
-                    .entries
-                    .iter()
-                    .find(|e| e.session == session)
-                    .ok_or_else(|| format!("no helper for session {session}"))?;
-                (e.uid, e.control.clone())
-            };
-            let nonce = nonce();
-            let (tx, rx) = oneshot::channel();
-            self.waiting
-                .lock()
-                .map_err(|_| "lock poisoned")?
-                .insert(nonce, Waiting { uid, tx });
-            let opened = tokio::time::timeout(STREAM_WAIT, async {
-                {
-                    let mut w = control.lock().await;
-                    write_body(&mut *w, &ToHelper::Open { nonce }.encode())
-                        .await
-                        .map_err(|e| format!("Open to session {session}: {e}"))?;
-                }
-                rx.await
-                    .map_err(|_| format!("session {session} closed its stream"))
-            })
-            .await;
-            if let Ok(mut waiting) = self.waiting.lock() {
-                waiting.remove(&nonce);
-            }
-            match opened {
-                Ok(Ok(stream)) => Ok(Box::new(stream)),
-                Ok(Err(e)) => Err(e),
-                Err(_) => Err(format!("no stream from session {session} within 5 s")),
-            }
-        }
-
-        /// Give a stream connection to the `open()` that waits for its nonce, if the client is
-        /// the same user. A wrong user leaves the wait in place for the real helper.
-        fn deliver(&self, nonce: u64, uid: u32, stream: UnixStream) -> Result<(), String> {
-            let mut waiting = self.waiting.lock().map_err(|_| "lock poisoned")?;
-            match waiting.remove(&nonce) {
-                Some(w) if w.uid == uid => {
-                    w.tx.send(stream)
-                        .map_err(|_| "the open request gave up".to_owned())
-                }
-                Some(w) => {
-                    let expected = w.uid;
-                    waiting.insert(nonce, w);
-                    Err(format!(
-                        "stream from uid {uid}, the session is of uid {expected}"
-                    ))
-                }
-                None => Err("stream with an unknown nonce".into()),
-            }
-        }
-
-        /// Put a checked helper in the table. One helper per OS session: a second one is refused
-        /// while the first one's connection is open (its entry goes when it closes).
-        fn add(
-            &self,
-            os_session: &str,
-            uid: u32,
-            checked: Checked,
-            control: OwnedWriteHalf,
-        ) -> Result<u32, String> {
-            let mut table = self.table.lock().map_err(|_| "lock poisoned")?;
-            if table.entries.iter().any(|e| e.os_session == os_session) {
-                return Err(format!("session {os_session} already has a helper"));
-            }
-            if table.entries.len() >= MAX_TARGETS {
-                return Err(format!("already {MAX_TARGETS} helpers"));
-            }
-            let session = table.next;
-            table.next = table.next.wrapping_add(1).max(1);
-            table.entries.push(Entry {
-                session,
-                os_session: os_session.to_owned(),
-                uid,
-                checked,
-                monitors: Vec::new(),
-                control: Arc::new(tokio::sync::Mutex::new(control)),
-            });
-            Ok(session)
-        }
-
-        fn set_monitors(&self, session: u32, monitors: Vec<Monitor>) {
-            if let Ok(mut table) = self.table.lock()
-                && let Some(e) = table.entries.iter_mut().find(|e| e.session == session)
-            {
-                e.monitors = monitors;
-            }
-        }
-
-        fn remove(&self, session: u32) {
-            if let Ok(mut table) = self.table.lock() {
-                table.entries.retain(|e| e.session != session);
-            }
-        }
-    }
-
-    async fn accept(listener: UnixListener, shared: Arc<Shared>, mut stopped: watch::Receiver<()>) {
+    async fn accept(listener: UnixListener, hub: Arc<Hub<Uid>>, mut stopped: watch::Receiver<()>) {
         loop {
             let stream = tokio::select! {
                 _ = stopped.changed() => return,
@@ -553,96 +407,23 @@ mod server {
                     }
                 },
             };
-            // Too many connections in their first seconds: close this one.
-            let Ok(permit) = shared.handshakes.clone().try_acquire_owned() else {
-                continue;
-            };
-            let (shared, stopped) = (shared.clone(), stopped.clone());
-            tokio::spawn(async move {
-                if let Err(why) = connection(stream, &shared, permit, stopped).await {
-                    devicemesh_store::log_line!("Desktop helper connection closed: {why}");
+            match stream.peer_cred() {
+                Ok(cred) => hub.serve(stream, Uid(cred.uid()), stopped.clone()),
+                Err(e) => {
+                    devicemesh_store::log_line!("Desktop helper socket: no peer credentials: {e}")
                 }
-            });
+            }
         }
-    }
-
-    /// One new connection: its first body says whether it is a control or a stream connection.
-    async fn connection(
-        mut stream: UnixStream,
-        shared: &Shared,
-        permit: OwnedSemaphorePermit,
-        stopped: watch::Receiver<()>,
-    ) -> Result<(), String> {
-        let uid = stream
-            .peer_cred()
-            .map_err(|e| format!("no peer credentials: {e}"))?
-            .uid();
-        let body = match tokio::time::timeout(FIRST_BODY_WAIT, read_body(&mut stream)).await {
-            Ok(Ok(Some(body))) => body,
-            Ok(Ok(None)) => return Err(format!("uid {uid} closed before its first message")),
-            Ok(Err(e)) => return Err(format!("uid {uid}: {e}")),
-            Err(_) => return Err(format!("uid {uid} sent no first message within 5 s")),
-        };
-        match FromHelper::decode(&body) {
-            Ok(FromHelper::Hello { os_session, .. }) => {
-                let check = shared.check.clone();
-                let s = os_session.clone();
-                let checked = tokio::task::spawn_blocking(move || check.check(&s, uid))
-                    .await
-                    .map_err(|e| format!("session check: {e}"))?
-                    .map_err(|e| format!("helper of uid {uid} for session {os_session:?}: {e}"))?;
-                drop(permit);
-                control(stream, shared, uid, &os_session, checked, stopped).await
-            }
-            Ok(FromHelper::Stream { nonce }) => {
-                drop(permit);
-                shared.deliver(nonce, uid, stream)
-            }
-            Ok(FromHelper::Monitors(_)) => Err(format!("uid {uid} sent Monitors before Hello")),
-            Err(e) => Err(format!("bad first message from uid {uid}: {e}")),
-        }
-    }
-
-    /// A checked control connection: keep it in the table until it closes.
-    async fn control(
-        stream: UnixStream,
-        shared: &Shared,
-        uid: u32,
-        os_session: &str,
-        checked: Checked,
-        mut stopped: watch::Receiver<()>,
-    ) -> Result<(), String> {
-        let (mut read, write) = stream.into_split();
-        let (kind, user) = (checked.kind, checked.user.clone());
-        let session = shared.add(os_session, uid, checked, write)?;
-        devicemesh_store::log_line!(
-            "Desktop helper for session {os_session} ({kind:?}, {user:?}) connected as {session}."
-        );
-        let result = loop {
-            let body = tokio::select! {
-                _ = stopped.changed() => break Ok(()),
-                body = read_body(&mut read) => body,
-            };
-            match body {
-                Ok(None) => break Ok(()),
-                Err(e) => break Err(format!("session {os_session}: {e}")),
-                Ok(Some(body)) => match FromHelper::decode(&body) {
-                    Ok(FromHelper::Monitors(monitors)) => shared.set_monitors(session, monitors),
-                    Ok(_) => break Err(format!("session {os_session}: unexpected message")),
-                    Err(e) => break Err(format!("session {os_session}: bad message: {e}")),
-                },
-            }
-        };
-        shared.remove(session);
-        devicemesh_store::log_line!("Desktop helper for session {os_session} left.");
-        result
     }
 
     #[cfg(test)]
     #[allow(clippy::unwrap_used, clippy::expect_used)]
     mod tests {
         use super::*;
+        use crate::desktop::{read_body, write_body};
+        use devicemesh_protocol::{FromHelper, Monitor, ToHelper, Uuid};
         use std::path::PathBuf;
+        use tokio::net::UnixStream;
 
         /// The uid of this test process, from a socket pair.
         fn my_uid() -> u32 {
@@ -833,28 +614,6 @@ mod server {
         }
 
         #[tokio::test]
-        async fn a_stream_from_another_uid_is_refused_and_the_wait_stays() {
-            let f = fixture();
-            let (tx, mut rx) = oneshot::channel();
-            let uid = my_uid();
-            f.server
-                .shared
-                .waiting
-                .lock()
-                .unwrap()
-                .insert(77, Waiting { uid, tx });
-            let (other, _peer) = UnixStream::pair().unwrap();
-            let err = f.server.shared.deliver(77, uid + 1, other).unwrap_err();
-            assert!(err.contains("uid"), "{err}");
-            assert!(rx.try_recv().is_err());
-            let (mine, _peer) = UnixStream::pair().unwrap();
-            f.server.shared.deliver(77, uid, mine).unwrap();
-            assert!(rx.await.is_ok());
-            let (unknown, _peer) = UnixStream::pair().unwrap();
-            assert!(f.server.shared.deliver(78, uid, unknown).is_err());
-        }
-
-        #[tokio::test]
         async fn open_without_an_answer_gives_none() {
             let f = fixture();
             let mut control = helper(&f.path, "2").await;
@@ -864,7 +623,7 @@ mod server {
             let opening = tokio::spawn(f.server.open(t[0].session));
             assert!(read_body(&mut control).await.unwrap().is_some());
             assert!(opening.await.unwrap().is_none());
-            assert!(f.server.shared.waiting.lock().unwrap().is_empty());
+            assert_eq!(f.server.hub.waiting_count(), 0);
         }
 
         #[tokio::test]

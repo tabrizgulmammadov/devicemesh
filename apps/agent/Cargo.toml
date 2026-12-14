@@ -30,6 +30,7 @@ n0-watcher = "1.0.1"
 tokio = { version = "1.54.1", features = ["test-util"] }
 
 [target.'cfg(windows)'.dependencies]
+devicemesh-winsession = { version = "0.1.1", path = "../../crates/winsession" }
 windows-services = "0.101.0"
 
 [lints]

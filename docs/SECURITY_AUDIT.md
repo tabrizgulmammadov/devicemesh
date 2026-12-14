@@ -215,7 +215,7 @@ ADR 0024 (self-update with a separate update helper, accepted, not built) also n
 - Bot errors remove the token from URLs.
 - The Mini App uses `textContent` only and a CSP with `connect-src https://*.ts.net`.
 - STUN checks the transaction id and the source address.
-- Installers set private folder ACLs. The Windows service has only `SeShutdownPrivilege`.
+- Installers set private folder ACLs. The Windows service has only `SeShutdownPrivilege` (with remote desktop on: LocalSystem with five required privileges, ADR 0027).
 - CI downloads of minisign and nfpm are pinned by SHA-256. CI runs `cargo deny`.
 
 ## Review: `crates/winsession` (2026-12-14)
@@ -231,6 +231,7 @@ The first own `unsafe` code of the project (ADR 0027 Decision 4, allowed by the 
 | `WTSGetActiveConsoleSessionId`, `GetCurrentProcess` | No arguments. The pseudo handle needs no close. |
 | `OpenProcessToken`, `DuplicateTokenEx`, `SetTokenInformation(TokenSessionId)` | Each new handle is wrapped once in std `OwnedHandle`, so it is closed once. The session value is a local `u32` with its exact size. |
 | `CreateProcessAsUserW` | Program path, command line and `winsta0\default` are NUL-terminated UTF-16 buffers that live through the call; the command line buffer is writable. `bInheritHandles = 0`, so the helper gets no handle of the agent. Null environment and directory: the agent's own. Both returned handles go into `OwnedHandle`; the thread handle is closed at once. |
+| `CreateJobObjectW`, `SetInformationJobObject`, `AssignProcessToJobObject`, `ResumeThread` (2026-12-14) | The job handle goes into `OwnedHandle` inside `Job` at once. The limit is a local `JOBOBJECT_EXTENDED_LIMIT_INFORMATION` with its exact size, only `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` set. `spawn_in_session` creates the process suspended, puts it in the job, then resumes its first thread; the thread handle stays open in `OwnedHandle` until then. If either step fails, the never-run process is ended, so no helper runs outside the job. |
 | `WaitForSingleObject`, `GetExitCodeProcess`, `TerminateProcess` | The process handle is owned by `Child` and open while it lives. Because the handle stays open, Windows does not reuse the process id, so the agent's check "the pipe client is a process I started" cannot match a new process with an old id. |
 
 Other points:
@@ -240,7 +241,9 @@ Other points:
 - Session mapping: a pure function with tests. Session 0 and sessions that are not active or connected (listener, down, disconnected) are left out.
 - Checked: Linux `cargo clippy` and `cargo test` (the pure rules), `cargo clippy --target x86_64-pc-windows-gnu -D warnings` and a test build for that target on Linux, and clippy and tests on the `windows-latest` CI runner (PR #132, passed), where a test shows that the pipe refuses an administrator that is not LocalSystem and that a second first instance fails.
 - Not checked: `client_session_and_pid` and `spawn_in_session` with a real LocalSystem caller, and the helper in another session or on the secure desktop. These need the owner's device with the agent as LocalSystem.
-- Open point: ADR 0016 installs the agent as the virtual account `NT SERVICE\DeviceMeshAgent` with only `SeShutdownPrivilege` and `SeChangeNotifyPrivilege`. `spawn_in_session` needs `SeTcbPrivilege`, `SeAssignPrimaryTokenPrivilege` and `SeIncreaseQuotaPrivilege`, and the pipe accepts only LocalSystem. The Windows install script must change to LocalSystem (ADR 0027 Context says the agent runs as LocalSystem) before the agent uses this crate.
+- Open point (closed 2026-12-14): ADR 0016 installed the agent as the virtual account `NT SERVICE\DeviceMeshAgent` with only `SeShutdownPrivilege` and `SeChangeNotifyPrivilege`, but `spawn_in_session` needs `SeTcbPrivilege`, `SeAssignPrimaryTokenPrivilege` and `SeIncreaseQuotaPrivilege`, and the pipe accepts only LocalSystem. Now `install-agent.ps1` runs the agent as LocalSystem with those five required privileges when `remote_desktop = true`, and the agent uses this crate (`apps/agent/src/desktop_win.rs`).
+- Job object (2026-12-14): helpers run in one job with "kill on job close", so they end when the agent's last handle to it closes, also when the agent crashes. Checked: `cargo clippy --target x86_64-pc-windows-gnu -D warnings` on Linux; Windows CI. Not checked on a real machine.
+- Open point: the helper gets the agent's token with the same privileges, `SeTcbPrivilege` included; it needs none of them. Removing them from the helper's token (`AdjustTokenPrivileges` with `SE_PRIVILEGE_REMOVED`) is more FFI and is not done.
 
 ## How the checks ran
 

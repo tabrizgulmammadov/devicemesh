@@ -30,6 +30,10 @@ A Windows service process must talk to the Service Control Manager (SCM) through
 | Crash policy | `sc failure`: restart after 60 s twice, then none; reset after 1 day | `RestartSec=60` | `ThrottleInterval` 60 |
 | Logs | All log lines in `<data>\service.log`; moved to `service.log.1` before it passes 1 MiB (2026-12-13). SCM event in the System log | journald | `/Library/Logs/DeviceMesh/agent.log` |
 
+## Changed by ADR 0027 (2026-12-14)
+
+With `remote_desktop = true` in `config.toml`, `install-agent.ps1` runs the Windows service as `LocalSystem`, not as `NT SERVICE\DeviceMeshAgent`. The agent then starts the desktop helper in each session, which needs `SeTcbPrivilege`, `SeAssignPrimaryTokenPrivilege` and `SeIncreaseQuotaPrivilege`, and the helper pipe admits LocalSystem only. `sc privs` lists those three besides the two above, so the token keeps only these five. The service SID, the data folder ACL and the shutdown right stay as in the table. Without remote desktop nothing changes. Run the script again after changing the line; it restarts a running service when the account changes.
+
 ## Facts behind the decision
 
 - `windows-services` 0.101.0: Microsoft `windows-rs` repository, MIT OR Apache-2.0, one dependency (`windows-link`), about 350 lines. Its readme: "Installation and configuration belong to an installer or the Service Control Manager (SCM)." ([crate](https://crates.io/crates/windows-services), [source](https://github.com/microsoft/windows-rs/tree/master/crates/libs/services)). Release date 2026-11-30 from the crates.io API.
