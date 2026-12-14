@@ -14,7 +14,9 @@ use devicemesh_protocol::{
     VerifyingKey, bytes_to_text, check_command, fingerprint, generate_signing_key, key_from_text,
     key_to_text, next_seq, random_bytes, secret_key_from_text,
 };
-use devicemesh_store::{Journal, Loaded, StoreError, load_json, save_json, write_atomic};
+use devicemesh_store::{
+    Journal, Loaded, StoreError, load_json, save_json, save_secret_json, write_atomic,
+};
 use iroh::endpoint::{Connection, IncomingAddr};
 use iroh::{Endpoint, RelayUrl};
 use serde::{Deserialize, Serialize};
@@ -246,7 +248,7 @@ impl Agent {
             rotation: KeyRotation::new(self.device_id, command_id, &old.verifying_key(), &new),
         };
         let secret = secret.with_key(&new, Some(rotating.clone()));
-        save_json(&self.paths.secret(), &secret)?;
+        save_secret_json(&self.paths.secret(), &secret)?;
         let state = self.finish_rotation(inner, &secret, &rotating, now_ms)?;
         inner.next_key = Some(new);
         Ok(state)
@@ -276,7 +278,7 @@ impl Agent {
             })?;
             inner.known.insert(id, Some(result));
         }
-        save_json(
+        save_secret_json(
             &self.paths.secret(),
             &secret.with_key(&secret.signing_key()?, None),
         )?;

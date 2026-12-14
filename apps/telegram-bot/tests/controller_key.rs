@@ -108,6 +108,14 @@ impl T {
             .unwrap()
             .is_some()
     }
+
+    /// No file in the bot folder holds the private key `text` (audit M1).
+    fn no_file_holds(&self, text: &str) -> bool {
+        std::fs::read_dir(&self.paths.dir).unwrap().all(|f| {
+            let p = f.unwrap().path();
+            !p.is_file() || !String::from_utf8_lossy(&std::fs::read(&p).unwrap()).contains(text)
+        })
+    }
 }
 
 #[test]
@@ -116,6 +124,7 @@ fn a_change_moves_each_device_at_its_dial_and_ends_itself_when_all_have_the_new_
     let (office, first) = t.pair("OFFICE-PC");
     let (old, none) = t.bot.controller_keys();
     assert_eq!((first, none), (old, None));
+    let old_private = secret_key_to_text(&load(&t.paths).unwrap().0.controller_key().unwrap());
     // No change open: a dial uses the one key and switches nothing.
     let d = t.status("office-pc");
     assert_eq!((d.controller, d.switch_to), (old, None));
@@ -168,6 +177,10 @@ fn a_change_moves_each_device_at_its_dial_and_ends_itself_when_all_have_the_new_
     finish_controller_key_in_run(&t.paths, &mut t.bot, NOW).unwrap();
     assert_eq!(t.bot.controller_keys(), (new, None));
     assert!(t.secret_holds(&new) && !t.secret_holds(&old));
+    assert!(
+        t.no_file_holds(&old_private),
+        "the old controller key stays on disk"
+    );
 
     // After a restart: one key, both devices on it, new codes carry it.
     t.reopen();
