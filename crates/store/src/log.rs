@@ -72,7 +72,7 @@ fn open(path: &Path, truncate: bool) -> std::io::Result<File> {
     } else {
         opts.append(true);
     }
-    opts.open(path)
+    crate::make_private(opts.open(path)?)
 }
 
 /// `eprintln!` that follows `log::to_file`.

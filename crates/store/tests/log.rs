@@ -37,6 +37,14 @@ fn the_service_log_moves_to_dot_1_before_it_passes_the_cap_and_keeps_one_old_fil
     assert_eq!(now.lines().count(), 1);
     assert!(now.contains(&long));
 
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&path), 0o600);
+        assert_eq!(mode(&old), 0o600);
+    }
+
     // A restart appends to the file that is there.
     to_file(path.clone(), max).unwrap();
     log_line!("after restart");
