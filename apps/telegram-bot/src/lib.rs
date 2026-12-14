@@ -34,6 +34,12 @@ pub const PAIRING_TTL_MS: u64 = 10 * 60 * 1000;
 /// How long a restart or shutdown question waits for the owner's confirm tap.
 pub const CONFIRM_TTL_MS: u64 = 2 * 60 * 1000;
 
+/// After an update, the bot reads the agent version this often (ADR 0024).
+pub const UPDATE_CHECK_MS: u64 = 3 * 60 * 1000;
+
+/// No `Hello` with the new version this long after the update: the bot says so (ADR 0024).
+pub const UPDATE_WAIT_MS: u64 = 20 * 60 * 1000;
+
 pub const HELP: &str = "DeviceMesh bot. Send /menu: every action is a button there. \
 Open DeviceMesh shows the same in a page.\n\
 Text commands also work:\n\
@@ -224,11 +230,23 @@ pub struct Dial {
     pub ack: Vec<CommandId>,
     /// From `/connect`: a read-only `uptime` whose reply shows the path, not the uptime.
     pub probe: bool,
+    /// A quiet `uptime` that only reads the agent version after an update (ADR 0024).
+    pub version_check: bool,
     /// The controller key the device pins: the caller dials with this key.
     pub controller: VerifyingKey,
     /// Some: a controller key change is open and the device still pins `controller`. The caller
     /// first moves it to this key, then dials with it (ADR 0019).
     pub switch_to: Option<VerifyingKey>,
+}
+
+/// An update the device took and has not shown in `Hello` yet (ADR 0024).
+struct PendingUpdate {
+    version: devicemesh_release::Version,
+    chat_id: i64,
+    next_check: u64,
+    give_up: u64,
+    /// A version check dial is out: no second one, and no give-up before it ends.
+    checking: bool,
 }
 
 /// A new text for an operation message, after [`Bot::finish_dial`] or [`Bot::late_results`].
@@ -302,6 +320,9 @@ pub struct Bot {
     to_ack: HashMap<DeviceId, Vec<CommandId>>,
     /// Commands sent before the last bot stop that have no `CommandDone`: the stop cut their dial.
     unfinished: Vec<(CommandId, DeviceId, Op)>,
+    /// Updates the bot sent whose new version no `Hello` showed yet (ADR 0024). In memory:
+    /// a bot restart forgets them, and the next answer of the device still shows its version.
+    updates: HashMap<DeviceId, PendingUpdate>,
     /// The last restart or shutdown question and its expiry. In memory: a bot restart asks again.
     confirm: Option<(DeviceId, Op, u64)>,
     /// The last question from a menu button and its expiry (ADR 0025). In memory too.
@@ -465,6 +486,7 @@ impl Bot {
             confirm: None,
             tap_confirm: None,
             latest_release: None,
+            updates: HashMap::new(),
             taps: Vec::new(),
             relay: None,
         };
@@ -563,6 +585,8 @@ impl Bot {
         let device = dial.target.device_id;
         let name = self.name(device);
         let mut path = None;
+        // The command left the bot and no result came: the installer may have stopped the agent.
+        let no_result = matches!(answer, Err(dial::DialError::NoResult(_)));
         let (result, mut lines, (outcome, text)) = match answer {
             Err(dial::DialError::NoResult(e)) if dial.probe => (
                 Err(e.clone()),
@@ -591,6 +615,7 @@ impl Bot {
                     .registry
                     .accept_hello(device, a.seq, &a.agent_version);
                 let mut lines = Vec::new();
+                lines.extend(self.update_arrived(device, &a.agent_version));
                 for r in &a.unacked {
                     let ack = self.to_ack.entry(device).or_default();
                     if !ack.contains(&r.command_id) {
@@ -620,11 +645,37 @@ impl Bot {
             },
             _ => text,
         };
+        let started = match &result {
+            Ok(r) => matches!(r.state, OpState::Completed { .. }),
+            Err(_) => no_result,
+        };
         self.journal.append(&Record::CommandDone {
             command_id: dial.command_id,
             result: result.map(Box::new),
             at: now_ms,
         })?;
+        if dial.version_check {
+            if let Some(u) = self.updates.get_mut(&device) {
+                u.checking = false;
+                u.next_check = now_ms + UPDATE_CHECK_MS;
+            }
+            return Ok(lines.join("\n\n"));
+        }
+        if let (Op::Update(version), true) = (dial.op, started) {
+            self.updates.insert(
+                device,
+                PendingUpdate {
+                    version,
+                    chat_id: dial.chat_id,
+                    next_check: now_ms + UPDATE_CHECK_MS,
+                    give_up: now_ms + UPDATE_WAIT_MS,
+                    checking: false,
+                },
+            );
+            lines.push(format!(
+                "I check the version of {name} every few minutes and tell you when it runs {version}."
+            ));
+        }
         self.last.insert(
             device,
             LastResult {
@@ -638,6 +689,67 @@ impl Bot {
             lines.insert(1, path.to_owned());
         }
         Ok(lines.join("\n\n"))
+    }
+
+    /// The note for an update that a `Hello` now shows (ADR 0024).
+    fn update_arrived(&mut self, device: DeviceId, agent_version: &str) -> Option<String> {
+        let running = devicemesh_release::Version::parse(agent_version)?;
+        let version = self.updates.get(&device)?.version;
+        if running < version {
+            return None;
+        }
+        self.updates.remove(&device);
+        Some(format!("{} now runs {running}.", self.name(device)))
+    }
+
+    /// Dial each device that took an update and is due for a version check, and give up on
+    /// those that did not show the new version in time (ADR 0024). Returns `(chat, note)`.
+    pub fn update_checks(&mut self, now_ms: u64) -> Result<Vec<(i64, String)>, BotError> {
+        let mut notes = Vec::new();
+        let due: Vec<DeviceId> = self
+            .updates
+            .iter()
+            .filter(|(_, u)| !u.checking && u.next_check <= now_ms)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in due {
+            let Some(u) = self.updates.remove(&id) else {
+                continue;
+            };
+            let name = self.name(id);
+            if u.give_up <= now_ms || self.state.registry.get(id).is_none() {
+                let running = self
+                    .state
+                    .registry
+                    .get(id)
+                    .and_then(|d| d.agent_version.as_ref())
+                    .map_or("an unknown version", |f| f.value.as_str())
+                    .to_owned();
+                notes.push((
+                    u.chat_id,
+                    format!(
+                        "{name} did not answer with {} in {} minutes. It last reported {running}. \
+                         Send /status {name} to check it, or install the package by hand.",
+                        u.version,
+                        UPDATE_WAIT_MS / 60_000
+                    ),
+                ));
+                continue;
+            }
+            let update_id = self.last_update_id.unwrap_or(0);
+            self.queue_dial(update_id, u.chat_id, Op::Uptime, id, now_ms, false)?;
+            if let Some(d) = self.dials.last_mut() {
+                d.version_check = true;
+            }
+            self.updates.insert(
+                id,
+                PendingUpdate {
+                    checking: true,
+                    ..u
+                },
+            );
+        }
+        Ok(notes)
     }
 
     /// A device reports a new key, in a result or a `KEY_ROTATED` email, signed by its current key.
@@ -1178,6 +1290,7 @@ impl Bot {
             target,
             ack: self.to_ack.remove(&id).unwrap_or_default(),
             probe,
+            version_check: false,
             controller: pinned,
             switch_to,
         });
