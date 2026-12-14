@@ -1,6 +1,6 @@
 # 0024. Signed self-update with rollback
 
-- Status: Proposed (2026-12-13). Update source chosen by the owner on 2026-12-14: B, a separate public release repository ("Public repo yaradib eslinde hazir executable numunelerini ve ferqli versiyalarini saxliya bilerik. En yaxsidi public repo daxilinden olsun."). Still waits for the release key and the build path.
+- Status: Accepted (2026-12-14). Proposed 2026-12-13. Update source chosen by the owner on 2026-12-14: B, a separate public release repository ("Public repo yaradib eslinde hazir executable numunelerini ve ferqli versiyalarini saxliya bilerik. En yaxsidi public repo daxilinden olsun."). Install rights chosen on 2026-12-14: a separate update helper ("1-cini yeni ayrica yenileme komekcisi olsun."). Still waits for the release key and the build path.
 - Date: 2026-12-13
 - Related: ADR 0007 (least privilege), ADR 0010 (release integrity, "Automatic update in MVP: Rejected"), ADR 0017 (release packages), ROADMAP Phase 5
 
@@ -43,13 +43,46 @@ Source B with a separate public repository, `devicemesh-releases`. The source re
 - A device reads the newest release from the public repository over HTTPS and downloads the file for its OS and CPU. The host is not trusted: only the minisign signature with the built-in release key decides.
 - The owner creates the repository, because this session cannot create one (GitHub API 403, 2026-12-14). Settings and checks: docs/RELEASE_REPOSITORY.md. Not checked yet: who builds and uploads the files while CI in the private repository is stopped by billing.
 
+## Owner decision, 2026-12-14: a separate update helper
+
+The agent runs with no rights (ADR 0007), so it cannot replace its own program or run an installer. The owner chose a separate update helper ("1-cini yeni ayrica yenileme komekcisi olsun."). This replaces steps 4 and 5 above where they differ.
+
+```mermaid
+sequenceDiagram
+    participant B as Bot
+    participant A as Agent (no rights)
+    participant R as devicemesh-releases (not trusted)
+    participant H as Update helper (root / SYSTEM)
+    B->>A: signed command Update(version)
+    A->>R: HTTPS download: installer + .minisig
+    A->>A: verify signature, version, target
+    A->>A: write both files to the update folder
+    A->>H: start the helper (fixed OS command)
+    H->>H: copy to its own folder, verify again with its own key file
+    H->>H: run the OS installer
+    Note over A: the service manager starts the new agent
+    A->>B: Hello with the new version
+```
+
+1. **Helper.** `devicemesh-updater`, a second small program in the same package. It has no network and no input but two fixed folders. It runs as root (Linux, macOS) or SYSTEM (Windows), only when started.
+2. **Trust.** The helper does not trust the agent. It copies the file and its signature from the update folder into a folder only it can write, and verifies them there with the release key in a root-owned file (`release.pub`, installed by the package). A compromised agent can start the helper, but it cannot make the helper install a file the release key did not sign, an older version or a file for another target.
+3. **Start right.** The agent can only start the helper, the same way it asks for a restart today:
+   - Linux: a oneshot unit `devicemesh-update.service`; the polkit rule allows `_devicemesh` to start that one unit.
+   - Windows: a demand-start service `DeviceMeshUpdate` running as SYSTEM; its security descriptor lets the agent's service SID start it, nothing else.
+   - macOS: a launchd daemon `devicemesh.update`; one sudoers line allows `launchctl kickstart system/devicemesh.update`.
+4. **Install.** The helper runs the OS installer for the signed file: `dpkg -i` or `rpm -U` (Linux), `installer -pkg FILE -target /` (macOS), the NSIS setup with `/S` (Windows). The installer restarts the agent service, as a manual update does.
+5. **Rollback.** The helper copies the current agent program before it installs. If the new agent does not send `Hello` with the new version within 10 minutes, or the service fails three starts, the helper puts the copy back and the bot reports the rollback. Real-device tests decide the exact trigger per OS (docs/OWNER_STEPS.md).
+6. **Rejected:** the agent owns its program file. A compromised agent could then stay after a reboot and after a manual reinstall.
+
+Build order, one small pull request each: release signature check (a crate shared by the agent and the helper), the helper, its start rights in the install scripts and packages, the agent download and `Update` operation, the bot `/update NAME` with confirm, then rollback and the report.
+
 ## Consequences
 
 - The release key becomes as important as the controller key for every device: whoever has it and a controller command can run code on every device. It stays offline or in the CI secret only (ADR 0017).
 - Each OS needs real-device tests of the swap and the rollback before this ships. They cannot run in the cloud build host.
 - Until this is accepted and built, updates stay manual with the packages.
 
-## Open questions for the owner
+## Open items for the owner
 
-1. Update source: A (bot pushes, recommended) or B (public download)?
-2. Make the release key (docs/DEVELOPMENT.md, Release), so the agent can carry it.
+1. Make the release key (docs/DEVELOPMENT.md, Release), so the agent and the helper can carry it.
+2. Who builds and uploads the release files while CI is stopped by billing (docs/OWNER_STEPS.md, 1.2).
