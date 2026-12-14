@@ -207,11 +207,18 @@ pub async fn bind(addr: SocketAddr) -> std::io::Result<TcpListener> {
     TcpListener::bind(addr).await
 }
 
-/// Serve `POST /v1` until the process stops. Each request goes to the main loop as a [`Call`].
-pub async fn serve(listener: TcpListener, origin: String, calls: mpsc::Sender<Call>) {
+/// Serve `POST /v1` until the process stops. Each request with valid `initData` goes to the
+/// main loop as a [`Call`].
+pub async fn serve(
+    listener: TcpListener,
+    origin: String,
+    bot_token: String,
+    calls: mpsc::Sender<Call>,
+) {
     let Ok(origin) = HeaderValue::from_str(&origin) else {
         return;
     };
+    let bot_token: Arc<str> = bot_token.into();
     let gate = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     let window = Arc::new(Mutex::new(Window {
         start: Instant::now(),
@@ -230,10 +237,21 @@ pub async fn serve(listener: TcpListener, origin: String, calls: mpsc::Sender<Ca
         let Ok(permit) = gate.clone().try_acquire_owned() else {
             continue;
         };
-        let (origin, calls, window) = (origin.clone(), calls.clone(), window.clone());
+        let (origin, token, calls, window) = (
+            origin.clone(),
+            bot_token.clone(),
+            calls.clone(),
+            window.clone(),
+        );
         tokio::spawn(async move {
             let service = hyper::service::service_fn(move |req| {
-                handle(req, origin.clone(), calls.clone(), window.clone())
+                handle(
+                    req,
+                    origin.clone(),
+                    token.clone(),
+                    calls.clone(),
+                    window.clone(),
+                )
             });
             let conn = hyper::server::conn::http1::Builder::new()
                 .timer(hyper_util::rt::TokioTimer::new())
@@ -249,6 +267,7 @@ pub async fn serve(listener: TcpListener, origin: String, calls: mpsc::Sender<Ca
 async fn handle(
     req: Request<Incoming>,
     origin: HeaderValue,
+    bot_token: Arc<str>,
     calls: mpsc::Sender<Call>,
     window: Arc<Mutex<Window>>,
 ) -> Result<Response<Full<Bytes>>, Infallible> {
@@ -273,13 +292,6 @@ async fn handle(
     if req.method() != Method::POST || req.uri().path() != "/v1" {
         return answer(404, error("not found"));
     }
-    let allowed = window
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .allow(Instant::now());
-    if !allowed {
-        return answer(429, error("too many requests; wait a minute"));
-    }
     let Ok(body) = Limited::new(req.into_body(), MAX_BODY).collect().await else {
         return answer(413, error("request too large"));
     };
@@ -292,6 +304,21 @@ async fn handle(
     let Ok(wire) = serde_json::from_slice::<Wire>(&body.to_bytes()) else {
         return answer(400, error("bad request"));
     };
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+    if let Err(e) = verify_init_data(&wire.init_data, &bot_token, now_ms) {
+        return answer(401, error(&e.to_string()));
+    }
+    // Count only requests that Telegram signed, so others cannot use up the owner's limit
+    // (audit L5). Bad requests cost one HMAC; the connection cap bounds them.
+    let allowed = window
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .allow(Instant::now());
+    if !allowed {
+        return answer(429, error("too many requests; wait a minute"));
+    }
     let (tx, rx) = oneshot::channel();
     let call = Call {
         init_data: wire.init_data,
