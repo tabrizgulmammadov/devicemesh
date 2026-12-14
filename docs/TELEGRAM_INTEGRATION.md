@@ -55,6 +55,8 @@ Run the install script once on the controller host (ADR 0016, ADR 0007 accounts)
 | `/approve <Device ID>` | Approve a pending device after the fingerprint comparison. Needs the full Device ID | No |
 | `/revoke <name>` | Revoke a device. A name or a prefix answers with the full Device ID to send; the full Device ID revokes | No |
 | `/connect <name>` | Open a connection and test it: sends a read-only `uptime`, then shows the path (direct with the address, or through the relay) and the round-trip time of the path iroh had selected. Status: implemented 2026-12-13 (Linux tests); a real network: not checked | Yes |
+| `/viewer` | Remote desktop viewers (ADR 0026): list them with their fingerprints. `/viewer add CODE` shows the fingerprint of the code that DeviceMesh Viewer shows and asks Yes or Cancel; only Yes stores it. `/viewer revoke FINGERPRINT` removes one; a link already sent still works once within its 10 minutes. Status: implemented 2026-12-14 (Linux tests) | No |
+| `/desktop <name> [view\|control] [fingerprint]` | Remote desktop (ADR 0026): sends a grant for a stored viewer, never a raw key. `view` (the default) runs at once; `control` asks Yes or Cancel first. With several viewers, name one by its fingerprint; without it the bot asks which. The answer has a `devicemesh-view://` link in a code block, because Telegram does not open this kind of link: copy it into DeviceMesh Viewer. It works once within 10 minutes. `/desktop <name> stop` ends a session. Status: implemented 2026-12-14 (Linux tests); a real viewer: not checked | Yes |
 | `/sessions <name>` | Phase 4: remote desktop sessions | Yes |
 
 Without `<name>`, the bot shows a keyboard with all authorized devices.
@@ -76,6 +78,7 @@ flowchart LR
 - The buttons change one message in place. Answers and pairing codes come as new messages.
 - Yes acts only for the last question, the same device and step, within 2 minutes. A late Yes only says so.
 - Approve shows the fingerprint to compare with the one the device printed.
+- Remote desktop on an approved device asks for a view session with the one viewer. With no viewer or several, the answer says what to send.
 - Only the owner's private chat counts. A press from anyone else is ignored.
 - The list shows the first 30 devices; `/devices` lists all.
 

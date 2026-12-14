@@ -1,0 +1,523 @@
+//! Remote desktop in the chat (ADR 0026, Decisions 3, 4 and 9): `/viewer` adds, lists and removes
+//! the owner's viewer apps, and `/desktop` sends a grant for one stored viewer and answers with the
+//! viewer link. A grant only ever names a viewer key that the owner added with a Yes.
+
+use crate::menu::{Tap, ago};
+use crate::registry::AuthState;
+use crate::{Bot, BotError, CONFIRM_TTL_MS, Dial, Keys, shown_text};
+use devicemesh_protocol::{
+    DesktopGrant, DesktopMode, DeviceId, GRANT_TTL_MS, Op, OpResult, OpState, Reject, Uuid,
+    VerifyingKey, ViewerKey, ViewerLink, fingerprint, key_from_text, key_to_text,
+};
+use serde::{Deserialize, Serialize};
+
+/// The grant ends this much before [`GRANT_TTL_MS`] after the decision, so the agent, which
+/// counts from the later `issued_at` of the dial, never finds it too long.
+pub const GRANT_MARGIN_MS: u64 = 5_000;
+
+/// One viewer app the owner added (`/viewer add`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Viewer {
+    /// The viewer's public key, base64url, as the viewer shows it.
+    pub key: String,
+    pub added_at: u64,
+}
+
+impl Viewer {
+    pub fn fingerprint(&self) -> String {
+        key_from_text(&self.key).map_or_else(|_| "?".into(), |k| fingerprint(&k))
+    }
+}
+
+pub const VIEWER_USAGE: &str = "Send /viewer to list your viewers, \
+/viewer add CODE with the code that DeviceMesh Viewer shows, \
+or /viewer revoke FINGERPRINT to remove one.";
+
+pub const DESKTOP_USAGE: &str = "Send /desktop NAME to view the screen of a device, \
+/desktop NAME control to also use its mouse and keyboard, \
+or /desktop NAME stop to end a session.";
+
+const NO_VIEWER: &str = "No viewer is added yet. Open DeviceMesh Viewer on the computer \
+you want to use, then send /viewer add CODE with the code it shows.";
+
+/// ADR 0026, Decision 9.
+const NOT_COVERED: &str = "Not covered: the sign-in and lock screens, input to programs \
+that run as administrator on Windows, macOS before Screen Recording and Accessibility are \
+allowed, and Wayland before its prompt is accepted.";
+
+/// The fingerprint as a number, for button data: 16 hex digits, dashes left out.
+pub fn fingerprint_tag(print: &str) -> Option<u64> {
+    let hex: String = print.chars().filter(|c| *c != '-').collect();
+    if hex.len() != 16 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    u64::from_str_radix(&hex, 16).ok()
+}
+
+/// `a1b2-c3d4-e5f6-0718`: the form [`fingerprint`] writes.
+fn looks_like_fingerprint(word: &str) -> bool {
+    let parts: Vec<&str> = word.split('-').collect();
+    parts.len() == 4
+        && parts
+            .iter()
+            .all(|p| p.len() == 4 && p.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+fn mode_word(mode: DesktopMode) -> &'static str {
+    match mode {
+        DesktopMode::View => "view",
+        DesktopMode::Control => "control",
+    }
+}
+
+/// What `/desktop` asks for.
+#[derive(Debug, PartialEq, Eq)]
+enum Want {
+    Open(DesktopMode),
+    Stop,
+}
+
+/// `NAME [view|control|stop] [FINGERPRINT]`, the last two in either order.
+fn desktop_args(arg: &str) -> (String, Want, Option<String>) {
+    let mut words: Vec<&str> = arg.split_whitespace().collect();
+    let (mut want, mut print) = (None, None);
+    for _ in 0..2 {
+        match words.last().map(|w| w.to_ascii_lowercase()) {
+            Some(w) if want.is_none() && w == "view" => want = Some(Want::Open(DesktopMode::View)),
+            Some(w) if want.is_none() && w == "control" => {
+                want = Some(Want::Open(DesktopMode::Control));
+            }
+            Some(w) if want.is_none() && w == "stop" => want = Some(Want::Stop),
+            Some(w) if print.is_none() && looks_like_fingerprint(&w) => print = Some(w),
+            _ => break,
+        }
+        words.pop();
+    }
+    (
+        words.join(" "),
+        want.unwrap_or(Want::Open(DesktopMode::View)),
+        print,
+    )
+}
+
+/// After a press: the chat reply, the press notice and the new text of the pressed message.
+pub(crate) type TapOutcome = (Option<String>, Option<String>, Option<(String, Keys)>);
+
+impl Bot {
+    /// `/viewer`, `/viewer add CODE`, `/viewer revoke FINGERPRINT`.
+    pub(crate) fn viewer_command(&mut self, arg: &str, now_ms: u64) -> Result<String, BotError> {
+        let (sub, rest) = arg.split_once(char::is_whitespace).unwrap_or((arg, ""));
+        let rest = rest.trim();
+        match sub.to_ascii_lowercase().as_str() {
+            "" => Ok(self.viewer_list(now_ms)),
+            "add" if !rest.is_empty() => Ok(self.ask_viewer(rest, now_ms)),
+            "revoke" | "remove" if !rest.is_empty() => self.revoke_viewer(rest, now_ms),
+            _ => Ok(VIEWER_USAGE.into()),
+        }
+    }
+
+    fn viewer_list(&self, now_ms: u64) -> String {
+        if self.state.viewers.is_empty() {
+            return NO_VIEWER.into();
+        }
+        let mut text = format!("Viewers: {}", self.state.viewers.len());
+        for v in &self.state.viewers {
+            text.push_str(&format!(
+                "\n{}   added {}",
+                v.fingerprint(),
+                ago(now_ms, v.added_at)
+            ));
+        }
+        text.push_str("\n\nTo remove one, send /viewer revoke FINGERPRINT.");
+        text
+    }
+
+    /// Show the fingerprint and ask. Only Yes stores the key (ADR 0026, Decision 3).
+    fn ask_viewer(&mut self, code: &str, now_ms: u64) -> String {
+        let Ok(key) = key_from_text(code) else {
+            return "This is not a viewer code. DeviceMesh Viewer shows a code of 43 letters, \
+                    digits, - and _. Copy all of it, then send /viewer add CODE."
+                .into();
+        };
+        let text = key_to_text(&key);
+        let print = fingerprint(&key);
+        if self.state.viewers.iter().any(|v| v.key == text) {
+            return format!("This viewer is already added. Fingerprint: {print}");
+        }
+        self.viewer_ask = Some((text, now_ms + CONFIRM_TTL_MS));
+        self.keys = Keys::Inline(vec![
+            vec![("Yes, add viewer".into(), Tap::ViewerYes(key).data())],
+            vec![("Cancel".into(), Tap::ViewerNo.data())],
+        ]);
+        format!(
+            "Add this viewer?\nFingerprint: {print}\n\n\
+             Compare it with the fingerprint that DeviceMesh Viewer shows. Add it only if they \
+             are the same. A viewer opens a session only after you send /desktop. \
+             This question works for 2 minutes."
+        )
+    }
+
+    fn add_viewer(&mut self, key: &str, now_ms: u64) -> Result<(), BotError> {
+        self.journal.append(&crate::Record::ViewerAdded {
+            key: key.to_owned(),
+            at: now_ms,
+        })?;
+        self.state.add_viewer(key, now_ms);
+        self.state.save(&self.paths)
+    }
+
+    fn revoke_viewer(&mut self, print: &str, now_ms: u64) -> Result<String, BotError> {
+        let print = print.trim().to_ascii_lowercase();
+        let Some(v) = self
+            .state
+            .viewers
+            .iter()
+            .find(|v| v.fingerprint() == print)
+            .cloned()
+        else {
+            return Ok("No viewer has this fingerprint. Send /viewer to list them.".into());
+        };
+        self.journal.append(&crate::Record::ViewerRevoked {
+            key: v.key.clone(),
+            at: now_ms,
+        })?;
+        self.state.remove_viewer(&v.key);
+        self.state.save(&self.paths)?;
+        Ok(format!(
+            "Removed viewer {print}. New grants never name it. A link sent in the last \
+             10 minutes can still open one session: send /desktop NAME stop to end it."
+        ))
+    }
+
+    /// `/desktop NAME [view|control|stop] [FINGERPRINT]`. None: a command was queued and its
+    /// answer comes from [`Bot::finish_dial`].
+    pub(crate) fn desktop_command(
+        &mut self,
+        update_id: i64,
+        chat_id: i64,
+        arg: &str,
+        now_ms: u64,
+    ) -> Result<Option<String>, BotError> {
+        let (name, want, print) = desktop_args(arg);
+        if name.is_empty() {
+            return Ok(Some(DESKTOP_USAGE.into()));
+        }
+        let id = match self.resolve("/desktop", &name) {
+            Ok(id) => id,
+            Err(text) => return Ok(Some(text)),
+        };
+        match want {
+            Want::Stop => {
+                self.queue_dial(update_id, chat_id, Op::DesktopStop, id, now_ms, false)?;
+                Ok(None)
+            }
+            Want::Open(mode) => {
+                self.desktop_start(update_id, chat_id, id, mode, print.as_deref(), now_ms)
+            }
+        }
+    }
+
+    /// One stored viewer for the grant, or the reply that says why not. A key the owner did
+    /// not add can never get here: only a stored viewer's fingerprint matches.
+    fn pick_viewer(
+        &mut self,
+        id: DeviceId,
+        mode: DesktopMode,
+        print: Option<&str>,
+    ) -> Result<Viewer, String> {
+        if let Some(print) = print {
+            return self
+                .state
+                .viewers
+                .iter()
+                .find(|v| v.fingerprint() == print)
+                .cloned()
+                .ok_or_else(|| {
+                    "No viewer has this fingerprint. Send /viewer to list them.".into()
+                });
+        }
+        match self.state.viewers.as_slice() {
+            [] => Err(NO_VIEWER.into()),
+            [one] => Ok(one.clone()),
+            many => {
+                let lines: Vec<String> = many
+                    .iter()
+                    .map(|v| format!("/desktop {id} {} {}", mode_word(mode), v.fingerprint()))
+                    .collect();
+                let text = format!(
+                    "Which viewer should open the session? Send one of:\n{}",
+                    lines.join("\n")
+                );
+                self.keys = Keys::Commands(lines);
+                Err(text)
+            }
+        }
+    }
+
+    /// View starts at once; control asks Yes or Cancel first, like a restart.
+    pub(crate) fn desktop_start(
+        &mut self,
+        update_id: i64,
+        chat_id: i64,
+        id: DeviceId,
+        mode: DesktopMode,
+        print: Option<&str>,
+        now_ms: u64,
+    ) -> Result<Option<String>, BotError> {
+        let viewer = match self.pick_viewer(id, mode, print) {
+            Ok(v) => v,
+            Err(text) => return Ok(Some(text)),
+        };
+        match mode {
+            DesktopMode::View => {
+                self.queue_grant(update_id, chat_id, id, &viewer, mode, now_ms)?;
+                Ok(None)
+            }
+            DesktopMode::Control => {
+                let print = viewer.fingerprint();
+                let Some(tag) = fingerprint_tag(&print) else {
+                    return Ok(Some(
+                        "This viewer key is damaged. Add the viewer again.".into(),
+                    ));
+                };
+                self.desktop_ask = Some((id, viewer.key, now_ms + CONFIRM_TTL_MS));
+                self.keys = Keys::Inline(vec![
+                    vec![("Yes, allow control".into(), Tap::DesktopYes(id, tag).data())],
+                    vec![("Cancel".into(), Tap::DesktopNo.data())],
+                ]);
+                Ok(Some(format!(
+                    "Open a control session on {}?\nDevice ID: {id}\nViewer: {print}\n\n\
+                     The viewer can use the mouse and keyboard of this device. The person at \
+                     the device may be asked to allow it. This question works for 2 minutes.",
+                    self.name(id)
+                )))
+            }
+        }
+    }
+
+    /// Journal and queue the grant. The session ID is new for each grant.
+    fn queue_grant(
+        &mut self,
+        update_id: i64,
+        chat_id: i64,
+        id: DeviceId,
+        viewer: &Viewer,
+        mode: DesktopMode,
+        now_ms: u64,
+    ) -> Result<(), BotError> {
+        let key = key_from_text(&viewer.key)?;
+        let grant = DesktopGrant {
+            viewer_key: ViewerKey(key.to_bytes()),
+            mode,
+            expires_at: now_ms + GRANT_TTL_MS - GRANT_MARGIN_MS,
+            session_id: Uuid::new_v4(),
+        };
+        self.queue_dial(
+            update_id,
+            chat_id,
+            Op::DesktopGrant(grant),
+            id,
+            now_ms,
+            false,
+        )
+    }
+
+    /// A press on a viewer or desktop button.
+    pub(crate) fn desktop_tap(
+        &mut self,
+        update_id: i64,
+        chat: i64,
+        tap: Tap,
+        now_ms: u64,
+    ) -> Result<TapOutcome, BotError> {
+        let done = |text: String| Some((text, Keys::Inline(Vec::new())));
+        Ok(match tap {
+            Tap::ViewerYes(key) => {
+                let key = key_to_text(&key);
+                // Only the last question, for this key, and only in time (T1, T12).
+                let asked = self.viewer_ask.take();
+                let fresh = asked.is_some_and(|(k, exp)| k == key && now_ms <= exp);
+                let print = key_from_text(&key).map_or_else(|_| "?".into(), |k| fingerprint(&k));
+                let text = if !fresh {
+                    "This question expired or was replaced. Send /viewer add CODE again.".into()
+                } else if self.state.viewers.iter().any(|v| v.key == key) {
+                    format!("This viewer is already added. Fingerprint: {print}")
+                } else {
+                    self.add_viewer(&key, now_ms)?;
+                    format!(
+                        "Viewer added. Fingerprint: {print}\nSend /desktop NAME to open a session."
+                    )
+                };
+                (None, None, done(text))
+            }
+            Tap::ViewerNo => {
+                self.viewer_ask = None;
+                (None, None, done("Cancelled. No viewer was added.".into()))
+            }
+            Tap::DesktopNo => {
+                self.desktop_ask = None;
+                (
+                    None,
+                    None,
+                    done("Cancelled. No session was asked for.".into()),
+                )
+            }
+            Tap::DesktopYes(id, tag) => {
+                let asked = self.desktop_ask.take();
+                let viewer = asked
+                    .filter(|(d, key, exp)| {
+                        *d == id
+                            && now_ms <= *exp
+                            && key_from_text(key)
+                                .is_ok_and(|k| fingerprint_tag(&fingerprint(&k)) == Some(tag))
+                    })
+                    .and_then(|(_, key, _)| {
+                        self.state.viewers.iter().find(|v| v.key == key).cloned()
+                    });
+                let approved =
+                    self.state.registry.get(id).map(|d| d.auth) == Some(AuthState::Authorized);
+                let text = match viewer {
+                    Some(v) if approved => {
+                        self.queue_grant(update_id, chat, id, &v, DesktopMode::Control, now_ms)?;
+                        format!(
+                            "Sent to {}. The link comes as a new message.",
+                            self.name(id)
+                        )
+                    }
+                    Some(_) => "Only an approved device gets commands.".into(),
+                    None => "This question expired or was replaced. Send /desktop NAME control \
+                             again."
+                        .into(),
+                };
+                (None, None, done(text))
+            }
+            Tap::Desktop(id) => {
+                if self.state.registry.get(id).map(|d| d.auth) != Some(AuthState::Authorized) {
+                    let view = self.menu_device(
+                        id,
+                        Some("Only an approved device gets commands.".into()),
+                        now_ms,
+                    );
+                    return Ok((None, None, Some(view)));
+                }
+                match self.desktop_start(update_id, chat, id, DesktopMode::View, None, now_ms)? {
+                    Some(reply) => (
+                        Some(reply),
+                        Some("The answer is in a new message.".into()),
+                        None,
+                    ),
+                    None => (
+                        None,
+                        Some(format!(
+                            "Asking {}. The link comes as a new message.",
+                            self.name(id)
+                        )),
+                        None,
+                    ),
+                }
+            }
+            _ => (None, None, None),
+        })
+    }
+
+    /// The reply to a desktop command, in place of the plain result text. None: the usual text.
+    pub(crate) fn desktop_answer(&self, dial: &Dial, r: &OpResult) -> Option<String> {
+        let name = self.name(dial.target.device_id);
+        match (dial.op, &r.state) {
+            (Op::DesktopGrant(g), OpState::Completed { .. }) => {
+                let link = ViewerLink {
+                    device_id: dial.target.device_id,
+                    device_key: dial.target.key,
+                    session_id: g.session_id,
+                    mode: g.mode,
+                    addrs: dial.target.addrs.clone(),
+                    relay: dial.target.relay.as_ref().map(ToString::to_string),
+                };
+                let viewer = VerifyingKey::from_bytes(&g.viewer_key.0)
+                    .map_or_else(|_| "?".into(), |k| fingerprint(&k));
+                let mode = match g.mode {
+                    DesktopMode::View => "view only",
+                    DesktopMode::Control => "view and control",
+                };
+                Some(format!(
+                    "{name} is ready for remote desktop, {mode}. Open this link in DeviceMesh \
+                     Viewer {viewer}. It works once, within 10 minutes:\n\n{}\n\n\
+                     The device may ask the person there to allow it. {NOT_COVERED}",
+                    link.to_url()
+                ))
+            }
+            (Op::DesktopGrant(_), OpState::Failed { reason }) => Some(format!(
+                "{name} did not open remote desktop: {}.",
+                shown_text(reason).trim_end_matches('.')
+            )),
+            (Op::DesktopStop, OpState::Completed { output: Some(out) }) if out == "stopped" => {
+                Some(format!("Stopped the remote desktop session on {name}."))
+            }
+            (Op::DesktopStop, OpState::Completed { output: Some(out) }) if out == "no session" => {
+                Some(format!("{name} has no remote desktop session."))
+            }
+            (
+                Op::DesktopGrant(_) | Op::DesktopStop,
+                OpState::Rejected {
+                    reason: Reject::Malformed,
+                },
+            ) => Some(format!(
+                "{name} does not know remote desktop. Its agent is older than this bot: \
+                 update it, then try again."
+            )),
+            _ => None,
+        }
+    }
+}
+
+impl crate::State {
+    pub(crate) fn add_viewer(&mut self, key: &str, now_ms: u64) {
+        if !self.viewers.iter().any(|v| v.key == key) {
+            self.viewers.push(Viewer {
+                key: key.to_owned(),
+                added_at: now_ms,
+            });
+        }
+    }
+
+    pub(crate) fn remove_viewer(&mut self, key: &str) {
+        self.viewers.retain(|v| v.key != key);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arguments_take_mode_and_fingerprint_from_the_end() {
+        let fp = "a1b2-c3d4-e5f6-0718";
+        assert_eq!(
+            desktop_args("OFFICE PC"),
+            ("OFFICE PC".into(), Want::Open(DesktopMode::View), None)
+        );
+        assert_eq!(
+            desktop_args(&format!("office control {fp}")),
+            (
+                "office".into(),
+                Want::Open(DesktopMode::Control),
+                Some(fp.into())
+            )
+        );
+        assert_eq!(
+            desktop_args(&format!("office {fp} CONTROL")),
+            (
+                "office".into(),
+                Want::Open(DesktopMode::Control),
+                Some(fp.into())
+            )
+        );
+        assert_eq!(
+            desktop_args("office stop"),
+            ("office".into(), Want::Stop, None)
+        );
+        assert_eq!(desktop_args("stop"), (String::new(), Want::Stop, None));
+        assert_eq!(fingerprint_tag(fp), Some(0xa1b2_c3d4_e5f6_0718));
+        assert_eq!(fingerprint_tag("a1b2"), None);
+    }
+}
