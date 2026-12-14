@@ -36,7 +36,7 @@ pub fn uptime() -> OpState {
 pub fn status(alias: &str, endpoint: &Endpoint) -> OpState {
     let up = System::uptime().map_or_else(|_| "unknown".into(), duration);
     let os = System::long_os_version().unwrap_or_else(|_| std::env::consts::OS.into());
-    let addrs = crate::node::addresses(endpoint, 0).1;
+    let addrs = crate::net::addresses(endpoint, 0).1;
     done(format!(
         "{alias}: online\nOS: {os}\nAgent: {AGENT_VERSION}\nUptime: {up}\nAddresses: {}",
         addrs.len()
@@ -56,7 +56,7 @@ pub fn net_diag(endpoint: &Endpoint) -> OpState {
         .iter()
         .map(ToString::to_string)
         .collect();
-    let direct = crate::node::addresses(endpoint, 0)
+    let direct = crate::net::addresses(endpoint, 0)
         .1
         .iter()
         .map(ToString::to_string)

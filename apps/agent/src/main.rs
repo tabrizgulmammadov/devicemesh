@@ -1,5 +1,6 @@
 use devicemesh_agent::mail::{flush, send_loop, smtp_transport};
-use devicemesh_agent::node::{ADDR_QUIET, Agent, bind, serve_keys, settle};
+use devicemesh_agent::net::{ADDR_QUIET, bind, settle};
+use devicemesh_agent::node::{Agent, serve_keys};
 use devicemesh_agent::{PairInput, Paths, default_dir, load, now_ms, pair};
 use devicemesh_protocol::fingerprint;
 use std::process::ExitCode;
