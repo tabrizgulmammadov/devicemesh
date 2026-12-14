@@ -4,6 +4,7 @@ use devicemesh_bot::registry::AuthState;
 use devicemesh_bot::telegram::Update;
 use devicemesh_bot::*;
 use devicemesh_protocol::*;
+use devicemesh_release::Version;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -665,6 +666,34 @@ fn restart_result(d: &Dial, state: OpState) -> OpResult {
         state,
         at: NOW,
     }
+}
+
+#[test]
+fn update_names_a_version_asks_first_and_runs_only_that_version() {
+    let (_, mut bot) = setup();
+    let mut n = Next(1);
+    let a = approved(&mut bot, &mut n, "OFFICE-PC");
+    let usage = n.say(&mut bot, "/update office-pc");
+    assert!(usage.starts_with("Send /update NAME X.Y.Z"), "{usage}");
+    let usage = n.say(&mut bot, "/update office-pc v0.3");
+    assert!(usage.starts_with("Send /update NAME X.Y.Z"), "{usage}");
+    assert!(bot.take_dials().is_empty());
+
+    let confirm = format!("/update {a} 0.3.0 confirm");
+    let ask = n.say(&mut bot, "/update office-pc 0.3.0");
+    assert!(ask.starts_with("Update OFFICE-PC to 0.3.0?"), "{ask}");
+    assert!(ask.ends_with(&confirm), "{ask}");
+    assert_eq!(bot.take_keys(), Keys::Commands(vec![confirm.clone()]));
+
+    // A confirm for another version only asks again.
+    let other = n.say(&mut bot, &format!("/update {a} 0.4.0 confirm"));
+    assert!(other.starts_with("Update OFFICE-PC to 0.4.0?"), "{other}");
+    assert!(bot.take_dials().is_empty());
+
+    n.say(&mut bot, "/update office-pc 0.3.0");
+    let d = n.dial(&mut bot, &confirm);
+    assert_eq!(d.op, Op::Update(Version::parse("0.3.0").unwrap()));
+    assert_eq!(d.target.device_id, a);
 }
 
 #[test]
