@@ -13,6 +13,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 - Protocol for sessions and monitors (ADR 0027): the agent can list every session of the device with its monitors (`Targets`), and the viewer picks one (`Select`). The helper pipe messages are defined in `devicemesh_protocol`.
 - Desktop helper pipe on Linux and macOS (ADR 0027): with `remote_desktop` on, the agent listens on `/run/devicemesh/desktop.sock` (macOS `/var/run/devicemesh/desktop.sock`). It accepts a helper only when the OS says the helper's user owns that graphical session (`loginctl` on Linux, `who` and the console owner on macOS), keeps one helper per session with its monitors, and opens a stream to it with a random nonce.
 - Remote desktop: pick the session and the monitor (ADR 0027). The agent sends the viewer the sessions and monitors of the device and starts on the console session's primary monitor. The viewer has two lists in its toolbar to switch the session or the monitor during a session, also in view mode.
+- `devicemesh-winsession`, the Windows-only crate for the desktop helper (ADR 0027, point 4): it creates the helper pipe that only LocalSystem can open, lists the sessions of the device, finds the session and process of a pipe client, and starts a program in a session. It holds the project's only `unsafe` code, reviewed in `docs/SECURITY_AUDIT.md`. The agent does not use it yet.
 
 ### Changed
 

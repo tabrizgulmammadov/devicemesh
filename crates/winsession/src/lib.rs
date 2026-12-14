@@ -1,0 +1,18 @@
+//! Windows FFI for the desktop helper (ADR 0027 Decision 4).
+//!
+//! The agent uses this crate to create the helper pipe, to list the sessions of
+//! the device, to find the session and process of a pipe client, and to start
+//! the helper in a session. Every call into Windows is here, behind a safe API.
+//! On other systems the crate is empty.
+
+// The rules are plain functions, so their tests also run on Linux and macOS.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod rules;
+
+#[cfg(windows)]
+mod win;
+
+#[cfg(windows)]
+pub use win::{
+    Child, SessionInfo, client_session_and_pid, pipe_server, sessions, spawn_in_session,
+};

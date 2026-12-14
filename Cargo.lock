@@ -1166,6 +1166,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "devicemesh-winsession"
+version = "0.1.1"
+dependencies = [
+ "devicemesh-protocol",
+ "tokio",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "diatomic-waker"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
