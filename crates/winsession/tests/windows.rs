@@ -1,11 +1,13 @@
 //! Checks that run on the Windows CI runner. The runner is an administrator,
 //! not LocalSystem, so the pipe must refuse it. Run as LocalSystem, the same
-//! test also checks the client's process id.
+//! test also checks the client's process id, and a process started in a
+//! session is checked for its privileges (the runner lacks `SeTcbPrivilege`,
+//! so it cannot start one there).
 #![cfg(windows)]
 
 use std::io::ErrorKind;
 
-use devicemesh_winsession::{client_session_and_pid, pipe_server, sessions};
+use devicemesh_winsession::{client_session_and_pid, pipe_server, sessions, spawn_in_session};
 use tokio::net::windows::named_pipe::ClientOptions;
 
 fn is_local_system() -> bool {
@@ -59,4 +61,55 @@ fn sessions_leave_out_session_zero() {
         Err(e) => panic!("sessions: {e}"),
     };
     assert!(list.iter().all(|s| s.id != 0), "{list:?}");
+}
+
+#[test]
+fn process_in_a_session_has_no_tcb_privilege() {
+    if !is_local_system() {
+        // Only LocalSystem can start a process in a session.
+        return;
+    }
+    let session = match sessions() {
+        Ok(list) => match list.first() {
+            Some(session) => session.id,
+            // No desktop session on this machine: nothing to start in.
+            None => return,
+        },
+        Err(e) => panic!("sessions: {e}"),
+    };
+    let out = std::env::temp_dir().join(format!(
+        "devicemesh-winsession-priv-{}.txt",
+        std::process::id()
+    ));
+    let Some(out_text) = out.to_str() else {
+        panic!("temp path is not Unicode")
+    };
+    let cmd = std::path::Path::new(r"C:\Windows\System32\cmd.exe");
+    let child = match spawn_in_session(
+        session,
+        cmd,
+        &["/c", "whoami", "/priv", ">", out_text],
+        None,
+    ) {
+        Ok(child) => child,
+        Err(e) => panic!("spawn: {e}"),
+    };
+    match child.wait() {
+        Ok(code) => assert_eq!(code, 0),
+        Err(e) => panic!("wait: {e}"),
+    }
+    let text = match std::fs::read_to_string(&out) {
+        Ok(text) => text,
+        Err(e) => panic!("read {}: {e}", out.display()),
+    };
+    let _ = std::fs::remove_file(&out);
+    assert!(text.contains("SeChangeNotifyPrivilege"), "{text}");
+    for gone in [
+        "SeTcbPrivilege",
+        "SeAssignPrimaryTokenPrivilege",
+        "SeDebugPrivilege",
+        "SeImpersonatePrivilege",
+    ] {
+        assert!(!text.contains(gone), "{gone} left:\n{text}");
+    }
 }

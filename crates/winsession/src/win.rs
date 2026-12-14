@@ -8,14 +8,19 @@ use std::ptr::{null, null_mut};
 
 use devicemesh_protocol::SessionKind;
 use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
-use windows_sys::Win32::Foundation::{HANDLE, LocalFree, WAIT_OBJECT_0, WAIT_TIMEOUT};
+use windows_sys::Win32::Foundation::{
+    ERROR_INSUFFICIENT_BUFFER, ERROR_NOT_ALL_ASSIGNED, HANDLE, LUID, LocalFree, WAIT_OBJECT_0,
+    WAIT_TIMEOUT,
+};
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
 use windows_sys::Win32::Security::{
-    DuplicateTokenEx, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, SecurityImpersonation,
-    SetTokenInformation, TOKEN_ADJUST_DEFAULT, TOKEN_ADJUST_SESSIONID, TOKEN_ASSIGN_PRIMARY,
-    TOKEN_DUPLICATE, TOKEN_QUERY, TokenPrimary, TokenSessionId,
+    AdjustTokenPrivileges, DuplicateTokenEx, GetTokenInformation, LUID_AND_ATTRIBUTES,
+    LookupPrivilegeNameW, PSECURITY_DESCRIPTOR, SE_PRIVILEGE_REMOVED, SECURITY_ATTRIBUTES,
+    SecurityImpersonation, SetTokenInformation, TOKEN_ADJUST_DEFAULT, TOKEN_ADJUST_PRIVILEGES,
+    TOKEN_ADJUST_SESSIONID, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_PRIVILEGES, TOKEN_QUERY,
+    TokenPrimary, TokenPrivileges, TokenSessionId,
 };
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
@@ -214,12 +219,19 @@ pub fn sessions() -> io::Result<Vec<SessionInfo>> {
 /// no inherited handles. With `job`, the process is put in the job before it
 /// runs its first instruction (it starts suspended).
 ///
+/// The process gets a copy of this process's token without its privileges:
+/// every privilege except those in `rules::HELPER_PRIVILEGES`
+/// (`SeChangeNotifyPrivilege`) is removed, so it cannot be enabled again. The
+/// account, its groups and the integrity level stay, so the process can still
+/// open the input desktop as SYSTEM.
+///
 /// # Errors
 ///
 /// Fails when the path is not Unicode or holds a quote, an argument holds a NUL,
 /// the account lacks the rights (`SeTcbPrivilege` to set the session,
 /// `SeAssignPrimaryTokenPrivilege` and `SeIncreaseQuotaPrivilege` to start), or
-/// the session does not exist.
+/// the session does not exist, or a privilege cannot be removed from the copied
+/// token.
 pub fn spawn_in_session(
     session: u32,
     exe: &Path,
@@ -365,8 +377,29 @@ impl Child {
     }
 }
 
-/// A primary copy of this process's token, moved to `session`.
+/// A primary copy of this process's token, moved to `session`, with only the
+/// helper's privileges left.
 fn token_for_session(session: u32) -> io::Result<OwnedHandle> {
+    let copy = primary_copy()?;
+    // SAFETY: `copy` is open with TOKEN_ADJUST_SESSIONID; the data pointer is a
+    // `u32` that lives through the call, and the length is its size.
+    let ok = unsafe {
+        SetTokenInformation(
+            copy.as_raw_handle(),
+            TokenSessionId,
+            (&raw const session).cast::<c_void>(),
+            size_of::<u32>() as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    remove_helper_privileges(&copy)?;
+    Ok(copy)
+}
+
+/// A primary copy of this process's token, open to query, adjust and assign.
+fn primary_copy() -> io::Result<OwnedHandle> {
     let mut raw: HANDLE = null_mut();
     // SAFETY: GetCurrentProcess returns a pseudo handle that needs no close;
     // `raw` is a valid out pointer.
@@ -379,7 +412,8 @@ fn token_for_session(session: u32) -> io::Result<OwnedHandle> {
         | TOKEN_DUPLICATE
         | TOKEN_QUERY
         | TOKEN_ADJUST_DEFAULT
-        | TOKEN_ADJUST_SESSIONID;
+        | TOKEN_ADJUST_SESSIONID
+        | TOKEN_ADJUST_PRIVILEGES;
     let mut copy: HANDLE = null_mut();
     // SAFETY: `own` is an open token with TOKEN_DUPLICATE; null attributes mean
     // the default descriptor; `copy` is a valid out pointer.
@@ -397,21 +431,146 @@ fn token_for_session(session: u32) -> io::Result<OwnedHandle> {
         return Err(io::Error::last_os_error());
     }
     // SAFETY: on success `copy` is a new open token handle owned here.
-    let copy = unsafe { OwnedHandle::from_raw_handle(copy) };
-    // SAFETY: `copy` is open with TOKEN_ADJUST_SESSIONID; the data pointer is a
-    // `u32` that lives through the call, and the length is its size.
+    Ok(unsafe { OwnedHandle::from_raw_handle(copy) })
+}
+
+/// Removes from `token` every privilege the helper does not keep
+/// (`rules::privileges_to_remove`), then reads the token again and fails if
+/// one is left.
+///
+/// Why `AdjustTokenPrivileges` with `SE_PRIVILEGE_REMOVED` and not
+/// `CreateRestrictedToken`: the call changes only the privilege list of the
+/// copy this crate already made. The SYSTEM SID, the groups, the integrity
+/// level, the session and the default access list stay as they are, so the
+/// helper opens `winsta0`, the default desktop and the Winlogon desktop as
+/// before. `CreateRestrictedToken` makes yet another token, and its other
+/// options (restricting SIDs, `WRITE_RESTRICTED`, `LUA_TOKEN`) add a second
+/// access check that the desktops' access lists would fail;
+/// `DISABLE_MAX_PRIVILEGE` alone would also keep Windows's choice of
+/// privileges, not the allowlist of this crate. A removed privilege is gone
+/// from the token: neither the helper nor code it loads can enable it again.
+fn remove_helper_privileges(token: &OwnedHandle) -> io::Result<()> {
+    for luid in rules::privileges_to_remove(&privileges(token)?) {
+        let change = TOKEN_PRIVILEGES {
+            PrivilegeCount: 1,
+            Privileges: [LUID_AND_ATTRIBUTES {
+                Luid: luid,
+                Attributes: SE_PRIVILEGE_REMOVED,
+            }],
+        };
+        // SAFETY: `token` is open with TOKEN_ADJUST_PRIVILEGES. `change` is a
+        // local TOKEN_PRIVILEGES with one entry, as its count says. No previous
+        // state is asked for, so its buffer may be null with length 0.
+        let ok = unsafe {
+            AdjustTokenPrivileges(token.as_raw_handle(), 0, &change, 0, null_mut(), null_mut())
+        };
+        // The call also succeeds when it changed nothing; then the last error is
+        // ERROR_NOT_ALL_ASSIGNED.
+        let error = io::Error::last_os_error();
+        if ok == 0 || error.raw_os_error() == Some(ERROR_NOT_ALL_ASSIGNED as i32) {
+            return Err(error);
+        }
+    }
+    let left = privileges(token)?;
+    if rules::privileges_to_remove(&left).is_empty() {
+        Ok(())
+    } else {
+        Err(io::Error::other(
+            "a privilege is left in the helper's token after removal",
+        ))
+    }
+}
+
+/// The privileges in `token`, each with its name when Windows knows it.
+fn privileges(token: &OwnedHandle) -> io::Result<Vec<(LUID, Option<String>)>> {
+    let mut bytes = 0u32;
+    // SAFETY: `token` is open with TOKEN_QUERY. A null buffer with length 0 asks
+    // only for the size, written to `bytes`, a valid out pointer.
     let ok = unsafe {
-        SetTokenInformation(
-            copy.as_raw_handle(),
-            TokenSessionId,
-            (&raw const session).cast::<c_void>(),
-            size_of::<u32>() as u32,
+        GetTokenInformation(
+            token.as_raw_handle(),
+            TokenPrivileges,
+            null_mut(),
+            0,
+            &mut bytes,
+        )
+    };
+    let error = io::Error::last_os_error();
+    if ok != 0 || error.raw_os_error() != Some(ERROR_INSUFFICIENT_BUFFER as i32) {
+        return Err(error);
+    }
+    // `u32` elements align the buffer for TOKEN_PRIVILEGES (alignment 4).
+    let mut buffer = vec![0u32; (bytes as usize).div_ceil(4)];
+    let length = u32::try_from(buffer.len() * 4).map_err(io::Error::other)?;
+    // SAFETY: as above; the buffer is writable for `length` bytes and lives
+    // through the call.
+    let ok = unsafe {
+        GetTokenInformation(
+            token.as_raw_handle(),
+            TokenPrivileges,
+            buffer.as_mut_ptr().cast::<c_void>(),
+            length,
+            &mut bytes,
         )
     };
     if ok == 0 {
         return Err(io::Error::last_os_error());
     }
-    Ok(copy)
+    let count = buffer.first().copied().unwrap_or(0) as usize;
+    let start = std::mem::offset_of!(TOKEN_PRIVILEGES, Privileges);
+    let end = count
+        .checked_mul(size_of::<LUID_AND_ATTRIBUTES>())
+        .and_then(|n| n.checked_add(start));
+    if end.is_none_or(|end| end > bytes as usize || end > buffer.len() * 4) {
+        return Err(io::Error::other("short privilege list"));
+    }
+    let entries = if count == 0 {
+        &[][..]
+    } else {
+        // SAFETY: Windows wrote a TOKEN_PRIVILEGES with `count` entries into
+        // `buffer`; the check above shows that they lie inside it. `start` is 4
+        // and the buffer is 4-aligned, the alignment of LUID_AND_ATTRIBUTES. The
+        // slice borrows `buffer`, which is not changed while it lives.
+        unsafe {
+            std::slice::from_raw_parts(
+                buffer
+                    .as_ptr()
+                    .cast::<u8>()
+                    .add(start)
+                    .cast::<LUID_AND_ATTRIBUTES>(),
+                count,
+            )
+        }
+    };
+    Ok(entries
+        .iter()
+        .map(|entry| (entry.Luid, privilege_name(&entry.Luid)))
+        .collect())
+}
+
+/// The name of a privilege, such as `SeTcbPrivilege`, or `None` when Windows
+/// does not know it.
+fn privilege_name(luid: &LUID) -> Option<String> {
+    // The longest name Windows has is 41 characters; one retry with the size
+    // Windows asks for covers a longer one.
+    let mut name = vec![0u16; 64];
+    for _ in 0..2 {
+        let mut chars = u32::try_from(name.len()).ok()?;
+        // SAFETY: `luid` is a valid LUID; `name` is writable for `chars` UTF-16
+        // units, and `chars` is a valid in/out pointer. A null system name means
+        // this computer.
+        let ok = unsafe { LookupPrivilegeNameW(null(), luid, name.as_mut_ptr(), &mut chars) };
+        if ok != 0 {
+            // On success `chars` is the length without the NUL.
+            return name.get(..chars as usize).map(String::from_utf16_lossy);
+        }
+        if io::Error::last_os_error().raw_os_error() != Some(ERROR_INSUFFICIENT_BUFFER as i32) {
+            return None;
+        }
+        // On ERROR_INSUFFICIENT_BUFFER `chars` is the size needed, NUL included.
+        name = vec![0u16; chars as usize];
+    }
+    None
 }
 
 /// Reads one text value of a session, such as the user name.
@@ -486,4 +645,65 @@ impl Drop for LocalMemory {
 /// NUL-terminated UTF-16.
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(Some(0)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::Security::SE_PRIVILEGE_ENABLED;
+
+    fn names(token: &OwnedHandle) -> Vec<String> {
+        match privileges(token) {
+            Ok(list) => list.into_iter().filter_map(|(_, name)| name).collect(),
+            Err(e) => panic!("privileges: {e}"),
+        }
+    }
+
+    // The CI runner is an administrator, not LocalSystem, so this checks a copy
+    // of the runner's token: an elevated administrator holds SeDebugPrivilege,
+    // SeBackupPrivilege, SeImpersonatePrivilege and more.
+    #[test]
+    fn copy_keeps_only_change_notify_and_cannot_enable_the_rest() {
+        let token = match primary_copy() {
+            Ok(token) => token,
+            Err(e) => panic!("copy: {e}"),
+        };
+        let before = match privileges(&token) {
+            Ok(list) => list,
+            Err(e) => panic!("privileges: {e}"),
+        };
+        assert!(
+            before
+                .iter()
+                .any(|(_, n)| n.as_deref() == Some("SeChangeNotifyPrivilege")),
+            "{:?}",
+            names(&token)
+        );
+        let removed = rules::privileges_to_remove(&before);
+        assert!(!removed.is_empty(), "{:?}", names(&token));
+        if let Err(e) = remove_helper_privileges(&token) {
+            panic!("remove: {e}");
+        }
+        assert_eq!(names(&token), ["SeChangeNotifyPrivilege"]);
+        // A removed privilege cannot come back.
+        for luid in removed {
+            let change = TOKEN_PRIVILEGES {
+                PrivilegeCount: 1,
+                Privileges: [LUID_AND_ATTRIBUTES {
+                    Luid: luid,
+                    Attributes: SE_PRIVILEGE_ENABLED,
+                }],
+            };
+            // SAFETY: as in `remove_helper_privileges`.
+            let ok = unsafe {
+                AdjustTokenPrivileges(token.as_raw_handle(), 0, &change, 0, null_mut(), null_mut())
+            };
+            let error = io::Error::last_os_error();
+            assert!(
+                ok == 0 || error.raw_os_error() == Some(ERROR_NOT_ALL_ASSIGNED as i32),
+                "a removed privilege was enabled again"
+            );
+        }
+        assert_eq!(names(&token), ["SeChangeNotifyPrivilege"]);
+    }
 }

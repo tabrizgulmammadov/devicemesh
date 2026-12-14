@@ -30,6 +30,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 - The agent's helper table and handshake are one module for Linux, macOS and Windows (`apps/agent/src/desktop_hub.rs`).
 - CI: a newer `ci` run on the same branch or pull request cancels the older one.
 - CI: a manual `desktop-measure` workflow runs the remote desktop spike on Windows, macOS and Linux (Xvfb). The spike prints an error line for a measure that fails, in place of a panic.
+- Windows desktop helper: the agent starts `devicemesh-desktop.exe` with only `SeChangeNotifyPrivilege` in its token. Every other privilege the agent's LocalSystem token holds, such as `SeTcbPrivilege`, `SeAssignPrimaryTokenPrivilege` and `SeDebugPrivilege`, is removed before the helper starts and cannot be enabled again; the helper still runs as SYSTEM, so it can still reach the sign-in and lock screen. If a privilege cannot be removed, the helper is not started.
 
 ### Fixed
 

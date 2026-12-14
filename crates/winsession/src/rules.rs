@@ -1,4 +1,5 @@
-//! Rules without system calls: the session mapping and the command line.
+//! Rules without system calls: the session mapping, the command line and the
+//! helper's privileges.
 
 use std::io;
 
@@ -89,6 +90,43 @@ fn push_arg(out: &mut String, arg: &str) {
     out.push('"');
 }
 
+/// The privileges the desktop helper keeps. Every other privilege is removed
+/// from its token before it starts (an allowlist, so a privilege that a later
+/// Windows adds, or that the service's required privileges let through, is
+/// removed too).
+///
+/// `SeChangeNotifyPrivilege` (bypass traverse checking) is given to every
+/// account by default, and programs expect it: without it, opening a file
+/// checks each folder on its path. Nothing else is needed: the helper captures
+/// the screen (GDI, DXGI), sends input (`SendInput`), opens its window station
+/// and the input desktop (`OpenInputDesktop` and `SetThreadDesktop`, also for
+/// the Winlogon desktop) and opens the agent's pipe. Windows checks each of
+/// these against the object's access list, which grants the SYSTEM account by
+/// its SID; no privilege is involved. The token keeps the SYSTEM SID, its
+/// groups and the System integrity level.
+pub(crate) const HELPER_PRIVILEGES: &[&str] = &["SeChangeNotifyPrivilege"];
+
+/// Whether the helper keeps the privilege with this name. Names are compared
+/// without case, as Windows compares them. A privilege whose name Windows
+/// could not give (`None`) is not kept.
+pub(crate) fn helper_keeps(name: Option<&str>) -> bool {
+    name.is_some_and(|name| {
+        HELPER_PRIVILEGES
+            .iter()
+            .any(|keep| keep.eq_ignore_ascii_case(name))
+    })
+}
+
+/// The privileges to remove from a token that holds `held`, each given as its
+/// id (a `LUID` on Windows) and its name when Windows knows it. The order of
+/// `held` is kept.
+pub(crate) fn privileges_to_remove<T: Copy>(held: &[(T, Option<String>)]) -> Vec<T> {
+    held.iter()
+        .filter(|(_, name)| !helper_keeps(name.as_deref()))
+        .map(|&(id, _)| id)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -174,5 +212,90 @@ mod tests {
     fn bad_input_is_refused() {
         assert!(command_line(r#"C:\a"b.exe"#, &[]).is_err());
         assert!(command_line(r"C:\a.exe", &["x\0y"]).is_err());
+    }
+
+    fn held(names: &[&str]) -> Vec<(u32, Option<String>)> {
+        (0u32..)
+            .zip(names)
+            .map(|(id, name)| (id, Some((*name).to_owned())))
+            .collect()
+    }
+
+    #[test]
+    fn local_system_privileges_are_removed_except_change_notify() {
+        // The privileges of a LocalSystem token, in the order Windows lists them.
+        let system = held(&[
+            "SeCreateTokenPrivilege",
+            "SeAssignPrimaryTokenPrivilege",
+            "SeLockMemoryPrivilege",
+            "SeIncreaseQuotaPrivilege",
+            "SeTcbPrivilege",
+            "SeSecurityPrivilege",
+            "SeTakeOwnershipPrivilege",
+            "SeLoadDriverPrivilege",
+            "SeSystemProfilePrivilege",
+            "SeSystemtimePrivilege",
+            "SeProfileSingleProcessPrivilege",
+            "SeIncreaseBasePriorityPrivilege",
+            "SeCreatePagefilePrivilege",
+            "SeCreatePermanentPrivilege",
+            "SeBackupPrivilege",
+            "SeRestorePrivilege",
+            "SeShutdownPrivilege",
+            "SeDebugPrivilege",
+            "SeAuditPrivilege",
+            "SeSystemEnvironmentPrivilege",
+            "SeChangeNotifyPrivilege",
+            "SeUndockPrivilege",
+            "SeManageVolumePrivilege",
+            "SeImpersonatePrivilege",
+            "SeCreateGlobalPrivilege",
+            "SeIncreaseWorkingSetPrivilege",
+            "SeTimeZonePrivilege",
+            "SeCreateSymbolicLinkPrivilege",
+            "SeDelegateSessionUserImpersonatePrivilege",
+        ]);
+        let remove = privileges_to_remove(&system);
+        let kept: Vec<_> = system
+            .iter()
+            .filter(|(id, _)| !remove.contains(id))
+            .filter_map(|(_, name)| name.as_deref())
+            .collect();
+        assert_eq!(kept, ["SeChangeNotifyPrivilege"]);
+        assert_eq!(remove.len(), system.len() - 1);
+    }
+
+    #[test]
+    fn agent_service_privileges_leave_only_change_notify() {
+        // The agent's token with the required privileges of install-agent.ps1.
+        let agent = held(&[
+            "SeAssignPrimaryTokenPrivilege",
+            "SeIncreaseQuotaPrivilege",
+            "SeTcbPrivilege",
+            "SeShutdownPrivilege",
+            "SeChangeNotifyPrivilege",
+        ]);
+        assert_eq!(privileges_to_remove(&agent), [0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn names_compare_without_case_and_unknown_names_go() {
+        assert!(helper_keeps(Some("SeChangeNotifyPrivilege")));
+        assert!(helper_keeps(Some("SECHANGENOTIFYPRIVILEGE")));
+        assert!(!helper_keeps(Some("SeTcbPrivilege")));
+        assert!(!helper_keeps(Some("")));
+        assert!(!helper_keeps(Some("SeChangeNotifyPrivilege ")));
+        assert!(!helper_keeps(None));
+        let mixed = vec![
+            (7u32, None),
+            (8, Some("sechangenotifyprivilege".to_owned())),
+            (9, Some("SeFuturePrivilege".to_owned())),
+        ];
+        assert_eq!(privileges_to_remove(&mixed), [7, 9]);
+    }
+
+    #[test]
+    fn nothing_held_nothing_to_remove() {
+        assert!(privileges_to_remove::<u32>(&[]).is_empty());
     }
 }
