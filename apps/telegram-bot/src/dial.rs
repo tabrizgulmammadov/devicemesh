@@ -15,6 +15,9 @@ use std::time::Duration;
 
 /// Connect, read `Hello`, send the command and read the result.
 pub const TIMEOUT: Duration = Duration::from_secs(30);
+/// An update answers after the device downloaded and checked the release: the agent allows
+/// 15 minutes for the download (ADR 0024). iroh keeps the connection alive meanwhile.
+pub const UPDATE_TIMEOUT: Duration = Duration::from_secs(16 * 60);
 
 /// Why a command did not get a result.
 #[derive(Debug, PartialEq, Eq)]
@@ -184,7 +187,11 @@ pub async fn run(
 ) -> Result<Answer, DialError> {
     let addr = endpoint_addr(target)?;
     let sent = AtomicBool::new(false);
-    let outcome = tokio::time::timeout(TIMEOUT, async {
+    let limit = match op {
+        Op::Update(_) => UPDATE_TIMEOUT,
+        _ => TIMEOUT,
+    };
+    let outcome = tokio::time::timeout(limit, async {
         let conn = endpoint
             .connect(addr, ALPN)
             .await
