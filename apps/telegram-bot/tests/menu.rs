@@ -171,6 +171,7 @@ fn every_button_round_trips_in_64_bytes_and_other_data_is_refused() {
         Tap::Home,
         Tap::Pair,
         Tap::Device(id),
+        Tap::Refresh(id),
         Tap::Desktop(id),
         Tap::DesktopYes(id, u64::MAX),
         Tap::DesktopYes(id, 0),
@@ -491,4 +492,247 @@ fn a_press_seen_before_a_crash_is_not_handled_again() {
     assert_eq!(t.bot.take_dials().len(), 1);
     t.bot.handle(&p, NOW).unwrap();
     assert!(t.bot.take_dials().is_empty());
+}
+
+fn display(sessions: Vec<DisplaySession>, cards: Option<u32>, outputs: Option<u32>) -> DisplayInfo {
+    DisplayInfo::new(true, sessions, cards, outputs)
+}
+
+fn x11_1080p() -> DisplaySession {
+    DisplaySession {
+        kind: DisplayKind::X11,
+        monitors: 1,
+        largest: Some(ScreenSize {
+            width: 1920,
+            height: 1080,
+        }),
+    }
+}
+
+/// The answer of the agent to a dial, with a display report in its `Hello`.
+fn answer_with(d: &Dial, seq: u64, info: Option<DisplayInfo>) -> dial::Answer {
+    dial::Answer {
+        result: OpResult {
+            command_id: d.command_id,
+            device_id: d.target.device_id,
+            op: d.op,
+            seq,
+            state: OpState::Completed {
+                output: Some("LAPTOP: online\nUptime: 5 m".into()),
+            },
+            at: NOW,
+        },
+        unacked: Vec::new(),
+        seq,
+        agent_version: "0.1.0".into(),
+        display: info,
+        path: dial::Path::Unknown,
+        rtt_ms: 0,
+    }
+}
+
+#[test]
+fn the_device_page_shows_the_display_from_hello_and_refresh_redraws_it() {
+    let mut t = T::new();
+    let id = t.approved("LAPTOP");
+    let page = t.tap(Tap::Device(id));
+    assert!(
+        page.text
+            .contains("Display: not reported yet. Tap Refresh; older agents do not report it."),
+        "{}",
+        page.text
+    );
+    let refresh = data_of(&page.keys, "Refresh");
+    assert_eq!(Tap::parse(&refresh), Some(Tap::Refresh(id)));
+    assert!(data_of(&page.keys, "« All devices").starts_with('m'));
+
+    // Refresh: Status now, and the page says it is asking.
+    let (reply, view) = t.tap_at(Tap::Refresh(id), NOW);
+    assert_eq!(reply, None);
+    let view = view.unwrap();
+    assert!(view.text.starts_with("Asking LAPTOP…"), "{}", view.text);
+    let mut dials = t.bot.take_dials();
+    assert_eq!(dials.len(), 1);
+    let d = dials.remove(0);
+    assert_eq!((d.op, d.menu), (Op::Status, Some((OWNER, MENU_MSG))));
+
+    // The answer redraws the page in place, with no new chat message.
+    let info = display(vec![x11_1080p()], Some(1), Some(1));
+    let text = t
+        .bot
+        .finish_dial(
+            &d,
+            Ok(answer_with(&d, 50, Some(info.clone()))),
+            NOW + 300_000,
+        )
+        .unwrap();
+    assert_eq!(text, "");
+    let mut redraws = t.bot.take_redraws();
+    assert_eq!(redraws.len(), 1);
+    let v = redraws.remove(0);
+    assert_eq!((v.chat_id, v.message_id), (OWNER, MENU_MSG));
+    assert!(
+        v.text.starts_with("LAPTOP status:\nLAPTOP: online"),
+        "{}",
+        v.text
+    );
+    assert!(
+        v.text.contains(
+            "Display: 1 session with a screen (X11: 1 monitor 1920x1080), seen just now\n\
+             Remote desktop: on"
+        ),
+        "{}",
+        v.text
+    );
+    assert!(data_of(&v.keys, "Refresh").starts_with("f:"));
+    let stored = t
+        .bot
+        .state
+        .registry
+        .get(id)
+        .unwrap()
+        .display
+        .clone()
+        .unwrap();
+    assert_eq!(
+        (stored.info, stored.seq, stored.at),
+        (info, 50, NOW + 300_000)
+    );
+
+    // Five minutes later the page says how old it is; the list shows the marker.
+    let page = t.tap_at(Tap::Device(id), NOW + 600_000).1.unwrap();
+    assert!(page.text.contains("seen 5 min ago"), "{}", page.text);
+    let home = t.tap_at(Tap::Home, NOW + 600_000).1.unwrap();
+    assert!(
+        buttons(&home.keys)
+            .iter()
+            .any(|(l, _)| l.starts_with("LAPTOP · seen") && l.ends_with(" · screen")),
+        "{:?}",
+        home.keys
+    );
+    assert!(t.say("/devices").ends_with("authorized  screen"));
+}
+
+#[test]
+fn an_older_hello_or_one_without_display_keeps_the_stored_report() {
+    let mut t = T::new();
+    let id = t.approved("SERVER");
+    t.tap(Tap::Refresh(id));
+    let d = t.bot.take_dials().remove(0);
+    let headless = display(vec![], Some(0), Some(0));
+    t.bot
+        .finish_dial(&d, Ok(answer_with(&d, 40, Some(headless.clone()))), NOW)
+        .unwrap();
+    t.bot.take_redraws();
+    // An older `seq` and a Hello of an older agent change nothing.
+    t.tap_at(Tap::Read(Op::Status, false, id), NOW);
+    let d = t.bot.take_dials().remove(0);
+    assert_eq!(d.menu, None);
+    let text = t
+        .bot
+        .finish_dial(
+            &d,
+            Ok(answer_with(
+                &d,
+                30,
+                Some(display(vec![x11_1080p()], None, None)),
+            )),
+            NOW + 1,
+        )
+        .unwrap();
+    assert!(text.starts_with("SERVER status:"), "{text}");
+    assert!(t.bot.take_redraws().is_empty());
+    t.tap_at(Tap::Read(Op::Status, false, id), NOW);
+    let d = t.bot.take_dials().remove(0);
+    t.bot
+        .finish_dial(&d, Ok(answer_with(&d, 60, None)), NOW + 2)
+        .unwrap();
+    let stored = t
+        .bot
+        .state
+        .registry
+        .get(id)
+        .unwrap()
+        .display
+        .clone()
+        .unwrap();
+    assert_eq!((stored.info, stored.seq), (headless, 40));
+    let page = t.tap(Tap::Device(id));
+    assert!(
+        page.text.contains(
+            "Display: none (headless: no graphical session, no graphics device, no monitor), seen"
+        ),
+        "{}",
+        page.text
+    );
+    let home = t.tap(Tap::Home);
+    assert!(
+        buttons(&home.keys)
+            .iter()
+            .any(|(l, _)| l.starts_with("SERVER · seen") && l.ends_with(" · no screen")),
+        "{:?}",
+        home.keys
+    );
+}
+
+#[test]
+fn a_failed_refresh_shows_why_on_the_page_and_other_states_only_redraw() {
+    let mut t = T::new();
+    let id = t.approved("PC");
+    t.tap(Tap::Refresh(id));
+    let d = t.bot.take_dials().remove(0);
+    let text = t
+        .bot
+        .finish_dial(
+            &d,
+            Err(dial::DialError::Unreachable("connect: timed out".into())),
+            NOW,
+        )
+        .unwrap();
+    assert_eq!(text, "");
+    let v = t.bot.take_redraws().remove(0);
+    assert!(v.text.starts_with("PC"), "{}", v.text);
+    assert!(v.text.contains("connect: timed out"), "{}", v.text);
+    assert!(v.text.contains("Display: not reported yet"), "{}", v.text);
+
+    // A pending device has no Refresh, and a stale Refresh press only redraws its page.
+    let (pending, _) = t.pending("NEW");
+    let page = t.tap(Tap::Device(pending));
+    assert!(!buttons(&page.keys).iter().any(|(l, _)| l == "Refresh"));
+    assert!(!page.text.contains("Display:"), "{}", page.text);
+    let again = t.tap(Tap::Refresh(pending));
+    assert!(again.text.starts_with("NEW"), "{}", again.text);
+    assert!(t.bot.take_dials().is_empty());
+}
+
+#[test]
+fn the_mini_app_snapshot_carries_the_screen_marker_only_when_known() {
+    let mut t = T::new();
+    let shown = t.approved("SHOWN");
+    let unknown = t.approved("UNKNOWN");
+    t.tap(Tap::Refresh(shown));
+    let d = t.bot.take_dials().remove(0);
+    t.bot
+        .finish_dial(
+            &d,
+            Ok(answer_with(
+                &d,
+                9,
+                Some(display(vec![x11_1080p()], None, None)),
+            )),
+            NOW,
+        )
+        .unwrap();
+    let snap = t.bot.app_snapshot(NOW);
+    let of = |id: DeviceId| {
+        snap["d"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["id"] == serde_json::json!(id))
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(of(shown)["x"], "screen");
+    assert!(of(unknown)["x"].is_null());
 }

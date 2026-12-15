@@ -4,8 +4,8 @@
 //! older event never overwrites newer state.
 
 use devicemesh_protocol::{
-    Addresses, DeviceId, Envelope, Error, Event, EventData, EventId, KeyRotation, Kind, OpResult,
-    OwnerId, PairRequest, SECURITY_STATE_RESET, key_from_text,
+    Addresses, DeviceId, DisplayInfo, Envelope, Error, Event, EventData, EventId, KeyRotation,
+    Kind, OpResult, OwnerId, PairRequest, SECURITY_STATE_RESET, key_from_text,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -30,6 +30,15 @@ fn set<T>(field: &mut Option<Field<T>>, value: T, seq: u64) -> bool {
     }
     *field = Some(Field { value, seq });
     true
+}
+
+/// The display report of the newest `Hello` (docs/ARCHITECTURE.md, "Display information"), with
+/// the `seq` of that `Hello` and when the bot got it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DisplaySeen {
+    pub info: DisplayInfo,
+    pub seq: u64,
+    pub at: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,6 +73,9 @@ pub struct DeviceRecord {
     pub last_boot_at: Option<Field<u64>>,
     pub last_seen_at: u64,
     pub last_heartbeat_at: Option<u64>,
+    /// Absent in files of older bots, and until an agent that reports it connects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<DisplaySeen>,
     seen: BTreeSet<EventId>,
     /// Events received while the device was pending. Applied after approval.
     held: Vec<Envelope>,
@@ -170,6 +182,7 @@ impl Registry {
                 last_boot_at: None,
                 last_seen_at: req.created_at,
                 last_heartbeat_at: None,
+                display: None,
                 seen: BTreeSet::new(),
                 held: Vec::new(),
             },
@@ -380,6 +393,31 @@ impl Registry {
         match self.devices.get_mut(&device) {
             Some(rec) if rec.auth == AuthState::Authorized => {
                 set(&mut rec.agent_version, agent_version.to_owned(), seq)
+            }
+            _ => false,
+        }
+    }
+
+    /// Keep the display report of a verified `Hello` that `now_ms` brought. A report from an
+    /// older `seq` than the stored one is dropped. Returns true if it was stored.
+    pub fn accept_display(
+        &mut self,
+        device: DeviceId,
+        seq: u64,
+        info: DisplayInfo,
+        now_ms: u64,
+    ) -> bool {
+        match self.devices.get_mut(&device) {
+            Some(rec)
+                if rec.auth == AuthState::Authorized
+                    && rec.display.as_ref().is_none_or(|d| d.seq < seq) =>
+            {
+                rec.display = Some(DisplaySeen {
+                    info,
+                    seq,
+                    at: now_ms,
+                });
+                true
             }
             _ => false,
         }

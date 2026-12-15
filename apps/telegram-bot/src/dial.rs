@@ -2,8 +2,9 @@
 //! The bot dials the device key; iroh proves the peer holds it. Relay off unless the owner set one.
 
 use devicemesh_protocol::{
-    ALPN, Ack, Addresses, Command, CommandId, ControllerKeyChange, DeviceId, Envelope, Hello, Kind,
-    MAX_COMMAND_TTL_MS, MAX_ENVELOPE_BYTES, Op, OpResult, OwnerId, SigningKey, VerifyingKey,
+    ALPN, Ack, Addresses, Command, CommandId, ControllerKeyChange, DeviceId, DisplayInfo, Envelope,
+    Hello, Kind, MAX_COMMAND_TTL_MS, MAX_ENVELOPE_BYTES, Op, OpResult, OwnerId, SigningKey,
+    VerifyingKey,
 };
 use iroh::endpoint::presets;
 use iroh::{
@@ -50,6 +51,8 @@ pub struct Answer {
     /// From `Hello`: the agent `seq` and version, for the registry (newer `seq` wins).
     pub seq: u64,
     pub agent_version: String,
+    /// From `Hello`: the device's display report. None from an agent before it.
+    pub display: Option<DisplayInfo>,
     /// The path iroh had selected when the result came, and its round-trip time.
     pub path: Path,
     pub rtt_ms: u64,
@@ -264,6 +267,7 @@ pub async fn run(
             unacked,
             seq: hello.seq,
             agent_version: hello.agent_version,
+            display: hello.display,
             path,
             rtt_ms,
         })

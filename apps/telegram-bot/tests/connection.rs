@@ -168,6 +168,12 @@ async fn restart_answers_executing_and_the_final_result_waits_until_acked() {
     // `Hello` takes its `seq` from the agent counter, so a later connection has a higher one.
     assert!(after.seq > first.seq, "{} > {}", after.seq, first.seq);
     assert_eq!(after.agent_version, devicemesh_agent::AGENT_VERSION);
+    // Every Hello of this agent carries its display report; remote desktop is off here.
+    let display = after
+        .display
+        .expect("the agent reports its display in Hello");
+    assert!(!display.remote_desktop);
+    assert!(display.sessions.is_empty());
     assert_eq!(OS_CALLS.load(Ordering::SeqCst), 1);
 
     let journal = std::fs::read_to_string(s.paths.ops()).unwrap();

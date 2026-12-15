@@ -201,7 +201,7 @@ function card(d) {
   const meta = el("span", "meta");
   const pill = el("span", "pill " + String(d.s), STATE[d.s] || String(d.s));
   const seen = typeof d.w === "number" ? " · seen " + ago(d.w) : "";
-  meta.append(pill, ` ${osOf(d)[0]}${seen}`);
+  meta.append(pill, ` ${osOf(d)[0]}${seen}${screenOf(d)}`);
   body.append(name, meta);
   const chev = icon("i-chevron");
   chev.classList.add("chev");
@@ -219,6 +219,14 @@ function card(d) {
     li.append(quick);
   }
   return li;
+}
+
+// The bot sends `x` ("screen" or "no screen") from the device's newest Hello; absent when not known.
+const SCREEN = { screen: "screen", "no screen": "no screen" };
+const screenWord = (d) =>
+  typeof d.x === "string" && Object.prototype.hasOwnProperty.call(SCREEN, d.x) ? SCREEN[d.x] : null;
+function screenOf(d) {
+  return screenWord(d) ? " · " + screenWord(d) : "";
 }
 
 function button(label, cls, ic, onClick) {
@@ -243,6 +251,7 @@ function openSheet(d) {
   fact(facts, "Device ID", String(d.id), true);
   if (typeof d.w === "number") fact(facts, "Last seen", `${ago(d.w)} (${new Date(d.w).toLocaleString()})`);
   if (d.s === "pending") fact(facts, "Fingerprint", String(d.f || "unknown"), true);
+  if (screenWord(d)) fact(facts, "Display", screenWord(d));
   if (d.l && typeof d.l === "object") {
     fact(facts, "Last action", `${OP_NAME[d.l.op] || d.l.op} ${RESULT[d.l.r] || d.l.r} at ${clock(d.l.t)}`);
   }

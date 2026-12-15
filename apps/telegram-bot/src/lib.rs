@@ -259,6 +259,9 @@ pub struct Dial {
     /// Some: a controller key change is open and the device still pins `controller`. The caller
     /// first moves it to this key, then dials with it (ADR 0019).
     pub switch_to: Option<VerifyingKey>,
+    /// From the device page's Refresh: the menu message (chat, message) that shows the answer,
+    /// redrawn in place of a new message.
+    pub menu: Option<(i64, i64)>,
 }
 
 /// An update the device took and has not shown in `Hello` yet (ADR 0024).
@@ -357,6 +360,8 @@ pub struct Bot {
     pub latest_release: Option<devicemesh_release::Version>,
     /// Menu edits and press answers for the caller.
     taps: Vec<menu::TapAnswer>,
+    /// Menu messages to redraw after a dial (the device page's Refresh).
+    redraws: Vec<menu::MenuView>,
     /// The owner's opt-in relay from the config. Set: each reply names the path, direct or relay.
     pub relay: Option<iroh::RelayUrl>,
     /// The mailbox that the bot reads, from the config. The pairing code message names it,
@@ -533,6 +538,7 @@ impl Bot {
             latest_release: None,
             updates: HashMap::new(),
             taps: Vec::new(),
+            redraws: Vec::new(),
             relay: None,
             mailbox: None,
             mail_checked_at: None,
@@ -661,6 +667,15 @@ impl Bot {
                 self.state
                     .registry
                     .accept_hello(device, a.seq, &a.agent_version);
+                if let Some(info) = &a.display
+                    && self
+                        .state
+                        .registry
+                        .accept_display(device, a.seq, info.clone(), now_ms)
+                {
+                    // A cache like the rest of the registry, saved so "seen" survives a restart.
+                    self.state.save(&self.paths)?;
+                }
                 let mut lines = Vec::new();
                 lines.extend(self.update_arrived(device, &a.agent_version));
                 for r in &a.unacked {
@@ -734,11 +749,26 @@ impl Bot {
                 at: now_ms,
             },
         );
+        if let Some((chat_id, message_id)) = dial.menu {
+            let (text, keys) = self.menu_device(device, Some(text), now_ms);
+            self.redraws.push(menu::MenuView {
+                chat_id,
+                message_id,
+                text,
+                keys,
+            });
+            return Ok(lines.join("\n\n"));
+        }
         lines.insert(0, text);
         if let Some(path) = path {
             lines.insert(1, path.to_owned());
         }
         Ok(lines.join("\n\n"))
+    }
+
+    /// Menu messages that a finished dial redraws, for the caller to edit.
+    pub fn take_redraws(&mut self) -> Vec<menu::MenuView> {
+        std::mem::take(&mut self.redraws)
     }
 
     /// The note for an update that a `Hello` now shows (ADR 0024).
@@ -1358,6 +1388,7 @@ impl Bot {
             version_check: false,
             controller: pinned,
             switch_to,
+            menu: None,
         });
         Ok(())
     }
@@ -1501,7 +1532,13 @@ impl Bot {
                 let id = d.device_id.to_string();
                 let os = d.os.as_ref().map_or("?".into(), |f| shown(&f.value));
                 let auth = format!("{:?}", d.auth).to_lowercase();
-                format!("{}  {}  {os}  {auth}", alias(d), &id[..8])
+                let screen = d
+                    .display
+                    .as_ref()
+                    .and_then(|s| s.info.marker())
+                    .map(|m| format!("  {m}"))
+                    .unwrap_or_default();
+                format!("{}  {}  {os}  {auth}{screen}", alias(d), &id[..8])
             })
             .collect();
         if lines.is_empty() {
@@ -1618,6 +1655,8 @@ impl Bot {
                     "f": (d.auth == AuthState::Pending).then(|| {
                         key_from_text(&d.public_key).map_or_else(|_| "?".into(), |k| fingerprint(&k))
                     }),
+                    // "screen" or "no screen" from the newest Hello; absent when not known.
+                    "x": d.display.as_ref().and_then(|s| s.info.marker()),
                     "l": self.last.get(&d.device_id).map(|l| serde_json::json!({
                         "op": op_name(l.op),
                         "r": l.outcome,

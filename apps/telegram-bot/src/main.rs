@@ -179,6 +179,18 @@ async fn send_all(
             }
         }
     }
+    // A device page that its Refresh redraws with the answer. After the taps, so the
+    // "Asking" view of the press never comes after it.
+    for v in bot.take_redraws() {
+        let keys = buttons(config, bot, &v.keys);
+        if let Err(e) = tg
+            .edit_message_text(v.chat_id, v.message_id, &v.text, keys.as_ref())
+            .await
+            && !e.unchanged()
+        {
+            devicemesh_store::log_line!("{e}; the device page keeps its old view");
+        }
+    }
     Ok(())
 }
 
