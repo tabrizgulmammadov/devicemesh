@@ -87,15 +87,21 @@ jobs:
           # sway drives the vkms card on the drm backend; libseat's noop backend opens it directly.
           for c in /sys/class/drm/card[0-9]*; do
             case $(basename "$c") in *-*) continue ;; esac # a connector, such as card0-Virtual-1
-            case $(readlink -f "$c/device") in *vkms*) echo "WLR_DRM_DEVICES=/dev/dri/$(basename "$c")" >> "$GITHUB_ENV" ;; esac
+            case $(readlink -f "$c/device") in
+              *vkms*)
+                card=$(basename "$c")
+                echo "WLR_DRM_DEVICES=/dev/dri/$card" >> "$GITHUB_ENV"
+                # The connector name (Virtual-1, Virtual-2) changes between runs.
+                for o in "$c/$card"-*; do echo "WL_OUTPUT=${o##*/"$card"-}" >> "$GITHUB_ENV"; break; done
+                ;;
+            esac
           done
-          grep WLR_DRM_DEVICES "$GITHUB_ENV"
+          grep -e WLR_DRM_DEVICES -e WL_OUTPUT "$GITHUB_ENV"
       - name: Headless sway, ScreenCast with and without a restore token, RemoteDesktop refused
         working-directory: spikes/desktop-capture
         env:
           WLR_BACKENDS: drm
           LIBSEAT_BACKEND: noop
-          WL_OUTPUT: Virtual-1
           WLR_RENDERER: gles2
           # Mesa draws with kms_swrast (llvmpipe) on vkms.
           WLR_RENDERER_ALLOW_SOFTWARE: "1"
