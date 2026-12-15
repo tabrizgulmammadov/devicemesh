@@ -162,7 +162,7 @@ Run time, `.deb` Recommends: `libpipewire-0.3-0t64 | libpipewire-0.3-0` (Ubuntu 
 
 1. Spike in `spikes/desktop-capture`: ScreenCast and RemoteDesktop with `ashpd` and `pipewire` on GNOME and KDE (frame rate, CPU, shared memory buffers, restore token across a reboot, `Notify*` input), and the sway CI job. Results go into this ADR. About 2 to 3 days. Status 2026-12-15: the example and the headless sway script are done and ran in a container (Spike results). Frames were not measured there (no DRM render node); GNOME and KDE wait for the owner's devices; the CI job is described, not added.
 2. The Wayland program: portal session, PipeWire frames into the tiler, the monitor list from the streams, possibly the protocol change. About 3 to 4 days.
-3. Input with `Notify*` and the evdev table. About 1 to 2 days.
+3. Input with `Notify*` and the evdev table. About 1 to 2 days. Progress 2026-12-15: the table is done (`apps/desktop-helper/src/evdev.rs`: every key the HID table makes and the three mouse buttons, numbers from `linux/input-event-codes.h`, checked against the installed header in a test); wiring it into the Wayland program follows when both are on `main`.
 4. Consent on Wayland: the second dialog, the token file, `LockedHint`, the end reason for "no portal". About 2 days.
 5. CI and release packages: build packages, Recommends, the autostart script, the install tests. About 2 days.
 6. Docs: SECURITY.md, THREAT_MODEL.md (T32, T33), DEPENDENCIES.md, TESTING.md. About 1 day.
