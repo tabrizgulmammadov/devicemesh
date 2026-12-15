@@ -21,7 +21,7 @@ Threats and residual risks are in `docs/THREAT_MODEL.md`. Decisions are in `docs
 | Mailbox app password | Each agent and the bot | Same | New app password, entered locally on each device |
 | Bot token | Bot | Same | BotFather `/token`, then update the bot secret |
 | Pairing secret | Bot memory only (never on disk), the owner's chat, the agent during `pair` | 10-minute expiry, single use | Closed on use, on expiry and on bot restart |
-| Portal restore token (Wayland, `allow` only; planned, ADR 0028) | Wayland desktop helper, `$XDG_STATE_HOME/devicemesh/portal-token` of the signed-in user | Mode 0600 in the user's own folder; a token works once (T32) | Replaced at each session; deleted at the next stream once consent is `ask` again; see "Revoke a Wayland grant" |
+| Portal restore token (Wayland, `allow` only; ADR 0028) | Wayland desktop helper, `$XDG_STATE_HOME/devicemesh/portal-token` of the signed-in user | Mode 0600 in the user's own folder; a token works once (T32) | Replaced at each session; deleted at the next stream once consent is `ask` again; see "Revoke a Wayland grant" |
 
 ## Authorization rules
 
@@ -49,9 +49,9 @@ flowchart TB
 
 On Windows with `remote_desktop = true`, the agent runs as LocalSystem (ADR 0027), because it starts the desktop helper in each session and only LocalSystem may open the helper pipe. The service's required privileges limit its token to `SeShutdownPrivilege`, `SeChangeNotifyPrivilege`, `SeTcbPrivilege`, `SeAssignPrimaryTokenPrivilege` and `SeIncreaseQuotaPrivilege`. The helper runs as SYSTEM in the user's session, so it can reach the sign-in and lock screen (the Winlogon desktop), but the agent removes every privilege except `SeChangeNotifyPrivilege` from the helper's token before it starts it (removed, not only disabled, so they cannot be enabled again). The agent accepts a pipe client only when it is a helper process that the agent started for the client's own session. Without remote desktop the agent stays the virtual account `NT SERVICE\DeviceMeshAgent`.
 
-## Remote desktop on Wayland (ADR 0028, planned)
+## Remote desktop on Wayland (ADR 0028)
 
-Status 2026-12-15: ADR 0028 is accepted and the Wayland program `devicemesh-desktop-wayland` is being built (Plan steps 2 to 5). Until it ships, the Linux autostart script exits at once in a Wayland session, so no helper runs there and nothing of that session can be shared. The rules below are the design; threats T32 and T33.
+Status 2026-12-15: the Wayland program `devicemesh-desktop-wayland` is built (ADR 0028 Plan step 2) and is in the Linux `.deb` and `.rpm` from the first release after 0.1.1 (step 5). In a Wayland session the autostart script starts it, with the same socket wait as the X11 helper, so a Wayland session can be shared once remote desktop is on. It has not been tested by hand on GNOME or KDE yet: the portal dialog, frames, input, the restore token and the window on top were checked with fakes and in a container only (ADR 0028, Progress). Threats T32 and T33.
 
 - **The desktop asks too.** A Wayland program cannot read the screen or send input by itself. The helper asks the xdg-desktop-portal, and the desktop shows its own dialog. DeviceMesh cannot fake or skip that dialog, except with a restore token (below).
 - **The person at the device picks the screens** in the portal dialog, not DeviceMesh and not the owner. The owner can switch only between the granted screens; another screen needs a new session and a new dialog.

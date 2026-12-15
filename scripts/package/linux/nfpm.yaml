@@ -2,6 +2,8 @@
 # The workflow sets VERSION and NFPM_ARCH (amd64, arm64) and stages target/pkg/ (binaries, unit, license notice).
 # Remote desktop (ADR 0026, ADR 0027): the desktop helper and the viewer are in the same package. The helper
 # starts at sign-in only when the agent's helper socket exists (devicemesh-desktop-autostart.sh).
+# Wayland sessions (ADR 0028): the portal program devicemesh-desktop-wayland is in the package too. It is the
+# only program here that links a library at link time (libpipewire-0.3.so.0); see recommends below.
 name: devicemesh-agent
 arch: ${NFPM_ARCH}
 version: ${VERSION}
@@ -23,12 +25,19 @@ overrides:
     # libm and libgcc_s. Every graphical session has them; a server without one never runs either program.
     # The small X11 libraries are recommended. OpenGL is only suggested: libegl1 and libgl1 pull Mesa and
     # LLVM (about 150 MB) onto servers, which install Recommends by default.
-    recommends: [libx11-6, libx11-xcb1, libxcursor1, libxi6, libxkbcommon-x11-0, libfontconfig1]
+    # The Wayland program links libpipewire-0.3.so.0 and talks to xdg-desktop-portal (ADR 0028). Recommends,
+    # not Depends: a server or an X11 desktop never runs it, and without the library only that program fails
+    # to start. nFPM adds no dependency of its own (no shlibs scan), so this list is all there is; the release
+    # workflow fails when a program links anything else. Ubuntu 24.04 has libpipewire-0.3-0t64, which provides
+    # libpipewire-0.3-0, the name of older releases (those not verified).
+    recommends: [libx11-6, libx11-xcb1, libxcursor1, libxi6, libxkbcommon-x11-0, libfontconfig1,
+                 "libpipewire-0.3-0t64 | libpipewire-0.3-0", xdg-desktop-portal]
     suggests: [libegl1, libgl1]
   rpm:
     # util-linux: runuser for devicemesh-remote-desktop (Debian has it as an essential package).
     depends: [systemd, "polkit >= 121", shadow-utils, util-linux]
-    recommends: [libX11, libX11-xcb, libXcursor, libXi, libxkbcommon-x11, fontconfig]
+    # pipewire-libs: libpipewire-0.3.so.0 on Fedora (Wayland program, as for the .deb above).
+    recommends: [libX11, libX11-xcb, libXcursor, libXi, libxkbcommon-x11, fontconfig, pipewire-libs, xdg-desktop-portal]
     suggests: [libglvnd-egl, libglvnd-glx]
 
 contents:
@@ -37,6 +46,9 @@ contents:
     file_info: {mode: 0755}
   - src: target/pkg/devicemesh-desktop
     dst: /usr/bin/devicemesh-desktop
+    file_info: {mode: 0755}
+  - src: target/pkg/devicemesh-desktop-wayland
+    dst: /usr/bin/devicemesh-desktop-wayland
     file_info: {mode: 0755}
   - src: target/pkg/devicemesh-view
     dst: /usr/bin/devicemesh-view

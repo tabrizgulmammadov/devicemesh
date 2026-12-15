@@ -20,5 +20,5 @@ DeviceMesh has no stable release yet. Only the latest commit on `main` gets fixe
 
 - Security model: [docs/SECURITY.md](docs/SECURITY.md)
 - Threat model: [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md)
-- Remote desktop on Wayland (planned, [ADR 0028](docs/adr/0028-remote-desktop-wayland.md)): what the person at the device approves, and [how to revoke a grant](docs/SECURITY.md#revoke-a-wayland-grant)
+- Remote desktop on Wayland ([ADR 0028](docs/adr/0028-remote-desktop-wayland.md); in the Linux packages, not yet tested by hand on GNOME or KDE): what the person at the device approves, and [how to revoke a grant](docs/SECURITY.md#revoke-a-wayland-grant)
 - Release integrity: [ADR 0010](docs/adr/0010-supply-chain-and-release-integrity.md) and [ADR 0017](docs/adr/0017-agent-release-packages-per-os.md)
