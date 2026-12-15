@@ -430,6 +430,8 @@ impl Capturer for WaylandScreen {
     fn capture(&mut self, id: u32) -> Result<Frame, String> {
         let mut link = self.link.borrow_mut();
         let live = link.as_mut().ok_or("no portal session")?;
+        // Input that waited for room in the queue to the portal thread goes on.
+        let _ = live.commands.flush();
         // The desktop ended the session (the person at the device stopped sharing): PipeWire
         // may only pause the stream then, so the last frame would show on forever.
         if live.commands.is_closed() {
@@ -467,7 +469,8 @@ impl Drop for WaylandScreen {
     }
 }
 
-/// The input of one stream: events to the portal session's thread, never waiting.
+/// The input of one stream: events to the portal session's thread, never waiting
+/// ([`session::Commands`]).
 struct WaylandInput {
     link: Link,
     /// A key without an evdev code was logged.
@@ -476,8 +479,8 @@ struct WaylandInput {
 
 impl WaylandInput {
     fn send(&self, command: impl FnOnce(&Live) -> Option<Command>) -> Result<(), String> {
-        let link = self.link.borrow();
-        let live = link.as_ref().ok_or("no portal session")?;
+        let mut link = self.link.borrow_mut();
+        let live = link.as_mut().ok_or("no portal session")?;
         match command(live) {
             Some(c) => live
                 .commands
@@ -772,10 +775,8 @@ mod tests {
         assert_eq!((view.token(), control.token()), (None, None));
     }
 
-    fn live_input(
-        placed: Vec<Placed>,
-    ) -> (WaylandInput, tokio::sync::mpsc::UnboundedReceiver<Command>) {
-        let (commands, rx) = tokio::sync::mpsc::unbounded_channel();
+    fn live_input(placed: Vec<Placed>) -> (WaylandInput, tokio::sync::mpsc::Receiver<Command>) {
+        let (commands, rx) = session::Commands::channel(session::QUEUE);
         let link = Link::default();
         *link.borrow_mut() = Some(Live { commands, placed });
         (
