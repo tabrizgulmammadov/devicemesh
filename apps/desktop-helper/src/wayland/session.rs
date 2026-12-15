@@ -7,17 +7,18 @@
 //! Input never waits for D-Bus on the stream's thread, and the stream's runtime never blocks on
 //! the dialog.
 
-use super::portal::{Ashpd, Command, Granted, Portal, Refusal, Request};
+use super::portal::{Ashpd, Command, Granted, PortalCalls};
 use crate::log;
+use crate::wayland_consent::{PortalError, Request};
 use tokio::sync::{mpsc, oneshot};
 
 /// Sends input to the portal session; dropping it ends the session.
 pub type Commands = mpsc::UnboundedSender<Command>;
 
-type Reply = oneshot::Sender<Result<Granted, Refusal>>;
+type Reply = oneshot::Sender<Result<Granted, PortalError>>;
 
 /// Open a portal session for `request` on its own thread.
-pub async fn open(request: Request) -> Result<(Granted, Commands), Refusal> {
+pub async fn open(request: Request) -> Result<(Granted, Commands), PortalError> {
     let (commands, rx) = mpsc::unbounded_channel();
     let (reply, granted) = oneshot::channel();
     std::thread::Builder::new()
@@ -29,30 +30,30 @@ pub async fn open(request: Request) -> Result<(Granted, Commands), Refusal> {
             {
                 Ok(rt) => rt,
                 Err(e) => {
-                    let _ = reply.send(Err(Refusal::Failed(format!("portal runtime: {e}"))));
+                    let _ = reply.send(Err(PortalError::Failed(format!("portal runtime: {e}"))));
                     return;
                 }
             };
             runtime.block_on(serve(Ashpd::default(), &request, reply, rx));
         })
-        .map_err(|e| Refusal::Failed(format!("portal thread: {e}")))?;
+        .map_err(|e| PortalError::Failed(format!("portal thread: {e}")))?;
     match granted.await {
         Ok(Ok(granted)) => Ok((granted, commands)),
-        Ok(Err(refusal)) => Err(refusal),
-        Err(_) => Err(Refusal::Failed("the portal thread stopped".into())),
+        Ok(Err(e)) => Err(e),
+        Err(_) => Err(PortalError::Failed("the portal thread stopped".into())),
     }
 }
 
 /// How the start ended.
 enum Started {
-    Done(Result<Granted, Refusal>),
+    Done(Result<Granted, PortalError>),
     /// The stream is gone: nobody waits for the answer.
     Abandoned,
 }
 
 /// Start the session, answer on `reply`, then serve input until `commands` closes; the portal
 /// session is closed in every case.
-pub(crate) async fn serve<P: Portal>(
+pub(crate) async fn serve<P: PortalCalls>(
     mut portal: P,
     request: &Request,
     reply: Reply,
@@ -78,8 +79,8 @@ pub(crate) async fn serve<P: Portal>(
                 }
             }
         }
-        Started::Done(Err(refusal)) => {
-            let _ = reply.send(Err(refusal));
+        Started::Done(Err(e)) => {
+            let _ = reply.send(Err(e));
         }
         Started::Abandoned => log("portal: the stream ended while the desktop's dialog showed"),
     }
@@ -97,7 +98,8 @@ async fn closed(commands: &mut mpsc::UnboundedReceiver<Command>) {
 mod tests {
     use super::*;
     use crate::wayland::PortalStream;
-    use crate::wayland::portal::{Persist, Scroll};
+    use crate::wayland::portal::Scroll;
+    use crate::wayland_consent::PersistMode;
     use devicemesh_protocol::DesktopMode;
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
@@ -113,11 +115,11 @@ mod tests {
     #[derive(Clone)]
     struct Fake {
         calls: Arc<Mutex<Vec<Call>>>,
-        answer: Option<Result<(), Refusal>>,
+        answer: Option<Result<(), PortalError>>,
     }
 
     impl Fake {
-        fn new(answer: Option<Result<(), Refusal>>) -> Self {
+        fn new(answer: Option<Result<(), PortalError>>) -> Self {
             Self {
                 calls: Arc::default(),
                 answer,
@@ -129,8 +131,8 @@ mod tests {
         }
     }
 
-    impl Portal for Fake {
-        async fn start(&mut self, request: &Request) -> Result<Granted, Refusal> {
+    impl PortalCalls for Fake {
+        async fn start(&mut self, request: &Request) -> Result<Granted, PortalError> {
             self.calls.lock().unwrap().push(Call::Start(request.mode));
             match self.answer.clone() {
                 None => std::future::pending().await,
@@ -163,7 +165,8 @@ mod tests {
     fn request(mode: DesktopMode) -> Request {
         Request {
             mode,
-            persist: Persist::default(),
+            persist: PersistMode::DoNot,
+            restore_token: None,
         }
     }
 
@@ -211,12 +214,12 @@ mod tests {
 
     #[tokio::test]
     async fn a_refusal_reaches_the_stream_and_the_session_closes() {
-        let fake = Fake::new(Some(Err(Refusal::Cancelled)));
+        let fake = Fake::new(Some(Err(PortalError::Cancelled)));
         let (_tx, rx) = mpsc::unbounded_channel();
         let (reply, granted) = oneshot::channel();
         let request = request(DesktopMode::View);
         tokio::join!(serve(fake.clone(), &request, reply, rx), async {
-            assert_eq!(granted.await.unwrap().unwrap_err(), Refusal::Cancelled);
+            assert_eq!(granted.await.unwrap().unwrap_err(), PortalError::Cancelled);
         });
         assert_eq!(
             fake.calls(),

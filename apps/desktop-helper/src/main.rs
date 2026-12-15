@@ -6,5 +6,7 @@
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    devicemesh_desktop::app::main("devicemesh-desktop", devicemesh_desktop::os_backend())
+    devicemesh_desktop::app::main("devicemesh-desktop", |_session| {
+        devicemesh_desktop::os_backend()
+    })
 }

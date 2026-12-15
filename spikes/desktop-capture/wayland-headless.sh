@@ -3,7 +3,9 @@
 #
 # Ubuntu 24.04 packages, run time: sway xdg-desktop-portal xdg-desktop-portal-wlr pipewire
 # wireplumber dbus foot. Build: libpipewire-0.3-dev libclang-dev clang pkg-config.
-# No GPU is needed: wlroots draws with pixman. No systemd user session is needed.
+# sway itself needs no GPU (wlroots draws with pixman), but xdg-desktop-portal-wlr 0.7.1 fails
+# ScreenCast.Start without a DRM render node (/dev/dri/renderD*), so step 1 needs a GPU or a virtual
+# one (ADR 0028, Spike results). No systemd user session is needed.
 #
 # Usage:
 #   wayland-headless.sh

@@ -6,11 +6,23 @@ use std::process::ExitCode;
 
 #[cfg(target_os = "linux")]
 fn main() -> ExitCode {
-    use devicemesh_desktop::wayland::{Wayland, portal::Forget};
+    use devicemesh_desktop::restore_token::{TokenFile, TokenStore};
+    use devicemesh_desktop::wayland::{NoTokenFolder, Wayland};
     use std::sync::Arc;
-    // ADR 0028 Plan step 4 passes the token store of the consent rules here.
-    let backend = Arc::new(Wayland::new(Arc::new(Forget)));
-    devicemesh_desktop::app::main("devicemesh-desktop-wayland", backend)
+    devicemesh_desktop::app::main("devicemesh-desktop-wayland", |session| {
+        // The portal token of `allow` (ADR 0028), in this user's state folder.
+        let tokens: Arc<dyn TokenStore> = match TokenFile::for_this_user() {
+            Some(file) => Arc::new(file),
+            None => Arc::new(NoTokenFolder),
+        };
+        // The logind session whose LockedHint the lock rule reads: the one the helper serves.
+        let session = session.map(str::to_owned).or_else(|| {
+            std::env::var("XDG_SESSION_ID")
+                .ok()
+                .filter(|s| !s.is_empty())
+        });
+        Arc::new(Wayland::new(tokens, session))
+    })
 }
 
 #[cfg(not(target_os = "linux"))]

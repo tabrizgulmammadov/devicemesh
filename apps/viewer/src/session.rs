@@ -251,6 +251,7 @@ impl Ended {
             Ended::Device(EndReason::DeniedAtDevice) => "The person at the device pressed Deny.".into(),
             Ended::Device(EndReason::NotAnswered) => "Nobody at the device answered within 30 seconds, so the session was denied.".into(),
             Ended::Device(EndReason::SignInNotAllowed) => "The sign-in screen, the lock screen and UAC prompts can be shared only when the device allows sessions without asking (remote_desktop_consent = \"allow\" on the device).".into(),
+            Ended::Device(EndReason::NoPortal) => "The Wayland desktop on the device offers no screen sharing portal for this mode, or it did not start. Control needs the RemoteDesktop portal (GNOME, KDE Plasma); sway and other wlroots desktops allow view only.".into(),
             Ended::Closed => "The connection to the device closed.".into(),
             Ended::Disconnected => "You disconnected.".into(),
             Ended::Failed(text) => text.clone(),
@@ -705,6 +706,7 @@ mod tests {
             EndReason::DeniedAtDevice,
             EndReason::NotAnswered,
             EndReason::SignInNotAllowed,
+            EndReason::NoPortal,
         ] {
             let text = Ended::Device(r).message();
             assert!(text.ends_with('.'), "{text}");

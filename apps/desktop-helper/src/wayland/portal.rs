@@ -1,5 +1,5 @@
 //! The xdg-desktop-portal side of a stream (ADR 0028, Decision 2), behind [`Portal`] so that the
-//! session logic ([`super::session`]) is tested with a fake.
+//! session logic ([`super::session`]) is tested with a fake ([`PortalCalls`]).
 //!
 //! - `view`: a ScreenCast session only: `MONITOR`, several screens, the cursor drawn into the
 //!   frames (`EMBEDDED`) when the portal offers it. No input device is asked for, so the dialog
@@ -13,59 +13,23 @@
 //! 1.18.4 on Ubuntu 24.04 has none) the session goes on, and the portal names the program by its
 //! systemd unit, if any (ADR 0028, Spike results).
 //!
-//! What the portal remembers is a parameter ([`Persist`]), chosen by a [`Tokens`]: ADR 0028
-//! Plan step 4 puts the consent rules and the token file behind it. Until then the helper uses
-//! [`Forget`]: `persist_mode` 0 and no token, so every session shows the desktop's dialog.
+//! `persist_mode` and the restore token come in the [`Request`] that the consent rules
+//! ([`crate::wayland_consent::portal_step`]) make from the consent setting and the token file.
 
 use super::PortalStream;
 use crate::log;
+use crate::wayland_consent::{PersistMode, PortalError, Request};
+use ashpd::desktop::Session;
 use ashpd::desktop::remote_desktop::{
     Axis, DeviceType, KeyState, RemoteDesktop, SelectDevicesOptions,
 };
 use ashpd::desktop::screencast::{CursorMode, Screencast, SelectSourcesOptions, SourceType};
-use ashpd::desktop::{PersistMode, Session};
 use ashpd::{AppID, register_host_app_with_connection};
-use devicemesh_protocol::{Consent, DesktopMode};
 use std::os::fd::OwnedFd;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The app ID the dialog and the desktop's permission store name (ADR 0028, Decision 2).
 pub const APP_ID: &str = "io.github.tabrizgulmammadov.devicemesh.desktop";
-
-/// What the portal is asked to keep after the session, and the token from an earlier one.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Persist {
-    pub mode: PersistMode,
-    pub restore_token: Option<String>,
-}
-
-/// Where restore tokens come from and go: the seam for ADR 0028 Plan step 4 (the token file,
-/// `allow` and `ask` on Wayland). Called on the stream's thread.
-pub trait Tokens: Send + Sync {
-    /// What to ask the portal to keep for a session with this consent setting.
-    fn persist(&self, consent: Consent) -> Persist;
-    /// The token the portal gave back after `Start`, if any.
-    fn returned(&self, consent: Consent, restore_token: Option<&str>);
-}
-
-/// Nothing is kept: `persist_mode` 0 and no token for every setting, and a returned token is
-/// dropped. Every session shows the desktop's dialog.
-pub struct Forget;
-
-impl Tokens for Forget {
-    fn persist(&self, _consent: Consent) -> Persist {
-        Persist::default()
-    }
-
-    fn returned(&self, _consent: Consent, _restore_token: Option<&str>) {}
-}
-
-/// What a stream asks the portal for.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Request {
-    pub mode: DesktopMode,
-    pub persist: Persist,
-}
 
 /// What the portal granted.
 #[derive(Debug)]
@@ -74,16 +38,6 @@ pub struct Granted {
     /// The PipeWire remote that shows only the granted streams.
     pub remote: OwnedFd,
     pub restore_token: Option<String>,
-}
-
-/// Why the portal granted nothing.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Refusal {
-    /// The person at the device cancelled the desktop's dialog.
-    Cancelled,
-    /// The desktop has no such portal (wlroots has no RemoteDesktop) or no portal at all.
-    NoPortal(String),
-    Failed(String),
 }
 
 /// Scroll direction of a wheel step.
@@ -107,10 +61,10 @@ pub enum Command {
 }
 
 /// The portal calls of one stream. One value serves one portal session.
-pub(crate) trait Portal {
+pub(crate) trait PortalCalls {
     /// Create the session, select what to share, `Start` (the desktop shows its dialog here) and
     /// open the PipeWire remote.
-    async fn start(&mut self, request: &Request) -> Result<Granted, Refusal>;
+    async fn start(&mut self, request: &Request) -> Result<Granted, PortalError>;
     /// Send one input event in the session.
     async fn input(&mut self, command: Command) -> Result<(), String>;
     /// End the session, if one was made.
@@ -132,13 +86,13 @@ pub struct Ashpd {
 /// Logged once: the Registry is missing on every session of an older portal.
 static NO_REGISTRY_LOGGED: AtomicBool = AtomicBool::new(false);
 
-fn refusal(what: &str, e: ashpd::Error) -> Refusal {
+fn refusal(what: &str, e: ashpd::Error) -> PortalError {
     use ashpd::desktop::ResponseError;
     match e {
-        ashpd::Error::Response(ResponseError::Cancelled) => Refusal::Cancelled,
-        ashpd::Error::PortalNotFound(_) => Refusal::NoPortal(format!("{what}: {e}")),
-        ashpd::Error::Zbus(ref z) if missing(z) => Refusal::NoPortal(format!("{what}: {e}")),
-        e => Refusal::Failed(format!("{what}: {e}")),
+        ashpd::Error::Response(ResponseError::Cancelled) => PortalError::Cancelled,
+        ashpd::Error::PortalNotFound(_) => PortalError::Unavailable(format!("{what}: {e}")),
+        ashpd::Error::Zbus(ref z) if missing(z) => PortalError::Unavailable(format!("{what}: {e}")),
+        e => PortalError::Failed(format!("{what}: {e}")),
     }
 }
 
@@ -157,9 +111,16 @@ fn missing(e: &ashpd::zbus::Error) -> bool {
     }
 }
 
-/// `what` failed with `e`, as a [`Refusal`].
-fn at(what: &'static str) -> impl Fn(ashpd::Error) -> Refusal {
+/// `what` failed with `e`, as a [`PortalError`].
+fn at(what: &'static str) -> impl Fn(ashpd::Error) -> PortalError {
     move |e| refusal(what, e)
+}
+
+fn persist_mode(mode: PersistMode) -> ashpd::desktop::PersistMode {
+    match mode {
+        PersistMode::DoNot => ashpd::desktop::PersistMode::DoNot,
+        PersistMode::UntilRevoked => ashpd::desktop::PersistMode::ExplicitlyRevoked,
+    }
 }
 
 fn streams(granted: &[ashpd::desktop::screencast::Stream]) -> Vec<PortalStream> {
@@ -177,7 +138,7 @@ impl Ashpd {
     /// A new D-Bus connection with the app ID registered on it, the ScreenCast portal on it and
     /// the sources to select.
     async fn connect()
-    -> Result<(ashpd::zbus::Connection, Screencast, SelectSourcesOptions), Refusal> {
+    -> Result<(ashpd::zbus::Connection, Screencast, SelectSourcesOptions), PortalError> {
         let conn = ashpd::zbus::Connection::session()
             .await
             .map_err(|e| refusal("D-Bus session bus", e.into()))?;
@@ -208,15 +169,15 @@ impl Ashpd {
     }
 
     /// `view`: ScreenCast only.
-    async fn cast(&mut self, persist: &Persist) -> Result<Granted, Refusal> {
+    async fn cast(&mut self, request: &Request) -> Result<Granted, PortalError> {
         let (_, sc, sources) = Self::connect().await?;
         let session = sc
             .create_session(Default::default())
             .await
             .map_err(at("ScreenCast.CreateSession"))?;
         let sources = sources
-            .set_persist_mode(persist.mode)
-            .set_restore_token(persist.restore_token.as_deref());
+            .set_persist_mode(persist_mode(request.persist))
+            .set_restore_token(request.restore_token.as_deref());
         let started = async {
             sc.select_sources(&session, sources)
                 .await
@@ -253,7 +214,7 @@ impl Ashpd {
     }
 
     /// `control`: RemoteDesktop with keyboard and pointer, and the screens on the same session.
-    async fn remote(&mut self, persist: &Persist) -> Result<Granted, Refusal> {
+    async fn remote(&mut self, request: &Request) -> Result<Granted, PortalError> {
         let (conn, sc, sources) = Self::connect().await?;
         let rd = RemoteDesktop::with_connection(conn)
             .await
@@ -266,8 +227,8 @@ impl Ashpd {
         // SelectDevices (ADR 0028, Context).
         let devices = SelectDevicesOptions::default()
             .set_devices(DeviceType::KEYBOARD | DeviceType::POINTER)
-            .set_persist_mode(persist.mode)
-            .set_restore_token(persist.restore_token.as_deref());
+            .set_persist_mode(persist_mode(request.persist))
+            .set_restore_token(request.restore_token.as_deref());
         let started = async {
             rd.select_devices(&session, devices)
                 .await
@@ -315,12 +276,12 @@ impl Ashpd {
     }
 }
 
-impl Portal for Ashpd {
-    async fn start(&mut self, request: &Request) -> Result<Granted, Refusal> {
+impl PortalCalls for Ashpd {
+    async fn start(&mut self, request: &Request) -> Result<Granted, PortalError> {
         if request.mode.allows_input() {
-            self.remote(&request.persist).await
+            self.remote(request).await
         } else {
-            self.cast(&request.persist).await
+            self.cast(request).await
         }
     }
 

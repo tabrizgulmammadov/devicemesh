@@ -79,6 +79,8 @@ The command sets `remote_desktop` in the agent's `config.toml` and keeps the oth
 | Linux | At sign-in (XDG autostart), only while the agent's helper socket exists; X11 sessions only. Turned on while you are signed in: sign out and in again | Menu entry DeviceMesh Viewer; links open it |
 | macOS | launchd (LaunchAgent `devicemesh.desktop`), only while the agent's helper socket exists | `devicemesh-view` in a terminal; links do not open it yet: paste the link into the viewer |
 
+Wayland (planned in [ADR 0028](docs/adr/0028-remote-desktop-wayland.md)): today the Linux helper works in X11 sessions only, and a Wayland session is skipped (no helper starts there, so it cannot be shared; choose an X11 session such as "GNOME on Xorg" at sign-in to share it). Once the Wayland program ships, Wayland sessions are shared through the desktop portal: view and control on GNOME and KDE Plasma, view only on wlroots desktops such as sway. The person at the device then picks the screens in the desktop's own dialog, which comes after DeviceMesh's dialog with `ask`; with `--consent allow` they approve once in the desktop's dialog (GNOME 45+, KDE Plasma 6.1.1+). [Remote desktop on Wayland](docs/SECURITY.md#remote-desktop-on-wayland-adr-0028-planned) has the details and how to revoke a grant.
+
 ## Documents
 
 | Topic | File |

@@ -137,6 +137,10 @@ pub enum EndReason {
     /// Ctrl+Alt+Del), is shared only when the device allows sessions without asking (ADR 0027,
     /// Decision 8).
     SignInNotAllowed,
+    /// The desktop has no portal for this mode (ADR 0028): a Wayland session without
+    /// xdg-desktop-portal, `control` where the backend has no RemoteDesktop portal (wlroots,
+    /// sway), or a portal session that could not start.
+    NoPortal,
 }
 
 /// Most sessions in [`ToViewer::Targets`].
@@ -295,6 +299,7 @@ impl ToViewer {
                     EndReason::DeniedAtDevice => 5,
                     EndReason::NotAnswered => 6,
                     EndReason::SignInNotAllowed => 7,
+                    EndReason::NoPortal => 8,
                 });
             }
             ToViewer::Targets(targets) => {
@@ -353,6 +358,7 @@ impl ToViewer {
                 5 => EndReason::DeniedAtDevice,
                 6 => EndReason::NotAnswered,
                 7 => EndReason::SignInNotAllowed,
+                8 => EndReason::NoPortal,
                 _ => return Err(malformed("end reason")),
             }),
             T_TARGETS => {

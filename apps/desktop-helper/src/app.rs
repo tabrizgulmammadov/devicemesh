@@ -46,8 +46,9 @@ fn parse(program: &str, mut args: impl Iterator<Item = String>) -> Result<Option
     Ok(Some(out))
 }
 
-/// Run the helper `program` with `backend` until an upgrade replaced it.
-pub fn main(program: &str, backend: Arc<dyn Backend>) -> ExitCode {
+/// Run the helper `program` until an upgrade replaced it. `backend` makes the screen and input
+/// from the `--session` value, if one was given.
+pub fn main(program: &str, backend: impl FnOnce(Option<&str>) -> Arc<dyn Backend>) -> ExitCode {
     let usage = format!("usage: {program} {OPTIONS}");
     let args = match parse(program, std::env::args().skip(1)) {
         Ok(Some(args)) => args,
@@ -67,6 +68,7 @@ pub fn main(program: &str, backend: Arc<dyn Backend>) -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    let backend = backend(args.session.as_deref());
     let endpoint = args
         .socket
         .as_deref()

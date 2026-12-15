@@ -6,7 +6,12 @@
 //!
 //! - A stream opens a portal session in [`Capturer::open`], after the consent dialog
 //!   ([`session`], [`portal`]): ScreenCast for `view`, RemoteDesktop with ScreenCast sources for
-//!   `control`. The session ends with the stream.
+//!   `control`. The session ends with the stream. The consent rules of the portal step (the
+//!   restore token with `allow`, `persist_mode`, the portal's answer as an end reason) are
+//!   [`crate::wayland_consent::portal_step`]'s; the token file is [`crate::restore_token`]'s.
+//! - The lock (Decision 6): logind's `LockedHint` of the session ([`logind`]) is the stream's
+//!   [`crate::desktop::Desktop`], so an `ask` stream ends on a locked session as on the Windows
+//!   lock screen.
 //! - Frames come from PipeWire ([`pipewire`]) into the tiler.
 //! - The monitors (Decision 4): before a session one entry, [`CHOSEN_AT_THE_DEVICE`] (id 0),
 //!   because the person at the device picks the screens in the desktop's dialog. During a
@@ -15,20 +20,27 @@
 //!   ones: the control connection lists them while the session runs, and the agent passes a
 //!   changed list on to the viewer. No protocol change is needed.
 //! - Input (Decision 5): `NotifyPointerMotionAbsolute` with the node of the stream under the
-//!   pointer ([`locate`]), buttons, discrete wheel steps and key codes, all evdev codes.
+//!   pointer ([`locate`]), buttons, discrete wheel steps and key codes, all evdev codes
+//!   ([`crate::evdev`]).
 
+pub mod logind;
 pub mod pipewire;
 pub mod portal;
 pub mod session;
 
 use crate::capture::{Capturer, Frame, Opening, Refused};
 use crate::control::{Backend, Made};
+use crate::desktop::Desktop;
+use crate::evdev::{button_code, key_code};
 use crate::input::InputSink;
 use crate::keys::Key;
 use crate::log;
+use crate::restore_token::{Loaded, TokenStore};
+use crate::wayland_consent::{self, Portal, Request, SessionLock, StartFuture, Started};
 use devicemesh_protocol::{Button, Consent, DesktopMode, EndReason, Monitor};
+use logind::Logind;
 use pipewire::Frames;
-use portal::{Command, Refusal, Request, Scroll, Tokens};
+use portal::{Command, Granted, Scroll};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -39,11 +51,6 @@ use std::time::Duration;
 pub const CHOSEN_AT_THE_DEVICE: &str = "Chosen at the device";
 /// How long a new session waits for the first frame of its first screen.
 const FIRST_FRAME_WAIT: Duration = Duration::from_secs(2);
-
-/// Linux evdev button codes (`linux/input-event-codes.h`).
-const BTN_LEFT: u32 = 0x110;
-const BTN_RIGHT: u32 = 0x111;
-const BTN_MIDDLE: u32 = 0x112;
 
 /// One stream the portal granted, as it describes it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -143,39 +150,39 @@ pub fn locate(placed: &[Placed], x: i32, y: i32) -> Option<(u32, f64, f64)> {
         .map(|(_, node, lx, ly)| (node, lx, ly))
 }
 
-/// The evdev key code of a key, for `NotifyKeyboardKeycode`.
-///
-/// ADR 0028 Plan step 3 fills this from the HID to evdev table; until then no key has a code,
-/// and keys are dropped (logged once per stream).
-fn evdev_code(_key: Key) -> Option<u32> {
-    None
-}
+/// The portal sessions of the Wayland program, each on a thread of its own ([`session`]).
+struct PortalThreads;
 
-/// The evdev code of a mouse button.
-fn button_code(button: Button) -> u32 {
-    match button {
-        Button::Left => BTN_LEFT,
-        Button::Right => BTN_RIGHT,
-        Button::Middle => BTN_MIDDLE,
+impl Portal for PortalThreads {
+    type Session = (Granted, session::Commands);
+
+    /// Dropping the future drops the command sender, which closes the portal session.
+    fn start(&self, request: Request) -> StartFuture<Self::Session> {
+        Box::pin(async move {
+            let (granted, commands) = session::open(request).await?;
+            Ok(Started {
+                restore_token: granted.restore_token.clone(),
+                session: (granted, commands),
+            })
+        })
     }
 }
 
-/// The portal's answer as the stream's end reason. ADR 0028 Plan step 4 adds the consent rules
-/// (no answer in the dialog, a reason of its own for a desktop without the portal).
-fn refused(refusal: Refusal) -> Refused {
-    match refusal {
-        Refusal::Cancelled => Refused {
-            reason: EndReason::DeniedAtDevice,
-            why: "the person at the device cancelled the desktop's sharing dialog".into(),
-        },
-        Refusal::NoPortal(e) => Refused {
-            reason: EndReason::HelperGone,
-            why: format!("this desktop has no portal for this mode: {e}"),
-        },
-        Refusal::Failed(e) => Refused {
-            reason: EndReason::HelperGone,
-            why: format!("portal: {e}"),
-        },
+/// The token store when there is no folder for it (neither `XDG_STATE_HOME` nor `HOME`): no
+/// token is kept, so an `allow` session asks in the portal dialog every time.
+pub struct NoTokenFolder;
+
+impl TokenStore for NoTokenFolder {
+    fn load(&self) -> Loaded {
+        Loaded::Missing
+    }
+
+    fn store(&self, _token: &str) -> Result<(), String> {
+        Err("no folder for the portal token (neither XDG_STATE_HOME nor HOME is set)".into())
+    }
+
+    fn delete(&self) -> Result<(), String> {
+        Ok(())
     }
 }
 
@@ -184,16 +191,20 @@ type Published = Arc<Mutex<Option<(u64, Vec<Monitor>)>>>;
 
 /// The Wayland backend: portal sessions, PipeWire frames, portal input.
 pub struct Wayland {
-    tokens: Arc<dyn Tokens>,
+    tokens: Arc<dyn TokenStore>,
+    session: Option<String>,
     published: Published,
     next: AtomicU64,
 }
 
 impl Wayland {
-    /// `tokens` decides what the portal keeps ([`portal::Forget`] until ADR 0028 Plan step 4).
-    pub fn new(tokens: Arc<dyn Tokens>) -> Self {
+    /// `tokens` keeps the portal's restore token for `allow` ([`crate::restore_token`]).
+    /// `session` is the logind session whose `LockedHint` is read (`XDG_SESSION_ID`); `None`
+    /// reads logind's `auto` session of the program.
+    pub fn new(tokens: Arc<dyn TokenStore>, session: Option<String>) -> Self {
         Self {
             tokens,
+            session,
             published: Published::default(),
             next: AtomicU64::new(1),
         }
@@ -221,6 +232,13 @@ impl Backend for Wayland {
         Err("on Wayland, input comes with the screen's portal session".into())
     }
 
+    /// logind's `LockedHint` of the session, read on a thread of its own.
+    fn desktop(&self) -> Result<Box<dyn Desktop>, String> {
+        Ok(Box::new(SessionLock::new(Logind::start(
+            self.session.clone(),
+        ))))
+    }
+
     fn screen_and_input(&self) -> (Made<dyn Capturer>, Made<dyn InputSink>) {
         let link = Link::default();
         let input = WaylandInput {
@@ -243,7 +261,7 @@ type Link = Rc<RefCell<Option<Live>>>;
 /// The screen of one stream, or the control connection's monitor list.
 struct WaylandScreen {
     id: u64,
-    tokens: Arc<dyn Tokens>,
+    tokens: Arc<dyn TokenStore>,
     published: Published,
     link: Link,
     frames: Option<Frames>,
@@ -257,13 +275,14 @@ impl WaylandScreen {
         if self.link.borrow().is_some() {
             return Ok(());
         }
-        let request = Request {
-            mode,
-            persist: self.tokens.persist(consent),
-        };
-        let (granted, commands) = session::open(request).await.map_err(refused)?;
-        self.tokens
-            .returned(consent, granted.restore_token.as_deref());
+        let started =
+            wayland_consent::portal_step(consent, mode, self.tokens.as_ref(), &PortalThreads)
+                .await
+                .map_err(|r| Refused {
+                    reason: r.reason,
+                    why: r.why,
+                })?;
+        let (granted, commands) = started.session;
         let placed = place(&granted.streams);
         if placed.is_empty() {
             return Err(Refused {
@@ -347,7 +366,7 @@ impl Drop for WaylandScreen {
 /// The input of one stream: events to the portal session's thread, never waiting.
 struct WaylandInput {
     link: Link,
-    /// Keys without a code were logged.
+    /// A key without an evdev code was logged.
     warned: bool,
 }
 
@@ -401,12 +420,12 @@ impl InputSink for WaylandInput {
     }
 
     fn key(&mut self, key: Key, down: bool) -> Result<(), String> {
-        match evdev_code(key) {
+        match key_code(key) {
             Some(code) => self.send(|_| Some(Command::Key { code, down })),
             None => {
                 if !self.warned {
                     self.warned = true;
-                    log("Wayland: keys are not sent yet (no evdev key table); they are dropped");
+                    log(&format!("Wayland: no evdev code for {key:?}; dropped"));
                 }
                 Ok(())
             }
@@ -528,23 +547,11 @@ mod tests {
     }
 
     #[test]
-    fn buttons_are_evdev_codes_and_keys_wait_for_the_table() {
-        assert_eq!(button_code(Button::Left), 0x110);
-        assert_eq!(button_code(Button::Right), 0x111);
-        assert_eq!(button_code(Button::Middle), 0x112);
-        assert_eq!(evdev_code(Key::Enter), None);
-    }
-
-    #[test]
-    fn a_cancelled_dialog_ends_as_denied_at_the_device() {
-        assert_eq!(
-            refused(Refusal::Cancelled).reason,
-            EndReason::DeniedAtDevice
-        );
-        assert_eq!(
-            refused(Refusal::NoPortal("RemoteDesktop".into())).reason,
-            EndReason::HelperGone
-        );
+    fn without_a_token_folder_nothing_is_kept() {
+        let store = NoTokenFolder;
+        assert!(matches!(store.load(), Loaded::Missing));
+        assert!(store.store("token").is_err());
+        assert!(store.delete().is_ok());
     }
 
     fn live_input(
@@ -571,6 +578,7 @@ mod tests {
         // Up and left in the protocol: negative steps for the portal.
         input.wheel(1, 2).unwrap();
         input.key(Key::Enter, true).unwrap();
+        input.key(Key::Char('a'), false).unwrap();
         let mut got = Vec::new();
         while let Ok(c) = rx.try_recv() {
             got.push(c);
@@ -595,6 +603,15 @@ mod tests {
                     axis: Scroll::Horizontal,
                     steps: -1
                 },
+                // KEY_ENTER and KEY_A.
+                Command::Key {
+                    code: 28,
+                    down: true
+                },
+                Command::Key {
+                    code: 30,
+                    down: false
+                },
             ]
         );
     }
@@ -613,7 +630,7 @@ mod tests {
 
     #[test]
     fn the_control_list_shows_the_running_session_and_falls_back_after_it() {
-        let backend = Wayland::new(Arc::new(portal::Forget));
+        let backend = Wayland::new(Arc::new(NoTokenFolder), None);
         let mut lister = backend.capturer().unwrap();
         assert_eq!(lister.monitors().unwrap(), before_session());
         let mut screen = backend.screen(Link::default());
