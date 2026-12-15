@@ -83,6 +83,7 @@ On each OS:
 | 5.4 | Restart a device. | The restart message changes to the final result after the device starts again, and a new note arrives too. |
 | 5.5 | On the bot host, block `api.telegram.org` for 10 minutes (firewall rule or a hosts file line `0.0.0.0 api.telegram.org`). Run `/status` on a device just before. Remove the block. | The bot keeps running. The replies arrive after the block ends, in order. |
 | 5.6 | After the bot updates to the release with ADR 0030, close and open the bot chat. Type `/`, then any word. | Only the Open DeviceMesh button shows under the message field. No command list opens on `/`. Any word gets "Everything is in the DeviceMesh app…". `/menu` still shows the buttons. |
+| 5.7 | After the bot release and the new page with ADR 0030 step 2, open the page. Open an approved device with a screen, tap View screen, then Control. Open Remote desktop viewers. | View screen sends the session link to the chat. Control asks first, then sends the link. The viewers list shows the viewers you added; "Show the bot key in the chat" sends the key fingerprint to the chat, not to the page. |
 
 ## 6. Mail checks
 

@@ -34,6 +34,9 @@
   <symbol id="i-windows" viewBox="0 0 24 24"><path d="M3 5.5 10.5 4.5v7H3zM12 4.3 21 3v8.5h-9zM3 12.5h7.5v7L3 18.5zM12 12.5h9V21l-9-1.3z"/></symbol>
   <symbol id="i-linux" viewBox="0 0 24 24"><path d="M12 3c-2.2 0-3.5 1.8-3.5 4.3 0 1.6-.6 2.8-1.6 4.2C5.6 13.3 5 15 5.5 17c-1 .4-1.5 1.2-1 2 .6 1 2.5.8 3.6 1.6 1 .7 2.4.6 2.9-.4h2c.5 1 1.9 1.1 2.9.4 1.1-.8 3-.6 3.6-1.6.5-.8 0-1.6-1-2 .5-2-.1-3.7-1.4-5.5-1-1.4-1.6-2.6-1.6-4.2C15.5 4.8 14.2 3 12 3Z"/><path d="M10.5 8h.01M13.5 8h.01M11 10.5h2"/></symbol>
   <symbol id="i-apple" viewBox="0 0 24 24"><path d="M16.5 12.6c0-2.3 1.9-3.4 2-3.5-1.1-1.6-2.8-1.8-3.4-1.8-1.4-.2-2.8.8-3.5.8s-1.9-.8-3.1-.8C6.9 7.3 5 8.9 5 12c0 3.6 2.7 8.5 4.8 8.5 1 0 1.5-.7 2.7-.7s1.6.7 2.7.7c2 0 3.5-3.6 3.8-4.4-2.4-1-2.5-3.2-2.5-3.5ZM14.4 5.4c.6-.8 1-1.8.9-2.9-.9 0-2 .6-2.6 1.4-.6.7-1.1 1.7-.9 2.8 1 0 2-.5 2.6-1.3Z"/></symbol>
+  <symbol id="i-screen" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4M10 8l4 2-4 2z"/></symbol>
+  <symbol id="i-pointer" viewBox="0 0 24 24"><path d="M5 3l14 7-6 2-2 6z"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></symbol>
   <symbol id="i-device" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></symbol>
 </svg>
 
@@ -65,6 +68,16 @@
     </div>
   </section>
 
+  <!-- ADR 0030: a newer bot release; the bot sends `b` only then. -->
+  <section id="botupdate" class="banner accent" hidden>
+    <svg class="ic" aria-hidden="true"><use href="#i-download"/></svg>
+    <div>
+      <h2 id="botupdate-title">A new bot release is out</h2>
+      <p class="sub">The bot downloads the signed release, checks it and restarts. It tells you in the chat when it is done.</p>
+      <button id="botupdate-go" class="btn tonal" type="button">Update the bot</button>
+    </div>
+  </section>
+
   <section id="pairing" class="banner accent" hidden>
     <svg class="ic" aria-hidden="true"><use href="#i-key"/></svg>
     <div>
@@ -87,6 +100,14 @@
     <h2 id="empty-title">No devices yet</h2>
     <p id="empty-text">Install DeviceMesh Agent on a computer, then tap <b>Pair a device</b> to get a code for it.</p>
   </section>
+
+  <!-- ADR 0030: the remote desktop viewers that the owner added in the chat. -->
+  <details id="viewers" class="diag">
+    <summary>Remote desktop viewers</summary>
+    <p id="viewers-none" class="sub">No viewer is added yet. Open DeviceMesh Viewer on the computer you want to use, then send <b>/viewer add CODE</b> in the chat with the code it shows. Adding a viewer stays in the chat, where you compare its fingerprint.</p>
+    <ul id="viewers-list" class="vlist"></ul>
+    <button id="viewers-show" class="btn tonal" type="button">Show the bot key in the chat</button>
+  </details>
 
   <details id="diag" class="diag">
     <summary>Diagnostics</summary>
@@ -118,6 +139,12 @@
   </div>
   <dl id="sheet-facts" class="facts"></dl>
   <div id="sheet-ops" class="ops"></div>
+  <div id="sheet-desk" class="desk" hidden>
+    <h3>Remote desktop</h3>
+    <label id="sheet-viewer-row" class="vpick" hidden>Viewer <select id="sheet-viewer"></select></label>
+    <div id="sheet-desk-ops" class="ops"></div>
+    <p id="sheet-desk-none" class="sub" hidden>Add a viewer first: send /viewer add CODE in the chat.</p>
+  </div>
   <div id="sheet-danger" class="danger-zone"></div>
   <p class="hint hint-send">The answer comes as a message in the chat. The page closes after each action.</p>
   <p class="hint hint-live">The answer shows here and in the chat.</p>

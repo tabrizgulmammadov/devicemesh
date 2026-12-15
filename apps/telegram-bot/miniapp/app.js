@@ -73,10 +73,15 @@ const WARN = {
   update: (d) =>
     `Update ${d.a} to ${d.u}? It must be online now. ` +
     "It downloads the signed release, checks it and installs it; the agent restarts.",
+  // ADR 0030: control acts at once in the bot, like a restart.
+  desktopcontrol: (d) =>
+    `Open a control session on ${d.a}? The viewer can use its mouse and keyboard. ` +
+    "The person at the device may be asked to allow it. The link comes in the chat.",
+  desktopstop: (d) => `End the remote desktop session on ${d.a}?`,
 };
 const STATE = { authorized: "Active", pending: "Pending", revoked: "Revoked" };
 const OS = { windows: ["Windows", "i-windows"], linux: ["Linux", "i-linux"], macos: ["macOS", "i-apple"] };
-const OP_NAME = { status: "Status", uptime: "Uptime", netdiag: "Network", publicip: "Public IP", restart: "Restart", shutdown: "Shut down", rotatekey: "New key", update: "Update" };
+const OP_NAME = { status: "Status", uptime: "Uptime", netdiag: "Network", publicip: "Public IP", restart: "Restart", shutdown: "Shut down", rotatekey: "New key", update: "Update", desktop: "Remote desktop", "desktop stop": "End session" };
 const RESULT = { ok: "done", failed: "failed", rejected: "refused", unreachable: "not reached" };
 
 let snap = null;
@@ -167,6 +172,42 @@ function renderPairing() {
   }
 }
 
+// The bot sends `b` only when a newer bot release is known (ADR 0030).
+function renderBotUpdate() {
+  const v = snap && typeof snap.b === "string" ? snap.b : null;
+  $("botupdate").hidden = !v;
+  if (v) $("botupdate-title").textContent = `Bot release ${v} is out`;
+}
+
+// Viewer fingerprints (`vw`): the bot key to compare stays in the chat (T31).
+const PRINT = /^[0-9a-f]{4}(-[0-9a-f]{4}){3}$/;
+function viewers() {
+  const vw = snap && Array.isArray(snap.vw) ? snap.vw : [];
+  return vw.filter((v) => v && typeof v.f === "string" && PRINT.test(v.f));
+}
+
+function renderViewers() {
+  const list = $("viewers-list");
+  list.replaceChildren();
+  const vw = viewers();
+  $("viewers-none").hidden = vw.length > 0;
+  for (const v of vw) {
+    const li = el("li");
+    const added = typeof v.t === "number" ? ` · added ${ago(v.t)}` : "";
+    const label = el("span", "mono", v.f);
+    li.append(label, el("span", "sub", added));
+    li.append(button("Remove", "btn danger", "i-ban", () => removeViewer(v.f)));
+    list.append(li);
+  }
+}
+
+function removeViewer(f) {
+  const text = `Remove viewer ${f}? New sessions never name it. A link sent in the last 10 minutes can still open one session.`;
+  const go = () => send("viewerrevoke", undefined, undefined, { fp: f });
+  if (at("6.2")) tg.showConfirm(text, (ok) => ok && go());
+  else if (window.confirm(text)) go();
+}
+
 function render() {
   const list = $("devices");
   list.replaceChildren();
@@ -190,6 +231,8 @@ function render() {
   }
   renderFresh();
   renderPairing();
+  renderBotUpdate();
+  renderViewers();
 }
 
 function card(d) {
@@ -264,6 +307,7 @@ function openSheet(d) {
   if (d.s === "authorized" && typeof d.u === "string") {
     ops.append(button(`Update to ${d.u}`, "op", "i-download", () => act("update", d)));
   }
+  renderDesk(d);
   const danger = $("sheet-danger");
   danger.replaceChildren();
   for (const [op, label, ic] of DANGER[d.s] || []) danger.append(button(label, "btn danger", ic, () => act(op, d)));
@@ -273,6 +317,29 @@ function openSheet(d) {
   nativeButtons(false);
   if (at("6.1")) tg.BackButton.show();
   $("sheet-close").focus();
+}
+
+// Remote desktop from the page (ADR 0030): view, control and end, for an approved device that
+// is not known to have no screen. The bot names only a viewer the owner added in the chat.
+function renderDesk(d) {
+  const show = d.s === "authorized" && screenWord(d) !== "no screen";
+  $("sheet-desk").hidden = !show;
+  if (!show) return;
+  const vw = viewers();
+  const pick = $("sheet-viewer");
+  pick.replaceChildren();
+  for (const v of vw) pick.append(Object.assign(el("option", "", v.f), { value: v.f }));
+  $("sheet-viewer-row").hidden = vw.length < 2;
+  $("sheet-desk-none").hidden = vw.length > 0;
+  const ops = $("sheet-desk-ops");
+  ops.replaceChildren();
+  if (vw.length === 0) return;
+  const fp = () => (vw.length > 1 ? pick.value : undefined);
+  ops.append(
+    button("View screen", "op", "i-screen", () => send("desktop", String(d.id), undefined, { mode: "view", fp: fp() })),
+    button("Control", "op", "i-pointer", () => act("desktopcontrol", d, { mode: "control", fp: fp() })),
+    button("End session", "op", "i-stop", () => act("desktopstop", d)),
+  );
 }
 
 function closeSheet() {
@@ -295,22 +362,25 @@ function toast(text, kind) {
 }
 
 // Operations that dial the device. Their result comes later, so the page asks again.
-const DIALS = new Set(["status", "uptime", "netdiag", "publicip", "restart", "shutdown", "rotatekey", "update"]);
+const DIALS = new Set(["status", "uptime", "netdiag", "publicip", "restart", "shutdown", "rotatekey", "update", "desktop", "desktopstop"]);
 
-// The action the bot reads: `dev` where the action needs it, `ver` only with update.
-function action(op, dev, ver) {
+// The action the bot reads: `dev` where the action needs it, `ver` only with update and
+// updatebot, `mode` only with desktop, `fp` only with desktop and viewerrevoke.
+function action(op, dev, ver, extra) {
   const a = { v: 2, op };
   if (dev) a.dev = dev;
   if (ver) a.ver = ver;
+  if (extra && extra.mode) a.mode = extra.mode;
+  if (extra && extra.fp) a.fp = extra.fp;
   return JSON.stringify(a);
 }
 
-async function post(op, dev, ver) {
+async function post(op, dev, ver, extra) {
   const r = await fetch(API + "/v1", {
     method: "POST",
     // text/plain keeps this a simple request: no preflight.
     headers: { "Content-Type": "text/plain" },
-    body: JSON.stringify({ init_data: tg.initData, action: action(op, dev, ver) }),
+    body: JSON.stringify({ init_data: tg.initData, action: action(op, dev, ver, extra) }),
     cache: "no-store",
     credentials: "omit",
   });
@@ -357,16 +427,18 @@ function watchResult(dev, before) {
   }, 3000);
 }
 
-async function sendLive(op, dev, ver) {
+async function sendLive(op, dev, ver, extra) {
   if (busy) return;
   busy = true;
   document.body.classList.add("busy");
   const before = dev ? lastAt(dev) : 0;
   try {
-    const j = await post(op, dev, ver);
+    const j = await post(op, dev, ver, extra);
     closeSheet();
     if (op === "devices") {
       toast("List updated.", "ok");
+    } else if (op === "updatebot" && !j.text) {
+      toast("The bot is updating. It tells you in the chat when it is done.", "ok");
     } else if (DIALS.has(op) && !j.text) {
       const d = snap && snap.d.find((x) => String(x.id) === dev);
       toast(`Sent to ${d ? d.a : "the device"}. Waiting for the answer…`);
@@ -385,8 +457,8 @@ async function sendLive(op, dev, ver) {
 }
 
 // sendData closes the page; the bot answers in the chat. Live mode stays open.
-function send(op, dev, ver) {
-  if (live) return sendLive(op, dev, ver);
+function send(op, dev, ver, extra) {
+  if (live) return sendLive(op, dev, ver, extra);
   if (!canSend) {
     closeSheet();
     haptic("error");
@@ -395,12 +467,14 @@ function send(op, dev, ver) {
     return;
   }
   haptic("success");
-  tg.sendData(action(op, dev, ver));
+  tg.sendData(action(op, dev, ver, extra));
 }
 
 // Cancel sends nothing. showConfirm needs Bot API 6.2; older clients get the browser dialog.
-function act(op, d) {
-  const go = () => send(op, String(d.id), op === "update" ? String(d.u) : undefined);
+// `desktopcontrol` is the warning for a desktop action in control mode.
+function act(op, d, extra) {
+  const wire = op === "desktopcontrol" ? "desktop" : op;
+  const go = () => send(wire, String(d.id), op === "update" ? String(d.u) : undefined, extra);
   const warn = WARN[op];
   if (!warn) return go();
   if (op !== "approve") haptic("warning");
@@ -468,6 +542,15 @@ for (const b of document.querySelectorAll(".stat")) {
 $("refresh").addEventListener("click", () => send("devices"));
 $("pair").addEventListener("click", () => send("pair"));
 $("ping").addEventListener("click", () => send("ping"));
+$("viewers-show").addEventListener("click", () => send("viewers"));
+$("botupdate-go").addEventListener("click", () => {
+  const v = snap && typeof snap.b === "string" ? snap.b : null;
+  if (!v) return;
+  const text = `Update the bot to ${v} now? It restarts, and the page closes.`;
+  const go = () => send("updatebot", undefined, v);
+  if (at("6.2")) tg.showConfirm(text, (ok) => ok && go());
+  else if (window.confirm(text)) go();
+});
 $("scrim").addEventListener("click", closeSheet);
 $("sheet-close").addEventListener("click", closeSheet);
 $("launch-close").addEventListener("click", () => tg.close());

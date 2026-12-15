@@ -4,6 +4,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+### Added
+
+- The Mini App does what only the chat did before (ADR 0030, step 2): update the bot to the release on offer, open a view or control session on an approved device for a viewer that the owner added, end the session, list and remove viewers, and send the bot key fingerprint to the chat. Adding a viewer stays in the chat. The page asks before control, end, remove and update. Publish the bot release before the new page: an older bot refuses the new actions.
+
 ### Changed
 
 - The chat shows only the Mini App (ADR 0030). With `miniapp_url` set, `/start` and any text that is not a command answer with one line and the Open DeviceMesh button, not the button menu. The owner's chat has no command list, and without live mode the menu button is Telegram's default. `/menu`, `/help` and the typed commands still work if the page is down. Telegram cannot open a Mini App by itself when the chat opens, so one tap on the button is still needed.

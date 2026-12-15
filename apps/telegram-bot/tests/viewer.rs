@@ -43,6 +43,20 @@ fn msg(id: i64, text: &str) -> Update {
     .unwrap()
 }
 
+/// What the Mini App sends with `sendData` from the keyboard button.
+fn app(id: i64, data: &str) -> Update {
+    serde_json::from_value(serde_json::json!({
+        "update_id": id,
+        "message": {
+            "message_id": 1,
+            "from": { "id": OWNER },
+            "chat": { "id": OWNER, "type": "private" },
+            "web_app_data": { "data": data, "button_text": "Open DeviceMesh" }
+        }
+    }))
+    .unwrap()
+}
+
 fn press(id: i64, data: &str) -> Update {
     serde_json::from_value(serde_json::json!({
         "update_id": id,
@@ -134,6 +148,16 @@ impl T {
 
     fn say(&mut self, text: &str) -> String {
         self.send(text).unwrap()
+    }
+
+    /// One page action. The reply, or None when a command was queued.
+    fn page(&mut self, data: &str) -> Option<String> {
+        self.n += 1;
+        let now = (self.clock)();
+        self.bot
+            .handle(&app(self.n, data), now)
+            .unwrap()
+            .map(|r| r.1)
     }
 
     /// One press at `at`: the chat reply, the notice and the new text of the pressed message.
@@ -409,6 +433,121 @@ fn with_several_viewers_the_bot_asks_which() {
     assert_eq!(t.send(&line), None);
     let (_, g) = t.grant();
     assert_eq!(g.viewer_key.0, key_from_text(&b).unwrap().to_bytes());
+}
+
+/// ADR 0030: the page opens and ends sessions, but only for a viewer the owner added in the
+/// chat, and only on an approved device. Control does not ask again: the page warned.
+#[test]
+fn the_page_opens_a_session_only_for_a_stored_viewer() {
+    let mut t = T::new();
+    let id = t.fake_device("OFFICE-PC");
+    let view = format!(r#"{{"v":2,"op":"desktop","dev":"{id}","mode":"view"}}"#);
+    let reply = t.page(&view).unwrap();
+    assert!(reply.starts_with("No viewer is added yet"), "{reply}");
+    assert!(t.bot.take_dials().is_empty());
+
+    let (_, a) = viewer();
+    let (_, b) = viewer();
+    t.add_viewer(&a);
+    let pb = t.add_viewer(&b);
+    // Two viewers: the page must name one.
+    let reply = t.page(&view).unwrap();
+    assert!(reply.starts_with("Which viewer"), "{reply}");
+    assert!(t.bot.take_dials().is_empty());
+    let (_, other) = viewer();
+    let unknown = fingerprint(&key_from_text(&other).unwrap());
+    let bad = format!(r#"{{"v":2,"op":"desktop","dev":"{id}","mode":"control","fp":"{unknown}"}}"#);
+    assert!(
+        t.page(&bad)
+            .unwrap()
+            .starts_with("No viewer has this fingerprint")
+    );
+    assert!(t.bot.take_dials().is_empty());
+
+    let control = format!(r#"{{"v":2,"op":"desktop","dev":"{id}","mode":"control","fp":"{pb}"}}"#);
+    assert_eq!(t.page(&control), None);
+    let (target, g) = t.grant();
+    assert_eq!(target.device_id, id);
+    assert_eq!(g.mode, DesktopMode::Control);
+    assert_eq!(g.viewer_key.0, key_from_text(&b).unwrap().to_bytes());
+
+    assert_eq!(
+        t.page(&format!(r#"{{"v":2,"op":"desktopstop","dev":"{id}"}}"#)),
+        None
+    );
+    let dials = t.bot.take_dials();
+    assert_eq!(
+        (dials[0].target.device_id, dials[0].op),
+        (id, Op::DesktopStop)
+    );
+
+    // A revoked device gets nothing.
+    t.say(&format!("/revoke {id}"));
+    assert!(
+        t.page(&control)
+            .unwrap()
+            .starts_with("Only an approved device")
+    );
+    assert!(
+        t.page(&format!(r#"{{"v":2,"op":"desktopstop","dev":"{id}"}}"#))
+            .unwrap()
+            .starts_with("Only an approved device")
+    );
+    assert!(t.bot.take_dials().is_empty());
+}
+
+/// ADR 0030: the page lists the viewers by fingerprint and can remove one; the list with the
+/// bot key goes to the chat, never into the snapshot (T31).
+#[test]
+fn the_page_lists_and_removes_viewers_and_the_bot_key_stays_in_the_chat() {
+    let mut t = T::new();
+    let (_, a) = viewer();
+    let pa = t.add_viewer(&a);
+    let snap = t.bot.app_snapshot(NOW);
+    assert_eq!(snap["vw"][0]["f"], pa.as_str());
+    assert!(!snap.to_string().contains("Bot key"));
+    let list = t.page(r#"{"v":2,"op":"viewers"}"#).unwrap();
+    assert!(list.starts_with("Viewers: 1"), "{list}");
+    assert!(list.contains("Bot key: "), "{list}");
+
+    let gone = t
+        .page(&format!(r#"{{"v":2,"op":"viewerrevoke","fp":"{pa}"}}"#))
+        .unwrap();
+    assert!(gone.starts_with(&format!("Removed viewer {pa}.")), "{gone}");
+    assert!(t.bot.app_snapshot(NOW).get("vw").is_none());
+    let again = t
+        .page(&format!(r#"{{"v":2,"op":"viewerrevoke","fp":"{pa}"}}"#))
+        .unwrap();
+    assert!(
+        again.starts_with("No viewer has this fingerprint"),
+        "{again}"
+    );
+}
+
+/// ADR 0030: the page's "Update the bot" acts only for the release still on offer.
+#[test]
+fn the_page_updates_the_bot_only_to_the_release_on_offer() {
+    let mut t = T::new();
+    assert!(t.bot.app_snapshot(NOW).get("b").is_none());
+    let reply = t
+        .page(r#"{"v":2,"op":"updatebot","ver":"99.0.0"}"#)
+        .unwrap();
+    assert!(reply.contains("No newer release is known yet"), "{reply}");
+    assert_eq!(t.bot.take_self_update(), None);
+
+    let newer = devicemesh_release::Version::parse("99.0.0").unwrap();
+    t.bot.latest_release = Some(newer);
+    assert_eq!(t.bot.app_snapshot(NOW)["b"], "99.0.0");
+    let stale = t
+        .page(r#"{"v":2,"op":"updatebot","ver":"98.0.0"}"#)
+        .unwrap();
+    assert!(
+        stale.starts_with("The page showed an older release"),
+        "{stale}"
+    );
+    assert_eq!(t.bot.take_self_update(), None);
+    assert_eq!(t.page(r#"{"v":2,"op":"updatebot","ver":"99.0.0"}"#), None);
+    assert_eq!(t.bot.take_self_update(), Some(newer));
 }
 
 #[test]

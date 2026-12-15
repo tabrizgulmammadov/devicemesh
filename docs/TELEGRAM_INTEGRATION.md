@@ -67,6 +67,8 @@ Without `<name>`, the bot shows a keyboard with all authorized devices.
 
 With `miniapp_url` set, the chat shows only the Mini App. `/start`, and any text that is not a command, answer "Everything is in the DeviceMesh app. Tap Open DeviceMesh under the message field." with the one keyboard button. The owner's chat has no command list (`deleteMyCommands`). The menu button opens the page in live mode, and is Telegram's default without it, because only the keyboard button can act then. Telegram cannot open a Mini App by itself when the chat opens; one tap is always needed. The typed commands, `/menu` and `/help` still work if the page is down. The pairing code and the command output stay in the chat (T24).
 
+The page also has what only the chat had (step 2): a banner to update the bot when a new release is out, a Remote desktop part in the device sheet (View screen, Control, End session, with a viewer choice when there are several), and a Remote desktop viewers list with Remove and "Show the bot key in the chat". Add a viewer in the chat with `/viewer add CODE`, where you compare the fingerprints (T31). The session link and the bot key come in the chat. Publish the bot release before the new page: an older bot refuses these actions.
+
 ## Button menu (ADR 0025)
 
 Every action works by taps in the chat, with no Mini App, no endpoint and no tunnel. Send `/menu`, or tap Start.
