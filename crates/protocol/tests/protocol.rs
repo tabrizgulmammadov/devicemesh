@@ -611,3 +611,80 @@ fn a_pairing_code_debug_print_hides_the_secret() {
     assert!(!shown.contains(&format!("{:?}", code.secret)), "{shown}");
     assert!(!shown.contains(&code.encode()[4..]), "{shown}");
 }
+
+fn hello(device: DeviceId, display: Option<DisplayInfo>) -> Hello {
+    Hello {
+        device_id: device,
+        seq: 7,
+        boot_id: "boot".into(),
+        agent_version: "0.9.0".into(),
+        session_nonce: "nonce".into(),
+        unacked: Vec::new(),
+        display,
+    }
+}
+
+/// `Hello` as a bot before the display field reads it: the same fields, no `display`.
+#[derive(serde::Deserialize, Debug)]
+#[allow(dead_code)]
+struct HelloBeforeDisplay {
+    device_id: DeviceId,
+    seq: u64,
+    boot_id: String,
+    agent_version: String,
+    session_nonce: String,
+    unacked: Vec<OpResult>,
+}
+
+#[test]
+fn hello_display_round_trips_and_older_sides_still_read_each_other() {
+    let k = key();
+    let device = DeviceId::new();
+    let info = DisplayInfo::new(
+        true,
+        vec![DisplaySession {
+            kind: DisplayKind::Wayland,
+            monitors: 0,
+            largest: None,
+        }],
+        Some(1),
+        Some(1),
+    );
+    let new = hello(device, Some(info.clone()));
+    let env = Envelope::seal(Kind::Hello, &new, &k).unwrap();
+    let env = Envelope::from_bytes(&env.to_bytes()).unwrap();
+    let back: Hello = env
+        .open_from_device(Kind::Hello, device, &k.verifying_key())
+        .unwrap();
+    assert_eq!(back, new);
+    assert_eq!(back.display, Some(info));
+
+    // An older bot reads a newer agent's Hello: the signature covers the body bytes as sent, and
+    // serde skips the field it does not know.
+    let old_view: HelloBeforeDisplay = env.open(Kind::Hello, &k.verifying_key()).unwrap();
+    assert_eq!(
+        (old_view.seq, old_view.session_nonce.as_str()),
+        (7, "nonce")
+    );
+
+    // A newer bot reads an older agent's Hello: no display field on the wire at all.
+    let old = hello(device, None);
+    let env = Envelope::seal(Kind::Hello, &old, &k).unwrap();
+    let body = String::from_utf8(
+        base64::Engine::decode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, &env.body)
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(!body.contains("display"), "{body}");
+    let back: Hello = env
+        .open_from_device(Kind::Hello, device, &k.verifying_key())
+        .unwrap();
+    assert_eq!(back.display, None);
+
+    // The exact JSON of an agent before this field.
+    let json = format!(
+        r#"{{"device_id":"{device}","seq":3,"boot_id":"b","agent_version":"0.8.0","session_nonce":"n","unacked":[]}}"#
+    );
+    let parsed: Hello = serde_json::from_str(&json).unwrap();
+    assert_eq!(parsed.display, None);
+}

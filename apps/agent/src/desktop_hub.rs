@@ -14,7 +14,9 @@
 
 use crate::desktop::{HelperFuture, HelperIo, read_body, write_body};
 use crate::desktop_pipe::{Checked, FIRST_BODY_WAIT, MAX_HANDSHAKES, STREAM_WAIT};
-use devicemesh_protocol::{FromHelper, MAX_TARGETS, Monitor, Target, ToHelper, Uuid};
+use devicemesh_protocol::{
+    DisplaySession, FromHelper, MAX_TARGETS, Monitor, Target, ToHelper, Uuid,
+};
 use std::collections::HashMap;
 use std::fmt::Display;
 use std::sync::{Arc, Mutex};
@@ -114,6 +116,19 @@ impl<P: Peer> Hub<P> {
                 user: e.checked.user.clone(),
                 monitors: e.monitors.clone(),
             })
+            .collect()
+    }
+
+    /// The display report of each session with a checked helper: its display system from the
+    /// OS check and the monitors the helper reported.
+    pub fn displays(&self) -> Vec<DisplaySession> {
+        let Ok(table) = self.table.lock() else {
+            return Vec::new();
+        };
+        table
+            .entries
+            .iter()
+            .map(|e| DisplaySession::new(e.checked.display, &e.monitors))
             .collect()
     }
 
@@ -328,7 +343,7 @@ impl<P: Peer> Hub<P> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-    use devicemesh_protocol::SessionKind;
+    use devicemesh_protocol::{DisplayKind, SessionKind};
     use tokio::io::{DuplexStream, duplex};
 
     /// A test peer: one number.
@@ -350,6 +365,7 @@ mod tests {
                 Ok(Checked {
                     kind: SessionKind::Console,
                     user: "ann".into(),
+                    display: DisplayKind::X11,
                 })
             } else {
                 Err("not this client's session".into())
@@ -399,11 +415,33 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         assert_eq!(hub.targets()[0].user, "ann");
+        // The display system is the gate's, the monitors are the helper's.
+        let monitors = FromHelper::Monitors(vec![Monitor {
+            id: 0,
+            name: "screen".into(),
+            x: 0,
+            y: 0,
+            width: 1280,
+            height: 800,
+            primary: true,
+        }]);
+        write_body(&mut ours, &monitors.encode().unwrap())
+            .await
+            .unwrap();
+        for _ in 0..500 {
+            if hub.displays()[0].monitors == 1 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let shown = hub.displays();
+        assert_eq!((shown[0].kind, shown[0].monitors), (DisplayKind::X11, 1));
         hub.update(
             "4",
             &Checked {
                 kind: SessionKind::SignIn,
                 user: String::new(),
+                display: DisplayKind::X11,
             },
         );
         hub.update(
@@ -411,6 +449,7 @@ mod tests {
             &Checked {
                 kind: SessionKind::Remote,
                 user: "bob".into(),
+                display: DisplayKind::X11,
             },
         );
         let t = hub.targets();

@@ -40,9 +40,9 @@ Run the install script once on the controller host (ADR 0016, ADR 0007 accounts)
 | Command | Does | Needs a connection to the agent |
 |---------|------|---------------------------------|
 | `/menu` | The button menu (ADR 0025). `/start` from the owner does the same. Status: implemented 2026-12-14 (Linux tests) | No |
-| `/devices` | List all devices. Now: alias, Device ID prefix, OS, authorization state. Status: planned | No (uses the registry) |
+| `/devices` | List all devices. Now: alias, Device ID prefix, OS, authorization state, and `screen` or `no screen` when the last `Hello` showed it (ARCHITECTURE.md, "Display information"). Status: planned | No (uses the registry) |
 | `/device <name>` | Details of one device | No |
-| `/status <name>` | Live status: alias, OS, agent version, uptime, addresses. Status: implemented (step 7) | Yes |
+| `/status <name>` | Live status: alias, OS, agent version, uptime, addresses, display (`Display: …`) and `Remote desktop: on` or `off`. Status: implemented (step 7); display 2026-12-15 (Linux tests) | Yes |
 | `/uptime <name>` | Uptime and boot time. Status: implemented (step 7) | Yes |
 | `/publicip <name>` | Public IPv4 by STUN from the device, public IPv6 from its interfaces. Status: implemented (step 7) | Yes |
 | `/ip <name>` | Addresses with labels (verified, last known, stale) | No, plus live check if online |
@@ -69,6 +69,7 @@ Every action works by taps in the chat, with no Mini App, no endpoint and no tun
 flowchart LR
     H[List: one button per device<br>Pair a device, Refresh] -- device --> D[Device: details<br>buttons for its state]
     D -- Status, Uptime, Net diag,<br>Public IP, Connection test --> R[Answer as a new message]
+    D -- Refresh --> D
     D -- Restart, Shut down, New key, Update,<br>Approve, Reject, Revoke --> Q[Question: Yes or Cancel]
     Q -- Yes within 2 minutes --> D
     Q -- Cancel --> D
@@ -81,6 +82,8 @@ flowchart LR
 - Remote desktop on an approved device asks for a view session with the one viewer. With no viewer or several, the answer says what to send.
 - Only the owner's private chat counts. A press from anyone else is ignored.
 - The list shows the first 30 devices; `/devices` lists all.
+- Display (2026-12-15, Linux tests): a list button reads `NAME · seen 5 min ago · screen` (or `no screen`) when the device's last `Hello` showed it, and nothing when it is not known. The device page of an approved device shows `Display: …, seen 5 min ago` and `Remote desktop: on|off` from that `Hello`, or "not reported yet" for an agent before this report. The list's Refresh redraws from the registry.
+- Refresh on the device page runs `status` now and redraws the same page with the answer on top; no new message. Its connection brings a new `Hello`, so the display line is new too. If the device does not answer, the page shows why. There is no periodic display check and no email event for it (ARCHITECTURE.md, "Display information").
 
 ## Mini App (ADR 0011, spike in progress)
 
@@ -110,7 +113,7 @@ Every operation from the page (ADR 0018, Accepted, supersedes ADR 0013; code don
 
 The snapshot also has `p` (expiry of the open pairing code) and, per device, `l` (last operation, outcome, time), `w` (when the bot last heard from the device, since 2026-12-13), `f` (fingerprint, pending devices only) and `u` (a newer release for an approved device, ADR 0024, absent otherwise). The code and the command output stay in the chat.
 
-Page layout since 2026-12-13 (owner request, redesign): a header with the snapshot age, filter tiles (All, Active, Pending, Revoked), one card per device with its OS icon, state and "seen" time, Approve and Reject on pending cards, and a bottom sheet with the device details and its actions. Refresh and Pair a device are Telegram's own bottom buttons on Bot API 7.10 and later, and page buttons before that. The page uses Telegram's theme colors, back button and haptic feedback.
+Page layout since 2026-12-13 (owner request, redesign): a header with the snapshot age, filter tiles (All, Active, Pending, Revoked), one card per device with its OS icon, state and "seen" time (since 2026-12-15 also `screen` or `no screen` from the snapshot field `x`, absent when not known; the sheet has a Display row then), Approve and Reject on pending cards, and a bottom sheet with the device details and its actions. Refresh and Pair a device are Telegram's own bottom buttons on Bot API 7.10 and later, and page buttons before that. The page uses Telegram's theme colors, back button and haptic feedback.
 
 Launch check: Telegram leaves `initData` empty only for a keyboard-button launch, and only that launch can use `sendData`. A page opened from the menu button, the bot profile or a link shows "Open DeviceMesh from the chat button" with the steps, and sends nothing. A Mini App that works from every launch and stays open needs a live link to the bot: ADR 0021 (Accepted), below.
 

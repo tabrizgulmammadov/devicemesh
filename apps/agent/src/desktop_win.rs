@@ -12,7 +12,7 @@
 
 use crate::desktop_hub::{Gate, Hub};
 use crate::desktop_pipe::{Checked, valid_session_name};
-use devicemesh_protocol::SessionKind;
+use devicemesh_protocol::{DisplayKind, SessionKind};
 use std::collections::BTreeMap;
 use std::fmt::Display;
 use std::sync::{Arc, Mutex};
@@ -260,6 +260,7 @@ fn checked(info: &OsSession) -> Checked {
     Checked {
         kind: info.kind,
         user: info.user.clone(),
+        display: DisplayKind::Windows,
     }
 }
 
@@ -343,7 +344,7 @@ pub fn start(_enabled: bool) -> Option<Arc<dyn crate::desktop::Helpers>> {
 mod windows {
     use super::*;
     use crate::desktop::{HelperFuture, Helpers};
-    use devicemesh_protocol::Target;
+    use devicemesh_protocol::{DisplaySession, Target};
     use devicemesh_winsession::{
         Child, Job, client_session_and_pid, pipe_server, sessions, spawn_in_session,
     };
@@ -412,6 +413,10 @@ mod windows {
     impl Helpers for WinServer {
         fn targets(&self) -> Vec<Target> {
             self.hub.targets()
+        }
+
+        fn displays(&self) -> Vec<DisplaySession> {
+            self.hub.displays()
         }
 
         fn open(&self, session: u32) -> HelperFuture {
@@ -734,7 +739,8 @@ mod tests {
                 1,
                 Checked {
                     kind: SessionKind::Console,
-                    user: "ann".into()
+                    user: "ann".into(),
+                    display: DisplayKind::Windows,
                 }
             )]
         );
@@ -751,7 +757,8 @@ mod tests {
             sup.check("1", &peer(1, 100)).unwrap(),
             Checked {
                 kind: SessionKind::Console,
-                user: "ann".into()
+                user: "ann".into(),
+                display: DisplayKind::Windows,
             }
         );
         assert_eq!(sup.check("2", &peer(2, 101)).unwrap().user, "bob");

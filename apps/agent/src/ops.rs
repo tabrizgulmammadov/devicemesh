@@ -1,7 +1,7 @@
 //! The read-only MVP operations. Output is short plain text for the owner; no secrets.
 
 use crate::{AGENT_VERSION, stun};
-use devicemesh_protocol::OpState;
+use devicemesh_protocol::{DisplayInfo, OpState};
 use iroh::Endpoint;
 use std::net::Ipv6Addr;
 use sysinfo::System;
@@ -33,13 +33,15 @@ pub fn uptime() -> OpState {
     }
 }
 
-pub fn status(alias: &str, endpoint: &Endpoint) -> OpState {
+/// `display`: the report of [`crate::display::info`], the same as in `Hello`.
+pub fn status(alias: &str, endpoint: &Endpoint, display: &DisplayInfo) -> OpState {
     let up = System::uptime().map_or_else(|_| "unknown".into(), duration);
     let os = System::long_os_version().unwrap_or_else(|_| std::env::consts::OS.into());
     let addrs = crate::net::addresses(endpoint, 0).1;
     done(format!(
-        "{alias}: online\nOS: {os}\nAgent: {AGENT_VERSION}\nUptime: {up}\nAddresses: {}",
-        addrs.len()
+        "{alias}: online\nOS: {os}\nAgent: {AGENT_VERSION}\nUptime: {up}\nAddresses: {}\n{}",
+        addrs.len(),
+        crate::display::status_lines(display)
     ))
 }
 

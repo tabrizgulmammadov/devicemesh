@@ -5,6 +5,7 @@
 
 mod desktop;
 mod desktop_pipe;
+mod display;
 mod envelope;
 mod ids;
 mod msg;
@@ -20,6 +21,7 @@ pub use desktop::{
     SessionKind, TILE_SIZE, Target, Tile, ToAgent, ToViewer, ViewerKey,
 };
 pub use desktop_pipe::{Consent, FromHelper, ToHelper};
+pub use display::{DisplayInfo, DisplayKind, DisplaySession, MAX_DISPLAY_SESSIONS, ScreenSize};
 pub use ed25519_dalek::{SigningKey, VerifyingKey};
 pub use envelope::{
     ARMOR_BEGIN, ARMOR_END, Envelope, FromDevice, Kind, MAX_ENVELOPE_BYTES, SCHEMA_VERSION,

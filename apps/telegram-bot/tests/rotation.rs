@@ -118,6 +118,7 @@ fn answer(result: OpResult) -> Result<dial::Answer, dial::DialError> {
         unacked: Vec::new(),
         seq: 0,
         agent_version: String::new(),
+        display: None,
         path: dial::Path::Unknown,
         rtt_ms: 0,
     })

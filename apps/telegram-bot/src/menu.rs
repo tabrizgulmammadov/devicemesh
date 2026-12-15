@@ -25,6 +25,8 @@ pub enum Tap {
     Home,
     Pair,
     Device(DeviceId),
+    /// The device page's Refresh: `status` now, then the page again with its answer.
+    Refresh(DeviceId),
     /// A read-only command. `true`: the connection test, which shows the path.
     Read(Op, bool, DeviceId),
     Ask(Act, DeviceId),
@@ -76,6 +78,7 @@ impl Tap {
             Self::Home => "m".into(),
             Self::Pair => "p".into(),
             Self::Device(id) => format!("d:{id}"),
+            Self::Refresh(id) => format!("f:{id}"),
             Self::Read(op, probe, id) => format!("r:{}:{id}", read(op, probe).unwrap_or("?")),
             Self::Ask(a, id) => format!("a:{}:{id}", act_code(a)),
             Self::Yes(a, id) => format!("y:{}:{id}", act_code(a)),
@@ -111,6 +114,7 @@ impl Tap {
             }
             ("vn", None, None) => Self::ViewerNo,
             ("d", Some(id), None) => Self::Device(device(id)?),
+            ("f", Some(id), None) => Self::Refresh(device(id)?),
             ("r", Some(code), Some(id)) => {
                 let (_, op, probe) = READS.iter().find(|r| r.0 == code)?;
                 Self::Read(*op, *probe, device(id)?)
@@ -170,7 +174,15 @@ pub(crate) fn ago(now_ms: u64, at: u64) -> String {
 
 fn state_line(d: &DeviceRecord, now_ms: u64) -> String {
     match d.auth {
-        AuthState::Authorized => format!("seen {}", ago(now_ms, d.last_seen_at)),
+        AuthState::Authorized => {
+            let screen = d
+                .display
+                .as_ref()
+                .and_then(|s| s.info.marker())
+                .map(|m| format!(" · {m}"))
+                .unwrap_or_default();
+            format!("seen {}{screen}", ago(now_ms, d.last_seen_at))
+        }
         AuthState::Pending => "waiting for approval".into(),
         AuthState::Revoked => "revoked".into(),
     }
@@ -253,6 +265,18 @@ impl Bot {
                 ago(now_ms, l.at)
             ));
         }
+        if d.auth == AuthState::Authorized {
+            text.push_str(&match &d.display {
+                Some(s) => format!(
+                    "\nDisplay: {}, seen {}\n{}",
+                    s.info.summary(),
+                    ago(now_ms, s.at),
+                    s.info.remote_desktop_line()
+                ),
+                None => "\nDisplay: not reported yet. Tap Refresh; older agents do not report it."
+                    .into(),
+            });
+        }
         text.push_str(&format!("\nDevice ID: {id}"));
         if d.auth == AuthState::Pending {
             let fp = key_from_text(&d.public_key).map_or_else(|_| "?".into(), |k| fingerprint(&k));
@@ -297,7 +321,11 @@ impl Bot {
                 Tap::Ask(Act::Power(Op::Update(v)), id),
             )]);
         }
-        rows.push(vec![button("« All devices", Tap::Home)]);
+        let mut last = vec![button("« All devices", Tap::Home)];
+        if d.auth == AuthState::Authorized {
+            last.insert(0, button("Refresh", Tap::Refresh(id)));
+        }
+        rows.push(last);
         (text, Keys::Inline(rows))
     }
 
@@ -394,6 +422,19 @@ impl Bot {
                 None
             }
             Some(Tap::Device(id)) => Some(self.menu_device(id, None, now_ms)),
+            Some(Tap::Refresh(id)) => {
+                if auth(self, id) == Some(AuthState::Authorized) {
+                    self.queue_dial(update_id, chat, Op::Status, id, now_ms, false)?;
+                    if let Some(d) = self.dials.last_mut() {
+                        d.menu = Some((chat, msg.message_id));
+                    }
+                    let name = self.name(id);
+                    notice = Some(format!("Asking {name}. This page updates when it answers."));
+                    Some(self.menu_device(id, Some(format!("Asking {name}…")), now_ms))
+                } else {
+                    Some(self.menu_device(id, None, now_ms))
+                }
+            }
             Some(
                 t @ (Tap::Desktop(_)
                 | Tap::DesktopYes(..)

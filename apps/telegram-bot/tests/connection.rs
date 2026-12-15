@@ -168,6 +168,12 @@ async fn restart_answers_executing_and_the_final_result_waits_until_acked() {
     // `Hello` takes its `seq` from the agent counter, so a later connection has a higher one.
     assert!(after.seq > first.seq, "{} > {}", after.seq, first.seq);
     assert_eq!(after.agent_version, devicemesh_agent::AGENT_VERSION);
+    // Every Hello of this agent carries its display report; remote desktop is off here.
+    let display = after
+        .display
+        .expect("the agent reports its display in Hello");
+    assert!(!display.remote_desktop);
+    assert!(display.sessions.is_empty());
     assert_eq!(OS_CALLS.load(Ordering::SeqCst), 1);
 
     let journal = std::fs::read_to_string(s.paths.ops()).unwrap();
@@ -302,6 +308,14 @@ async fn status_and_net_diag_answer() {
             matches!(r.state, OpState::Completed { .. }),
             "{op:?}: {r:?}"
         );
+        if op == Op::Status {
+            let OpState::Completed { output: Some(out) } = &r.state else {
+                panic!("{r:?}");
+            };
+            // Remote desktop is off in this agent, so no helper reports sessions.
+            assert!(out.contains("\nDisplay: "), "{out}");
+            assert!(out.ends_with("\nRemote desktop: off"), "{out}");
+        }
     }
 }
 
@@ -520,6 +534,8 @@ async fn agent_that_stops_after_the_command() -> (Setup, tokio::task::JoinHandle
         agent_version: "0.1.0".into(),
         session_nonce: "nonce".into(),
         unacked: Vec::new(),
+        // An agent before the display report.
+        display: None,
     };
     let hello = Envelope::seal(Kind::Hello, &hello, &device).unwrap();
     let task = tokio::spawn(async move {

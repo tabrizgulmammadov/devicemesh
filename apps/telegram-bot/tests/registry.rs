@@ -355,3 +355,73 @@ fn hello_with_a_lower_seq_than_an_applied_email_does_not_overwrite_newer_fields(
     assert!(!reg.accept_hello(a.id, NOW + 40, "9.9.9"));
     assert_eq!(version_of(&reg, a.id).as_deref(), Some("0.4.0"));
 }
+
+#[test]
+fn the_display_report_is_kept_per_device_newest_hello_first() {
+    let mut reg = Registry::new(OwnerId::new());
+    let a = device(&mut reg, "A", true);
+    let p = device(&mut reg, "P", false);
+    let headless = DisplayInfo::new(false, vec![], Some(0), Some(0));
+    assert!(reg.get(a.id).unwrap().display.is_none());
+    assert!(reg.accept_display(a.id, 10, headless.clone(), NOW));
+    let seen = reg.get(a.id).unwrap().display.clone().unwrap();
+    assert_eq!((seen.info, seen.seq, seen.at), (headless.clone(), 10, NOW));
+    // The same or an older Hello changes nothing; a newer one wins.
+    let on = DisplayInfo::new(true, vec![], None, None);
+    assert!(!reg.accept_display(a.id, 10, on.clone(), NOW + 1));
+    assert!(!reg.accept_display(a.id, 9, on.clone(), NOW + 1));
+    assert!(reg.accept_display(a.id, 11, on.clone(), NOW + 2));
+    assert_eq!(reg.get(a.id).unwrap().display.as_ref().unwrap().info, on);
+    // Only an authorized device.
+    assert!(!reg.accept_display(p.id, 50, on.clone(), NOW));
+    assert!(reg.get(p.id).unwrap().display.is_none());
+    assert!(!reg.accept_display(DeviceId::new(), 50, on, NOW));
+}
+
+#[test]
+fn a_registry_file_of_an_older_bot_loads_and_an_unknown_display_round_trips() {
+    let mut reg = Registry::new(OwnerId::new());
+    let a = device(&mut reg, "A", true);
+    let mut json = serde_json::to_value(&reg).unwrap();
+    let rec = &mut json["devices"][a.id.to_string()];
+    // A record without the display field is what an older bot wrote.
+    assert!(rec.get("display").is_none(), "{rec}");
+    let old: Registry = serde_json::from_value(json.clone()).unwrap();
+    assert!(old.get(a.id).unwrap().display.is_none());
+
+    reg.accept_display(
+        a.id,
+        3,
+        DisplayInfo::new(
+            true,
+            vec![DisplaySession {
+                kind: DisplayKind::Wayland,
+                monitors: 0,
+                largest: None,
+            }],
+            Some(1),
+            Some(2),
+        ),
+        NOW,
+    );
+    let text = serde_json::to_string(&reg).unwrap();
+    let back: Registry = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        back.get(a.id).unwrap().display,
+        reg.get(a.id).unwrap().display
+    );
+    // A kind from a newer agent loads as unknown instead of failing the whole file.
+    let newer = text.replace("\"wayland\"", "\"mir\"");
+    let back: Registry = serde_json::from_str(&newer).unwrap();
+    assert_eq!(
+        back.get(a.id)
+            .unwrap()
+            .display
+            .as_ref()
+            .unwrap()
+            .info
+            .sessions[0]
+            .kind,
+        DisplayKind::Unknown
+    );
+}

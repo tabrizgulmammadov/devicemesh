@@ -10,7 +10,7 @@
 //! The parse functions take the command output as text, so they are tested on every OS. The
 //! server itself is Unix only.
 
-use devicemesh_protocol::{MAX_NAME, SessionKind};
+use devicemesh_protocol::{DisplayKind, MAX_NAME, SessionKind};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -46,6 +46,8 @@ pub struct Checked {
     pub kind: SessionKind,
     /// Empty for [`SessionKind::SignIn`].
     pub user: String,
+    /// The session's display system, for the display report in `Hello` and `status`.
+    pub display: DisplayKind,
 }
 
 /// The OS check of a control connection (ADR 0027, Decision 3).
@@ -119,6 +121,11 @@ pub fn judge_login_session(s: &LoginSession, uid: u32) -> Result<Checked, String
     if !matches!(s.class.as_str(), "user" | "greeter") {
         return Err(format!("session class {:?} is not shared", s.class));
     }
+    let display = if s.session_type == "x11" {
+        DisplayKind::X11
+    } else {
+        DisplayKind::Wayland
+    };
     match s.user {
         Some(user) if user == uid => {}
         Some(user) => return Err(format!("the session is of uid {user}, the client is {uid}")),
@@ -128,6 +135,7 @@ pub fn judge_login_session(s: &LoginSession, uid: u32) -> Result<Checked, String
         return Ok(Checked {
             kind: SessionKind::SignIn,
             user: String::new(),
+            display,
         });
     }
     if !valid_user_name(&s.name) {
@@ -143,6 +151,7 @@ pub fn judge_login_session(s: &LoginSession, uid: u32) -> Result<Checked, String
     Ok(Checked {
         kind,
         user: s.name.clone(),
+        display,
     })
 }
 
@@ -220,6 +229,7 @@ pub fn judge_mac(
         return Ok(Checked {
             kind: SessionKind::SignIn,
             user: String::new(),
+            display: DisplayKind::Macos,
         });
     }
     let Some(name) = name else {
@@ -235,6 +245,7 @@ pub fn judge_mac(
     Ok(Checked {
         kind,
         user: name.to_owned(),
+        display: DisplayKind::Macos,
     })
 }
 
@@ -313,7 +324,7 @@ mod server {
     use super::*;
     use crate::desktop::{HelperFuture, Helpers};
     use crate::desktop_hub::{Gate, Hub};
-    use devicemesh_protocol::Target;
+    use devicemesh_protocol::{DisplaySession, Target};
     use std::os::unix::fs::{FileTypeExt, PermissionsExt};
     use std::path::Path;
     use std::sync::OnceLock;
@@ -398,6 +409,10 @@ mod server {
             self.hub.targets()
         }
 
+        fn displays(&self) -> Vec<DisplaySession> {
+            self.hub.displays()
+        }
+
         fn open(&self, session: u32) -> HelperFuture {
             self.hub.open(session)
         }
@@ -460,6 +475,10 @@ mod server {
     impl Helpers for LateServer {
         fn targets(&self) -> Vec<Target> {
             self.0.get().map(PipeServer::targets).unwrap_or_default()
+        }
+
+        fn displays(&self) -> Vec<DisplaySession> {
+            self.0.get().map(PipeServer::displays).unwrap_or_default()
         }
 
         fn open(&self, session: u32) -> HelperFuture {
@@ -956,7 +975,8 @@ mod tests {
             judge_login_session(&greeter, 120).unwrap(),
             Checked {
                 kind: SessionKind::SignIn,
-                user: String::new()
+                user: String::new(),
+                display: DisplayKind::Wayland,
             }
         );
         for bad in [
@@ -1022,13 +1042,37 @@ bob      ttys001  Dec 14 10:02 \t(192.168.1.5)
     }
 
     #[test]
+    fn the_logind_type_gives_the_display_system() {
+        let x11 = parse_show_session(
+            "Name=ann\nUser=1000\nRemote=no\nType=x11\nClass=user\nActive=yes\n",
+        );
+        assert_eq!(
+            judge_login_session(&x11, 1000).unwrap().display,
+            DisplayKind::X11
+        );
+        let wayland = LoginSession {
+            session_type: "wayland".into(),
+            ..x11
+        };
+        assert_eq!(
+            judge_login_session(&wayland, 1000).unwrap().display,
+            DisplayKind::Wayland
+        );
+        assert_eq!(
+            judge_mac(0, None, None, &[]).unwrap().display,
+            DisplayKind::Macos
+        );
+    }
+
+    #[test]
     fn mac_users_are_judged_by_console_and_who() {
         let who = parse_who(WHO);
         assert_eq!(
             judge_mac(501, Some(501), Some("tabriz"), &who).unwrap(),
             Checked {
                 kind: SessionKind::Console,
-                user: "tabriz".into()
+                user: "tabriz".into(),
+                display: DisplayKind::Macos,
             }
         );
         assert_eq!(

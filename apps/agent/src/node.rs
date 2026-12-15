@@ -587,6 +587,7 @@ impl Agent {
             ));
         }
         let nonce = bytes_to_text(&random_bytes::<16>()?);
+        let display = crate::display::info(&self.desktop);
         let (hello, key) = {
             let mut inner = self.lock()?;
             let hello = Hello {
@@ -601,6 +602,7 @@ impl Agent {
                     list.truncate(MAX_UNACKED);
                     list
                 },
+                display: Some(display),
             };
             (hello, inner.key.clone())
         };
@@ -802,7 +804,7 @@ impl Agent {
             }
         }
         let state = match cmd.op {
-            Op::Status => ops::status(&self.alias, endpoint),
+            Op::Status => ops::status(&self.alias, endpoint, &crate::display::info(&self.desktop)),
             Op::Uptime => ops::uptime(),
             Op::NetDiag => ops::net_diag(endpoint),
             Op::PublicIp => {

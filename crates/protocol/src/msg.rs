@@ -235,6 +235,10 @@ pub struct Hello {
     pub session_nonce: String,
     /// Final results that the controller did not acknowledge yet.
     pub unacked: Vec<OpResult>,
+    /// The device's screens (docs/ARCHITECTURE.md, "Display information"). None from an agent
+    /// older than this field; an older bot ignores it, because JSON bodies allow unknown fields.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<crate::DisplayInfo>,
 }
 
 impl FromDevice for Hello {

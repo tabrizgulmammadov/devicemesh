@@ -112,6 +112,7 @@ Every signed message from an agent carries `seq` from one counter on that agent:
 | `last_discovery_at` | Agent network discovery time inside the message | Newer `seq` wins |
 | `last_seen_at` | Any verified event or connection | Maximum |
 | `last_heartbeat_at` | Last successful connection from the bot to the agent. There are no email heartbeats. | Maximum |
+| `display` | `Hello` (see "Display information" below), with the bot time it came | Newer `seq` wins. Absent in `state.json` of older bots and until an agent that reports it connects; a `Hello` without it keeps the stored one |
 | `connectivity` | Bot dial results | See below |
 | `auth_state` | Pairing, owner approval, `/revoke`, from the bot journal | Owner actions only |
 
@@ -126,6 +127,24 @@ Every signed message from an agent carries `seq` from one counter on that agent:
 | `unknown` | No addresses and no events yet |
 
 An IP address shown to the owner has a label: `verified` (a connection to it succeeded), `last known` (from the newest event), or `stale` (older than 24 hours, or a dial to it failed).
+
+### Display information
+
+Since 2026-12-15 every `Hello` of the agent carries `display`, what the agent knows about the device's screens. It is a report for the owner: no decision of the bot or the agent depends on it.
+
+| Field | Meaning | How the agent gets it |
+|-------|---------|-----------------------|
+| `remote_desktop` | `remote_desktop` in the agent `config.toml` | Config |
+| `sessions` | Graphical sessions that have a desktop helper connected now and accepted by the OS check (ADR 0027), at most 32. Each has `kind` (`x11`, `wayland`, `windows`, `macos`, `unknown`), `monitors` and `largest` (`width`, `height`) | The helper table: `kind` from the OS check (logind `Type` on Linux; every Windows or macOS session has the OS kind), the monitors from the helper. Only monitors with a known size count: a Wayland helper lists one placeholder of size 0x0, "Chosen at the device", before a session (ADR 0028, Decision 4), so it shows as "screens chosen at the device" |
+| `drm_cards` | Linux only: the kernel's graphics devices | Entries `card<N>` in `/dev/dri`. A missing `/dev/dri` is 0. Absent on Windows and macOS, or when the folder cannot be read |
+| `connected_outputs` | Linux only: monitors plugged in | Entries `card<N>-<connector>` in `/sys/class/drm` whose `status` file reads `connected`. Absent on Windows and macOS, or when it cannot be read |
+| `headless` | The agent knows the device has no screen | True only when `sessions` is empty, `drm_cards` is 0 and `connected_outputs` is 0. Always false on Windows and macOS: the agent checks no hardware there, and no session can also mean that nobody is signed in |
+
+Helpers run only with `remote_desktop` on, so with it off `sessions` is always empty and says nothing; on Linux the hardware counts still show a headless server. The agent reads no GPU model or driver.
+
+Compatibility: the field is optional JSON (`skip_serializing_if`), and message bodies allow unknown fields, so an older bot reads a newer agent's `Hello` and a newer bot reads an older agent's `Hello` (no display, shown as "not reported yet"). An unknown `kind` from a newer agent reads as `unknown`. `status` adds the same report as two lines, `Display: …` and `Remote desktop: on|off`.
+
+How it stays current: the report travels only in `Hello`, so it is as new as the bot's last connection to the device. The device page's Refresh button runs `status` and so gets a new `Hello`. There is no email event for it: email has a send budget of 20 a day per device (EMAIL_INTEGRATION.md), and a session that starts or ends, or a monitor that changes, would spend it on a fact that the owner sees on the next connection anyway. The 30-minute STUN check and the `IP_CHANGED`, `VPN_CHANGED` and `RECOVERED` events stay network only.
 
 ### Consistency limits
 
