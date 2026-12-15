@@ -258,6 +258,7 @@ dependencies = [
  "pipewire",
  "serde",
  "serde_repr",
+ "tokio",
  "zbus",
 ]
 
@@ -1225,10 +1226,12 @@ dependencies = [
 name = "devicemesh-desktop"
 version = "0.1.1"
 dependencies = [
+ "ashpd",
  "devicemesh-protocol",
  "devicemesh-winsession",
  "eframe",
  "enigo",
+ "pipewire",
  "tokio",
  "x11rb",
  "xcap",
@@ -7414,6 +7417,7 @@ dependencies = [
  "serde",
  "serde_repr",
  "socket2",
+ "tokio",
  "uds_windows",
  "uuid",
  "windows-sys 0.61.2",

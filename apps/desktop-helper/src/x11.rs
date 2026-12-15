@@ -3,7 +3,8 @@
 //! The spike saw `xcap` fail some captures because it opens a new connection each time (ADR 0026,
 //! Spike results); here a broken connection is opened again a few times before a capture fails.
 //!
-//! Wayland sessions need the portal (ADR 0026, point 9) and are not covered here.
+//! Wayland sessions are served by `devicemesh-desktop-wayland` through the portal (ADR 0028,
+//! the `wayland` module), not here.
 
 use crate::capture::{Capturer, Frame};
 use crate::control::Backend;

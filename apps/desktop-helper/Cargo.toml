@@ -27,6 +27,14 @@ zstd = { version = "0.14.5", default-features = false }
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 x11rb = { version = "0.13.2", features = ["randr", "xtest"] }
 
+# Wayland (ADR 0028): the portal through `ashpd` and frames through `pipewire`, only with the
+# feature `wayland`, which builds `devicemesh-desktop-wayland`. The default build (the X11 helper)
+# stays without them, so it links no `libpipewire`. Building the feature needs
+# `libpipewire-0.3-dev` and libclang (`pipewire-sys` runs bindgen).
+[target.'cfg(target_os = "linux")'.dependencies]
+ashpd = { version = "0.14.3", optional = true, default-features = false, features = ["tokio", "screencast", "remote_desktop"] }
+pipewire = { version = "0.10.1", optional = true }
+
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 xcap = "0.10.1"
 enigo = { version = "0.6.1", default-features = false }
@@ -35,6 +43,19 @@ enigo = { version = "0.6.1", default-features = false }
 # one allowed `unsafe`.
 [target.'cfg(windows)'.dependencies]
 devicemesh-winsession = { version = "0.1.1", path = "../../crates/winsession" }
+
+[features]
+# The Wayland program `devicemesh-desktop-wayland` (Linux only; ADR 0028).
+wayland = ["dep:ashpd", "dep:pipewire"]
+
+[[bin]]
+name = "devicemesh-desktop"
+path = "src/main.rs"
+
+[[bin]]
+name = "devicemesh-desktop-wayland"
+path = "src/bin/wayland.rs"
+required-features = ["wayland"]
 
 [dev-dependencies]
 tokio = { version = "1.54.1", features = ["test-util"] }

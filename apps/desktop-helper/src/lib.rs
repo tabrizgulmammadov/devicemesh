@@ -8,7 +8,10 @@
 //! screen and is tested with fakes. The OS parts: X11 on Linux (`x11`), `xcap` and `enigo` on Windows and macOS
 //! (`native`), and the consent dialog and indicator windows ([`ui`], egui on every OS). [`upgrade`]
 //! makes a helper that an upgrade replaced exit, so that its starter runs the new program.
-//! [`app`] is the command line of the program.
+//!
+//! The second Linux program, `devicemesh-desktop-wayland` (ADR 0028), is the same crate with the
+//! feature `wayland`: the portal and PipeWire in `wayland`, everything else shared ([`app`] is
+//! the command line of both).
 
 pub mod app;
 pub mod capture;
@@ -25,6 +28,8 @@ pub mod upgrade;
 
 #[cfg(any(windows, target_os = "macos"))]
 pub mod native;
+#[cfg(all(target_os = "linux", feature = "wayland"))]
+pub mod wayland;
 #[cfg(all(unix, not(target_os = "macos")))]
 pub mod x11;
 
