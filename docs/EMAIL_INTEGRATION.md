@@ -100,6 +100,8 @@ Headers and the subject are hints for search and for the owner's view. The bot t
 | `SECURITY` | Rejected command, state reset, many failed connections | type, count |
 | `OPERATION_RESULT` | Result that the bot could not receive live | command ID, state |
 
+No event carries the display report (ARCHITECTURE.md, "Display information"): it travels only in `Hello`, so it costs no email of the daily send budget. A session that starts or ends or a monitor change sends no mail.
+
 ## State rebuild in the bot
 
 ```mermaid
