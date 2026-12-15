@@ -55,6 +55,33 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo test -p devicemesh-desktop --features wayland --locked
 
+  # ADR 0028 Plan step 1, the sway CI job: view mode through xdg-desktop-portal-wlr on a headless
+  # sway. xdg-desktop-portal-wlr 0.7.1 needs a DRM render node, so the job loads the virtual GPU
+  # driver vkms. Whether GitHub's runner kernel has vkms is not verified, so the job may fail without
+  # failing the run until it has passed once; then drop continue-on-error.
+  wayland-headless:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch, 2026-12-14
+      - name: Packages (docs/TESTING.md, Wayland)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends sway xdg-desktop-portal xdg-desktop-portal-wlr \
+            pipewire wireplumber dbus foot libpipewire-0.3-dev libclang-dev clang pkg-config \
+            libwayland-dev libxkbcommon-dev libegl-dev libgbm-dev libxdo-dev
+      - name: Virtual render node (vkms)
+        run: |
+          sudo modprobe vkms
+          for _ in $(seq 50); do compgen -G "/dev/dri/renderD*" >/dev/null && break; sleep 0.1; done
+          ls -l /dev/dri
+          sudo chmod a+rw /dev/dri/renderD* /dev/dri/card*
+      - name: Headless sway, ScreenCast with and without a restore token, RemoteDesktop refused
+        working-directory: spikes/desktop-capture
+        run: ./wayland-headless.sh
+
   deny:
     runs-on: ubuntu-latest
     steps:
