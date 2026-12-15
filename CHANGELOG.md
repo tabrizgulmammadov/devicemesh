@@ -7,6 +7,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 ### Fixed
 
 - The Wayland desktop helper also takes RGBx and RGBA frames from the ScreenCast stream, not only BGRx and BGRA. `xdg-desktop-portal-wlr` on a GL renderer offers only RGBx (CI run of #182), so screen sharing from such a compositor failed with "unexpected format".
+- On Windows the consent dialog, the session indicator and the viewer open on a PC without a GPU driver. They draw with wgpu on Direct3D 12, which falls back to WARP (drawing on the CPU); before, they used OpenGL and failed with "egui_glow requires opengl 2.0+" (CI runner, #184). Linux (Mesa llvmpipe) and macOS already drew without a GPU. CI now opens both windows on Windows, Linux and macOS.
 
 ## [0.1.3] - 2026-12-15
 

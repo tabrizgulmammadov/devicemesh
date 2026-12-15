@@ -1,6 +1,7 @@
-//! The real consent dialog and indicator: small always-on-top windows drawn with egui (`eframe`
-//! with OpenGL through `glow`, the same stack as the viewer, so no new crate and no system
-//! package at build time).
+//! The real consent dialog and indicator: small always-on-top windows drawn with egui (`eframe`,
+//! the same stack as the viewer; no system package at build time). Linux and macOS draw with
+//! OpenGL through `glow`, Windows with `wgpu` on Direct3D 12, so a PC without a GPU draws on the
+//! CPU everywhere ([`renderer`]).
 //!
 //! All windows of a process share one event loop, and on macOS it must run on the main thread.
 //! So the helper runs [`UiLoop::run`] on its main thread and the agent connection on another
@@ -188,8 +189,19 @@ fn options(size: [f32; 2], title: &str, centered: bool) -> eframe::NativeOptions
     eframe::NativeOptions {
         viewport,
         centered,
+        renderer: renderer(),
         ..Default::default()
     }
+}
+
+/// Windows: wgpu on Direct3D 12, which uses WARP (the CPU) when there is no GPU driver; Windows
+/// then offers only OpenGL 1.1 and glow needs 2.0. Elsewhere glow: Mesa's llvmpipe on Linux and
+/// macOS draw OpenGL without a GPU too.
+fn renderer() -> eframe::Renderer {
+    #[cfg(windows)]
+    return eframe::Renderer::Wgpu;
+    #[cfg(not(windows))]
+    return eframe::Renderer::Glow;
 }
 
 /// Open a window like the consent dialog, draw `frames` frames and close it: whether this PC can
