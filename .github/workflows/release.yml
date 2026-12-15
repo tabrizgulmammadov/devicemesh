@@ -172,9 +172,7 @@ jobs:
           grep -qx "devicemesh-desktop-wayland $VERSION" <<<"$out"
           ldd /usr/bin/devicemesh-desktop-wayland | grep -Eq '^\s*libpipewire-0\.3\.so\.0 => /'
           if ldd /usr/bin/devicemesh-desktop | grep -q libpipewire; then exit 1; fi
-          dpkg-query -W -f '${Recommends}\n' devicemesh-agent | grep -Fq 'libpipewire-0.3-0t64 | libpipewire-0.3-0'
-          if dpkg-query -W -f '${Recommends}\n' devicemesh-agent | grep -q portal; then exit 1; fi
-          dpkg-query -W -f '${Suggests}\n' devicemesh-agent | grep -Fq 'xdg-desktop-portal'
+          dpkg-query -W -f '${Recommends}\n' devicemesh-agent | grep -Fq 'libpipewire-0.3-0t64 | libpipewire-0.3-0, xdg-desktop-portal'
           if dpkg-query -W -f '${Depends}\n' devicemesh-agent | grep -Eq 'pipewire|portal'; then exit 1; fi
           grep -qx 'Exec=/usr/libexec/devicemesh/desktop-autostart' /etc/xdg/autostart/devicemesh-desktop.desktop
           grep -qx 'MimeType=x-scheme-handler/devicemesh-view;' /usr/share/applications/devicemesh-view.desktop
@@ -312,9 +310,7 @@ jobs:
             if devicemesh-desktop-wayland --version; then exit 1; fi
             apt-get remove -y devicemesh-agent
             apt-get install -y /dist/*.deb
-            dpkg -s libpipewire-0.3-0t64 >/dev/null
-            # The portal is a Suggests (apt does not install it by default); the name must exist.
-            apt-cache show xdg-desktop-portal >/dev/null
+            dpkg -s libpipewire-0.3-0t64 xdg-desktop-portal >/dev/null
             ldd /usr/bin/devicemesh-desktop-wayland | grep -Eq "libpipewire-0\.3\.so\.0 => /"
             out=$(devicemesh-desktop-wayland --version)
             grep -qx "devicemesh-desktop-wayland $VERSION" <<<"$out"
@@ -338,15 +334,13 @@ jobs:
             test -f /etc/xdg/autostart/devicemesh-desktop.desktop
             test -f /usr/share/applications/devicemesh-view.desktop
             rpm -q --recommends devicemesh-agent | grep -qx libxkbcommon-x11
-            # The Wayland helper (ADR 0028 step 5): its library is a Recommends, the portal a Suggests.
+            # The Wayland helper (ADR 0028 step 5): its library and the portal are Recommends, not Requires.
             test -x /usr/bin/devicemesh-desktop-wayland
             rpm -q --recommends devicemesh-agent | grep -qx pipewire-libs
-            if rpm -q --recommends devicemesh-agent | grep -q portal; then exit 1; fi
-            rpm -q --suggests devicemesh-agent | grep -qx xdg-desktop-portal
+            rpm -q --recommends devicemesh-agent | grep -qx xdg-desktop-portal
             if rpm -q --requires devicemesh-agent | grep -Eq "pipewire|portal"; then exit 1; fi
             # Fails if Fedora has no package by these names (dnf skips an unknown weak dependency).
-            rpm -q pipewire-libs
-            dnf -q info xdg-desktop-portal >/dev/null
+            rpm -q pipewire-libs xdg-desktop-portal
             ldd /usr/bin/devicemesh-desktop-wayland | grep -Eq "libpipewire-0\.3\.so\.0 => /"
             if ldd /usr/bin/devicemesh-desktop | grep -q libpipewire; then exit 1; fi
             devicemesh-desktop-wayland --version > /tmp/version

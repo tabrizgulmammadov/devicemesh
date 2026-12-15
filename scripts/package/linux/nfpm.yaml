@@ -29,19 +29,16 @@ overrides:
     # not Depends: a server or an X11 desktop never runs it, and without the library only that program fails
     # to start. nFPM adds no dependency of its own (no shlibs scan), so this list is all there is; the release
     # workflow fails when a program links anything else. Ubuntu 24.04 has libpipewire-0.3-0t64, which provides
-    # libpipewire-0.3-0, the name of older releases (those not verified). xdg-desktop-portal is only
-    # suggested: with it as a Recommends a server got 29 more packages (54 MB), and every Wayland desktop
-    # (GNOME, KDE, sway with its backend) installs the portal already.
+    # libpipewire-0.3-0, the name of older releases (those not verified).
     recommends: [libx11-6, libx11-xcb1, libxcursor1, libxi6, libxkbcommon-x11-0, libfontconfig1,
-                 "libpipewire-0.3-0t64 | libpipewire-0.3-0"]
-    suggests: [libegl1, libgl1, xdg-desktop-portal]
+                 "libpipewire-0.3-0t64 | libpipewire-0.3-0", xdg-desktop-portal]
+    suggests: [libegl1, libgl1]
   rpm:
     # util-linux: runuser for devicemesh-remote-desktop (Debian has it as an essential package).
     depends: [systemd, "polkit >= 121", shadow-utils, util-linux]
-    # pipewire-libs: libpipewire-0.3.so.0 on Fedora (Wayland program, as for the .deb above); the portal
-    # is only suggested, as for the .deb.
-    recommends: [libX11, libX11-xcb, libXcursor, libXi, libxkbcommon-x11, fontconfig, pipewire-libs]
-    suggests: [libglvnd-egl, libglvnd-glx, xdg-desktop-portal]
+    # pipewire-libs: libpipewire-0.3.so.0 on Fedora (Wayland program, as for the .deb above).
+    recommends: [libX11, libX11-xcb, libXcursor, libXi, libxkbcommon-x11, fontconfig, pipewire-libs, xdg-desktop-portal]
+    suggests: [libglvnd-egl, libglvnd-glx]
 
 contents:
   - src: target/pkg/devicemesh-agent
