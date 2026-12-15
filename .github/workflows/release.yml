@@ -2,6 +2,7 @@ name: release
 
 # ADR 0017: agent packages for Windows, Linux and macOS, signed with minisign (ADR 0010).
 # Each package also holds the desktop helper devicemesh-desktop and the viewer devicemesh-view (ADR 0026 step 7);
+# the Linux packages also hold the Wayland helper devicemesh-desktop-wayland (ADR 0028 step 5);
 # on macOS the viewer is the app /Applications/DeviceMesh Viewer.app, so devicemesh-view:// links open it.
 # A v* tag builds, install-tests, signs and publishes a GitHub release.
 # A pull request that touches the packaging does the same with a throwaway signing key and publishes nothing.
@@ -49,11 +50,21 @@ jobs:
               cargo about generate --locked --fail -c scripts/package/about.toml -m "apps/${app%%:*}/Cargo.toml" \
                 scripts/package/third-party.hbs
             done
+            # The Wayland helper (ADR 0028): the same crate with the feature wayland, in the Linux packages only.
+            printf '\n\n%s\n%s contains these crates\n%s\n' "################################################################################" \
+              devicemesh-desktop-wayland "################################################################################"
+            cargo about generate --locked --fail -c scripts/package/about.toml -m apps/desktop-helper/Cargo.toml \
+              --features wayland --target x86_64-unknown-linux-gnu --target aarch64-unknown-linux-gnu \
+              scripts/package/third-party.hbs
           } > THIRD_PARTY_LICENSES.txt
           grep -q '(CDLA-Permissive-2.0)' THIRD_PARTY_LICENSES.txt
           grep -q '^  webpki-roots ' THIRD_PARTY_LICENSES.txt
-          for p in devicemesh-agent devicemesh-desktop devicemesh-view; do grep -q "^$p contains these crates$" THIRD_PARTY_LICENSES.txt; done
+          for p in devicemesh-agent devicemesh-desktop devicemesh-view devicemesh-desktop-wayland; do
+            grep -q "^$p contains these crates$" THIRD_PARTY_LICENSES.txt
+          done
           grep -q '^  eframe ' THIRD_PARTY_LICENSES.txt
+          grep -q '^  ashpd ' THIRD_PARTY_LICENSES.txt
+          grep -q '^  pipewire ' THIRD_PARTY_LICENSES.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: notice
@@ -82,6 +93,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch, 2026-12-14
       - run: cargo build --release --locked -p devicemesh-agent -p devicemesh-desktop -p devicemesh-view
+      # The Wayland helper (ADR 0028 step 5): libpipewire for pipewire-sys, libclang for its bindgen, as in ci.yml.
+      # Built natively on both runners (amd64, arm64), so no cross sysroot. Only its own binary is built with
+      # the feature, so devicemesh-desktop above stays the default build, which links no libpipewire.
+      - name: Wayland helper build packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libpipewire-0.3-dev libclang-dev
+      - run: cargo build --release --locked -p devicemesh-desktop --features wayland --bin devicemesh-desktop-wayland
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: notice
@@ -96,26 +115,30 @@ jobs:
       - name: Stage files
         run: |
           mkdir -p dist
-          cp target/release/devicemesh-agent target/release/devicemesh-desktop target/release/devicemesh-view target/pkg/
+          cp target/release/devicemesh-agent target/release/devicemesh-desktop target/release/devicemesh-desktop-wayland \
+            target/release/devicemesh-view target/pkg/
           sed 's#/usr/local/bin/devicemesh-agent#/usr/bin/devicemesh-agent#' \
             scripts/install/linux/devicemesh-agent.service > target/pkg/devicemesh-agent.service
           grep -q '^ExecStart=/usr/bin/devicemesh-agent ' target/pkg/devicemesh-agent.service
-          for b in devicemesh-agent devicemesh-desktop devicemesh-view; do
+          for b in devicemesh-agent devicemesh-desktop devicemesh-desktop-wayland devicemesh-view; do
             glibc=$(objdump -T "target/release/$b" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -n 1)
             echo "Linux $NFPM_ARCH $b needs $glibc or newer." >> "$GITHUB_STEP_SUMMARY"
           done
           # The helper and the viewer load the window libraries at run time (nfpm.yaml: recommends, suggests).
           # A new link-time library would need a package dependency, so only these may be NEEDED.
-          for b in devicemesh-desktop devicemesh-view; do
+          # The Wayland helper also links libpipewire-0.3.so.0, which nfpm.yaml recommends (ADR 0028).
+          for b in devicemesh-desktop devicemesh-view devicemesh-desktop-wayland; do
             needed=$(readelf -d "target/release/$b" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' | sort | tr '\n' ' ')
             echo "$b NEEDED: $needed"
             for lib in $needed; do
-              case $lib in
-                libc.so.6 | libm.so.6 | libgcc_s.so.1 | ld-linux-*.so.*) ;;
+              case $b:$lib in
+                *:libc.so.6 | *:libm.so.6 | *:libgcc_s.so.1 | *:ld-linux-*.so.*) ;;
+                devicemesh-desktop-wayland:libpipewire-0.3.so.0) ;;
                 *) echo "$b links $lib: add it to nfpm.yaml depends." >&2; exit 1 ;;
               esac
             done
           done
+          readelf -d target/release/devicemesh-desktop-wayland | grep -q 'NEEDED.*\[libpipewire-0\.3\.so\.0\]'
 
       - run: ./nfpm package --config scripts/package/linux/nfpm.yaml --packager deb --target dist/
       - run: ./nfpm package --config scripts/package/linux/nfpm.yaml --packager rpm --target dist/
@@ -140,6 +163,17 @@ jobs:
           out=$(devicemesh-desktop --version)
           grep -qx "devicemesh-desktop $VERSION" <<<"$out"
           test -x /usr/bin/devicemesh-view
+          # The Wayland helper (ADR 0028 step 5). Its library is a Recommends, not a Depends, so the package
+          # installs on servers; the runner has the library already (libpipewire-0.3-dev above), and the
+          # container test below covers an install with and without Recommends.
+          test -f /usr/bin/devicemesh-desktop-wayland
+          test -x /usr/bin/devicemesh-desktop-wayland
+          out=$(devicemesh-desktop-wayland --version)
+          grep -qx "devicemesh-desktop-wayland $VERSION" <<<"$out"
+          ldd /usr/bin/devicemesh-desktop-wayland | grep -Eq '^\s*libpipewire-0\.3\.so\.0 => /'
+          if ldd /usr/bin/devicemesh-desktop | grep -q libpipewire; then exit 1; fi
+          dpkg-query -W -f '${Recommends}\n' devicemesh-agent | grep -Fq 'libpipewire-0.3-0t64 | libpipewire-0.3-0, xdg-desktop-portal'
+          if dpkg-query -W -f '${Depends}\n' devicemesh-agent | grep -Eq 'pipewire|portal'; then exit 1; fi
           grep -qx 'Exec=/usr/libexec/devicemesh/desktop-autostart' /etc/xdg/autostart/devicemesh-desktop.desktop
           grep -qx 'MimeType=x-scheme-handler/devicemesh-view;' /usr/share/applications/devicemesh-view.desktop
           test -f /usr/share/icons/hicolor/scalable/apps/devicemesh.svg
@@ -148,7 +182,9 @@ jobs:
           systemctl cat devicemesh-agent.service | grep -q '^RuntimeDirectory=devicemesh$'
           # The autostart entry starts the helper only when the agent's helper socket exists.
           auto=/usr/libexec/devicemesh/desktop-autostart
-          XDG_SESSION_TYPE=wayland timeout 5 $auto
+          # A Wayland session without the Wayland helper is skipped at once (a package without it, or a path
+          # where it is missing); with it, the Wayland session gets the same socket wait as X11 (below).
+          DEVICEMESH_DESKTOP_WAYLAND_HELPER=/nonexistent XDG_SESSION_TYPE=wayland timeout 5 $auto
           sudo install -d -m 0755 /run/devicemesh
           # Agent folder without a socket: remote desktop is off, the script ends after 30 s.
           XDG_SESSION_TYPE=x11 timeout 60 $auto
@@ -162,28 +198,44 @@ jobs:
           cat "$RUNNER_TEMP/helper.log"
           test "$rc" = 124
           grep -q '^devicemesh-desktop: serving ' "$RUNNER_TEMP/helper.log"
+          # In a Wayland session the script starts the Wayland helper, which serves the same socket. No portal
+          # is called before the agent opens a stream, so it runs on the runner without a desktop.
+          rc=0
+          XDG_SESSION_TYPE=wayland XDG_SESSION_ID=1 timeout 8 $auto 2> "$RUNNER_TEMP/wayland.log" || rc=$?
+          cat "$RUNNER_TEMP/wayland.log"
+          test "$rc" = 124
+          grep -q '^devicemesh-desktop: serving ' "$RUNNER_TEMP/wayland.log"
           wait
           # After an upgrade (ADR 0027 Progress 2026-12-14) the running helper sees its program file replaced,
-          # exits with 75 while no stream runs, and the autostart script starts the new program.
+          # exits with 75 while no stream runs, and the autostart script starts the new program. The same for
+          # the Wayland helper (ADR 0028): one X11 and one Wayland session at the same time.
           sudo rm -f /run/devicemesh/desktop.sock
           sudo python3 -c 'import socket, time; s = socket.socket(socket.AF_UNIX); s.bind("/run/devicemesh/desktop.sock"); s.listen(); time.sleep(90)' &
           listener=$!
           sleep 2
-          log=$RUNNER_TEMP/upgrade.log
+          log=$RUNNER_TEMP/upgrade.log wlog=$RUNNER_TEMP/upgrade-wayland.log
+          serving() { grep -c '^devicemesh-desktop: serving ' "$1" || true; }
           XDG_SESSION_TYPE=x11 XDG_SESSION_ID=1 timeout 80 $auto 2> "$log" &
           autostart=$!
-          for _ in $(seq 20); do grep -q '^devicemesh-desktop: serving ' "$log" && break; sleep 1; done
+          XDG_SESSION_TYPE=wayland XDG_SESSION_ID=1 timeout 80 $auto 2> "$wlog" &
+          wautostart=$!
+          for _ in $(seq 20); do [ "$(serving "$log")" -ge 1 ] && [ "$(serving "$wlog")" -ge 1 ] && break; sleep 1; done
           sudo apt-get install -y --reinstall ./dist/*.deb
-          for _ in $(seq 40); do test "$(grep -c '^devicemesh-desktop: serving ' "$log")" -ge 2 && break; sleep 1; done
-          cat "$log"
-          grep -q '^devicemesh-desktop: the program file was replaced' "$log"
-          test "$(grep -c '^devicemesh-desktop: serving ' "$log")" = 2
+          for _ in $(seq 40); do [ "$(serving "$log")" -ge 2 ] && [ "$(serving "$wlog")" -ge 2 ] && break; sleep 1; done
+          cat "$log" "$wlog"
+          for l in "$log" "$wlog"; do
+            grep -q '^devicemesh-desktop: the program file was replaced' "$l"
+            test "$(serving "$l")" = 2
+          done
           pgrep -f '^/usr/bin/devicemesh-desktop( |$)'
-          # Stopping the helper (as the package removal does) ends the script too.
-          sudo pkill -f '^/usr/bin/devicemesh-desktop( |$)'
-          rc=0
-          wait "$autostart" || rc=$?
-          test "$rc" = 143
+          pgrep -f '^/usr/bin/devicemesh-desktop-wayland( |$)'
+          # Stopping the helpers (with the pattern of the package removal) ends the scripts too.
+          sudo pkill -f '^/usr/bin/devicemesh-desktop(-wayland)?( |$)'
+          for pid in "$autostart" "$wautostart"; do
+            rc=0
+            wait "$pid" || rc=$?
+            test "$rc" = 143
+          done
           sudo kill "$listener" || true
           wait
           # A helper that keeps exiting with 75 is started five times in all, with a growing wait, then the script ends.
@@ -229,6 +281,7 @@ jobs:
           test ! -e /usr/bin/devicemesh-agent
           test ! -e /usr/lib/systemd/system/devicemesh-agent.service
           test ! -e /usr/bin/devicemesh-desktop
+          test ! -e /usr/bin/devicemesh-desktop-wayland
           test ! -e /usr/bin/devicemesh-view
           test ! -e /usr/bin/devicemesh-remote-desktop
           test ! -e /usr/libexec/devicemesh/desktop-autostart
@@ -241,10 +294,34 @@ jobs:
           test ! -e /etc/xdg/autostart/devicemesh-desktop.desktop
           sudo test -d /var/lib/devicemesh
 
+      - name: Install test (.deb in a clean Ubuntu 24.04 container, without and with Recommends)
+        run: |
+          # ADR 0028: the Wayland helper's library is recommended. Without Recommends (a server) the package
+          # installs and only the Wayland helper cannot start; with them (the default) the library comes along.
+          docker run --rm -v "$PWD/dist:/dist:ro" -e VERSION ubuntu:24.04 bash -euxc '
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update
+            apt-get install -y --no-install-recommends /dist/*.deb
+            if dpkg -s libpipewire-0.3-0t64 >/dev/null 2>&1; then exit 1; fi
+            out=$(devicemesh-desktop --version)
+            grep -qx "devicemesh-desktop $VERSION" <<<"$out"
+            test -x /usr/bin/devicemesh-desktop-wayland
+            ldd /usr/bin/devicemesh-desktop-wayland | grep -q "libpipewire-0.3.so.0 => not found"
+            if devicemesh-desktop-wayland --version; then exit 1; fi
+            apt-get remove -y devicemesh-agent
+            apt-get install -y /dist/*.deb
+            dpkg -s libpipewire-0.3-0t64 xdg-desktop-portal >/dev/null
+            ldd /usr/bin/devicemesh-desktop-wayland | grep -Eq "libpipewire-0\.3\.so\.0 => /"
+            out=$(devicemesh-desktop-wayland --version)
+            grep -qx "devicemesh-desktop-wayland $VERSION" <<<"$out"
+            apt-get remove -y devicemesh-agent
+            test ! -e /usr/bin/devicemesh-desktop-wayland'
+
       - name: Install test (.rpm on Fedora, container without systemd)
         run: |
-          docker run --rm -v "$PWD/dist:/dist:ro" fedora:latest sh -euxc '
-            dnf install -y /dist/*.rpm
+          docker run --rm -v "$PWD/dist:/dist:ro" -e VERSION fedora:latest sh -euxc '
+            # Weak dependencies on (the dnf default), as on a desktop: the Wayland helper gets its library.
+            dnf install -y --setopt=install_weak_deps=True /dist/*.rpm
             id _devicemesh
             test "$(stat -c %a:%U /var/lib/devicemesh)" = 700:_devicemesh
             test -x /usr/bin/devicemesh-pair
@@ -257,6 +334,17 @@ jobs:
             test -f /etc/xdg/autostart/devicemesh-desktop.desktop
             test -f /usr/share/applications/devicemesh-view.desktop
             rpm -q --recommends devicemesh-agent | grep -qx libxkbcommon-x11
+            # The Wayland helper (ADR 0028 step 5): its library and the portal are Recommends, not Requires.
+            test -x /usr/bin/devicemesh-desktop-wayland
+            rpm -q --recommends devicemesh-agent | grep -qx pipewire-libs
+            rpm -q --recommends devicemesh-agent | grep -qx xdg-desktop-portal
+            if rpm -q --requires devicemesh-agent | grep -Eq "pipewire|portal"; then exit 1; fi
+            # Fails if Fedora has no package by these names (dnf skips an unknown weak dependency).
+            rpm -q pipewire-libs xdg-desktop-portal
+            ldd /usr/bin/devicemesh-desktop-wayland | grep -Eq "libpipewire-0\.3\.so\.0 => /"
+            if ldd /usr/bin/devicemesh-desktop | grep -q libpipewire; then exit 1; fi
+            devicemesh-desktop-wayland --version > /tmp/version
+            grep -qx "devicemesh-desktop-wayland $VERSION" /tmp/version
             # Remote desktop on and off without systemd (ADR 0026 step 7).
             cfg=/var/lib/devicemesh/config.toml
             devicemesh-remote-desktop on --consent allow
@@ -271,6 +359,7 @@ jobs:
             dnf remove -y devicemesh-agent
             test ! -e /usr/bin/devicemesh-agent
             test ! -e /usr/bin/devicemesh-desktop
+            test ! -e /usr/bin/devicemesh-desktop-wayland
             test ! -e /usr/bin/devicemesh-view
             test ! -e /usr/bin/devicemesh-remote-desktop
             test ! -e /etc/xdg/autostart/devicemesh-desktop.desktop
