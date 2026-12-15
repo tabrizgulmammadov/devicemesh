@@ -1,0 +1,645 @@
+//! Wayland: the portal and PipeWire for `devicemesh-desktop-wayland` (ADR 0028, Decisions 1 to
+//! 5). Built only with the feature `wayland` on Linux; the X11 helper does not link it.
+//!
+//! It is one more [`Backend`], so the pipe client, the consent dialog, the indicator, the tiler
+//! and the stream loop are the X11 helper's.
+//!
+//! - A stream opens a portal session in [`Capturer::open`], after the consent dialog
+//!   ([`session`], [`portal`]): ScreenCast for `view`, RemoteDesktop with ScreenCast sources for
+//!   `control`. The session ends with the stream. The consent rules of the portal step (the
+//!   restore token with `allow`, `persist_mode`, the portal's answer as an end reason) are
+//!   [`crate::wayland_consent::portal_step`]'s; the token file is [`crate::restore_token`]'s.
+//! - The lock (Decision 6): logind's `LockedHint` of the session ([`logind`]) is the stream's
+//!   [`crate::desktop::Desktop`], so an `ask` stream ends on a locked session as on the Windows
+//!   lock screen.
+//! - Frames come from PipeWire ([`pipewire`]) into the tiler.
+//! - The monitors (Decision 4): before a session one entry, [`CHOSEN_AT_THE_DEVICE`] (id 0),
+//!   because the person at the device picks the screens in the desktop's dialog. During a
+//!   session the granted streams ([`place`]), ids 0, 1, …; the first is primary. So a `Start`
+//!   for monitor 0 shows the first granted screen, and the owner can switch between the granted
+//!   ones: the control connection lists them while the session runs, and the agent passes a
+//!   changed list on to the viewer. No protocol change is needed.
+//! - Input (Decision 5): `NotifyPointerMotionAbsolute` with the node of the stream under the
+//!   pointer ([`locate`]), buttons, discrete wheel steps and key codes, all evdev codes
+//!   ([`crate::evdev`]).
+
+pub mod logind;
+pub mod pipewire;
+pub mod portal;
+pub mod session;
+
+use crate::capture::{Capturer, Frame, Opening, Refused};
+use crate::control::{Backend, Made};
+use crate::desktop::Desktop;
+use crate::evdev::{button_code, key_code};
+use crate::input::InputSink;
+use crate::keys::Key;
+use crate::log;
+use crate::restore_token::{Loaded, TokenStore};
+use crate::wayland_consent::{self, Portal, Request, SessionLock, StartFuture, Started};
+use devicemesh_protocol::{Button, Consent, DesktopMode, EndReason, Monitor};
+use logind::Logind;
+use pipewire::Frames;
+use portal::{Command, Granted, Scroll};
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// The one monitor listed before a portal session (ADR 0028, Decision 4).
+pub const CHOSEN_AT_THE_DEVICE: &str = "Chosen at the device";
+/// How long a new session waits for the first frame of its first screen.
+const FIRST_FRAME_WAIT: Duration = Duration::from_secs(2);
+
+/// One stream the portal granted, as it describes it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PortalStream {
+    /// The PipeWire node.
+    pub node: u32,
+    /// Position in the compositor's logical space, if the portal gives one.
+    pub position: Option<(i32, i32)>,
+    /// Size in the compositor's logical space, if the portal gives one.
+    pub size: Option<(i32, i32)>,
+}
+
+/// A granted stream as a monitor of the helper's list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Placed {
+    pub monitor: Monitor,
+    pub node: u32,
+}
+
+/// The list before a session: one entry for the screens the person at the device will pick.
+/// Its size is unknown, so 0×0.
+pub fn before_session() -> Vec<Monitor> {
+    vec![Monitor {
+        id: 0,
+        name: CHOSEN_AT_THE_DEVICE.into(),
+        x: 0,
+        y: 0,
+        width: 0,
+        height: 0,
+        primary: true,
+    }]
+}
+
+/// The granted streams as monitors: ids 0, 1, … in the portal's order, the first primary, named
+/// "Screen 1", "Screen 2", …. A stream without a usable size is left out (the pointer could not
+/// be placed on it). Positions are the portal's when it gives one for every stream; otherwise
+/// the screens are laid side by side, so no two overlap and a pointer position names one screen.
+pub fn place(streams: &[PortalStream]) -> Vec<Placed> {
+    let sized: Vec<(&PortalStream, u16, u16)> = streams
+        .iter()
+        .filter_map(|s| {
+            let (w, h) = s.size?;
+            let w = u16::try_from(w).ok().filter(|&w| w > 0)?;
+            let h = u16::try_from(h).ok().filter(|&h| h > 0)?;
+            Some((s, w, h))
+        })
+        .collect();
+    if sized.len() < streams.len() {
+        log(&format!(
+            "portal: {} of {} granted streams have no size and are not listed",
+            streams.len() - sized.len(),
+            streams.len()
+        ));
+    }
+    let all_placed = sized.iter().all(|(s, _, _)| s.position.is_some());
+    let mut next_x = 0i32;
+    sized
+        .into_iter()
+        .enumerate()
+        .map(|(i, (s, width, height))| {
+            let (x, y) = match s.position {
+                Some(p) if all_placed => p,
+                _ => (next_x, 0),
+            };
+            next_x = next_x.saturating_add(i32::from(width));
+            Placed {
+                monitor: Monitor {
+                    id: i as u32,
+                    name: format!("Screen {}", i + 1),
+                    x,
+                    y,
+                    width,
+                    height,
+                    primary: i == 0,
+                },
+                node: s.node,
+            }
+        })
+        .collect()
+}
+
+/// A position in desktop units (as [`crate::input::Shown::to_desktop`] gives it) to a stream
+/// node and a position in that stream's logical size, for `NotifyPointerMotionAbsolute`. A point
+/// outside every screen goes to the nearest edge of the nearest screen.
+pub fn locate(placed: &[Placed], x: i32, y: i32) -> Option<(u32, f64, f64)> {
+    placed
+        .iter()
+        .map(|p| {
+            let m = &p.monitor;
+            let (x0, y0) = (i64::from(m.x), i64::from(m.y));
+            let (x1, y1) = (x0 + i64::from(m.width) - 1, y0 + i64::from(m.height) - 1);
+            let (cx, cy) = (i64::from(x).clamp(x0, x1), i64::from(y).clamp(y0, y1));
+            let far = (cx - i64::from(x)).pow(2) + (cy - i64::from(y)).pow(2);
+            (far, p.node, (cx - x0) as f64, (cy - y0) as f64)
+        })
+        .min_by_key(|&(far, ..)| far)
+        .map(|(_, node, lx, ly)| (node, lx, ly))
+}
+
+/// The portal sessions of the Wayland program, each on a thread of its own ([`session`]).
+struct PortalThreads;
+
+impl Portal for PortalThreads {
+    type Session = (Granted, session::Commands);
+
+    /// Dropping the future drops the command sender, which closes the portal session.
+    fn start(&self, request: Request) -> StartFuture<Self::Session> {
+        Box::pin(async move {
+            let (granted, commands) = session::open(request).await?;
+            Ok(Started {
+                restore_token: granted.restore_token.clone(),
+                session: (granted, commands),
+            })
+        })
+    }
+}
+
+/// The token store when there is no folder for it (neither `XDG_STATE_HOME` nor `HOME`): no
+/// token is kept, so an `allow` session asks in the portal dialog every time.
+pub struct NoTokenFolder;
+
+impl TokenStore for NoTokenFolder {
+    fn load(&self) -> Loaded {
+        Loaded::Missing
+    }
+
+    fn store(&self, _token: &str) -> Result<(), String> {
+        Err("no folder for the portal token (neither XDG_STATE_HOME nor HOME is set)".into())
+    }
+
+    fn delete(&self) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// The monitor list of the running session, which the control connection shows too.
+type Published = Arc<Mutex<Option<(u64, Vec<Monitor>)>>>;
+
+/// The Wayland backend: portal sessions, PipeWire frames, portal input.
+pub struct Wayland {
+    tokens: Arc<dyn TokenStore>,
+    session: Option<String>,
+    published: Published,
+    next: AtomicU64,
+}
+
+impl Wayland {
+    /// `tokens` keeps the portal's restore token for `allow` ([`crate::restore_token`]).
+    /// `session` is the logind session whose `LockedHint` is read (`XDG_SESSION_ID`); `None`
+    /// reads logind's `auto` session of the program.
+    pub fn new(tokens: Arc<dyn TokenStore>, session: Option<String>) -> Self {
+        Self {
+            tokens,
+            session,
+            published: Published::default(),
+            next: AtomicU64::new(1),
+        }
+    }
+
+    fn screen(&self, link: Link) -> WaylandScreen {
+        WaylandScreen {
+            id: self.next.fetch_add(1, Ordering::Relaxed),
+            tokens: self.tokens.clone(),
+            published: self.published.clone(),
+            link,
+            frames: None,
+            last: Vec::new(),
+        }
+    }
+}
+
+impl Backend for Wayland {
+    /// The control connection's list: the running session's screens, or the one entry before.
+    fn capturer(&self) -> Result<Box<dyn Capturer>, String> {
+        Ok(Box::new(self.screen(Link::default())))
+    }
+
+    fn input(&self) -> Result<Box<dyn InputSink>, String> {
+        Err("on Wayland, input comes with the screen's portal session".into())
+    }
+
+    /// logind's `LockedHint` of the session, read on a thread of its own.
+    fn desktop(&self) -> Result<Box<dyn Desktop>, String> {
+        Ok(Box::new(SessionLock::new(Logind::start(
+            self.session.clone(),
+        ))))
+    }
+
+    fn screen_and_input(&self) -> (Made<dyn Capturer>, Made<dyn InputSink>) {
+        let link = Link::default();
+        let input = WaylandInput {
+            link: link.clone(),
+            warned: false,
+        };
+        (Ok(Box::new(self.screen(link))), Ok(Box::new(input)))
+    }
+}
+
+/// What the screen and the input of one stream share once the portal granted the session.
+struct Live {
+    commands: session::Commands,
+    placed: Vec<Placed>,
+}
+
+/// Shared on the stream's thread only.
+type Link = Rc<RefCell<Option<Live>>>;
+
+/// The screen of one stream, or the control connection's monitor list.
+struct WaylandScreen {
+    id: u64,
+    tokens: Arc<dyn TokenStore>,
+    published: Published,
+    link: Link,
+    frames: Option<Frames>,
+    /// The last frame of each screen, sent again while the screen does not change (PipeWire
+    /// sends a frame only when something changed).
+    last: Vec<Option<Frame>>,
+}
+
+impl WaylandScreen {
+    async fn start(&mut self, mode: DesktopMode, consent: Consent) -> Result<(), Refused> {
+        if self.link.borrow().is_some() {
+            return Ok(());
+        }
+        let started =
+            wayland_consent::portal_step(consent, mode, self.tokens.as_ref(), &PortalThreads)
+                .await
+                .map_err(|r| Refused {
+                    reason: r.reason,
+                    why: r.why,
+                })?;
+        let (granted, commands) = started.session;
+        let placed = place(&granted.streams);
+        if placed.is_empty() {
+            return Err(Refused {
+                reason: EndReason::HelperGone,
+                why: "the portal granted no screen with a size".into(),
+            });
+        }
+        let nodes = placed.iter().map(|p| p.node).collect();
+        let frames = Frames::start(granted.remote, nodes)
+            .await
+            .map_err(|why| Refused {
+                reason: EndReason::HelperGone,
+                why,
+            })?;
+        frames.first(0, FIRST_FRAME_WAIT).await;
+        let monitors: Vec<Monitor> = placed.iter().map(|p| p.monitor.clone()).collect();
+        log(&format!("portal: {} screen(s) granted", monitors.len()));
+        if let Ok(mut p) = self.published.lock() {
+            *p = Some((self.id, monitors));
+        }
+        self.last = vec![None; placed.len()];
+        self.frames = Some(frames);
+        *self.link.borrow_mut() = Some(Live { commands, placed });
+        Ok(())
+    }
+}
+
+impl Capturer for WaylandScreen {
+    fn open(&mut self, mode: DesktopMode, consent: Consent) -> Opening<'_> {
+        Box::pin(self.start(mode, consent))
+    }
+
+    fn monitors(&mut self) -> Result<Vec<Monitor>, String> {
+        if let Some(live) = self.link.borrow().as_ref() {
+            return Ok(live.placed.iter().map(|p| p.monitor.clone()).collect());
+        }
+        let published = self
+            .published
+            .lock()
+            .map_err(|_| "the monitor list is poisoned")?
+            .as_ref()
+            .map(|(_, list)| list.clone());
+        Ok(published.unwrap_or_else(before_session))
+    }
+
+    fn capture(&mut self, id: u32) -> Result<Frame, String> {
+        let link = self.link.borrow();
+        let live = link.as_ref().ok_or("no portal session")?;
+        let index = live
+            .placed
+            .iter()
+            .position(|p| p.monitor.id == id)
+            .ok_or(format!("no screen {id}"))?;
+        let frames = self.frames.as_ref().ok_or("no PipeWire stream")?;
+        let last = self.last.get_mut(index).ok_or(format!("no screen {id}"))?;
+        if let Some(frame) = frames.take(index)? {
+            *last = Some(frame);
+        }
+        match last {
+            Some(frame) => Ok(frame.clone()),
+            // Nothing came yet: black at the screen's logical size until the first frame.
+            None => {
+                let m = &live.placed[index].monitor;
+                let (w, h) = (u32::from(m.width), u32::from(m.height));
+                Frame::new(w, h, [0, 0, 0, 0xFF].repeat(w as usize * h as usize))
+            }
+        }
+    }
+}
+
+impl Drop for WaylandScreen {
+    fn drop(&mut self) {
+        if let Ok(mut p) = self.published.lock()
+            && p.as_ref().is_some_and(|(owner, _)| *owner == self.id)
+        {
+            *p = None;
+        }
+    }
+}
+
+/// The input of one stream: events to the portal session's thread, never waiting.
+struct WaylandInput {
+    link: Link,
+    /// A key without an evdev code was logged.
+    warned: bool,
+}
+
+impl WaylandInput {
+    fn send(&self, command: impl FnOnce(&Live) -> Option<Command>) -> Result<(), String> {
+        let link = self.link.borrow();
+        let live = link.as_ref().ok_or("no portal session")?;
+        match command(live) {
+            Some(c) => live
+                .commands
+                .send(c)
+                .map_err(|_| "the portal session ended".into()),
+            None => Ok(()),
+        }
+    }
+}
+
+impl InputSink for WaylandInput {
+    fn mouse_move(&mut self, x: i32, y: i32) -> Result<(), String> {
+        self.send(|live| {
+            locate(&live.placed, x, y).map(|(node, x, y)| Command::Pointer { node, x, y })
+        })
+    }
+
+    fn button(&mut self, button: Button, down: bool) -> Result<(), String> {
+        let code = button_code(button);
+        self.send(|_| Some(Command::Button { code, down }))
+    }
+
+    /// The protocol's positive `dy` scrolls up and positive `dx` left; the portal's discrete
+    /// steps follow Wayland, where positive scrolls down and right (not verified on GNOME and
+    /// KDE).
+    fn wheel(&mut self, dx: i32, dy: i32) -> Result<(), String> {
+        if dy != 0 {
+            self.send(|_| {
+                Some(Command::Wheel {
+                    axis: Scroll::Vertical,
+                    steps: dy.saturating_neg(),
+                })
+            })?;
+        }
+        if dx != 0 {
+            self.send(|_| {
+                Some(Command::Wheel {
+                    axis: Scroll::Horizontal,
+                    steps: dx.saturating_neg(),
+                })
+            })?;
+        }
+        Ok(())
+    }
+
+    fn key(&mut self, key: Key, down: bool) -> Result<(), String> {
+        match key_code(key) {
+            Some(code) => self.send(|_| Some(Command::Key { code, down })),
+            None => {
+                if !self.warned {
+                    self.warned = true;
+                    log(&format!("Wayland: no evdev code for {key:?}; dropped"));
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use crate::input::Shown;
+
+    fn stream(node: u32, position: Option<(i32, i32)>, size: Option<(i32, i32)>) -> PortalStream {
+        PortalStream {
+            node,
+            position,
+            size,
+        }
+    }
+
+    fn rects(placed: &[Placed]) -> Vec<(u32, u32, i32, i32, u16, u16, bool)> {
+        placed
+            .iter()
+            .map(|p| {
+                let m = &p.monitor;
+                (m.id, p.node, m.x, m.y, m.width, m.height, m.primary)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn before_a_session_one_entry_stands_for_the_screens_chosen_at_the_device() {
+        let list = before_session();
+        assert_eq!(list.len(), 1);
+        assert_eq!(
+            (list[0].id, list[0].name.as_str()),
+            (0, CHOSEN_AT_THE_DEVICE)
+        );
+        assert!(list[0].primary);
+        assert!(
+            devicemesh_protocol::FromHelper::Monitors(list)
+                .encode()
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn granted_streams_become_monitors_with_the_portals_positions() {
+        let placed = place(&[
+            stream(51, Some((1920, 0)), Some((1280, 1024))),
+            stream(50, Some((0, 0)), Some((1920, 1080))),
+        ]);
+        assert_eq!(
+            rects(&placed),
+            vec![
+                (0, 51, 1920, 0, 1280, 1024, true),
+                (1, 50, 0, 0, 1920, 1080, false)
+            ]
+        );
+        assert_eq!(placed[0].monitor.name, "Screen 1");
+        assert_eq!(placed[1].monitor.name, "Screen 2");
+    }
+
+    #[test]
+    fn without_every_position_the_screens_are_laid_side_by_side() {
+        let placed = place(&[
+            stream(7, Some((500, 500)), Some((800, 600))),
+            stream(8, None, Some((1024, 768))),
+        ]);
+        assert_eq!(
+            rects(&placed),
+            vec![
+                (0, 7, 0, 0, 800, 600, true),
+                (1, 8, 800, 0, 1024, 768, false)
+            ]
+        );
+    }
+
+    #[test]
+    fn streams_without_a_usable_size_are_left_out() {
+        let placed = place(&[
+            stream(1, Some((0, 0)), None),
+            stream(2, Some((0, 0)), Some((0, 600))),
+            stream(3, Some((0, 0)), Some((70_000, 600))),
+            stream(4, Some((10, 20)), Some((640, 480))),
+        ]);
+        assert_eq!(rects(&placed), vec![(0, 4, 10, 20, 640, 480, true)]);
+        assert!(place(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_desktop_position_names_the_stream_and_its_logical_position() {
+        let placed = place(&[
+            stream(50, Some((0, 0)), Some((1920, 1080))),
+            stream(51, Some((1920, 0)), Some((1280, 1024))),
+        ]);
+        assert_eq!(locate(&placed, 100, 200), Some((50, 100.0, 200.0)));
+        assert_eq!(locate(&placed, 1920 + 5, 7), Some((51, 5.0, 7.0)));
+        // Outside every screen: the nearest edge of the nearest screen.
+        assert_eq!(locate(&placed, 4000, 2000), Some((51, 1279.0, 1023.0)));
+        assert_eq!(locate(&placed, -10, 1079), Some((50, 0.0, 1079.0)));
+        assert_eq!(locate(&[], 1, 1), None);
+    }
+
+    #[test]
+    fn a_viewer_position_on_a_scaled_frame_reaches_the_streams_logical_position() {
+        // The second screen, 1280x1024 logical, sent as 2560x2048 pixels (scale 2).
+        let placed = place(&[
+            stream(50, Some((0, 0)), Some((1920, 1080))),
+            stream(51, Some((1920, 0)), Some((1280, 1024))),
+        ]);
+        let shown = Shown {
+            monitor: placed[1].monitor.clone(),
+            frame: (2560, 2048),
+        };
+        let (x, y) = shown.to_desktop(1000, 2000);
+        assert_eq!(locate(&placed, x, y), Some((51, 500.0, 1000.0)));
+    }
+
+    #[test]
+    fn without_a_token_folder_nothing_is_kept() {
+        let store = NoTokenFolder;
+        assert!(matches!(store.load(), Loaded::Missing));
+        assert!(store.store("token").is_err());
+        assert!(store.delete().is_ok());
+    }
+
+    fn live_input(
+        placed: Vec<Placed>,
+    ) -> (WaylandInput, tokio::sync::mpsc::UnboundedReceiver<Command>) {
+        let (commands, rx) = tokio::sync::mpsc::unbounded_channel();
+        let link = Link::default();
+        *link.borrow_mut() = Some(Live { commands, placed });
+        (
+            WaylandInput {
+                link,
+                warned: false,
+            },
+            rx,
+        )
+    }
+
+    #[test]
+    fn input_becomes_portal_commands_with_the_wayland_wheel_signs() {
+        let placed = place(&[stream(50, Some((0, 0)), Some((800, 600)))]);
+        let (mut input, mut rx) = live_input(placed);
+        input.mouse_move(10, 20).unwrap();
+        input.button(Button::Right, true).unwrap();
+        // Up and left in the protocol: negative steps for the portal.
+        input.wheel(1, 2).unwrap();
+        input.key(Key::Enter, true).unwrap();
+        input.key(Key::Char('a'), false).unwrap();
+        let mut got = Vec::new();
+        while let Ok(c) = rx.try_recv() {
+            got.push(c);
+        }
+        assert_eq!(
+            got,
+            vec![
+                Command::Pointer {
+                    node: 50,
+                    x: 10.0,
+                    y: 20.0
+                },
+                Command::Button {
+                    code: 0x111,
+                    down: true
+                },
+                Command::Wheel {
+                    axis: Scroll::Vertical,
+                    steps: -2
+                },
+                Command::Wheel {
+                    axis: Scroll::Horizontal,
+                    steps: -1
+                },
+                // KEY_ENTER and KEY_A.
+                Command::Key {
+                    code: 28,
+                    down: true
+                },
+                Command::Key {
+                    code: 30,
+                    down: false
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn input_before_the_session_or_after_it_ended_is_an_error() {
+        let mut input = WaylandInput {
+            link: Link::default(),
+            warned: false,
+        };
+        assert!(input.mouse_move(1, 1).is_err());
+        let (mut input, rx) = live_input(place(&[stream(1, None, Some((10, 10)))]));
+        drop(rx);
+        assert!(input.button(Button::Left, true).is_err());
+    }
+
+    #[test]
+    fn the_control_list_shows_the_running_session_and_falls_back_after_it() {
+        let backend = Wayland::new(Arc::new(NoTokenFolder), None);
+        let mut lister = backend.capturer().unwrap();
+        assert_eq!(lister.monitors().unwrap(), before_session());
+        let mut screen = backend.screen(Link::default());
+        let granted = place(&[stream(9, None, Some((640, 480)))]);
+        let list: Vec<Monitor> = granted.iter().map(|p| p.monitor.clone()).collect();
+        *backend.published.lock().unwrap() = Some((screen.id, list.clone()));
+        assert_eq!(lister.monitors().unwrap(), list);
+        assert_eq!(screen.monitors().unwrap(), list);
+        drop(screen);
+        assert_eq!(lister.monitors().unwrap(), before_session());
+    }
+}

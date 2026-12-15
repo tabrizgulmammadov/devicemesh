@@ -1,6 +1,8 @@
 //! What the stream loop needs from a screen: the monitors and one frame of a monitor.
 
-use devicemesh_protocol::Monitor;
+use devicemesh_protocol::{Consent, DesktopMode, EndReason, Monitor};
+use std::future::Future;
+use std::pin::Pin;
 
 /// One captured monitor as BGRA rows, top to bottom, 4 bytes a pixel, no padding.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,9 +43,26 @@ impl Frame {
     }
 }
 
+/// Why a screen could not be opened for a stream, and the end reason the viewer gets.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refused {
+    pub reason: EndReason,
+    pub why: String,
+}
+
+/// [`Capturer::open`] in progress.
+pub type Opening<'a> = Pin<Box<dyn Future<Output = Result<(), Refused>> + 'a>>;
+
 /// A screen of one session. Each stream makes its own, on its own thread, so an implementation
 /// need not be `Send` (one X connection or one capture object per thread).
 pub trait Capturer {
+    /// Called once per stream, after the consent dialog and before the stream's first
+    /// [`Capturer::monitors`]. A screen that must ask the desktop first opens its session here
+    /// (Wayland: the portal dialog, ADR 0028); the stream keeps reading the agent meanwhile. The
+    /// default has nothing to open.
+    fn open(&mut self, _mode: DesktopMode, _consent: Consent) -> Opening<'_> {
+        Box::pin(std::future::ready(Ok(())))
+    }
     /// The monitors of the session, with their position and size in desktop units.
     fn monitors(&mut self) -> Result<Vec<Monitor>, String>;
     /// One frame of monitor `id`. Its size may differ from the monitor's size in desktop units
@@ -63,6 +82,8 @@ pub(crate) mod testing {
         captured: Vec<u32>,
         fail_after: Option<usize>,
         captures: usize,
+        opened: Vec<(DesktopMode, Consent)>,
+        refuse: Option<Refused>,
     }
 
     impl FakeScreen {
@@ -72,7 +93,19 @@ pub(crate) mod testing {
                 captured: Vec::new(),
                 fail_after: None,
                 captures: 0,
+                opened: Vec::new(),
+                refuse: None,
             }
+        }
+
+        /// [`Capturer::open`] refuses with this.
+        pub fn refuse_open(&mut self, refused: Refused) {
+            self.refuse = Some(refused);
+        }
+
+        /// The calls of [`Capturer::open`].
+        pub fn opened(&self) -> Vec<(DesktopMode, Consent)> {
+            self.opened.clone()
         }
 
         /// The pixels of monitor 1.
@@ -106,6 +139,12 @@ pub(crate) mod testing {
     }
 
     impl Capturer for FakeScreen {
+        fn open(&mut self, mode: DesktopMode, consent: Consent) -> Opening<'_> {
+            self.opened.push((mode, consent));
+            let result = self.refuse.clone().map_or(Ok(()), Err);
+            Box::pin(std::future::ready(result))
+        }
+
         fn monitors(&mut self) -> Result<Vec<Monitor>, String> {
             Ok(vec![monitor(1, 0), monitor(2, 100)])
         }

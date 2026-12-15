@@ -12,7 +12,12 @@
 //! so that its starter runs the new program.
 //! [`wayland_consent`] and [`restore_token`] hold the consent rules of the Wayland program (ADR
 //! 0028): the portal dialog, the stored restore token and logind's `LockedHint`.
+//!
+//! The second Linux program, `devicemesh-desktop-wayland` (ADR 0028), is the same crate with the
+//! feature `wayland`: the portal, PipeWire and logind in `wayland`, everything else shared
+//! ([`app`] is the command line of both).
 
+pub mod app;
 pub mod capture;
 pub mod consent;
 pub mod control;
@@ -30,6 +35,8 @@ pub mod wayland_consent;
 
 #[cfg(any(windows, target_os = "macos"))]
 pub mod native;
+#[cfg(all(target_os = "linux", feature = "wayland"))]
+pub mod wayland;
 #[cfg(all(unix, not(target_os = "macos")))]
 pub mod x11;
 

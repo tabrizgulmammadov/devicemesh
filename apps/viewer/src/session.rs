@@ -89,7 +89,8 @@ pub fn target_label(t: &Target) -> String {
     }
 }
 
-/// A monitor as the picker shows it: "DP-1 2560×1440 (primary)".
+/// A monitor as the picker shows it: "DP-1 2560×1440 (primary)". A monitor of size 0×0 has no
+/// known size and shows none: the Wayland helper's "Chosen at the device" (ADR 0028, Decision 4).
 pub fn monitor_label(m: &Monitor) -> String {
     let name = if m.name.is_empty() {
         format!("Monitor {}", m.id)
@@ -97,7 +98,11 @@ pub fn monitor_label(m: &Monitor) -> String {
         m.name.clone()
     };
     let primary = if m.primary { " (primary)" } else { "" };
-    format!("{name} {}×{}{primary}", m.width, m.height)
+    if m.width == 0 || m.height == 0 {
+        format!("{name}{primary}")
+    } else {
+        format!("{name} {}×{}{primary}", m.width, m.height)
+    }
 }
 
 /// The shared monitor as RGBA rows, top to bottom. Starts black.
@@ -746,6 +751,16 @@ mod tests {
         );
         assert_eq!(monitor_label(&t[1].monitors[1]), "DP-1 1920×1080 (primary)");
         assert_eq!(monitor_label(&t[1].monitors[0]), "DP-0 1920×1080");
+        let chosen = Monitor {
+            id: 0,
+            name: "Chosen at the device".into(),
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 0,
+            primary: true,
+        };
+        assert_eq!(monitor_label(&chosen), "Chosen at the device (primary)");
     }
 
     #[test]
