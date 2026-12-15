@@ -72,12 +72,15 @@ jobs:
           sudo apt-get install -y --no-install-recommends sway xdg-desktop-portal xdg-desktop-portal-wlr \
             pipewire wireplumber dbus foot libpipewire-0.3-dev libclang-dev clang pkg-config \
             libwayland-dev libxkbcommon-dev libegl-dev libgbm-dev libxdo-dev
-      - name: Virtual render node (vkms)
+      # vkms gives only a card node (run 49494345585, 2026-12-15); vgem adds the render node that
+      # xdg-desktop-portal-wlr needs.
+      - name: Virtual render node (vkms, vgem)
         run: |
           sudo modprobe vkms
+          sudo modprobe vgem
           for _ in $(seq 50); do compgen -G "/dev/dri/renderD*" >/dev/null && break; sleep 0.1; done
           ls -l /dev/dri
-          sudo chmod a+rw /dev/dri/renderD* /dev/dri/card*
+          sudo chmod a+rw /dev/dri/*
       - name: Headless sway, ScreenCast with and without a restore token, RemoteDesktop refused
         working-directory: spikes/desktop-capture
         run: ./wayland-headless.sh
