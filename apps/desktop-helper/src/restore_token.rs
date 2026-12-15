@@ -363,6 +363,9 @@ mod tests {
 
     const TOKEN: &str = "0b5e4c1a-7e2b-4b8a-9a52-1f4f3c2d1e0a";
 
+    // Unix only: the XDG folders are Unix paths, and on Windows "/s" is not absolute (no drive),
+    // so `path_from` rightly refuses it there. The token file is used on Linux only.
+    #[cfg(unix)]
     #[test]
     fn the_path_follows_the_xdg_state_folder() {
         let os = |s: &str| Some(OsString::from(s));
