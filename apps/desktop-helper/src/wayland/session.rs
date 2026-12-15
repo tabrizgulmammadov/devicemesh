@@ -10,6 +10,7 @@
 use super::portal::{Ashpd, Command, Granted, PortalCalls};
 use crate::log;
 use crate::wayland_consent::{PortalError, Request};
+use std::collections::BTreeSet;
 use tokio::sync::{mpsc, oneshot};
 
 /// Sends input to the portal session; dropping it ends the session.
@@ -67,7 +68,9 @@ pub(crate) async fn serve<P: PortalCalls>(
         Started::Done(Ok(granted)) => {
             if reply.send(Ok(granted)).is_ok() {
                 let mut failures = 0u64;
+                let mut down = Down::default();
                 while let Some(command) = commands.recv().await {
+                    down.note(&command);
                     if let Err(e) = portal.input(command).await {
                         // The first failure and then one in a hundred: input comes many times a
                         // second.
@@ -77,6 +80,12 @@ pub(crate) async fn serve<P: PortalCalls>(
                         failures += 1;
                     }
                 }
+                // A key left down would repeat in the focused window after the viewer is gone
+                // (Wayland clients repeat keys themselves), and whether the desktop releases it
+                // when the session closes is not known for every backend.
+                for command in down.releases() {
+                    let _ = portal.input(command).await;
+                }
             }
         }
         Started::Done(Err(e)) => {
@@ -85,6 +94,35 @@ pub(crate) async fn serve<P: PortalCalls>(
         Started::Abandoned => log("portal: the stream ended while the desktop's dialog showed"),
     }
     portal.close().await;
+}
+
+/// The keys and buttons the session pressed and did not release yet.
+#[derive(Default)]
+struct Down {
+    keys: BTreeSet<u32>,
+    buttons: BTreeSet<u32>,
+}
+
+impl Down {
+    fn note(&mut self, command: &Command) {
+        let (set, code, down) = match *command {
+            Command::Key { code, down } => (&mut self.keys, code, down),
+            Command::Button { code, down } => (&mut self.buttons, code, down),
+            Command::Pointer { .. } | Command::Wheel { .. } => return,
+        };
+        if down {
+            set.insert(code);
+        } else {
+            set.remove(&code);
+        }
+    }
+
+    /// A release for each key and button still down.
+    fn releases(self) -> impl Iterator<Item = Command> {
+        let keys = (self.keys.into_iter()).map(|code| Command::Key { code, down: false });
+        let buttons = (self.buttons.into_iter()).map(|code| Command::Button { code, down: false });
+        keys.chain(buttons)
+    }
 }
 
 /// Returns when every sender is gone. Input before the session started is dropped, as the
@@ -224,6 +262,55 @@ mod tests {
         assert_eq!(
             fake.calls(),
             vec![Call::Start(DesktopMode::View), Call::Close]
+        );
+    }
+
+    #[tokio::test]
+    async fn keys_and_buttons_still_down_are_released_before_the_session_closes() {
+        let fake = Fake::new(Some(Ok(())));
+        let (tx, rx) = mpsc::unbounded_channel();
+        let (reply, granted): (Reply, _) = oneshot::channel();
+        let request = request(DesktopMode::Control);
+        let stream = async {
+            granted.await.unwrap().unwrap();
+            for command in [
+                Command::Key {
+                    code: 29,
+                    down: true,
+                },
+                Command::Key {
+                    code: 30,
+                    down: true,
+                },
+                Command::Button {
+                    code: 0x110,
+                    down: true,
+                },
+                Command::Key {
+                    code: 30,
+                    down: false,
+                },
+            ] {
+                tx.send(command).unwrap();
+            }
+            // The viewer is gone with Ctrl and the left button still down.
+            drop(tx);
+        };
+        tokio::join!(serve(fake.clone(), &request, reply, rx), stream);
+        let calls = fake.calls();
+        assert_eq!(
+            calls[5..],
+            [
+                Call::Input(Command::Key {
+                    code: 29,
+                    down: false
+                }),
+                Call::Input(Command::Button {
+                    code: 0x110,
+                    down: false
+                }),
+                Call::Close,
+            ]
         );
     }
 
