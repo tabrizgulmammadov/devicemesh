@@ -72,9 +72,11 @@ inner() { # Runs inside dbus-run-session.
   }
   trap cleanup EXIT
 
-  cat >"$XDG_RUNTIME_DIR/sway.conf" <<'EOF'
-output HEADLESS-1 mode 1920x1080@60Hz
-EOF
+  if [ "$WLR_BACKENDS" = headless ]; then
+    echo "output $WL_OUTPUT mode 1920x1080@60Hz" >"$XDG_RUNTIME_DIR/sway.conf"
+  else
+    : >"$XDG_RUNTIME_DIR/sway.conf" # a real output keeps its preferred mode
+  fi
   sway -c "$XDG_RUNTIME_DIR/sway.conf" >"$log/sway.log" 2>&1 &
   pids+=($!)
   local sway_pid=$!
@@ -104,10 +106,10 @@ chooser_type=dmenu
 chooser_cmd=sh -c 'echo called >>"$WL_WORK/chooser-calls"; head -n1'
 EOF
   else
-    cat >"$conf" <<'EOF'
+    cat >"$conf" <<EOF
 [screencast]
 chooser_type=none
-output_name=HEADLESS-1
+output_name=$WL_OUTPUT
 EOF
   fi
   # xdg-desktop-portal-wlr 0.7.1 returns a restore token only with this set
@@ -129,7 +131,7 @@ EOF
     echo "note: WLR_RENDERER=pixman; xdg-desktop-portal-wlr 0.7.1 then fails ScreenCast.Start" \
       "(screencopy offers no DMA-BUF format)"
   fi
-  echo "renderer: $WLR_RENDERER, render device: ${WLR_RENDER_DRM_DEVICE:-auto}"
+  echo "backend: $WLR_BACKENDS ${WLR_DRM_DEVICES:-}, renderer: $WLR_RENDERER, output: $WL_OUTPUT"
   echo "sway: $(sway --version) on $WAYLAND_DISPLAY, outputs: $(swaymsg -t get_outputs -r | grep -o '"name": "[^"]*"' | cut -d'"' -f4 | tr '\n' ' ')"
   local i
   for i in ScreenCast RemoteDesktop Screenshot; do
@@ -186,8 +188,10 @@ run() {
   chmod 0700 "$XDG_RUNTIME_DIR"
   export XDG_RUNTIME_DIR
   export XDG_CURRENT_DESKTOP=sway XDG_SESSION_TYPE=wayland
-  # WLR_RENDERER and WLR_RENDER_DRM_DEVICE may come from the caller (CI: gles2 on the vkms card node).
-  export WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=${WLR_RENDERER:-pixman} WLR_HEADLESS_OUTPUTS=1
+  # The caller may set WLR_BACKENDS, WLR_RENDERER, WLR_DRM_DEVICES and WL_OUTPUT. CI runs sway on
+  # the drm backend on the vkms card, whose output is Virtual-1.
+  export WLR_BACKENDS=${WLR_BACKENDS:-headless} WLR_LIBINPUT_NO_DEVICES=1 \
+    WLR_RENDERER=${WLR_RENDERER:-pixman} WLR_HEADLESS_OUTPUTS=1 WL_OUTPUT=${WL_OUTPUT:-HEADLESS-1}
   unset DISPLAY WAYLAND_DISPLAY SWAYSOCK DBUS_SESSION_BUS_ADDRESS
   dbus-run-session -- "$here/wayland-headless.sh" _inner "$chooser" "$@"
 }

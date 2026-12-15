@@ -82,18 +82,22 @@ jobs:
           ls -l /dev/dri
           sudo chmod a+rw /dev/dri/*
           # xdg-desktop-portal-wlr needs a DMA-BUF format from screencopy, so sway draws with gles2;
-          # pixman offers none (run of #179, 2026-12-15). wlroots 0.17 takes only a render node, so
-          # it opens the vgem one; the vkms card is not accepted. libdrm does not list faux devices,
-          # so the node is given by path.
-          for n in /sys/class/drm/renderD*; do
-            case $(readlink -f "$n/device") in *vgem*) echo "WLR_RENDER_DRM_DEVICE=/dev/dri/$(basename "$n")" >> "$GITHUB_ENV" ;; esac
+          # pixman offers none (run of #179). On the headless backend wlroots 0.17 takes only a
+          # render node, and on vgem's Mesa cannot make dumb buffers (runs of #182, 2026-12-15). So
+          # sway drives the vkms card on the drm backend; libseat's noop backend opens it directly.
+          for c in /sys/class/drm/card[0-9]*; do
+            case $(basename "$c") in *-*) continue ;; esac # a connector, such as card0-Virtual-1
+            case $(readlink -f "$c/device") in *vkms*) echo "WLR_DRM_DEVICES=/dev/dri/$(basename "$c")" >> "$GITHUB_ENV" ;; esac
           done
-          grep WLR_RENDER_DRM_DEVICE "$GITHUB_ENV"
+          grep WLR_DRM_DEVICES "$GITHUB_ENV"
       - name: Headless sway, ScreenCast with and without a restore token, RemoteDesktop refused
         working-directory: spikes/desktop-capture
         env:
+          WLR_BACKENDS: drm
+          LIBSEAT_BACKEND: noop
+          WL_OUTPUT: Virtual-1
           WLR_RENDERER: gles2
-          # vgem has no Mesa driver, so EGL falls back to llvmpipe.
+          # Mesa draws with kms_swrast (llvmpipe) on vkms.
           WLR_RENDERER_ALLOW_SOFTWARE: "1"
         run: ./wayland-headless.sh
 
