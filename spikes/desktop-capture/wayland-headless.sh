@@ -6,14 +6,14 @@
 # sway itself needs no GPU (wlroots draws with pixman), but xdg-desktop-portal-wlr 0.7.1 fails
 # ScreenCast.Start when screencopy v3 offers no DMA-BUF format ("unable to receive a valid format
 # from wlr_screencopy"), and pixman offers none. So step 1 needs WLR_RENDERER=gles2 on a GPU, or
-# on a virtual one: CI sets WLR_RENDER_DRM_DEVICE to the vkms card node, where Mesa draws with
-# kms_swrast, and loads vgem for the render node that the portal opens (ADR 0028, Spike results).
+# on a virtual one: CI runs sway with WLR_BACKENDS=drm on the vkms card (LIBSEAT_BACKEND=noop,
+# WLR_DRM_DEVICES, WL_OUTPUT the card's connector), where Mesa draws with kms_swrast (ci.yml).
 # No systemd user session is needed.
 #
 # Usage:
 #   wayland-headless.sh
 #       Build the example and run the measurements (exit code 1 if one fails):
-#       1. ScreenCast with persist_mode 2, xdg-desktop-portal-wlr picks HEADLESS-1 (no chooser).
+#       1. ScreenCast with persist_mode 2, xdg-desktop-portal-wlr picks $WL_OUTPUT (no chooser).
 #       2. The same with the restore token in a new D-Bus session, compositor and portal, and a
 #          chooser that records each call: it must not be called.
 #       3. RemoteDesktop: expected to fail, wlroots has no RemoteDesktop portal.
