@@ -36,6 +36,11 @@ pub fn same_boot(a: &str, b: &str) -> Option<bool> {
     })
 }
 
+/// `at_ms` is not before the boot, within the clock tolerance. `true` when the boot time is unknown.
+pub fn after_boot(at_ms: u64, boot_time_ms: Option<u64>) -> bool {
+    boot_time_ms.is_none_or(|b| at_ms.saturating_add(BOOT_TOLERANCE_MS) >= b)
+}
+
 /// Final state of a power operation that is still `executing` when the agent starts (ADR 0006, step 6).
 pub fn recover(
     boot_before: &str,
@@ -161,6 +166,15 @@ mod tests {
         assert_eq!(rec("new", Some(deadline + 200_000)), OpState::Uncertain);
         assert_eq!(rec("new", None), OpState::Uncertain);
         assert_eq!(rec("unknown", Some(START)), OpState::Uncertain);
+    }
+
+    #[test]
+    fn a_time_is_after_the_boot_within_the_clock_tolerance() {
+        assert!(after_boot(START, Some(START)));
+        assert!(after_boot(START - 100_000, Some(START)));
+        assert!(!after_boot(START - 200_000, Some(START)));
+        assert!(!after_boot(1_000, Some(START)));
+        assert!(after_boot(1_000, None), "unknown boot time");
     }
 
     #[test]

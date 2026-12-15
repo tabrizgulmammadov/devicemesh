@@ -48,6 +48,11 @@ pub struct State {
     /// Set at start, cleared by a clean stop. Still set at the next start on the same boot: the agent crashed.
     #[serde(default)]
     pub running: bool,
+    /// Time of the first failed STUN ask of a network outage that is not over, or that is over and
+    /// not yet in a `RECOVERED` event. Kept across an agent restart on the same boot, dropped at a boot.
+    /// Absent in the `state.json` of older agents.
+    #[serde(default)]
+    pub offline_since: Option<u64>,
 }
 
 /// One line of `ops.jsonl`. `Accepted` is on disk before the operation runs.
@@ -88,6 +93,21 @@ pub const PUBLIC_IPV4_RETRY: Duration = Duration::from_secs(60);
 /// An outage at least this long gives `RECOVERED` when the network returns (docs/ARCHITECTURE.md).
 pub const OUTAGE_MIN: Duration = Duration::from_secs(30 * 60);
 
+/// The device booted since the state was saved. An unknown marker does not count as a boot.
+fn booted(state: &State, boot: &str) -> bool {
+    state
+        .boot_id
+        .as_deref()
+        .is_none_or(|b| power::same_boot(b, boot) == Some(false))
+}
+
+/// Outage length from its first failed ask to `now_ms`. `None` when the clock makes it impossible:
+/// the start is after now (the clock went back) or before this boot (the clock jumped).
+fn outage_length(since: u64, now_ms: u64, boot_time_ms: Option<u64>) -> Option<u64> {
+    let length = now_ms.checked_sub(since)?;
+    power::after_boot(since, boot_time_ms).then_some(length)
+}
+
 /// Everything one agent process shares between connections.
 pub struct Agent {
     paths: Paths,
@@ -127,8 +147,6 @@ struct Inner {
     recovered: Vec<OpResult>,
     /// Last STUN answer. A failed ask keeps it, so a short STUN outage does not erase it at the bot.
     public_ipv4: Option<Ipv4Addr>,
-    /// Time of the first failed STUN ask after the last answer.
-    offline_since: Option<u64>,
     /// Length of an outage of at least `OUTAGE_MIN` that ended and is not yet in an event.
     outage_ms: Option<u64>,
     /// `state.json` and its backup were both damaged at this start: the owner gets a `SECURITY` event.
@@ -137,11 +155,15 @@ struct Inner {
 
 impl Agent {
     pub fn open(paths: &Paths, secret: &Secret, config: &Config) -> Result<Self, AgentError> {
-        let (state, state_reset) = match load_json::<State>(&paths.state())? {
+        let (mut state, state_reset) = match load_json::<State>(&paths.state())? {
             Loaded::Primary(s) | Loaded::Backup(s) => (s, false),
             Loaded::Missing => (State::default(), false),
             Loaded::Corrupt => (State::default(), true),
         };
+        // An outage that began before a boot is not measured on: `BOOT` reports the boot.
+        if booted(&state, &power::boot_id()) {
+            state.offline_since = None;
+        }
         let (ops, records) = Journal::open::<OpRecord>(&paths.ops())?;
         let mut known = HashMap::new();
         let mut unacked = HashMap::new();
@@ -209,7 +231,6 @@ impl Agent {
                 known,
                 unacked,
                 recovered: Vec::new(),
-                offline_since: None,
                 outage_ms: None,
                 state_reset,
             }),
@@ -373,11 +394,7 @@ impl Agent {
         let mut inner = self.lock()?;
         found.public_ipv4 = inner.public_ipv4;
         let recovered = std::mem::take(&mut inner.recovered);
-        let booted = inner
-            .state
-            .boot_id
-            .as_deref()
-            .is_none_or(|b| power::same_boot(b, &boot) == Some(false));
+        let booted = booted(&inner.state, &boot);
         let mut queued = Vec::new();
         if booted || inner.state.running {
             let data = if booted {
@@ -402,8 +419,8 @@ impl Agent {
             let data = EventData::OperationResult { results: recovered };
             queued.push(self.queue_event(&mut inner, data, now_ms)?);
         }
-        if self.queue_ip_changed(&mut inner, found, addrs, now_ms)? {
-            queued.push("IP_CHANGED");
+        if let Some(kind) = self.queue_ip_changed(&mut inner, found, addrs, now_ms)? {
+            queued.push(kind);
         }
         if std::mem::take(&mut inner.state_reset) {
             let data = EventData::Security {
@@ -430,11 +447,14 @@ impl Agent {
     pub fn queue_addr_change(&self, endpoint: &Endpoint, now_ms: u64) -> Result<bool, AgentError> {
         let (found, addrs) = addresses(endpoint, now_ms);
         let mut inner = self.lock()?;
-        self.queue_ip_changed(&mut inner, found, addrs, now_ms)
+        Ok(self
+            .queue_ip_changed(&mut inner, found, addrs, now_ms)?
+            .is_some())
     }
 
     /// Ask the STUN servers for the public IPv4 (docs/NETWORKING.md). The caller then queues the change.
-    /// No public IPv4 from any server counts as a network outage, from the first failed ask.
+    /// No public IPv4 from any server counts as a network outage, from the first failed ask. The
+    /// start of the outage is in `state.json`, so an agent restart on the same boot keeps it.
     pub async fn refresh_public_ipv4(&self, now_ms: u64) -> Result<Ipv4Addr, AgentError> {
         let servers = self.stun_servers.clone();
         if servers.is_empty() {
@@ -451,16 +471,25 @@ impl Agent {
         match answer {
             Ok(ip) => {
                 inner.public_ipv4 = Some(ip);
-                if let Some(since) = inner.offline_since.take() {
-                    let length = now_ms.saturating_sub(since);
-                    if length >= OUTAGE_MIN.as_millis() as u64 {
-                        inner.outage_ms = Some(length);
+                if let (Some(since), None) = (inner.state.offline_since, inner.outage_ms) {
+                    match outage_length(since, now_ms, power::boot_time_ms()) {
+                        // The start stays in `state.json` until the event is queued.
+                        Some(length) if length >= OUTAGE_MIN.as_millis() as u64 => {
+                            inner.outage_ms = Some(length);
+                        }
+                        _ => {
+                            inner.state.offline_since = None;
+                            save_json(&self.paths.state(), &inner.state)?;
+                        }
                     }
                 }
                 Ok(ip)
             }
             Err(errors) => {
-                inner.offline_since.get_or_insert(now_ms);
+                if inner.state.offline_since.is_none() {
+                    inner.state.offline_since = Some(now_ms);
+                    save_json(&self.paths.state(), &inner.state)?;
+                }
                 Err(AgentError::Net(format!(
                     "public IPv4 unknown: {}",
                     errors.join("; ")
@@ -472,7 +501,9 @@ impl Agent {
     /// When to ask STUN again: soon while it fails, else after `PUBLIC_IPV4_EVERY`.
     pub fn next_public_ipv4_ask(&self) -> Duration {
         match self.lock() {
-            Ok(inner) if inner.offline_since.is_some() => PUBLIC_IPV4_RETRY,
+            Ok(inner) if inner.state.offline_since.is_some() && inner.outage_ms.is_none() => {
+                PUBLIC_IPV4_RETRY
+            }
             _ => PUBLIC_IPV4_EVERY,
         }
     }
@@ -483,14 +514,14 @@ impl Agent {
         mut found: Addresses,
         addrs: Vec<SocketAddr>,
         now_ms: u64,
-    ) -> Result<bool, AgentError> {
+    ) -> Result<Option<&'static str>, AgentError> {
         found.public_ipv4 = inner.public_ipv4;
         if addrs.is_empty()
             || (inner.outage_ms.is_none()
                 && addrs == inner.state.sent_addrs
                 && found.public_ipv4 == inner.state.sent_public_ipv4)
         {
-            return Ok(false);
+            return Ok(None);
         }
         let data = match inner.outage_ms {
             Some(outage_ms) => EventData::Recovered {
@@ -501,12 +532,14 @@ impl Agent {
             },
             None => EventData::IpChanged { addresses: found },
         };
-        self.queue_event(inner, data, now_ms)?;
-        inner.outage_ms = None;
+        let kind = self.queue_event(inner, data, now_ms)?;
+        if inner.outage_ms.take().is_some() {
+            inner.state.offline_since = None;
+        }
         inner.state.sent_addrs = addrs;
         inner.state.sent_public_ipv4 = inner.public_ipv4;
         save_json(&self.paths.state(), &inner.state)?;
-        Ok(true)
+        Ok(Some(kind))
     }
 
     fn queue_event(
