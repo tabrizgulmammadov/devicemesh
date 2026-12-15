@@ -4,6 +4,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+### Changed
+
+- The chat shows only the Mini App (ADR 0030). With `miniapp_url` set, `/start` and any text that is not a command answer with one line and the Open DeviceMesh button, not the button menu. The owner's chat has no command list, and without live mode the menu button is Telegram's default. `/menu`, `/help` and the typed commands still work if the page is down. Telegram cannot open a Mini App by itself when the chat opens, so one tap on the button is still needed.
+
 ### Fixed
 
 - The Wayland desktop helper also takes RGBx and RGBA frames from the ScreenCast stream, not only BGRx and BGRA. `xdg-desktop-portal-wlr` on a GL renderer offers only RGBx (CI run of #182), so screen sharing from such a compositor failed with "unexpected format".

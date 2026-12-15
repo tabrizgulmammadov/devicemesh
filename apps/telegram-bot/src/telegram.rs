@@ -227,34 +227,61 @@ impl Telegram {
         Ok(())
     }
 
-    /// The menu button of the owner's chat opens the live Mini App (ADR 0021). With
-    /// `url` None it goes back to the command list.
+    /// The menu button of the owner's chat (ADR 0021, ADR 0030).
     pub async fn set_chat_menu_button(
         &self,
         chat_id: i64,
-        url: Option<&str>,
+        button: MenuButton<'_>,
     ) -> Result<(), TelegramError> {
-        let button = match url {
-            Some(url) => serde_json::json!({
+        let button = match button {
+            MenuButton::App(url) => serde_json::json!({
                 "type": "web_app",
                 "text": "DeviceMesh",
                 "web_app": { "url": url },
             }),
-            None => serde_json::json!({ "type": "commands" }),
+            MenuButton::Commands => serde_json::json!({ "type": "commands" }),
+            MenuButton::Default => serde_json::json!({ "type": "default" }),
         };
         let req = serde_json::json!({ "chat_id": chat_id, "menu_button": button });
         let _: bool = self.call("setChatMenuButton", &req).await?;
         Ok(())
     }
 
-    /// Name, descriptions, the command menu in the owner's chat only, and the photo.
-    /// Each call adds a new photo to the bot's photo history.
+    /// The command list in the owner's chat only ([`crate::COMMANDS`]).
+    pub async fn set_commands(&self, owner_chat: i64) -> Result<(), TelegramError> {
+        let commands: Vec<_> = crate::COMMANDS
+            .iter()
+            .map(|(c, d)| serde_json::json!({ "command": c, "description": d }))
+            .collect();
+        let scope = serde_json::json!({ "type": "chat", "chat_id": owner_chat });
+        let _: bool = self
+            .call(
+                "setMyCommands",
+                &serde_json::json!({ "commands": commands, "scope": scope }),
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// No command list in the owner's chat: the chat shows only the Mini App (ADR 0030).
+    /// Typed commands still work.
+    pub async fn delete_commands(&self, owner_chat: i64) -> Result<(), TelegramError> {
+        let scope = serde_json::json!({ "type": "chat", "chat_id": owner_chat });
+        let _: bool = self
+            .call("deleteMyCommands", &serde_json::json!({ "scope": scope }))
+            .await?;
+        Ok(())
+    }
+
+    /// Name, descriptions, the command menu in the owner's chat only (none with a Mini App
+    /// page, ADR 0030), and the photo. Each call adds a new photo to the bot's photo history.
     pub async fn set_profile(
         &self,
         owner_chat: i64,
+        commands: bool,
         photo_jpg: &[u8],
     ) -> Result<(), TelegramError> {
-        use crate::{COMMANDS, PROFILE_DESCRIPTION, PROFILE_NAME, PROFILE_SHORT};
+        use crate::{PROFILE_DESCRIPTION, PROFILE_NAME, PROFILE_SHORT};
         let _: bool = self
             .call("setMyName", &serde_json::json!({ "name": PROFILE_NAME }))
             .await?;
@@ -270,17 +297,11 @@ impl Telegram {
                 &serde_json::json!({ "description": PROFILE_DESCRIPTION }),
             )
             .await?;
-        let commands: Vec<_> = COMMANDS
-            .iter()
-            .map(|(c, d)| serde_json::json!({ "command": c, "description": d }))
-            .collect();
-        let scope = serde_json::json!({ "type": "chat", "chat_id": owner_chat });
-        let _: bool = self
-            .call(
-                "setMyCommands",
-                &serde_json::json!({ "commands": commands, "scope": scope }),
-            )
-            .await?;
+        if commands {
+            self.set_commands(owner_chat).await?;
+        } else {
+            self.delete_commands(owner_chat).await?;
+        }
         self.set_photo(photo_jpg).await
     }
 
@@ -333,6 +354,27 @@ pub fn code_entities(text: &str) -> Vec<serde_json::Value> {
         offset += length + 1;
     }
     out
+}
+
+/// What the chat menu button opens (Bot API `MenuButton`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuButton<'a> {
+    /// The live Mini App (ADR 0021). Only a live page can act from this launch.
+    App(&'a str),
+    /// The command list.
+    Commands,
+    /// Telegram's default. With no command list in the chat it shows no list (ADR 0030).
+    Default,
+}
+
+/// Which menu button and command list the owner's chat gets (ADR 0030).
+/// `page`: a Mini App page is set. `live`: the live page address, when live mode is on.
+pub fn chat_menu<'a>(page: bool, live: Option<&'a str>) -> (MenuButton<'a>, bool) {
+    match (live, page) {
+        (Some(url), _) => (MenuButton::App(url), false),
+        (None, true) => (MenuButton::Default, false),
+        (None, false) => (MenuButton::Commands, true),
+    }
 }
 
 /// The buttons for one reply. `app_url`: the Mini App button (ADR 0011), on a reply keyboard.

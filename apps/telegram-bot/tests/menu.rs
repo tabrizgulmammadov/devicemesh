@@ -269,6 +269,23 @@ fn menu_and_start_show_each_device_with_pair_and_refresh() {
     }
 }
 
+/// ADR 0030: with a Mini App page, `/start` and any other text point only to the page.
+/// `/menu` and `/help` stay as the typed fallback.
+#[test]
+fn with_a_page_start_and_other_text_show_only_the_app_button() {
+    let mut t = T::new();
+    t.bot.app = true;
+    t.approved("OFFICE-PC");
+    for text in ["/start", "hello", "/nosuchcommand"] {
+        assert_eq!(t.say(text), APP_ONLY, "{text}");
+        assert_eq!(t.bot.take_keys(), Keys::App, "{text}");
+    }
+    assert!(t.say("/help").starts_with("DeviceMesh bot."));
+    let menu = t.say("/menu");
+    assert!(menu.starts_with("DeviceMesh: 1 devices"), "{menu}");
+    assert!(matches!(t.bot.take_keys(), Keys::Inline(_)));
+}
+
 #[test]
 fn only_the_owner_in_the_private_chat_can_press() {
     let mut t = T::new();
