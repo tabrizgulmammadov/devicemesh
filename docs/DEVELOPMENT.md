@@ -49,6 +49,10 @@ cargo deny check
 
 Desktop helper (ADR 0026, step 4): `apps/desktop-helper` is a workspace member, so the commands above check it. On Linux its tests also start `Xvfb` when it is installed. Run it on a desktop with `cargo run -- --socket PATH` (Windows: `--session N`).
 
+Tests that need root (Linux): the full-disk tests mount a small tmpfs and are ignored by default; run `cargo test -p devicemesh-store --test disk_full -- --ignored` and `cargo test -p devicemesh-bot --test connection a_full_disk -- --ignored` as root.
+
+Resource use (docs/TESTING.md, Resource use): `sudo -E scripts/measure-resources.sh [SECONDS]` on Linux builds the release binaries and prints their sizes, the idle memory and CPU of the agent and the bot, and the X11 helper's capture path on Xvfb. Needs root, `openssl`, `python3`, `iproute2` and `Xvfb`.
+
 Remote desktop spike (ADR 0026): `cargo run --release --locked --example spike` in `spikes/desktop-capture` on a desktop session. For Windows and macOS, run the `desktop-measure` workflow from the Actions tab ("Run workflow"); the results are on the run page.
 
 Wayland program (ADR 0028): `cargo build -p devicemesh-desktop --features wayland` builds `devicemesh-desktop-wayland` (Linux only; needs `libpipewire-0.3-dev` and `libclang-dev`, as in CI). The default build, the X11 helper, needs neither.
