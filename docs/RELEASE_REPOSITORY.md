@@ -61,6 +61,8 @@ Decided by the owner on 2026-12-15 (ADR 0029). It replaces the hand step of 2026
 
 When a change reaches `main` and the workspace version in `Cargo.toml` (`[workspace.package]`) has no tag `vX.Y.Z` yet, the `release` workflow of the source repository builds, install-tests and signs every file, creates the tag on that commit and the release in the source repository, then creates the same release here with the same files: the packages, the bot programs, each `.minisig2` signature, `SHA256SUMS` and its signature. One release per version. A push that does not change the version releases nothing. A pushed `v*` tag still releases too.
 
+If the GitHub release step fails, the next push to `main` releases the same version again, because the tag is still missing. Seen on 2026-12-15: v0.1.3 on #178 was refused with "Resource not accessible by integration" (HTTP 403) while a later merge (#179) had changed `ci.yml` on `main`; the run after #180, with no workflow change in between, published it. The likely cause is GitHub's rule that the workflow token may not create a ref whose workflow files differ from the branch it checks; not confirmed. So do not merge a change to `.github/workflows/` while a release runs, or push once more after it.
+
 To release: raise the version in `Cargo.toml` in a pull request and merge it.
 
 It needs the secret `RELEASES_TOKEN` in the source repository: a fine-grained token with "Contents: Read and write" on this repository only (docs/OWNER_STEPS.md, 2.5). Without it the release in the source repository is still made, and the workflow's summary warns that this repository was not updated; then use the steps below.
