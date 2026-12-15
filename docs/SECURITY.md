@@ -21,6 +21,7 @@ Threats and residual risks are in `docs/THREAT_MODEL.md`. Decisions are in `docs
 | Mailbox app password | Each agent and the bot | Same | New app password, entered locally on each device |
 | Bot token | Bot | Same | BotFather `/token`, then update the bot secret |
 | Pairing secret | Bot memory only (never on disk), the owner's chat, the agent during `pair` | 10-minute expiry, single use | Closed on use, on expiry and on bot restart |
+| Portal restore token (Wayland, `allow` only; planned, ADR 0028) | Wayland desktop helper, `$XDG_STATE_HOME/devicemesh/portal-token` of the signed-in user | Mode 0600 in the user's own folder; a token works once (T32) | Replaced at each session; deleted at the next stream once consent is `ask` again; see "Revoke a Wayland grant" |
 
 ## Authorization rules
 
@@ -47,6 +48,31 @@ flowchart TB
 ```
 
 On Windows with `remote_desktop = true`, the agent runs as LocalSystem (ADR 0027), because it starts the desktop helper in each session and only LocalSystem may open the helper pipe. The service's required privileges limit its token to `SeShutdownPrivilege`, `SeChangeNotifyPrivilege`, `SeTcbPrivilege`, `SeAssignPrimaryTokenPrivilege` and `SeIncreaseQuotaPrivilege`. The helper runs as SYSTEM in the user's session, so it can reach the sign-in and lock screen (the Winlogon desktop), but the agent removes every privilege except `SeChangeNotifyPrivilege` from the helper's token before it starts it (removed, not only disabled, so they cannot be enabled again). The agent accepts a pipe client only when it is a helper process that the agent started for the client's own session. Without remote desktop the agent stays the virtual account `NT SERVICE\DeviceMeshAgent`.
+
+## Remote desktop on Wayland (ADR 0028, planned)
+
+Status 2026-12-15: ADR 0028 is accepted and the Wayland program `devicemesh-desktop-wayland` is being built (Plan steps 2 to 5). Until it ships, the Linux autostart script exits at once in a Wayland session, so no helper runs there and nothing of that session can be shared. The rules below are the design; threats T32 and T33.
+
+- **The desktop asks too.** A Wayland program cannot read the screen or send input by itself. The helper asks the xdg-desktop-portal, and the desktop shows its own dialog. DeviceMesh cannot fake or skip that dialog, except with a restore token (below).
+- **The person at the device picks the screens** in the portal dialog, not DeviceMesh and not the owner. The owner can switch only between the granted screens; another screen needs a new session and a new dialog.
+- **`remote_desktop_consent = "ask"` (default): two dialogs.** First DeviceMesh's own ("The owner wants to view this screen" or "… control this computer", Deny after 30 s), then, after Allow, the portal dialog, which remembers nothing (`persist_mode = 0`). Cancel in the portal dialog ends the session as denied at the device; no answer there for 30 s ends it as not answered.
+- **`allow`: the restore token.** DeviceMesh's dialog is skipped. The portal dialog shows once; the helper asks the portal to keep the grant (`persist_mode = 2`) and keeps the restore token in `$XDG_STATE_HOME/devicemesh/portal-token`, mode 0600, in the user's own folder. Each session uses the token once and stores the new one. On GNOME 45+ and KDE Plasma 6.1.1+ later sessions start with no prompt, until the person revokes the grant or the token fails; then the dialog shows again and, with nobody there, the session ends as not answered. The first session always needs a person at the device. When consent goes back to `ask`, the helper deletes the token file at the next stream.
+- **KDE Plasma 6.3+ pre-grant.** An administrator can let the program start with no prompt at all by running `flatpak permission-set kde-authorized remote-desktop io.github.tabrizgulmammadov.devicemesh.desktop yes` in the user's session. The DeviceMesh install does not do this: the store is per user, and any host program can claim that app ID (T33).
+- **No sign-in screen on Wayland.** Only a signed-in session can be shared, as on X11. With `ask`, a session that logind reports as locked (`LockedHint`) ends the stream. Whether every desktop sets `LockedHint`: not verified.
+- **wlroots desktops (sway and others): view only.** `xdg-desktop-portal-wlr` has no RemoteDesktop portal, so `control` ends with a reason and `view` works. A restore token works there only when the user runs that backend with `XDPW_PERSIST_MODE` set.
+- **Signs while a session runs.** The desktop shows its own sharing sign, and the helper shows its window with Stop (through Xwayland). Whether Mutter and KWin keep that window on top: not verified. If the window cannot be shown, the stream ends before the first frame.
+- **App ID.** The helper names itself `io.github.tabrizgulmammadov.devicemesh.desktop`, so the dialog and the desktop's permission store can say DeviceMesh. On Ubuntu 24.04 (`xdg-desktop-portal` 1.18.4) the portal takes the app ID only from the program's systemd `app-…` unit; outside such a unit it is empty and the dialog does not name DeviceMesh (ADR 0028, Spike results).
+
+### Revoke a Wayland grant
+
+| To | Do |
+|----|----|
+| Stop a running session | Press Stop in the DeviceMesh window, or send `/desktop NAME stop` |
+| Make the next session ask again | As the signed-in user, delete `$XDG_STATE_HOME/devicemesh/portal-token` (`~/.local/state/devicemesh/portal-token` when `XDG_STATE_HOME` is not set, the XDG default). A restore needs the token, so the portal dialog shows again |
+| Stop keeping a token | `sudo devicemesh-remote-desktop on --consent ask`; the helper deletes the token file at the next stream |
+| Remove the grant from the desktop | Remove DeviceMesh's screen sharing or remote desktop permission in the GNOME or KDE settings (where exactly is not verified). Until then the grant stays in the desktop's permission store; the helper never uses it with `ask` |
+| Undo a KDE pre-grant | The same `flatpak permission-set` command with `no` in place of `yes` (not verified) |
+| Turn remote desktop off | `sudo devicemesh-remote-desktop off` |
 
 ## Logging rules
 
