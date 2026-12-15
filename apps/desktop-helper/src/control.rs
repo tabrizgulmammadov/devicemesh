@@ -36,10 +36,19 @@ const STABLE: Duration = Duration::from_secs(10);
 pub trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
 
+/// A screen or input object, or why it could not be made.
+pub type Made<T> = Result<Box<T>, String>;
+
 /// Makes the screen and input objects of a stream, on the stream's own thread.
 pub trait Backend: Send + Sync {
     fn capturer(&self) -> Result<Box<dyn Capturer>, String>;
     fn input(&self) -> Result<Box<dyn InputSink>, String>;
+    /// The screen and the input of one stream, made together on the stream's thread. A backend
+    /// whose input needs the screen's session overrides it (Wayland: one portal session serves
+    /// both); the default makes them apart.
+    fn screen_and_input(&self) -> (Made<dyn Capturer>, Made<dyn InputSink>) {
+        (self.capturer(), self.input())
+    }
     /// Keeps the stream thread on the desktop that takes input (Windows); one fixed desktop
     /// elsewhere.
     fn desktop(&self) -> Result<Box<dyn Desktop>, String> {
@@ -332,7 +341,8 @@ async fn stream(
         log(&format!("desktop: {e}"));
         Box::new(Fixed)
     });
-    let mut capturer = match backend.capturer() {
+    let (capturer, sink) = backend.screen_and_input();
+    let mut capturer = match capturer {
         Ok(c) => c,
         Err(e) => {
             // The agent ends the session at once instead of waiting.
@@ -344,7 +354,7 @@ async fn stream(
     };
     // Without input (for example macOS before Accessibility is granted) the screen still
     // streams; each input event logs why it was dropped.
-    let mut sink = backend.input().unwrap_or_else(|e| {
+    let mut sink = sink.unwrap_or_else(|e| {
         log(&format!("input: {e}"));
         Box::new(NoInput(e))
     });

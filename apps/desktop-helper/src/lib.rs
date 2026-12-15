@@ -8,7 +8,9 @@
 //! screen and is tested with fakes. The OS parts: X11 on Linux (`x11`), `xcap` and `enigo` on Windows and macOS
 //! (`native`), and the consent dialog and indicator windows ([`ui`], egui on every OS). [`upgrade`]
 //! makes a helper that an upgrade replaced exit, so that its starter runs the new program.
+//! [`app`] is the command line of the program.
 
+pub mod app;
 pub mod capture;
 pub mod consent;
 pub mod control;

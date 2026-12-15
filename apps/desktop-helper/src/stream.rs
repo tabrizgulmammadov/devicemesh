@@ -10,6 +10,9 @@
 //! the indicator is shown before the first frame and stays while the stream runs; Stop ends the
 //! stream with `End(StoppedAtDevice)`.
 //!
+//! A screen that must ask the desktop first (Wayland, ADR 0028) opens after the consent dialog
+//! ([`Capturer::open`]); if it refuses, the stream ends with the reason it gives.
+//!
 //! The input desktop (ADR 0027, Decisions 2 and 8, see [`crate::desktop`]): before the dialog,
 //! before each capture and before each input event the stream thread follows the desktop that
 //! takes input. With `ask`, a desktop other than the user's (the Windows secure desktop: lock
@@ -85,6 +88,15 @@ pub async fn run_stream<S: AsyncRead + AsyncWrite>(
             }
             Asked::AgentLeft => return Ok(()),
         }
+    }
+    // A screen that asks the desktop (the Wayland portal dialog) opens now, after our dialog.
+    match meanwhile(capturer.open(mode, consent), &mut bodies, &mut monitor).await {
+        Some(Ok(())) => {}
+        Some(Err(refused)) => {
+            let _ = send(&mut w, &ToViewer::End(refused.reason)).await;
+            return Err(refused.why);
+        }
+        None => return Ok(()),
     }
     let monitor = match find(capturer, monitor) {
         Ok(Some(m)) => m,
@@ -313,28 +325,34 @@ async fn ask<R: AsyncRead + Unpin>(
     bodies: &mut Bodies<R>,
     monitor: &mut u32,
 ) -> Asked {
-    let answer = ui.dialog.ask(mode);
-    tokio::pin!(answer);
-    let timeout = tokio::time::sleep(ASK_WAIT);
-    tokio::pin!(timeout);
+    let answer = tokio::time::timeout(ASK_WAIT, ui.dialog.ask(mode));
+    match meanwhile(answer, bodies, monitor).await {
+        None => Asked::AgentLeft,
+        Some(Ok(Ok(a))) => Asked::Answer(a),
+        Some(Ok(Err(e))) => Asked::NoAnswer(format!("consent dialog: {e}")),
+        Some(Err(_)) => Asked::NoAnswer("nobody answered the consent dialog within 30 s".into()),
+    }
+}
+
+/// Wait for `work` while the agent's bodies keep coming: input is dropped, and a monitor switch
+/// is kept in `monitor` for after. `None` when the agent closed the stream first; `work` is
+/// dropped then.
+async fn meanwhile<R: AsyncRead + Unpin, T>(
+    work: impl Future<Output = T>,
+    bodies: &mut Bodies<R>,
+    monitor: &mut u32,
+) -> Option<T> {
+    tokio::pin!(work);
     loop {
         tokio::select! {
-            got = &mut answer => {
-                return match got {
-                    Ok(a) => Asked::Answer(a),
-                    Err(e) => Asked::NoAnswer(format!("consent dialog: {e}")),
-                };
-            }
-            () = &mut timeout => {
-                return Asked::NoAnswer("nobody answered the consent dialog within 30 s".into());
-            }
+            done = &mut work => return Some(done),
             body = bodies.next() => match body {
                 Ok(Some(body)) => {
                     if let Ok(ToHelper::Monitor { id }) = ToHelper::decode(&body) {
                         *monitor = id;
                     }
                 }
-                Ok(None) | Err(_) => return Asked::AgentLeft,
+                Ok(None) | Err(_) => return None,
             },
         }
     }
@@ -793,6 +811,48 @@ mod tests {
             "no dialog with the allow setting"
         );
         assert_eq!(indicator.shown(), vec![DesktopMode::View]);
+    }
+
+    #[tokio::test]
+    async fn the_screen_opens_after_allow_with_the_mode_and_the_setting() {
+        let (mut agent, io) = pair();
+        let mut screen = FakeScreen::two_monitors();
+        let mut sink = FakeSink::default();
+        let (ui, dialog, _) = ui(Script::Answer(Answer::Allow));
+        let test = async {
+            agent
+                .start_with(Consent::Ask, DesktopMode::Control, 1)
+                .await;
+            assert!(matches!(agent.next().await, ToViewer::Screen { .. }));
+            drop(agent);
+        };
+        let (result, ()) = tokio::join!(run_stream(io, fixed(), &mut screen, &mut sink, &ui), test);
+        assert_eq!(result, Ok(()));
+        assert_eq!(dialog.asked(), vec![DesktopMode::Control]);
+        assert_eq!(screen.opened(), vec![(DesktopMode::Control, Consent::Ask)]);
+    }
+
+    #[tokio::test]
+    async fn a_screen_that_refuses_to_open_ends_with_its_reason_and_no_frame() {
+        let (mut agent, io) = pair();
+        let mut screen = FakeScreen::two_monitors();
+        screen.refuse_open(crate::capture::Refused {
+            reason: EndReason::DeniedAtDevice,
+            why: "the portal dialog was cancelled".into(),
+        });
+        let mut sink = FakeSink::default();
+        let (ui, _, indicator) = ui(Script::Answer(Answer::Deny));
+        let test = async {
+            agent.start_with(Consent::Allow, DesktopMode::View, 1).await;
+            assert_eq!(agent.next().await, ToViewer::End(EndReason::DeniedAtDevice));
+        };
+        let (result, ()) = tokio::join!(run_stream(io, fixed(), &mut screen, &mut sink, &ui), test);
+        assert_eq!(result, Err("the portal dialog was cancelled".into()));
+        assert!(
+            indicator.shown().is_empty(),
+            "no indicator without a screen"
+        );
+        assert!(screen.captured().is_empty());
     }
 
     #[tokio::test]
