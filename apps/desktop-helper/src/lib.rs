@@ -5,9 +5,11 @@
 //! viewer's input. It never opens a network socket.
 //!
 //! The core ([`tiler`], [`input`], [`stream`], [`control`], [`consent`], [`desktop`]) needs no
-//! screen and is tested with fakes. The OS parts: X11 on Linux (`x11`), `xcap` and `enigo` on Windows and macOS
-//! (`native`), and the consent dialog and indicator windows ([`ui`], egui on every OS). [`upgrade`]
-//! makes a helper that an upgrade replaced exit, so that its starter runs the new program.
+//! screen and is tested with fakes. [`evdev`] maps keys and mouse buttons to Linux evdev codes
+//! for the Wayland portal (ADR 0028); it needs no OS either. The OS parts: X11 on Linux (`x11`),
+//! `xcap` and `enigo` on Windows and macOS (`native`), and the consent dialog and indicator
+//! windows ([`ui`], egui on every OS). [`upgrade`] makes a helper that an upgrade replaced exit,
+//! so that its starter runs the new program.
 //! [`wayland_consent`] and [`restore_token`] hold the consent rules of the Wayland program (ADR
 //! 0028): the portal dialog, the stored restore token and logind's `LockedHint`.
 
@@ -15,6 +17,7 @@ pub mod capture;
 pub mod consent;
 pub mod control;
 pub mod desktop;
+pub mod evdev;
 pub mod framing;
 pub mod input;
 pub mod keys;
