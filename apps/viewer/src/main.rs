@@ -85,6 +85,7 @@ fn main() -> ExitCode {
     }
     let options = eframe::NativeOptions {
         viewport,
+        renderer: devicemesh_view::renderer(),
         ..Default::default()
     };
     let result = eframe::run_native(

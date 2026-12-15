@@ -11,3 +11,13 @@ pub mod keymap;
 pub mod note;
 pub mod session;
 pub mod trust;
+
+/// The window's renderer. Windows: wgpu on Direct3D 12, which uses WARP (the CPU) when there is no
+/// GPU driver; Windows then offers only OpenGL 1.1 and glow needs 2.0. Elsewhere glow: Mesa's
+/// llvmpipe on Linux and macOS draw OpenGL without a GPU too. The helper chooses the same.
+pub fn renderer() -> eframe::Renderer {
+    #[cfg(windows)]
+    return eframe::Renderer::Wgpu;
+    #[cfg(not(windows))]
+    return eframe::Renderer::Glow;
+}
