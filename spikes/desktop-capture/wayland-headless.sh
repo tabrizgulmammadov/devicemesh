@@ -4,8 +4,11 @@
 # Ubuntu 24.04 packages, run time: sway xdg-desktop-portal xdg-desktop-portal-wlr pipewire
 # wireplumber dbus foot. Build: libpipewire-0.3-dev libclang-dev clang pkg-config.
 # sway itself needs no GPU (wlroots draws with pixman), but xdg-desktop-portal-wlr 0.7.1 fails
-# ScreenCast.Start without a DRM render node (/dev/dri/renderD*), so step 1 needs a GPU or a virtual
-# one (ADR 0028, Spike results). No systemd user session is needed.
+# ScreenCast.Start when screencopy v3 offers no DMA-BUF format ("unable to receive a valid format
+# from wlr_screencopy"), and pixman offers none. So step 1 needs WLR_RENDERER=gles2 on a GPU, or
+# on a virtual one: CI sets WLR_RENDER_DRM_DEVICE to the vkms card node, where Mesa draws with
+# kms_swrast, and loads vgem for the render node that the portal opens (ADR 0028, Spike results).
+# No systemd user session is needed.
 #
 # Usage:
 #   wayland-headless.sh
@@ -122,10 +125,11 @@ EOF
   pids+=($!)
   sleep 1
 
-  if ! compgen -G "/dev/dri/renderD*" >/dev/null; then
-    echo "note: no DRM render node; xdg-desktop-portal-wlr 0.7.1 then fails ScreenCast.Start" \
-      "(wlroots' pixman renderer offers screencopy without DMA-BUF)"
+  if [ "$WLR_RENDERER" = pixman ]; then
+    echo "note: WLR_RENDERER=pixman; xdg-desktop-portal-wlr 0.7.1 then fails ScreenCast.Start" \
+      "(screencopy offers no DMA-BUF format)"
   fi
+  echo "renderer: $WLR_RENDERER, render device: ${WLR_RENDER_DRM_DEVICE:-auto}"
   echo "sway: $(sway --version) on $WAYLAND_DISPLAY, outputs: $(swaymsg -t get_outputs -r | grep -o '"name": "[^"]*"' | cut -d'"' -f4 | tr '\n' ' ')"
   local i
   for i in ScreenCast RemoteDesktop Screenshot; do
@@ -182,7 +186,8 @@ run() {
   chmod 0700 "$XDG_RUNTIME_DIR"
   export XDG_RUNTIME_DIR
   export XDG_CURRENT_DESKTOP=sway XDG_SESSION_TYPE=wayland
-  export WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman WLR_HEADLESS_OUTPUTS=1
+  # WLR_RENDERER and WLR_RENDER_DRM_DEVICE may come from the caller (CI: gles2 on the vkms card node).
+  export WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=${WLR_RENDERER:-pixman} WLR_HEADLESS_OUTPUTS=1
   unset DISPLAY WAYLAND_DISPLAY SWAYSOCK DBUS_SESSION_BUS_ADDRESS
   dbus-run-session -- "$here/wayland-headless.sh" _inner "$chooser" "$@"
 }

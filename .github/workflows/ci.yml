@@ -81,8 +81,16 @@ jobs:
           for _ in $(seq 50); do compgen -G "/dev/dri/renderD*" >/dev/null && break; sleep 0.1; done
           ls -l /dev/dri
           sudo chmod a+rw /dev/dri/*
+          # xdg-desktop-portal-wlr needs a DMA-BUF format from screencopy, so sway draws with gles2
+          # (Mesa kms_swrast) on the vkms card node; pixman offers none (run of #179, 2026-12-15).
+          for c in /sys/class/drm/card*; do
+            [ "$(basename "$(readlink -f "$c/device/driver")")" = vkms ] && echo "WLR_RENDER_DRM_DEVICE=/dev/dri/$(basename "$c")" >> "$GITHUB_ENV"
+          done
+          grep WLR_RENDER_DRM_DEVICE "$GITHUB_ENV"
       - name: Headless sway, ScreenCast with and without a restore token, RemoteDesktop refused
         working-directory: spikes/desktop-capture
+        env:
+          WLR_RENDERER: gles2
         run: ./wayland-headless.sh
 
   deny:
