@@ -40,6 +40,7 @@ If both state files fail:
 ### Journal
 
 - A torn last line (no newline, or a CRC mismatch) is cut off at start. Earlier lines stay.
+- A failed append (for example on a full disk, which can take the first part of a line) is cut back to the length before it, so the next record never follows a broken line (2026-12-15, `crates/store/tests/disk_full.rs`).
 - The journal rotates at 1 MiB. Keep two old files. Before a file is deleted, the data still needed is copied into a new snapshot record at the start of the current journal: command IDs of the last 7 days, and on the bot, the owner binding and the authorization state of each device.
 
 ### Paths

@@ -50,6 +50,11 @@ async fn start_agent_with(power: fn(Op) -> Result<(), String>, window_ms: u64) -
 
 /// A device identity paired to a new controller key, in a new directory.
 fn paired() -> (SigningKey, OwnerId, Paths) {
+    paired_in(temp_dir())
+}
+
+/// [`paired`] in `dir`.
+fn paired_in(dir: std::path::PathBuf) -> (SigningKey, OwnerId, Paths) {
     let controller = generate_signing_key().unwrap();
     let owner_id = OwnerId::new();
     let code = PairingCode {
@@ -59,7 +64,7 @@ fn paired() -> (SigningKey, OwnerId, Paths) {
         controller_key: controller.verifying_key(),
         expires_at: now_ms() + 600_000,
     };
-    let paths = Paths::new(temp_dir());
+    let paths = Paths::new(dir);
     pair(
         &paths,
         PairInput {
@@ -284,6 +289,156 @@ async fn command_runs_once_and_is_journaled_before_it_runs() {
         .collect();
     assert_eq!(recs.len(), 2, "one accepted and one done record: {journal}");
     assert!(recs[0].contains("\"accepted\"") && recs[1].contains("\"done\""));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_cut_by_an_agent_crash_is_uncertain_and_never_runs_again() {
+    let s = start_agent().await;
+    let ep = dial::bind(&s.controller, None).await.unwrap();
+    let id = CommandId::new();
+    ask(&s, &s.target, &ep, Op::Uptime, id, &[]).await;
+
+    // The process died after the `accepted` record and before `done` (ADR 0006): drop that line.
+    let ops = std::fs::read_to_string(s.paths.ops()).unwrap();
+    let id_text = id.to_string();
+    let kept: String = ops
+        .split_inclusive('\n')
+        .filter(|l| !(l.contains(&id_text) && l.contains("\"done\"")))
+        .collect();
+    assert_eq!(
+        ops.len() - kept.len(),
+        ops.lines().last().unwrap().len() + 1
+    );
+    std::fs::write(s.paths.ops(), &kept).unwrap();
+
+    // A new agent process on the same files. The same command ID again: no second run.
+    let target = run_agent(&s.paths, |_| Err("test: no OS call".into()), 60_000).await;
+    let ep = dial::bind(&s.controller, None).await.unwrap();
+    for _ in 0..2 {
+        let again = ask(&s, &target, &ep, Op::Uptime, id, &[]).await;
+        assert_eq!(again.result.state, OpState::Uncertain);
+        assert_eq!(again.result.command_id, id);
+    }
+    let ops = std::fs::read_to_string(s.paths.ops()).unwrap();
+    let records: Vec<&str> = ops.lines().filter(|l| l.contains(&id_text)).collect();
+    assert_eq!(records.len(), 1, "only the first `accepted`: {ops}");
+    assert!(records[0].contains("\"accepted\""));
+}
+
+/// A 1 MiB tmpfs at a new directory, unmounted on drop (Linux, root).
+#[cfg(target_os = "linux")]
+struct Tmpfs(std::path::PathBuf);
+
+#[cfg(target_os = "linux")]
+impl Tmpfs {
+    fn new() -> Self {
+        let dir = temp_dir();
+        std::fs::create_dir_all(&dir).unwrap();
+        let ok = std::process::Command::new("mount")
+            .args(["-t", "tmpfs", "-o", "size=1m", "tmpfs"])
+            .arg(&dir)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "mount needs root");
+        Self(dir)
+    }
+
+    /// Fill every free block. Removing the returned file frees them again.
+    fn fill(&self) -> std::path::PathBuf {
+        use std::io::Write;
+        let p = self.0.join("filler");
+        let mut f = std::fs::File::create(&p).unwrap();
+        while f.write_all(&[0u8; 4096]).is_ok() {}
+        p
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for Tmpfs {
+    fn drop(&mut self) {
+        // Lazy: the agent tasks of the test may still hold files open.
+        let _ = std::process::Command::new("umount")
+            .arg("-l")
+            .arg(&self.0)
+            .status();
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs root: mounts a tmpfs"]
+async fn a_full_disk_gives_no_result_and_the_agent_answers_again_when_space_returns() {
+    let disk = Tmpfs::new();
+    let (controller, owner_id, paths) = paired_in(disk.0.clone());
+    let (target, _agent) = run_agent_ep(&paths, |_| Err("test: no OS call".into()), 60_000).await;
+    let s = Setup {
+        controller,
+        owner_id,
+        target: clone_target(&target),
+        paths,
+        agent: None,
+    };
+    let ep = dial::bind(&s.controller, None).await.unwrap();
+    let ok = |a: &dial::Answer| matches!(a.result.state, OpState::Completed { output: Some(_) });
+    assert!(ok(&ask(
+        &s,
+        &target,
+        &ep,
+        Op::Uptime,
+        CommandId::new(),
+        &[]
+    )
+    .await));
+
+    let filler = disk.fill();
+    let id = CommandId::new();
+    let full = dial::run(
+        &ep,
+        &s.controller,
+        s.owner_id,
+        &target,
+        Op::Uptime,
+        id,
+        &[],
+        now_ms,
+    )
+    .await;
+    assert!(
+        full.is_err(),
+        "no result without a journal or state write: {full:?}"
+    );
+
+    // Space returns: the same process answers, and a new process opens every file.
+    std::fs::remove_file(filler).unwrap();
+    assert!(ok(&ask(
+        &s,
+        &target,
+        &ep,
+        Op::Uptime,
+        CommandId::new(),
+        &[]
+    )
+    .await));
+    let target = run_agent(&s.paths, |_| Err("test: no OS call".into()), 60_000).await;
+    let ep = dial::bind(&s.controller, None).await.unwrap();
+    assert!(ok(&ask(
+        &s,
+        &target,
+        &ep,
+        Op::Uptime,
+        CommandId::new(),
+        &[]
+    )
+    .await));
+    let again = ask(&s, &target, &ep, Op::Uptime, id, &[]).await;
+    assert!(
+        matches!(
+            again.result.state,
+            OpState::Uncertain | OpState::Completed { .. }
+        ),
+        "a command cut by the full disk is uncertain, or it never reached the journal: {again:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

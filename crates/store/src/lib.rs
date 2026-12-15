@@ -211,9 +211,23 @@ impl Journal {
     }
 
     /// Append one record and flush it to disk before returning.
+    /// A failed append leaves the file as it was: a full disk can take the first part of a line,
+    /// and the next record after it would make the journal damaged in the middle.
     pub fn append(&mut self, record: &impl Serialize) -> Result<(), StoreError> {
-        self.file.write_all(&encode_line(record)?)?;
-        self.file.sync_data()?;
+        let line = encode_line(record)?;
+        let len = self.file.metadata()?.len();
+        if let Err(e) = self
+            .file
+            .write_all(&line)
+            .and_then(|()| self.file.sync_data())
+        {
+            // A separate write handle: Windows refuses set_len on an append-only handle.
+            let _ = OpenOptions::new()
+                .write(true)
+                .open(&self.path)
+                .and_then(|f| f.set_len(len));
+            return Err(e.into());
+        }
         Ok(())
     }
 

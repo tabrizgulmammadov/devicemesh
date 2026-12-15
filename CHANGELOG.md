@@ -47,6 +47,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 ### Fixed
 
 - Remote desktop: the agent no longer breaks a session when viewer input arrives while a large frame from the helper is half read. It keeps partly read messages in a buffer.
+- Agent and bot: a disk that was full for a moment no longer leaves a journal that stops the next start with "damaged at line N". A full disk could take the first part of a journal line; the next record then followed the broken part, so `ops.jsonl`, `outbox.jsonl` or the bot's `journal.jsonl` was damaged in the middle. A failed write is now cut back, and the record is reported as not written.
 - Viewer: a `devicemesh-view://` link that arrives during a session and fails its check (changed, signed by another bot key, or expired) now says why. Before, the session screen had no place for the note, so nothing seemed to happen. A bar under the toolbar shows the note until you press Dismiss; the remote screen is drawn below it, so clicks still land where they point.
 
 ## [0.1.1] - 2026-12-14
