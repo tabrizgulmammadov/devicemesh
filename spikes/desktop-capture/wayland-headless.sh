@@ -78,7 +78,7 @@ EOF
   sway -c "$XDG_RUNTIME_DIR/sway.conf" >"$log/sway.log" 2>&1 &
   pids+=($!)
   local sway_pid=$!
-  wait_for 10 sway compgen -G "$XDG_RUNTIME_DIR/wayland-*[0-9]"
+  wait_for 10 sway compgen -G "$XDG_RUNTIME_DIR/wayland-*[0-9]" || { tail -n 30 "$log/sway.log" >&2; return 1; }
   WAYLAND_DISPLAY=$(basename "$(compgen -G "$XDG_RUNTIME_DIR/wayland-*[0-9]" | head -n1)")
   export WAYLAND_DISPLAY
   wait_for 10 "sway IPC" compgen -G "$XDG_RUNTIME_DIR/sway-ipc.*.sock"
