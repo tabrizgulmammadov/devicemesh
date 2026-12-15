@@ -262,9 +262,9 @@ Other findings:
 - In the spike, `xcap` turns on ashpd's `async-io` feature, and ashpd refuses `async-io` and `tokio` together, so the spike uses `async-io` with `zbus::block_on`. The Wayland program has no `xcap` on Linux, so `tokio` stays the plan there. The PipeWire loop runs on the main thread, because some `pipewire` 0.10.1 calls assert the thread named "main".
 - The spike's lock file gains no package (`ashpd` and `pipewire` were there through `xcap`). The main workspace, its `Cargo.lock` and `cargo deny check` are unchanged.
 
-### A CI job (not added; for a later step)
+### A CI job
 
-- Runner: it needs a DRM render node (`/dev/dri/renderD*`) for `xdg-desktop-portal-wlr` 0.7.1. Whether GitHub's `ubuntu-24.04` runner has one, or can get one with `sudo modprobe vkms`, is not verified. Without one, `wayland-headless.sh` prints a note and exits 1 at step 1, as here.
+- Runner: `xdg-desktop-portal-wlr` 0.7.1 needs a DMA-BUF format from screencopy. Added as `wayland-headless` in `ci.yml`, first passed in run 49514240317 (PR #182, 2026-12-15): `ubuntu-24.04`, `sudo modprobe vkms`, sway on the drm backend on the vkms card with gles2 (llvmpipe), so xdpw offers RGBx in shared memory (docs/TESTING.md, Wayland). Without a DRM device, `wayland-headless.sh` prints a note and exits 1 at step 1, as here.
 - Packages: `sudo apt-get install -y --no-install-recommends sway xdg-desktop-portal xdg-desktop-portal-wlr pipewire wireplumber dbus foot libpipewire-0.3-dev libclang-dev clang pkg-config libwayland-dev libxkbcommon-dev libegl-dev libgbm-dev libxdo-dev`. The last five are for `xcap` and `enigo`, which the spike also builds. Here `apt-get` took 16 s, with `clang` and `libpipewire-0.3-dev` already installed.
 - Command: `cd spikes/desktop-capture && ./wayland-headless.sh`. It builds the example (84 s cold here) and runs three steps in about 8 s, each in a new D-Bus session with a new compositor, PipeWire and portal: (1) ScreenCast with `persist_mode = 2` and no chooser; (2) the same with the restore token and a chooser that records each call, which must not be called; (3) `--remote-desktop`, which must fail with the RemoteDesktop error. Exit code 0 only if all three hold. Logs stay in the folder it prints.
 - Not tried: running it as a non-root user (the container ran as root), and on arm64.

@@ -4,13 +4,16 @@
 # Ubuntu 24.04 packages, run time: sway xdg-desktop-portal xdg-desktop-portal-wlr pipewire
 # wireplumber dbus foot. Build: libpipewire-0.3-dev libclang-dev clang pkg-config.
 # sway itself needs no GPU (wlroots draws with pixman), but xdg-desktop-portal-wlr 0.7.1 fails
-# ScreenCast.Start without a DRM render node (/dev/dri/renderD*), so step 1 needs a GPU or a virtual
-# one (ADR 0028, Spike results). No systemd user session is needed.
+# ScreenCast.Start when screencopy v3 offers no DMA-BUF format ("unable to receive a valid format
+# from wlr_screencopy"), and pixman offers none. So step 1 needs WLR_RENDERER=gles2 on a GPU, or
+# on a virtual one: CI runs sway with WLR_BACKENDS=drm on the vkms card (LIBSEAT_BACKEND=noop,
+# WLR_DRM_DEVICES, WL_OUTPUT the card's connector), where Mesa draws with kms_swrast (ci.yml).
+# No systemd user session is needed.
 #
 # Usage:
 #   wayland-headless.sh
 #       Build the example and run the measurements (exit code 1 if one fails):
-#       1. ScreenCast with persist_mode 2, xdg-desktop-portal-wlr picks HEADLESS-1 (no chooser).
+#       1. ScreenCast with persist_mode 2, xdg-desktop-portal-wlr picks $WL_OUTPUT (no chooser).
 #       2. The same with the restore token in a new D-Bus session, compositor and portal, and a
 #          chooser that records each call: it must not be called.
 #       3. RemoteDesktop: expected to fail, wlroots has no RemoteDesktop portal.
@@ -69,13 +72,15 @@ inner() { # Runs inside dbus-run-session.
   }
   trap cleanup EXIT
 
-  cat >"$XDG_RUNTIME_DIR/sway.conf" <<'EOF'
-output HEADLESS-1 mode 1920x1080@60Hz
-EOF
+  if [ "$WLR_BACKENDS" = headless ]; then
+    echo "output $WL_OUTPUT mode 1920x1080@60Hz" >"$XDG_RUNTIME_DIR/sway.conf"
+  else
+    : >"$XDG_RUNTIME_DIR/sway.conf" # a real output keeps its preferred mode
+  fi
   sway -c "$XDG_RUNTIME_DIR/sway.conf" >"$log/sway.log" 2>&1 &
   pids+=($!)
   local sway_pid=$!
-  wait_for 10 sway compgen -G "$XDG_RUNTIME_DIR/wayland-*[0-9]"
+  wait_for 10 sway compgen -G "$XDG_RUNTIME_DIR/wayland-*[0-9]" || { tail -n 30 "$log/sway.log" >&2; return 1; }
   WAYLAND_DISPLAY=$(basename "$(compgen -G "$XDG_RUNTIME_DIR/wayland-*[0-9]" | head -n1)")
   export WAYLAND_DISPLAY
   wait_for 10 "sway IPC" compgen -G "$XDG_RUNTIME_DIR/sway-ipc.*.sock"
@@ -101,10 +106,10 @@ chooser_type=dmenu
 chooser_cmd=sh -c 'echo called >>"$WL_WORK/chooser-calls"; head -n1'
 EOF
   else
-    cat >"$conf" <<'EOF'
+    cat >"$conf" <<EOF
 [screencast]
 chooser_type=none
-output_name=HEADLESS-1
+output_name=$WL_OUTPUT
 EOF
   fi
   # xdg-desktop-portal-wlr 0.7.1 returns a restore token only with this set
@@ -122,10 +127,11 @@ EOF
   pids+=($!)
   sleep 1
 
-  if ! compgen -G "/dev/dri/renderD*" >/dev/null; then
-    echo "note: no DRM render node; xdg-desktop-portal-wlr 0.7.1 then fails ScreenCast.Start" \
-      "(wlroots' pixman renderer offers screencopy without DMA-BUF)"
+  if [ "$WLR_RENDERER" = pixman ]; then
+    echo "note: WLR_RENDERER=pixman; xdg-desktop-portal-wlr 0.7.1 then fails ScreenCast.Start" \
+      "(screencopy offers no DMA-BUF format)"
   fi
+  echo "backend: $WLR_BACKENDS ${WLR_DRM_DEVICES:-}, renderer: $WLR_RENDERER, output: $WL_OUTPUT"
   echo "sway: $(sway --version) on $WAYLAND_DISPLAY, outputs: $(swaymsg -t get_outputs -r | grep -o '"name": "[^"]*"' | cut -d'"' -f4 | tr '\n' ' ')"
   local i
   for i in ScreenCast RemoteDesktop Screenshot; do
@@ -182,7 +188,10 @@ run() {
   chmod 0700 "$XDG_RUNTIME_DIR"
   export XDG_RUNTIME_DIR
   export XDG_CURRENT_DESKTOP=sway XDG_SESSION_TYPE=wayland
-  export WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman WLR_HEADLESS_OUTPUTS=1
+  # The caller may set WLR_BACKENDS, WLR_RENDERER, WLR_DRM_DEVICES and WL_OUTPUT. CI runs sway on
+  # the drm backend on the vkms card, whose output is Virtual-1.
+  export WLR_BACKENDS=${WLR_BACKENDS:-headless} WLR_LIBINPUT_NO_DEVICES=1 \
+    WLR_RENDERER=${WLR_RENDERER:-pixman} WLR_HEADLESS_OUTPUTS=1 WL_OUTPUT=${WL_OUTPUT:-HEADLESS-1}
   unset DISPLAY WAYLAND_DISPLAY SWAYSOCK DBUS_SESSION_BUS_ADDRESS
   dbus-run-session -- "$here/wayland-headless.sh" _inner "$chooser" "$@"
 }

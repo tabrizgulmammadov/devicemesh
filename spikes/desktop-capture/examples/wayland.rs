@@ -350,7 +350,7 @@ mod linux {
         .map_err(|e| format!("pod: {e:?}"))
     }
 
-    /// EnumFormat: raw video in one of `formats` (BGRx first), any size, at most `fps` frames
+    /// EnumFormat: raw video in one of `formats` (BGRx first; a GL renderer may give only RGBx), any size, at most `fps` frames
     /// a second. No modifier is offered, so the producer has no reason to pick DMA-BUF.
     fn format_pod(fps: u32, formats: &[VideoFormat]) -> Result<Vec<u8>> {
         pod(spa::pod::object!(
@@ -540,7 +540,10 @@ mod linux {
             .register()
             .map_err(|e| format!("pw listener: {e}"))?;
 
-        let format = format_pod(o.fps, &[VideoFormat::BGRx, VideoFormat::BGRA])?;
+        let format = format_pod(
+            o.fps,
+            &[VideoFormat::BGRx, VideoFormat::BGRA, VideoFormat::RGBx, VideoFormat::RGBA],
+        )?;
         let format = Pod::from_bytes(&format).ok_or("format pod")?;
         stream
             .connect(
