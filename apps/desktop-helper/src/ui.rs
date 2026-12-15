@@ -1,6 +1,7 @@
-//! The real consent dialog and indicator: small always-on-top windows drawn with egui (`eframe`
-//! with OpenGL through `glow`, the same stack as the viewer, so no new crate and no system
-//! package at build time).
+//! The real consent dialog and indicator: small always-on-top windows drawn with egui (`eframe`,
+//! the same stack as the viewer; no system package at build time). Linux and macOS draw with
+//! OpenGL through `glow`, Windows with `wgpu` on Direct3D 12, so a PC without a GPU draws on the
+//! CPU everywhere ([`renderer`]).
 //!
 //! All windows of a process share one event loop, and on macOS it must run on the main thread.
 //! So the helper runs [`UiLoop::run`] on its main thread and the agent connection on another
@@ -188,7 +189,54 @@ fn options(size: [f32; 2], title: &str, centered: bool) -> eframe::NativeOptions
     eframe::NativeOptions {
         viewport,
         centered,
+        renderer: renderer(),
         ..Default::default()
+    }
+}
+
+/// Windows: wgpu on Direct3D 12, which uses WARP (the CPU) when there is no GPU driver; Windows
+/// then offers only OpenGL 1.1 and glow needs 2.0. Elsewhere glow: Mesa's llvmpipe on Linux and
+/// macOS draw OpenGL without a GPU too.
+fn renderer() -> eframe::Renderer {
+    #[cfg(windows)]
+    return eframe::Renderer::Wgpu;
+    #[cfg(not(windows))]
+    return eframe::Renderer::Glow;
+}
+
+/// Open a window like the consent dialog, draw `frames` frames and close it: whether this PC can
+/// show the helper's windows at all (CI runs it on Windows runners, which have no GPU). Returns
+/// the frames drawn. Call it on the main thread.
+pub fn check_window(frames: u32) -> Result<u32, String> {
+    let drawn = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let app = Check {
+        frames,
+        drawn: drawn.clone(),
+    };
+    open(
+        options([440.0, 170.0], "DeviceMesh: window check", true),
+        Box::new(app),
+    )?;
+    Ok(drawn.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+struct Check {
+    frames: u32,
+    drawn: std::sync::Arc<std::sync::atomic::AtomicU32>,
+}
+
+impl eframe::App for Check {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        ui.label("DeviceMesh window check");
+        let n = self
+            .drawn
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            + 1;
+        if n >= self.frames {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        } else {
+            ui.ctx().request_repaint();
+        }
     }
 }
 

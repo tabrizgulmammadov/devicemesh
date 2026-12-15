@@ -48,6 +48,11 @@ enigo = { version = "0.6.1", default-features = false }
 # Windows: following the input desktop (ADR 0027 point 2). The FFI stays in that crate, the only
 # one allowed `unsafe`.
 [target.'cfg(windows)'.dependencies]
+# Windows draws with wgpu on Direct3D 12, not glow: without a GPU driver Windows offers only
+# OpenGL 1.1 ("egui_glow requires opengl 2.0+" on the CI runner, PR #184), and Direct3D 12 falls
+# back to WARP, which draws on the CPU. Only the dx12 backend is built.
+eframe = { version = "0.38.0", default-features = false, features = ["wgpu_no_default_features"] }
+wgpu = { version = "30.0.2", default-features = false, features = ["dx12"] }
 devicemesh-winsession = { version = "0.1.4", path = "../../crates/winsession" }
 
 [features]
