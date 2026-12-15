@@ -331,6 +331,11 @@ impl Capturer for WaylandScreen {
     fn capture(&mut self, id: u32) -> Result<Frame, String> {
         let link = self.link.borrow();
         let live = link.as_ref().ok_or("no portal session")?;
+        // The desktop ended the session (the person at the device stopped sharing): PipeWire
+        // may only pause the stream then, so the last frame would show on forever.
+        if live.commands.is_closed() {
+            return Err("the portal session ended".into());
+        }
         let index = live
             .placed
             .iter()
@@ -567,6 +572,18 @@ mod tests {
             },
             rx,
         )
+    }
+
+    #[test]
+    fn capture_fails_once_the_desktop_ended_the_portal_session() {
+        let placed = place(&[stream(50, Some((0, 0)), Some((8, 6)))]);
+        let (input, rx) = live_input(placed);
+        let backend = Wayland::new(Arc::new(NoTokenFolder), None);
+        let mut screen = backend.screen(input.link.clone());
+        // The session thread is gone (the desktop closed the session), the stream still runs.
+        drop(rx);
+        let e = screen.capture(0).unwrap_err();
+        assert!(e.contains("portal session ended"), "{e}");
     }
 
     #[test]

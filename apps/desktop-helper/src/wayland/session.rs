@@ -4,6 +4,8 @@
 //! sender. The thread answers once with what the portal granted, then sends each input event to
 //! the portal in order, and ends the portal session when the sender is dropped: at the end of the
 //! stream, or while the desktop's dialog still shows when the agent closed the stream first.
+//! When the desktop ends the session itself (the person at the device stops sharing), the
+//! thread ends too, and the stream sees the sender closed.
 //! Input never waits for D-Bus on the stream's thread, and the stream's runtime never blocks on
 //! the dialog.
 
@@ -69,7 +71,18 @@ pub(crate) async fn serve<P: PortalCalls>(
             if reply.send(Ok(granted)).is_ok() {
                 let mut failures = 0u64;
                 let mut down = Down::default();
-                while let Some(command) = commands.recv().await {
+                let mut ended = false;
+                let closed = portal.closed();
+                tokio::pin!(closed);
+                loop {
+                    let command = tokio::select! {
+                        command = commands.recv() => command,
+                        () = &mut closed => {
+                            ended = true;
+                            None
+                        }
+                    };
+                    let Some(command) = command else { break };
                     down.note(&command);
                     if let Err(e) = portal.input(command).await {
                         // The first failure and then one in a hundred: input comes many times a
@@ -83,6 +96,12 @@ pub(crate) async fn serve<P: PortalCalls>(
                 // A key left down would repeat in the focused window after the viewer is gone
                 // (Wayland clients repeat keys themselves), and whether the desktop releases it
                 // when the session closes is not known for every backend.
+                if ended {
+                    // Nothing to release or close. Returning drops `commands`, which the stream
+                    // sees (`Commands::is_closed`).
+                    log("portal: the desktop ended the session");
+                    return;
+                }
                 for command in down.releases() {
                     let _ = portal.input(command).await;
                 }
@@ -150,10 +169,12 @@ mod tests {
     }
 
     /// Records its calls; `start` answers with `answer`, or waits forever when it is `None`.
+    /// `ended` ends the session from the desktop's side.
     #[derive(Clone)]
     struct Fake {
         calls: Arc<Mutex<Vec<Call>>>,
         answer: Option<Result<(), PortalError>>,
+        ended: Arc<tokio::sync::Notify>,
     }
 
     impl Fake {
@@ -161,6 +182,7 @@ mod tests {
             Self {
                 calls: Arc::default(),
                 answer,
+                ended: Arc::default(),
             }
         }
 
@@ -190,13 +212,17 @@ mod tests {
             }
         }
 
-        async fn input(&mut self, command: Command) -> Result<(), String> {
+        async fn input(&self, command: Command) -> Result<(), String> {
             self.calls.lock().unwrap().push(Call::Input(command));
             Ok(())
         }
 
         async fn close(&mut self) {
             self.calls.lock().unwrap().push(Call::Close);
+        }
+
+        async fn closed(&self) {
+            self.ended.notified().await;
         }
     }
 
@@ -312,6 +338,27 @@ mod tests {
                 Call::Close,
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn a_session_the_desktop_ended_ends_the_thread_and_the_stream_sees_it() {
+        let fake = Fake::new(Some(Ok(())));
+        let (tx, rx) = mpsc::unbounded_channel();
+        let (reply, granted): (Reply, _) = oneshot::channel();
+        let request = request(DesktopMode::View);
+        let stream = async {
+            granted.await.unwrap().unwrap();
+            assert!(!tx.is_closed());
+            // The person at the device stops sharing in the desktop's own sign.
+            fake.ended.notify_one();
+            tx.closed().await;
+        };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(serve(fake.clone(), &request, reply, rx), stream)
+        })
+        .await
+        .expect("the thread ends while the stream still holds its sender");
+        assert_eq!(fake.calls().first(), Some(&Call::Start(DesktopMode::View)));
     }
 
     #[tokio::test]
