@@ -85,6 +85,7 @@ jobs:
           # (Mesa kms_swrast) on the vkms card node; pixman offers none (run of #179, 2026-12-15).
           # vkms has no driver link on newer kernels (a faux device), so match its device path.
           for c in /sys/class/drm/card[0-9]*; do
+            case $(basename "$c") in *-*) continue ;; esac # a connector, such as card0-Virtual-1
             dev=$(readlink -f "$c/device")
             echo "$(basename "$c"): $dev"
             case $dev in *vkms*) echo "WLR_RENDER_DRM_DEVICE=/dev/dri/$(basename "$c")" >> "$GITHUB_ENV" ;; esac
