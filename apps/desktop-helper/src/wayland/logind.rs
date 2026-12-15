@@ -12,9 +12,9 @@
 
 use crate::wayland_consent::LockedHint;
 use ashpd::zbus;
+use std::future::Future;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
-use std::thread::JoinHandle;
 use std::time::Duration;
 use tokio::sync::oneshot;
 
@@ -25,19 +25,30 @@ pub const FIRST_READ: Duration = Duration::from_secs(2);
 
 type Latest = Arc<Mutex<Result<bool, String>>>;
 
-/// Reads `LockedHint` on its own thread until dropped.
+/// Reads `LockedHint` on its own thread until dropped. Dropping it never waits for the thread:
+/// it drops `_stop`, which ends the read where it waits (also a D-Bus call to a system bus that
+/// does not answer), and the thread ends on its own.
 pub struct Logind {
     latest: Latest,
-    stop: Option<oneshot::Sender<()>>,
-    thread: Option<JoinHandle<()>>,
+    _stop: oneshot::Sender<()>,
 }
 
 impl Logind {
     /// Start reading the session `id` (`None`: logind's `auto` session) and wait for the first
     /// read, at most [`FIRST_READ`].
     pub fn start(id: Option<String>) -> Self {
+        Self::spawn(move |latest, first| async move { poll(id, &latest, first).await })
+    }
+
+    /// Run `read` on the thread until the value is dropped; `read` sets the latest value and
+    /// sends on `first` after each read.
+    fn spawn<R, F>(read: R) -> Self
+    where
+        R: FnOnce(Latest, mpsc::Sender<()>) -> F + Send + 'static,
+        F: Future<Output = ()>,
+    {
         let latest: Latest = Arc::new(Mutex::new(Err("LockedHint not read yet".into())));
-        let (stop, stopped) = oneshot::channel();
+        let (stop, stopped) = oneshot::channel::<()>();
         let (first, first_read) = mpsc::channel();
         let shared = latest.clone();
         let thread = std::thread::Builder::new()
@@ -47,24 +58,26 @@ impl Logind {
                     .enable_all()
                     .build()
                 {
-                    Ok(rt) => rt.block_on(poll(id, &shared, first, stopped)),
+                    // A read that waits on the bus ends at the stop too.
+                    Ok(rt) => rt.block_on(async {
+                        tokio::select! {
+                            () = read(shared, first) => {}
+                            _ = stopped => {}
+                        }
+                    }),
                     Err(e) => set(&shared, Err(format!("logind runtime: {e}"))),
                 }
             });
-        let thread = match thread {
-            Ok(t) => {
+        // The thread is not joined (see `Logind`).
+        match thread {
+            Ok(_) => {
                 let _ = first_read.recv_timeout(FIRST_READ);
-                Some(t)
             }
-            Err(e) => {
-                set(&latest, Err(format!("logind thread: {e}")));
-                None
-            }
-        };
+            Err(e) => set(&latest, Err(format!("logind thread: {e}"))),
+        }
         Self {
             latest,
-            stop: Some(stop),
-            thread,
+            _stop: stop,
         }
     }
 }
@@ -78,29 +91,13 @@ impl LockedHint for Logind {
     }
 }
 
-impl Drop for Logind {
-    fn drop(&mut self) {
-        if let Some(stop) = self.stop.take() {
-            let _ = stop.send(());
-        }
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
-        }
-    }
-}
-
 fn set(latest: &Latest, value: Result<bool, String>) {
     if let Ok(mut l) = latest.lock() {
         *l = value;
     }
 }
 
-async fn poll(
-    id: Option<String>,
-    latest: &Latest,
-    first: mpsc::Sender<()>,
-    mut stop: oneshot::Receiver<()>,
-) {
+async fn poll(id: Option<String>, latest: &Latest, first: mpsc::Sender<()>) {
     let mut session = None;
     loop {
         if session.is_none() {
@@ -121,10 +118,7 @@ async fn poll(
             set(latest, read);
         }
         let _ = first.send(());
-        tokio::select! {
-            () = tokio::time::sleep(POLL) => {}
-            _ = &mut stop => return,
-        }
+        tokio::time::sleep(POLL).await;
     }
 }
 
@@ -151,4 +145,48 @@ async fn proxy(id: Option<&str>) -> zbus::Result<zbus::Proxy<'static>> {
         .cache_properties(zbus::proxy::CacheProperties::No)
         .build()
         .await
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn dropping_the_reader_never_waits_for_a_read_that_hangs() {
+        // A read that blocks its thread, as a system bus that never answers could.
+        let mut reader = Logind::spawn(|latest, first| async move {
+            set(&latest, Ok(false));
+            let _ = first.send(());
+            std::thread::sleep(Duration::from_secs(30));
+        });
+        assert_eq!(reader.locked(), Ok(false));
+        let (done, dropped) = mpsc::channel();
+        let started = Instant::now();
+        std::thread::spawn(move || {
+            drop(reader);
+            let _ = done.send(());
+        });
+        dropped
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the stream's thread is not held by the reader");
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn the_reader_stops_while_it_waits_on_the_bus() {
+        let (ended, ended_rx) = mpsc::channel::<()>();
+        let reader = Logind::spawn(move |_, first| async move {
+            let _ended = ended;
+            let _ = first.send(());
+            std::future::pending::<()>().await;
+        });
+        drop(reader);
+        // The read's future is dropped at the stop, so the thread ends.
+        assert_eq!(
+            ended_rx.recv_timeout(Duration::from_secs(5)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
+    }
 }
