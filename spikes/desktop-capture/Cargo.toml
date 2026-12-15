@@ -1,6 +1,8 @@
 # ADR 0026 step 1: measure screen capture, tile diff, zstd and input.
+# ADR 0028 step 1: the Wayland portal and PipeWire (examples/wayland.rs, Linux only).
 # Outside the main workspace, so CI and the main Cargo.lock stay as they are.
 # Run: cargo run --release --example spike (Linux needs an X server).
+# Wayland: cargo run --release --example wayland (see wayland-headless.sh).
 [package]
 name = "desktop-capture-spike"
 version = "0.0.0"
@@ -14,6 +16,11 @@ publish = false
 xcap = "0.10.1"
 enigo = "0.6.1"
 zstd = "0.14.5"
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# async-io, not tokio: xcap (above) turns on ashpd's async-io on Linux, and ashpd refuses both.
+ashpd = { version = "0.14.3", default-features = false, features = ["async-io", "screencast", "remote_desktop"] }
+pipewire = "0.10.1"
 
 [lints.rust]
 unsafe_code = "forbid"
