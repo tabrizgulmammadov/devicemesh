@@ -5,3 +5,4 @@
 *.plist text eol=lf
 # Signed test fixtures must keep their exact bytes, or the signatures fail on Windows.
 crates/release/tests/fixtures/** -text
+apps/telegram-bot/tests/fixtures/selfupdate/** -text
