@@ -3,26 +3,121 @@
 //! The stream opens it when the agent starts the stream ([`open`]) and holds the command
 //! sender. The thread answers once with what the portal granted, then sends each input event to
 //! the portal in order, and ends the portal session when the sender is dropped: at the end of the
-//! stream, or while the desktop's dialog still shows when the agent closed the stream first.
+//! stream, or while the desktop's dialog still shows when the agent closed the stream first or
+//! nobody answered the dialog in time (the start is dropped then). It calls the portal's
+//! `Session.Close` in each of these cases, also for a session whose start never finished.
 //! When the desktop ends the session itself (the person at the device stops sharing), the
 //! thread ends too, and the stream sees the sender closed.
 //! Input never waits for D-Bus on the stream's thread, and the stream's runtime never blocks on
 //! the dialog.
 
+use super::pipewire::Throttled;
 use super::portal::{Ashpd, Command, Granted, PortalCalls};
 use crate::log;
 use crate::wayland_consent::{PortalError, Request};
-use std::collections::BTreeSet;
-use tokio::sync::{mpsc, oneshot};
+use std::collections::{BTreeSet, VecDeque};
+use std::time::Instant;
+use tokio::sync::mpsc::{self, error::TrySendError};
+use tokio::sync::oneshot;
 
-/// Sends input to the portal session; dropping it ends the session.
-pub type Commands = mpsc::UnboundedSender<Command>;
+/// The most input events the portal thread is behind by.
+pub const QUEUE: usize = 256;
+
+/// The portal session ended.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Ended;
+
+/// Sends input to the portal session without waiting; dropping it ends the session.
+///
+/// The queue to the portal thread holds at most [`QUEUE`] events. While it is full, an event
+/// waits here only if losing it would harm: the newest pointer motion (a newer one replaces the
+/// one that waits last), and every key and button release, so that no key stays down. Presses
+/// and wheel steps are dropped then. What waits goes first, at the next event or
+/// [`Commands::flush`], which the screen calls each frame.
+pub struct Commands {
+    tx: mpsc::Sender<Command>,
+    waiting: VecDeque<Command>,
+    dropped: Throttled,
+}
+
+impl Commands {
+    /// A sender and the portal thread's end of a queue of `capacity` events.
+    pub fn channel(capacity: usize) -> (Self, mpsc::Receiver<Command>) {
+        let (tx, rx) = mpsc::channel(capacity);
+        let commands = Self {
+            tx,
+            waiting: VecDeque::new(),
+            dropped: Throttled::default(),
+        };
+        (commands, rx)
+    }
+
+    /// Queue `command` for the portal, never waiting.
+    pub fn send(&mut self, command: Command) -> Result<(), Ended> {
+        self.flush()?;
+        let command = if self.waiting.is_empty() {
+            match self.tx.try_send(command) {
+                Ok(()) => return Ok(()),
+                Err(TrySendError::Closed(_)) => return Err(Ended),
+                Err(TrySendError::Full(command)) => command,
+            }
+        } else {
+            command
+        };
+        self.wait(command);
+        Ok(())
+    }
+
+    /// Move what waits into the queue, as far as there is room.
+    pub fn flush(&mut self) -> Result<(), Ended> {
+        while let Some(command) = self.waiting.pop_front() {
+            match self.tx.try_send(command) {
+                Ok(()) => {}
+                Err(TrySendError::Full(command)) => {
+                    self.waiting.push_front(command);
+                    break;
+                }
+                Err(TrySendError::Closed(_)) => return Err(Ended),
+            }
+        }
+        Ok(())
+    }
+
+    /// The portal thread is gone (the session ended).
+    pub fn is_closed(&self) -> bool {
+        self.tx.is_closed()
+    }
+
+    /// The queue is full: keep `command` if it must not be lost. At most one motion between two
+    /// releases and one release of each code wait, so this stays small.
+    fn wait(&mut self, command: Command) {
+        match command {
+            Command::Pointer { .. } => {
+                if matches!(self.waiting.back(), Some(Command::Pointer { .. })) {
+                    self.waiting.pop_back();
+                }
+                self.waiting.push_back(command);
+            }
+            Command::Key { down: false, .. } | Command::Button { down: false, .. } => {
+                if !self.waiting.contains(&command) {
+                    self.waiting.push_back(command);
+                }
+            }
+            Command::Key { .. } | Command::Button { .. } | Command::Wheel { .. } => {
+                let what = "portal: the input queue is full; a press or a wheel step was dropped";
+                if let Some(line) = self.dropped.note(Instant::now(), what) {
+                    log(&line);
+                }
+            }
+        }
+    }
+}
 
 type Reply = oneshot::Sender<Result<Granted, PortalError>>;
 
 /// Open a portal session for `request` on its own thread.
 pub async fn open(request: Request) -> Result<(Granted, Commands), PortalError> {
-    let (commands, rx) = mpsc::unbounded_channel();
+    let (commands, rx) = Commands::channel(QUEUE);
     let (reply, granted) = oneshot::channel();
     std::thread::Builder::new()
         .name("portal".into())
@@ -60,7 +155,7 @@ pub(crate) async fn serve<P: PortalCalls>(
     mut portal: P,
     request: &Request,
     reply: Reply,
-    mut commands: mpsc::UnboundedReceiver<Command>,
+    mut commands: mpsc::Receiver<Command>,
 ) {
     let started = tokio::select! {
         result = portal.start(request) => Started::Done(result),
@@ -146,7 +241,7 @@ impl Down {
 
 /// Returns when every sender is gone. Input before the session started is dropped, as the
 /// stream drops input while a dialog shows.
-async fn closed(commands: &mut mpsc::UnboundedReceiver<Command>) {
+async fn closed(commands: &mut mpsc::Receiver<Command>) {
     while commands.recv().await.is_some() {}
 }
 
@@ -234,10 +329,85 @@ mod tests {
         }
     }
 
+    fn key(code: u32, down: bool) -> Command {
+        Command::Key { code, down }
+    }
+
+    fn pointer(x: f64) -> Command {
+        Command::Pointer { node: 1, x, y: 0.0 }
+    }
+
+    fn drain(rx: &mut mpsc::Receiver<Command>) -> Vec<Command> {
+        std::iter::from_fn(|| rx.try_recv().ok()).collect()
+    }
+
+    #[test]
+    fn a_full_queue_keeps_the_newest_motion_and_every_release_and_drops_the_rest() {
+        let (mut commands, mut rx) = Commands::channel(2);
+        commands.send(key(30, true)).unwrap();
+        commands
+            .send(Command::Button {
+                code: 0x110,
+                down: true,
+            })
+            .unwrap();
+        // The portal thread is behind: the queue is full.
+        commands.send(pointer(1.0)).unwrap();
+        commands.send(pointer(2.0)).unwrap();
+        commands.send(key(30, false)).unwrap();
+        commands.send(pointer(3.0)).unwrap();
+        commands.send(pointer(4.0)).unwrap();
+        // A press and a wheel step are dropped; a release is never.
+        commands.send(key(31, true)).unwrap();
+        commands
+            .send(Command::Wheel {
+                axis: Scroll::Vertical,
+                steps: 1,
+            })
+            .unwrap();
+        commands
+            .send(Command::Button {
+                code: 0x110,
+                down: false,
+            })
+            .unwrap();
+        commands.send(key(30, false)).unwrap();
+        assert_eq!(
+            drain(&mut rx),
+            vec![
+                key(30, true),
+                Command::Button {
+                    code: 0x110,
+                    down: true
+                }
+            ]
+        );
+        // What waited goes first, in order, as the queue has room again (each frame).
+        commands.flush().unwrap();
+        assert_eq!(drain(&mut rx), vec![pointer(2.0), key(30, false)]);
+        commands.flush().unwrap();
+        assert_eq!(
+            drain(&mut rx),
+            vec![
+                pointer(4.0),
+                Command::Button {
+                    code: 0x110,
+                    down: false
+                }
+            ]
+        );
+        commands.send(pointer(5.0)).unwrap();
+        assert_eq!(drain(&mut rx), vec![pointer(5.0)]);
+        assert!(!commands.is_closed());
+        drop(rx);
+        assert!(commands.is_closed());
+        assert!(commands.send(key(30, false)).is_err());
+    }
+
     #[tokio::test]
     async fn input_goes_to_the_portal_in_order_and_the_session_closes_with_the_stream() {
         let fake = Fake::new(Some(Ok(())));
-        let (tx, rx) = mpsc::unbounded_channel();
+        let (tx, rx) = mpsc::channel(QUEUE);
         let (reply, granted) = oneshot::channel();
         let request = request(DesktopMode::Control);
         let thread = serve(fake.clone(), &request, reply, rx);
@@ -249,8 +419,8 @@ mod tests {
                 x: 1.0,
                 y: 2.0,
             };
-            tx.send(move_to).unwrap();
-            tx.send(Command::Wheel {
+            tx.try_send(move_to).unwrap();
+            tx.try_send(Command::Wheel {
                 axis: Scroll::Vertical,
                 steps: -1,
             })
@@ -279,7 +449,7 @@ mod tests {
     #[tokio::test]
     async fn a_refusal_reaches_the_stream_and_the_session_closes() {
         let fake = Fake::new(Some(Err(PortalError::Cancelled)));
-        let (_tx, rx) = mpsc::unbounded_channel();
+        let (_tx, rx) = mpsc::channel(QUEUE);
         let (reply, granted) = oneshot::channel();
         let request = request(DesktopMode::View);
         tokio::join!(serve(fake.clone(), &request, reply, rx), async {
@@ -294,7 +464,7 @@ mod tests {
     #[tokio::test]
     async fn keys_and_buttons_still_down_are_released_before_the_session_closes() {
         let fake = Fake::new(Some(Ok(())));
-        let (tx, rx) = mpsc::unbounded_channel();
+        let (tx, rx) = mpsc::channel(QUEUE);
         let (reply, granted): (Reply, _) = oneshot::channel();
         let request = request(DesktopMode::Control);
         let stream = async {
@@ -317,7 +487,7 @@ mod tests {
                     down: false,
                 },
             ] {
-                tx.send(command).unwrap();
+                tx.try_send(command).unwrap();
             }
             // The viewer is gone with Ctrl and the left button still down.
             drop(tx);
@@ -343,7 +513,7 @@ mod tests {
     #[tokio::test]
     async fn a_session_the_desktop_ended_ends_the_thread_and_the_stream_sees_it() {
         let fake = Fake::new(Some(Ok(())));
-        let (tx, rx) = mpsc::unbounded_channel();
+        let (tx, rx) = mpsc::channel(QUEUE);
         let (reply, granted): (Reply, _) = oneshot::channel();
         let request = request(DesktopMode::View);
         let stream = async {
@@ -364,12 +534,12 @@ mod tests {
     #[tokio::test]
     async fn the_stream_ending_during_the_dialog_closes_the_session() {
         let fake = Fake::new(None);
-        let (tx, rx) = mpsc::unbounded_channel();
+        let (tx, rx) = mpsc::channel(QUEUE);
         let (reply, granted) = oneshot::channel();
         let request = request(DesktopMode::Control);
         let stream = async {
             // Input during the dialog is dropped, then the stream goes away.
-            tx.send(Command::Key {
+            tx.try_send(Command::Key {
                 code: 30,
                 down: true,
             })
