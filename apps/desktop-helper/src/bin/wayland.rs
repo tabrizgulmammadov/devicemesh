@@ -6,14 +6,17 @@ use std::process::ExitCode;
 
 #[cfg(target_os = "linux")]
 fn main() -> ExitCode {
-    use devicemesh_desktop::restore_token::{TokenFile, TokenStore};
-    use devicemesh_desktop::wayland::{NoTokenFolder, Wayland};
+    use devicemesh_desktop::restore_token::{TokenFile, VIEW_FILE_NAME};
+    use devicemesh_desktop::wayland::{Tokens, Wayland};
     use std::sync::Arc;
     devicemesh_desktop::app::main("devicemesh-desktop-wayland", |session| {
-        // The portal token of `allow` (ADR 0028), in this user's state folder.
-        let tokens: Arc<dyn TokenStore> = match TokenFile::for_this_user() {
-            Some(file) => Arc::new(file),
-            None => Arc::new(NoTokenFolder),
+        // The portal tokens of `allow` (ADR 0028), one per mode, in this user's state folder.
+        let tokens = match TokenFile::for_this_user() {
+            Some(control) => Tokens {
+                view: Arc::new(control.beside(VIEW_FILE_NAME)),
+                control: Arc::new(control),
+            },
+            None => Tokens::none(),
         };
         // The logind session whose LockedHint the lock rule reads: the one the helper serves.
         let session = session.map(str::to_owned).or_else(|| {
