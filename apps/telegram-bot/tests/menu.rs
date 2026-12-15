@@ -178,6 +178,8 @@ fn every_button_round_trips_in_64_bytes_and_other_data_is_refused() {
         Tap::DesktopNo,
         Tap::ViewerYes(viewer),
         Tap::ViewerNo,
+        Tap::BotUpdate(Version::parse("0.3.0").unwrap()),
+        Tap::BotUpdate(Version::parse("4294967295.4294967295.4294967295").unwrap()),
     ];
     for (op, probe) in [
         (Op::Status, false),
@@ -227,6 +229,11 @@ fn every_button_round_trips_in_64_bytes_and_other_data_is_refused() {
         &format!("xy:{id}:+bcd000000000000"),
         "xn:x",
         &format!("x:{id}:more"),
+        "b",
+        "b:",
+        "b:0.3",
+        "b:v0.3.0",
+        "b:0.3.0:x",
     ] {
         assert_eq!(Tap::parse(bad), None, "{bad:?}");
     }
@@ -735,4 +742,56 @@ fn the_mini_app_snapshot_carries_the_screen_marker_only_when_known() {
     };
     assert_eq!(of(shown)["x"], "screen");
     assert!(of(unknown)["x"].is_null());
+}
+
+#[test]
+fn the_bot_update_button_shows_a_newer_release_and_asks_for_its_version() {
+    let mut t = T::new();
+    let has = |view: &MenuView| {
+        buttons(&view.keys)
+            .iter()
+            .any(|(l, _)| l.starts_with("Update the bot"))
+    };
+    // No release seen yet, or one that is not newer than this bot.
+    assert!(!has(&t.tap(Tap::Home)));
+    t.bot.latest_release = Version::parse(selfupdate::BOT_VERSION);
+    assert!(!has(&t.tap(Tap::Home)));
+    assert_eq!(t.bot.take_self_update(), None);
+
+    let v = Version::parse("4000.0.0").unwrap();
+    t.bot.latest_release = Some(v);
+    let home = t.tap(Tap::Home);
+    assert!(
+        home.text.contains("release 4000.0.0 is out"),
+        "{}",
+        home.text
+    );
+    let label = "Update the bot to 4000.0.0";
+    assert_eq!(data_of(&home.keys, label), Tap::BotUpdate(v).data());
+    // The press asks the main loop for exactly that version, once.
+    t.tap(Tap::BotUpdate(v));
+    assert_eq!(t.bot.take_self_update(), Some(v));
+    assert_eq!(t.bot.take_self_update(), None);
+    // A button from an older menu, for a version that is no longer the newest, does nothing.
+    t.tap(Tap::BotUpdate(Version::parse("3999.0.0").unwrap()));
+    assert_eq!(t.bot.take_self_update(), None);
+}
+
+#[test]
+fn updatebot_asks_for_the_newest_release_or_says_why_not() {
+    let mut t = T::new();
+    let reply = t.say("/updatebot");
+    assert!(reply.contains("No newer release is known yet"), "{reply}");
+    t.bot.latest_release = Version::parse("0.0.1");
+    let reply = t.say("/updatebot");
+    assert!(reply.contains("nothing to update"), "{reply}");
+    assert_eq!(t.bot.take_self_update(), None);
+
+    let v = Version::parse("4000.0.0").unwrap();
+    t.bot.latest_release = Some(v);
+    t.n += 1;
+    // No reply here: the main loop says "Updating the bot to X" before it downloads.
+    let n = t.n;
+    assert_eq!(t.bot.handle(&msg(n, "/updatebot"), NOW).unwrap(), None);
+    assert_eq!(t.bot.take_self_update(), Some(v));
 }

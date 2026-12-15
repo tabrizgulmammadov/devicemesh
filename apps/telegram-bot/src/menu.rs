@@ -39,6 +39,9 @@ pub enum Tap {
     /// Yes to a `/viewer add` question, for this viewer key.
     ViewerYes(VerifyingKey),
     ViewerNo,
+    /// Update the bot itself to this release (ADR 0024, bot self-update). The button carries the
+    /// version, so a press runs exactly what the button showed.
+    BotUpdate(Version),
 }
 
 const READS: [(&str, Op, bool); 5] = [
@@ -87,6 +90,7 @@ impl Tap {
             Self::DesktopNo => "xn".into(),
             Self::ViewerYes(key) => format!("vy:{}", key_to_text(&key)),
             Self::ViewerNo => "vn".into(),
+            Self::BotUpdate(v) => format!("b:{v}"),
         }
     }
 
@@ -113,6 +117,7 @@ impl Tap {
                 Self::ViewerYes(k)
             }
             ("vn", None, None) => Self::ViewerNo,
+            ("b", Some(v), None) => Self::BotUpdate(Version::parse(v)?),
             ("d", Some(id), None) => Self::Device(device(id)?),
             ("f", Some(id), None) => Self::Refresh(device(id)?),
             ("r", Some(code), Some(id)) => {
@@ -222,6 +227,16 @@ impl Bot {
             })
             .collect();
         rows.push(vec![button("Pair a device", Tap::Pair)]);
+        if let Some(v) = self.bot_update_offer() {
+            text.push_str(&format!(
+                "\nThe bot runs {}; release {v} is out.",
+                crate::selfupdate::BOT_VERSION
+            ));
+            rows.push(vec![button(
+                &format!("Update the bot to {v}"),
+                Tap::BotUpdate(v),
+            )]);
+        }
         rows.push(vec![button("Refresh", Tap::Home)]);
         (text, Keys::Inline(rows))
     }
@@ -416,6 +431,17 @@ impl Bot {
                 Some(self.menu_home(now_ms))
             }
             Some(Tap::Home) => Some(self.menu_home(now_ms)),
+            Some(Tap::BotUpdate(v)) => {
+                if self.bot_update_offer() == Some(v) {
+                    self.self_update = Some(v);
+                    notice = Some(format!(
+                        "Updating the bot to {v}. It restarts and tells you here."
+                    ));
+                } else {
+                    notice = Some("This button is from an older menu.".into());
+                }
+                Some(self.menu_home(now_ms))
+            }
             Some(Tap::Pair) => {
                 reply = Some(self.open_pairing(now_ms)?);
                 notice = Some("The pairing code is in a new message.".into());

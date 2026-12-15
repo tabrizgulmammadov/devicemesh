@@ -74,10 +74,18 @@ pub struct Config {
     /// Opt-in relay, the same URL as in each agent config (ADR 0003 point 4). None: relay off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relay_url: Option<iroh::RelayUrl>,
+    /// The bot updates itself when a newer release is out (ADR 0024, bot self-update). On by
+    /// default; `false` leaves only `/updatebot` and the menu button.
+    #[serde(default = "yes")]
+    pub auto_update: bool,
 }
 
 fn gmail_imap() -> String {
     "imap.gmail.com:993".into()
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// Set the TLS crypto provider once for reqwest and IMAP (aws-lc-rs, ADR 0020). Err means one is set already.
@@ -245,6 +253,7 @@ pub fn init(paths: &Paths, input: InitInput<'_>) -> Result<InitOutput, BotError>
         api_listen: None,
         api_url: None,
         relay_url: None,
+        auto_update: true,
     };
     let toml = toml::to_string(&config).map_err(|e| BotError::Usage(e.to_string()))?;
     write_atomic(&paths.config(), toml.as_bytes())?;

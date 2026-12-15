@@ -9,6 +9,7 @@ pub mod menu;
 pub mod outbox;
 pub mod registry;
 pub mod release;
+pub mod selfupdate;
 mod setup;
 pub mod telegram;
 
@@ -53,6 +54,7 @@ Text commands also work:\n\
 /restart NAME, /shutdown NAME: the bot asks first, then you tap the confirm button\n\
 /rotatekey NAME: give a device a new key; the bot asks first\n\
 /update NAME X.Y.Z: install a signed release on a device; the bot asks first\n\
+/updatebot: update this bot to the newest release now\n\
 /revoke NAME: revoke a device\n\
 /viewer: list your remote desktop viewers; /viewer add CODE, /viewer revoke FINGERPRINT\n\
 /desktop NAME: view the screen in DeviceMesh Viewer; /desktop NAME control asks first, \
@@ -69,7 +71,7 @@ and go directly to the device.\n\n\
 This is a private bot. It answers only the Telegram account that set it up and ignores everyone else.";
 
 /// Command menu, shown only in the owner's chat. Every entry is a command that `handle` knows.
-pub const COMMANDS: [(&str, &str); 17] = [
+pub const COMMANDS: [(&str, &str); 18] = [
     ("menu", "Buttons for every device and action"),
     ("devices", "List your devices"),
     ("status", "Status of a device: /status NAME"),
@@ -84,6 +86,7 @@ pub const COMMANDS: [(&str, &str); 17] = [
         "update",
         "Update a device: /update NAME X.Y.Z (asks to confirm)",
     ),
+    ("updatebot", "Update this bot to the newest release"),
     ("pair", "Create a code to pair one new device"),
     ("approve", "Approve a paired device: /approve DEVICE-ID"),
     ("revoke", "Revoke a device: /revoke NAME"),
@@ -358,6 +361,9 @@ pub struct Bot {
     desktop_ask: Option<(DeviceId, String, u64)>,
     /// The newest release the bot saw in `devicemesh-releases` ([`release::latest`]).
     pub latest_release: Option<devicemesh_release::Version>,
+    /// The owner asked the bot to update itself to this version; the caller takes it
+    /// ([`Bot::take_self_update`]).
+    self_update: Option<devicemesh_release::Version>,
     /// Menu edits and press answers for the caller.
     taps: Vec<menu::TapAnswer>,
     /// Menu messages to redraw after a dial (the device page's Refresh).
@@ -536,6 +542,7 @@ impl Bot {
             viewer_ask: None,
             desktop_ask: None,
             latest_release: None,
+            self_update: None,
             updates: HashMap::new(),
             taps: Vec::new(),
             redraws: Vec::new(),
@@ -620,6 +627,36 @@ impl Bot {
     /// result also goes out as a new note.
     pub fn take_edits(&mut self) -> Vec<Edit> {
         std::mem::take(&mut self.edits)
+    }
+
+    /// The newest release, if it is newer than this bot.
+    pub fn bot_update_offer(&self) -> Option<devicemesh_release::Version> {
+        let running = devicemesh_release::Version::parse(selfupdate::BOT_VERSION)?;
+        self.latest_release.filter(|v| *v > running)
+    }
+
+    /// `/updatebot` and the menu button: ask the caller to update the bot to the newest release.
+    /// `None`: asked; the caller says "Updating the bot to X". Otherwise the reply says why not.
+    fn ask_self_update(&mut self) -> Option<String> {
+        if let Some(v) = self.bot_update_offer() {
+            self.self_update = Some(v);
+            return None;
+        }
+        let running = selfupdate::BOT_VERSION;
+        Some(match self.latest_release {
+            Some(v) => format!(
+                "The bot runs {running}. The newest release is {v}, so there is nothing to update."
+            ),
+            None => format!(
+                "The bot runs {running}. No newer release is known yet: the bot reads \
+                 devicemesh-releases at start and every 6 hours."
+            ),
+        })
+    }
+
+    /// The version the owner asked the bot to update itself to, once.
+    pub fn take_self_update(&mut self) -> Option<devicemesh_release::Version> {
+        self.self_update.take()
     }
 
     /// Buttons for the reply that [`Bot::handle`] or [`Bot::accept_pair`] just returned.
@@ -1049,6 +1086,10 @@ impl Bot {
             "/approve" => self.approve(arg.trim(), now_ms)?,
             "/revoke" => self.revoke(arg.trim(), now_ms)?,
             "/devices" => self.device_list(),
+            "/updatebot" => match self.ask_self_update() {
+                Some(text) => text,
+                None => return Ok(None),
+            },
             "/viewer" => self.viewer_command(arg.trim(), now_ms)?,
             "/desktop" => {
                 match self.desktop_command(update.update_id, msg.chat.id, arg.trim(), now_ms)? {

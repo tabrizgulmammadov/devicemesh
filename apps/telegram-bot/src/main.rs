@@ -4,6 +4,7 @@ use devicemesh_bot::live;
 use devicemesh_bot::mail::{self, MailOutcome};
 use devicemesh_bot::outbox::{self, Outbox};
 use devicemesh_bot::registry::Outcome;
+use devicemesh_bot::selfupdate;
 use devicemesh_bot::telegram::{self, Telegram};
 use devicemesh_bot::{
     Bot, BotError, Config, InitInput, Keys, Live, Paths, Secret, default_dir,
@@ -27,6 +28,7 @@ usage:
   devicemesh-bot [--config DIR] profile
   devicemesh-bot [--config DIR] backup --out FILE
   devicemesh-bot [--config DIR] restore --from FILE
+  devicemesh-bot [--config DIR] update-helper WORK   (started by the OS as root or SYSTEM only)
 
 init reads the bot token from DEVICEMESH_BOT_TOKEN and the mail app password
 from DEVICEMESH_MAIL_PASSWORD. set-mail-password reads DEVICEMESH_MAIL_PASSWORD.
@@ -470,6 +472,123 @@ async fn watch_release(latest: Arc<std::sync::Mutex<Option<devicemesh_release::V
     }
 }
 
+/// The bot's own update (ADR 0024, bot self-update): what this run did and saw. In memory.
+#[derive(Default)]
+struct SelfUpdate {
+    /// The version this run tried, so an automatic try happens once per version and run.
+    tried: Option<devicemesh_release::Version>,
+    /// The version the helper last rolled back or failed on: no automatic try of it again.
+    failed: Option<devicemesh_release::Version>,
+    /// A download or a helper run is under way since then.
+    busy_since: Option<tokio::time::Instant>,
+    /// When the helper's result was read last.
+    checked: Option<tokio::time::Instant>,
+    /// This run wrote `confirmed` after its first poll.
+    confirmed: bool,
+    /// Why automatic updates cannot run here, logged once.
+    unavailable_logged: bool,
+}
+
+/// How often the bot reads the helper's result file.
+const SELF_UPDATE_CHECK: Duration = Duration::from_secs(10);
+/// A download or helper run with no outcome after this is taken as over.
+const SELF_UPDATE_BUSY: Duration = Duration::from_secs(25 * 60);
+
+type UpdateDone =
+    tokio::sync::mpsc::UnboundedSender<(devicemesh_release::Version, Result<(), String>)>;
+
+/// Tell the owner a new helper result, then start an update that the owner asked for, or an
+/// automatic one when it is on and a newer release is out. "Updating the bot to X" goes out
+/// before the download, because the helper restarts the bot soon after it starts.
+#[allow(clippy::too_many_arguments)]
+async fn self_update_step(
+    tg: &Telegram,
+    paths: &Paths,
+    config: &Config,
+    bot: &mut Bot,
+    outbox: &mut Outbox,
+    upd: &mut SelfUpdate,
+    work: Option<&std::path::Path>,
+    done: &UpdateDone,
+) -> Result<(), BotError> {
+    let now = tokio::time::Instant::now();
+    if let Some(work) = work
+        && upd
+            .checked
+            .is_none_or(|t| now.duration_since(t) >= SELF_UPDATE_CHECK)
+    {
+        upd.checked = Some(now);
+        if let Some(outcome) = selfupdate::take_new_result(&paths.dir, work) {
+            let note = selfupdate::note(&outcome);
+            devicemesh_store::log_line!("{note}");
+            if let Some(chat) = bot.owner_user {
+                outbox.push(chat, note, Keys::App);
+            }
+            upd.busy_since = None;
+        }
+        upd.failed = selfupdate::failed_version(work);
+    }
+    if upd
+        .busy_since
+        .is_some_and(|t| now.duration_since(t) > SELF_UPDATE_BUSY)
+    {
+        upd.busy_since = None;
+    }
+    let running = devicemesh_release::Version::parse(selfupdate::BOT_VERSION);
+    let (target, asked) = match bot.take_self_update() {
+        Some(v) => (Some(v), true),
+        None if upd.busy_since.is_some() => (None, false),
+        None => {
+            let auto = running.and_then(|r| {
+                selfupdate::auto_target(
+                    config.auto_update,
+                    bot.latest_release,
+                    r,
+                    upd.tried,
+                    upd.failed,
+                )
+            });
+            let auto = match (auto, selfupdate::available(&paths.dir)) {
+                (Some(v), Ok(())) => Some(v),
+                (Some(v), Err(e)) => {
+                    if !upd.unavailable_logged {
+                        devicemesh_store::log_line!(
+                            "Release {v} is out; no automatic bot update: {e}"
+                        );
+                        upd.unavailable_logged = true;
+                    }
+                    None
+                }
+                (None, _) => None,
+            };
+            (auto, false)
+        }
+    };
+    let Some(v) = target else {
+        return Ok(());
+    };
+    if upd.busy_since.is_some() {
+        if asked && let Some(chat) = bot.owner_user {
+            outbox.push(chat, "A bot update is already running.".into(), Keys::App);
+        }
+        return Ok(());
+    }
+    upd.tried = Some(v);
+    upd.busy_since = Some(now);
+    let note = format!("Updating the bot to {v}.");
+    devicemesh_store::log_line!("{note}");
+    if let Some(chat) = bot.owner_user {
+        outbox.push(chat, note, Keys::App);
+    }
+    send_all(tg, config, bot, outbox).await?;
+    let (dir, done) = (paths.dir.clone(), done.clone());
+    tokio::spawn(async move {
+        let r = selfupdate::offer(&dir, v).await;
+        let _ = done.send((v, r));
+    });
+    Ok(())
+}
+
 /// Long-poll Telegram until the process stops. Network errors retry with backoff;
 /// a journal error stops the bot, because it can no longer prove what it did.
 async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
@@ -546,11 +665,26 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
     ));
     let latest = Arc::new(std::sync::Mutex::new(None));
     tokio::spawn(watch_release(latest.clone()));
+    let work = selfupdate::work_dir().filter(|w| w.is_dir());
+    let mut upd = SelfUpdate::default();
+    let (upd_tx, mut upd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let upd_tx: UpdateDone = upd_tx;
     devicemesh_store::log_line!("Polling Telegram and the mailbox.");
     loop {
         if let Ok(l) = latest.lock() {
             bot.latest_release = *l;
         }
+        self_update_step(
+            &tg,
+            paths,
+            &config,
+            &mut bot,
+            &mut outbox,
+            &mut upd,
+            work.as_deref(),
+            &upd_tx,
+        )
+        .await?;
         // A long poll cut off by the mail tick is safe: Telegram keeps updates until the next offset confirms them.
         let polled = tokio::select! {
             r = tg.get_updates(bot.offset()) => r,
@@ -562,6 +696,21 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
                 poll_mail(paths, &config, &secret, &mut bot, &mut outbox, &mut labels).await?;
                 send_all(&tg, &config, &mut bot, &mut outbox).await?;
                 delete_closed_codes(&tg, &mut bot).await;
+                continue;
+            }
+            Some((v, r)) = upd_rx.recv() => {
+                match r {
+                    Ok(()) => devicemesh_store::log_line!("The update helper installs {v} and restarts the bot."),
+                    Err(e) => {
+                        upd.busy_since = None;
+                        let note = format!("Bot update to {v} failed: {e}");
+                        devicemesh_store::log_line!("{note}");
+                        if let Some(chat) = bot.owner_user {
+                            outbox.push(chat, note, Keys::App);
+                        }
+                    }
+                }
+                send_all(&tg, &config, &mut bot, &mut outbox).await?;
                 continue;
             }
             Some(call) = api_rx.recv() => {
@@ -615,6 +764,11 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
         let updates = match polled {
             Ok(u) => {
                 backoff = 1;
+                // The first good poll of this run: the helper keeps this program (ADR 0024).
+                if !upd.confirmed && work.is_some() {
+                    selfupdate::confirm(&paths.dir);
+                    upd.confirmed = true;
+                }
                 u
             }
             Err(e) => {
@@ -766,6 +920,21 @@ async fn run(mut args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             Ok(())
         }
         Some("run") => serve(&paths).await,
+        #[cfg(not(windows))]
+        Some("update-helper") => {
+            let work = std::path::Path::new(args.get(1).ok_or(USAGE)?);
+            let outcome = selfupdate::run(&paths.dir, work);
+            selfupdate::report(work, &outcome, now_ms());
+            match outcome {
+                Ok(v) => {
+                    println!("Installed {v}.");
+                    Ok(())
+                }
+                Err(selfupdate::Failed(_, e)) => Err(e.into()),
+            }
+        }
+        #[cfg(windows)]
+        Some("update-helper") => run_update_service(&paths, args.get(1).ok_or(USAGE)?.into()),
         // Blocks this thread until the SCM stops the service; the bot runs on a worker thread.
         #[cfg(windows)]
         Some("service") => run_service(&paths),
@@ -844,6 +1013,58 @@ fn run_service(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
         .map_err(
             |_| "`service` runs only under the Windows service manager; use `run` in a console",
         )?;
+    Ok(())
+}
+
+/// Windows update helper (ADR 0024, bot self-update): the demand-start service
+/// `DeviceMeshBotUpdate` as SYSTEM. One update per start; when it is done, the helper asks the SCM
+/// to stop it, so the SCM sees a clean stop.
+#[cfg(windows)]
+fn run_update_service(
+    paths: &Paths,
+    work: std::path::PathBuf,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use windows_services::{Command, Service};
+    let mut worker = None;
+    Service::new()
+        .can_stop()
+        .run(|_, command| match command {
+            Command::Start => {
+                let (dir, work) = (paths.dir.clone(), work.clone());
+                worker = Some(std::thread::spawn(move || {
+                    if let Err(e) = devicemesh_store::log::to_file(
+                        work.join("helper.log"),
+                        devicemesh_store::log::MAX_LOG_BYTES,
+                    ) {
+                        devicemesh_store::log_line!("helper log not opened: {e}");
+                    }
+                    let outcome = selfupdate::run(&dir, &work);
+                    match &outcome {
+                        Ok(v) => devicemesh_store::log_line!("Installed {v}."),
+                        Err(selfupdate::Failed(_, e)) => {
+                            devicemesh_store::log_line!("Bot update failed: {e}")
+                        }
+                    }
+                    selfupdate::report(&work, &outcome, now_ms());
+                    // Not waited for: the stop runs this callback, which joins this thread.
+                    let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+                    let sc = format!(r"{root}\System32\sc.exe");
+                    if let Err(e) = std::process::Command::new(&sc)
+                        .args(["stop", selfupdate::WINDOWS_SERVICE])
+                        .spawn()
+                    {
+                        devicemesh_store::log_line!("{sc}: {e}");
+                    }
+                }));
+            }
+            Command::Stop => {
+                if let Some(worker) = worker.take() {
+                    let _ = worker.join();
+                }
+            }
+            _ => {}
+        })
+        .map_err(|_| "`update-helper` runs only under the Windows service manager")?;
     Ok(())
 }
 
