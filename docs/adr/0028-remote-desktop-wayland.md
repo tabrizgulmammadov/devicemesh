@@ -1,6 +1,6 @@
 # 0028. Remote desktop on Wayland
 
-- Status: Proposed (2026-12-14)
+- Status: Accepted (2026-12-15, by the owner)
 - Date: 2026-12-14
 - Related: ADR 0026 (remote desktop; its Decision 6 and point 9), ADR 0027 (one helper per session, consent), ADR 0010 (supply chain), ADR 0017 (packages), threats T30, T31
 
@@ -95,7 +95,7 @@ Rejected for now. It can come back in its own ADR if the owner needs unattended 
 
 Kept as the fallback until the owner decides.
 
-## Decision (proposed)
+## Decision
 
 Option A. In detail:
 
@@ -170,11 +170,13 @@ Run time, `.deb` Recommends: `libpipewire-0.3-0t64 | libpipewire-0.3-0` (Ubuntu 
 
 Total about two to three weeks of work, plus the owner's tests on real desktops.
 
-## Questions for the owner
+## Questions for the owner (answered)
 
 1. Is Option A right, with Option C (private Mutter and KWin APIs) left for a later ADR only if unattended first sessions or the sign-in screen become a need?
 2. With `ask`, is it right to show our dialog and then the portal dialog (two clicks for the person at the device)?
 3. With `allow`, may the helper keep the portal's restore token in the user's folder, accepting threat T32, and is a hard link to `libpipewire` in a separate Wayland program (with two new CI packages) acceptable?
+
+The owner accepted this ADR on 2026-12-15 (task chat: "Qəbul edirəm"), with the answer offered: start with the spike, view and control on GNOME and KDE through xdg-desktop-portal. This answers yes to all three questions, including the two new CI build packages (`libpipewire-0.3-dev`, `libclang-dev`).
 
 ## Not verified
 
