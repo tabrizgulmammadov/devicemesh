@@ -178,7 +178,7 @@ Boot detection compares the stored boot marker with the current one (ADR 0007):
 | Different boot marker | `BOOT` |
 | Same boot marker, agent was stopped cleanly | No event |
 | Same boot marker, agent crashed or was killed | `RECOVERED` |
-| Network was down for more than 30 minutes | `RECOVERED` with the outage length |
+| Network was down for 30 minutes or more | `RECOVERED` with the outage length, also when the agent restarted on the same boot during the outage (the start of the outage is in `state.json`). A boot during the outage gives `BOOT` only (EMAIL_INTEGRATION.md, "Network outage and agent restarts"). |
 | Resume from sleep or hibernation, network reconnect | No boot event. Discovery runs again. `IP_CHANGED` only if addresses changed. |
 | Windows Fast Startup user shutdown and power on | Same as resume: the service was not restarted (ADR 0007). |
 
