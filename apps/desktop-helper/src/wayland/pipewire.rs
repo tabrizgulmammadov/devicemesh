@@ -25,7 +25,7 @@ use std::os::fd::OwnedFd;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The pixel layouts the helper asks for. Both are 4 bytes a pixel, blue first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,6 +83,37 @@ pub fn to_frame(format: Format, stride: i32, bytes: &[u8]) -> Result<Frame, Stri
         px[3] = 0xFF;
     }
     Frame::new(width, height, bgra)
+}
+
+/// A problem that repeats with every frame, logged the first time and then at most once a
+/// minute with the count of the ones in between (frames come many times a second).
+#[derive(Default)]
+pub struct Throttled {
+    /// When the last line was logged.
+    logged: Option<Instant>,
+    /// Occurrences since then that were not logged.
+    more: u64,
+}
+
+impl Throttled {
+    const EVERY: Duration = Duration::from_secs(60);
+
+    /// The line to log for one more occurrence of `what` at `now`, if any.
+    pub fn note(&mut self, now: Instant, what: &str) -> Option<String> {
+        if self
+            .logged
+            .is_some_and(|t| now.saturating_duration_since(t) < Self::EVERY)
+        {
+            self.more += 1;
+            return None;
+        }
+        self.logged = Some(now);
+        let line = match std::mem::take(&mut self.more) {
+            0 => what.to_owned(),
+            n => format!("{what} (and {n} more since the last report)"),
+        };
+        Some(line)
+    }
 }
 
 /// What the PipeWire thread keeps for one stream.
@@ -254,6 +285,7 @@ fn listen(
     buffers: Rc<Vec<u8>>,
 ) -> Result<pw::stream::StreamListener<()>, String> {
     let format: Rc<Cell<Option<Format>>> = Rc::default();
+    let mut drops = Throttled::default();
     let (on_format, on_frame) = (format.clone(), format);
     let on_state = slot.clone();
     stream
@@ -347,7 +379,12 @@ fn listen(
                         s.seen = true;
                     }
                 }
-                Err(e) => log(&format!("PipeWire stream {node}: {e}")),
+                Err(e) => {
+                    let what = format!("PipeWire stream {node}: frame dropped: {e}");
+                    if let Some(line) = drops.note(Instant::now(), &what) {
+                        log(&line);
+                    }
+                }
             }
         })
         .register()
@@ -491,6 +528,29 @@ mod tests {
         assert_eq!(f.bgra.len(), bytes.len());
         assert_eq!(&f.bgra[..3], &bytes[..3]);
         assert_eq!(f.bgra[3], 255);
+    }
+
+    #[test]
+    fn dropped_frames_are_logged_once_and_then_counted_at_most_once_a_minute() {
+        let start = Instant::now();
+        let at = |s: u64| start + Duration::from_secs(s);
+        let mut drops = Throttled::default();
+        assert_eq!(drops.note(at(0), "short").as_deref(), Some("short"));
+        // Frames come many times a second: nothing more for a minute.
+        for s in 1..60 {
+            assert_eq!(drops.note(at(s), "short"), None);
+        }
+        assert_eq!(
+            drops.note(at(60), "bad stride").as_deref(),
+            Some("bad stride (and 59 more since the last report)")
+        );
+        assert_eq!(drops.note(at(61), "short"), None);
+        // After a quiet minute the next one is logged with the count.
+        assert_eq!(
+            drops.note(at(200), "short").as_deref(),
+            Some("short (and 1 more since the last report)")
+        );
+        assert_eq!(drops.note(at(300), "short").as_deref(), Some("short"));
     }
 
     #[test]
