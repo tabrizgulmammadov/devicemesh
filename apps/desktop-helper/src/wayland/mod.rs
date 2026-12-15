@@ -66,8 +66,43 @@ pub struct PortalStream {
 /// A granted stream as a monitor of the helper's list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Placed {
+    /// Position and logical size at the portal's `Start`. The list keeps them for the whole
+    /// session, so a desktop position (as [`crate::input::Shown::to_desktop`] gives it) is in
+    /// these units.
     pub monitor: Monitor,
     pub node: u32,
+    /// The stream's logical size now, which `NotifyPointerMotionAbsolute` takes ([`Self::frame`]).
+    pub logical: (u32, u32),
+    /// Size of the first frame in pixels: with the logical size at `Start` it gives the scale.
+    first_frame: Option<(u32, u32)>,
+}
+
+impl Placed {
+    fn new(monitor: Monitor, node: u32) -> Self {
+        let logical = (u32::from(monitor.width), u32::from(monitor.height));
+        Self {
+            monitor,
+            node,
+            logical,
+            first_frame: None,
+        }
+    }
+
+    /// A frame of `size` pixels came. The portal gives the logical size only at `Start`, so the
+    /// first frame sets the scale (logical size over pixels), and a frame of another size later
+    /// (the screen's resolution changed) gives the new logical size at that scale. A change of
+    /// the desktop's scale itself is not seen (not verified).
+    pub fn frame(&mut self, size: (u32, u32)) {
+        let first = *self.first_frame.get_or_insert(size);
+        let scale = |pixels: u32, start: u16, first: u32| {
+            let v = u64::from(pixels) * u64::from(start) / u64::from(first.max(1));
+            u32::try_from(v).unwrap_or(u32::MAX).max(1)
+        };
+        self.logical = (
+            scale(size.0, self.monitor.width, first.0),
+            scale(size.1, self.monitor.height, first.1),
+        );
+    }
 }
 
 /// The list before a session: one entry for the screens the person at the device will pick.
@@ -116,8 +151,8 @@ pub fn place(streams: &[PortalStream]) -> Vec<Placed> {
                 _ => (next_x, 0),
             };
             next_x = next_x.saturating_add(i32::from(width));
-            Placed {
-                monitor: Monitor {
+            Placed::new(
+                Monitor {
                     id: i as u32,
                     name: format!("Screen {}", i + 1),
                     x,
@@ -126,15 +161,16 @@ pub fn place(streams: &[PortalStream]) -> Vec<Placed> {
                     height,
                     primary: i == 0,
                 },
-                node: s.node,
-            }
+                s.node,
+            )
         })
         .collect()
 }
 
 /// A position in desktop units (as [`crate::input::Shown::to_desktop`] gives it) to a stream
-/// node and a position in that stream's logical size, for `NotifyPointerMotionAbsolute`. A point
-/// outside every screen goes to the nearest edge of the nearest screen.
+/// node and a position in that stream's current logical size ([`Placed::logical`]), for
+/// `NotifyPointerMotionAbsolute`. A point outside every screen goes to the nearest edge of the
+/// nearest screen.
 pub fn locate(placed: &[Placed], x: i32, y: i32) -> Option<(u32, f64, f64)> {
     placed
         .iter()
@@ -144,7 +180,12 @@ pub fn locate(placed: &[Placed], x: i32, y: i32) -> Option<(u32, f64, f64)> {
             let (x1, y1) = (x0 + i64::from(m.width) - 1, y0 + i64::from(m.height) - 1);
             let (cx, cy) = (i64::from(x).clamp(x0, x1), i64::from(y).clamp(y0, y1));
             let far = (cx - i64::from(x)).pow(2) + (cy - i64::from(y)).pow(2);
-            (far, p.node, (cx - x0) as f64, (cy - y0) as f64)
+            // From the size at Start to the size now; the same when the size did not change.
+            let scaled =
+                |v: i64, now: u32, start: u16| v as f64 * f64::from(now) / f64::from(start);
+            let lx = scaled(cx - x0, p.logical.0, m.width);
+            let ly = scaled(cy - y0, p.logical.1, m.height);
+            (far, p.node, lx, ly)
         })
         .min_by_key(|&(far, ..)| far)
         .map(|(_, node, lx, ly)| (node, lx, ly))
@@ -364,8 +405,8 @@ impl Capturer for WaylandScreen {
     }
 
     fn capture(&mut self, id: u32) -> Result<Frame, String> {
-        let link = self.link.borrow();
-        let live = link.as_ref().ok_or("no portal session")?;
+        let mut link = self.link.borrow_mut();
+        let live = link.as_mut().ok_or("no portal session")?;
         // The desktop ended the session (the person at the device stopped sharing): PipeWire
         // may only pause the stream then, so the last frame would show on forever.
         if live.commands.is_closed() {
@@ -379,6 +420,7 @@ impl Capturer for WaylandScreen {
         let frames = self.frames.as_ref().ok_or("no PipeWire stream")?;
         let last = self.last.get_mut(index).ok_or(format!("no screen {id}"))?;
         if let Some(frame) = frames.take(index)? {
+            live.placed[index].frame((frame.width, frame.height));
             *last = Some(frame);
         }
         match last {
@@ -584,6 +626,49 @@ mod tests {
         };
         let (x, y) = shown.to_desktop(1000, 2000);
         assert_eq!(locate(&placed, x, y), Some((51, 500.0, 1000.0)));
+    }
+
+    fn near(got: Option<(u32, f64, f64)>, want: (u32, f64, f64)) {
+        let (node, x, y) = got.expect("a screen");
+        assert!(
+            node == want.0 && (x - want.1).abs() <= 1.0 && (y - want.2).abs() <= 1.0,
+            "{got:?} is not near {want:?}"
+        );
+    }
+
+    #[test]
+    fn after_a_resolution_change_the_pointer_follows_the_screens_new_size() {
+        // 1920x1080 at Start at scale 1, then the screen changes to 1280x720; the second screen
+        // is 1280x1024 logical, sent as 2560x2048 pixels, then changes to 1920x1200 pixels.
+        let mut placed = place(&[
+            stream(50, Some((0, 0)), Some((1920, 1080))),
+            stream(51, Some((1920, 0)), Some((1280, 1024))),
+        ]);
+        placed[0].frame((1920, 1080));
+        placed[0].frame((1280, 720));
+        let shown = Shown {
+            monitor: placed[0].monitor.clone(),
+            frame: (1280, 720),
+        };
+        let (x, y) = shown.to_desktop(640, 360);
+        assert_eq!(locate(&placed, x, y), Some((50, 640.0, 360.0)));
+        let (x, y) = shown.to_desktop(1279, 719);
+        near(locate(&placed, x, y), (50, 1279.0, 719.0));
+        // The second screen keeps its scale of 2.
+        placed[1].frame((2560, 2048));
+        assert_eq!(locate(&placed, 1920 + 640, 512), Some((51, 640.0, 512.0)));
+        placed[1].frame((1920, 1200));
+        let shown = Shown {
+            monitor: placed[1].monitor.clone(),
+            frame: (1920, 1200),
+        };
+        let (x, y) = shown.to_desktop(960, 600);
+        assert_eq!(locate(&placed, x, y), Some((51, 480.0, 300.0)));
+        // The monitor list keeps the sizes of Start.
+        assert_eq!(
+            (placed[0].monitor.width, placed[1].monitor.width),
+            (1920, 1280)
+        );
     }
 
     #[test]
