@@ -83,7 +83,12 @@ jobs:
           sudo chmod a+rw /dev/dri/*
           # xdg-desktop-portal-wlr needs a DMA-BUF format from screencopy, so sway draws with gles2;
           # pixman offers none (run of #179, 2026-12-15). wlroots 0.17 takes only a render node, so
-          # it opens the vgem one; the vkms card is not accepted.
+          # it opens the vgem one; the vkms card is not accepted. libdrm does not list faux devices,
+          # so the node is given by path.
+          for n in /sys/class/drm/renderD*; do
+            case $(readlink -f "$n/device") in *vgem*) echo "WLR_RENDER_DRM_DEVICE=/dev/dri/$(basename "$n")" >> "$GITHUB_ENV" ;; esac
+          done
+          grep WLR_RENDER_DRM_DEVICE "$GITHUB_ENV"
       - name: Headless sway, ScreenCast with and without a restore token, RemoteDesktop refused
         working-directory: spikes/desktop-capture
         env:
