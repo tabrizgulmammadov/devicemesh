@@ -170,6 +170,10 @@ Run time, `.deb` Recommends: `libpipewire-0.3-0t64 | libpipewire-0.3-0` (Ubuntu 
 
 Total about two to three weeks of work, plus the owner's tests on real desktops.
 
+## Progress
+
+- 2026-12-15, step 6 (docs, the parts that follow from this ADR): THREAT_MODEL.md has T32 and T33 with the mitigations above, and the restore token as an asset; docs/SECURITY.md has "Remote desktop on Wayland" (the portal dialog where the person at the device picks the screens, two dialogs with `ask`, the restore token with `allow`, no sign-in screen, wlroots view only, the KDE pre-grant, the app ID) and "Revoke a Wayland grant" (delete `$XDG_STATE_HOME/devicemesh/portal-token`, `--consent ask`, the desktop settings, where exactly not verified); TESTING.md has the planned unit tests, the headless sway script (it needs a DRM render node) and the by-hand cases for GNOME 46+, Plasma 6 and sway (view only); README.md says Wayland is planned and skipped until the program ships. DEPENDENCIES.md is unchanged: its rows for `ashpd` and `pipewire` come with the program (step 2). Open for this step: the place of the grant in the GNOME and KDE settings, and the docs that change once the program ships.
+
 ## Spike results (2026-12-15, sway in a container only)
 
 Code: `spikes/desktop-capture/examples/wayland.rs` and `spikes/desktop-capture/wayland-headless.sh` (outside the workspace, not built by CI). The example registers the app ID, opens a ScreenCast session (`MONITOR`, `multiple`, cursor `EMBEDDED` when offered, `persist_mode = 2`, restore token from `--token-file`), calls `Start` and `OpenPipeWireRemote`, and reads N frames with `pipewire`, asking for BGRx or BGRA in shared memory (MemPtr or MemFd, no modifier). It prints the format, data type, frames a second and CPU time per frame. `--remote-desktop` uses a RemoteDesktop session (`KEYBOARD | POINTER`) with ScreenCast sources on it and sends one `NotifyPointerMotionAbsolute` to the middle of the first stream, right after `Start`. `Data::data()` in `libspa` is safe, so the spike keeps `unsafe_code = "forbid"`.
