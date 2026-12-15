@@ -196,6 +196,37 @@ fn signed_file(comment: &str) -> Option<&str> {
     names.next().is_none().then_some(name)
 }
 
+/// Check a release file whose name the caller builds itself, for files that are not agent
+/// packages (the bot's own program, which updates itself). The same checks as [`accept`]: the
+/// release key signed the file, the trusted comment names exactly `wanted`, and `offered` is
+/// newer than `running`. The caller must build `wanted` from `offered`, so the two cannot disagree.
+pub fn accept_named(
+    public_key: &str,
+    file: &[u8],
+    signature: &str,
+    wanted: &str,
+    offered: Version,
+    running: Version,
+) -> Result<(), Error> {
+    let key = minisign_verify::PublicKey::decode(public_key)
+        .or_else(|_| minisign_verify::PublicKey::from_base64(public_key.trim()))
+        .map_err(|_| Error::Key)?;
+    let signature = minisign_verify::Signature::decode(signature).map_err(|_| Error::Signature)?;
+    key.verify(file, &signature, false)
+        .map_err(|_| Error::Signature)?;
+    let signed = signed_file(signature.trusted_comment()).ok_or(Error::Comment)?;
+    if signed != wanted {
+        return Err(Error::Name {
+            signed: signed.to_owned(),
+            wanted: wanted.to_owned(),
+        });
+    }
+    if offered <= running {
+        return Err(Error::NotNewer { running, offered });
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

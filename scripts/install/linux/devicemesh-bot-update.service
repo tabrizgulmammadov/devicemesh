@@ -1,0 +1,15 @@
+# DeviceMesh bot update helper (ADR 0024, bot self-update). install-bot.sh installs it.
+# Started on demand by the bot account through the polkit rule; never enabled, never at boot.
+# It checks the staged program again, puts it in place of /usr/local/bin/devicemesh-bot,
+# restarts devicemesh-bot.service and rolls back if the new bot does not poll Telegram in time.
+[Unit]
+Description=DeviceMesh bot update helper
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/devicemesh-bot --config /var/lib/devicemesh-bot update-helper /var/lib/devicemesh-bot-update
+# The helper folder: root's, readable by the bot for the result file.
+StateDirectory=devicemesh-bot-update
+StateDirectoryMode=0755
+UMask=0022
+TimeoutStartSec=15min

@@ -1,4 +1,5 @@
-//! The newest release in the public release repository (ADR 0024), for the update button.
+//! The newest release in the public release repository (ADR 0024), for the update button and the
+//! bot's own update ([`crate::selfupdate`]).
 //!
 //! The bot reads only the version from GitHub's redirect of `releases/latest`; no API token, no
 //! file. The version is a hint: the device downloads the file itself and installs it only if the

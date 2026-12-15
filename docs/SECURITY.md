@@ -34,6 +34,7 @@ Threats and residual risks are in `docs/THREAT_MODEL.md`. Decisions are in `docs
 | Agent accepts a connection | Peer `EndpointId` equals the pinned controller key |
 | Agent runs a command | Signature by the controller key, `target` equals own `DeviceId`, not expired, nonce matches the session, `op` is in the allowed list, `command_id` is new |
 | Bot shows `Completed` | A signed result from the target device says `completed` |
+| The bot or its update helper runs a new bot program (ADR 0024, T34) | The release key built into the program signed the file, the trusted comment names exactly `devicemesh-bot-X.Y.Z-<os>-<cpu>` for this OS and CPU, and X.Y.Z is newer than the running program. The helper checks again on its own copy; the new program stays only if it polls Telegram within 5 minutes |
 | Viewer dials a `devicemesh-view://` link (T31) | The link's signature verifies with the bot key the viewer pinned, over the Device ID, device key, session ID, mode, addresses, relay, device name and expiry; the link has not expired; and the owner pressed Connect on a screen that names the device and the mode. With no pinned key, the screen also shows the bot key fingerprint to compare with `/viewer`, and Connect pins it. |
 
 ## Privilege boundary
@@ -48,6 +49,8 @@ flowchart TB
 ```
 
 On Windows with `remote_desktop = true`, the agent runs as LocalSystem (ADR 0027), because it starts the desktop helper in each session and only LocalSystem may open the helper pipe. The service's required privileges limit its token to `SeShutdownPrivilege`, `SeChangeNotifyPrivilege`, `SeTcbPrivilege`, `SeAssignPrimaryTokenPrivilege` and `SeIncreaseQuotaPrivilege`. The helper runs as SYSTEM in the user's session, so it can reach the sign-in and lock screen (the Winlogon desktop), but the agent removes every privilege except `SeChangeNotifyPrivilege` from the helper's token before it starts it (removed, not only disabled, so they cannot be enabled again). The agent accepts a pipe client only when it is a helper process that the agent started for the client's own session. Without remote desktop the agent stays the virtual account `NT SERVICE\DeviceMeshAgent`.
+
+The bot runs with no rights too (`NT SERVICE\DeviceMeshBot`, `devicemesh-bot`, `_devicemeshbot`), so it cannot replace its own program. For its self-update (ADR 0024, "Bot self-update") it may only start its update helper, which runs as root or SYSTEM: a polkit rule for the unit `devicemesh-bot-update.service` and the verb `start` (Linux), one sudoers line for `launchctl kickstart system/devicemesh.bot.update` (macOS), and start and query rights on the service `DeviceMeshBotUpdate` for the bot's service SID (Windows). The helper takes no input but a version line from the bot's folder (T34).
 
 ## Remote desktop on Wayland (ADR 0028)
 
