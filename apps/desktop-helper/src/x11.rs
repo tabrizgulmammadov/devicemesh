@@ -702,6 +702,10 @@ mod tests {
 
     /// Xvfb with more arguments, like `-extension DAMAGE` to turn one off.
     fn xvfb_with(extra: &[&str]) -> Option<Xvfb> {
+        // One server comes up at a time, so tests that run at once pick different displays
+        // (a server makes its lock file only when it starts).
+        static STARTING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one = STARTING.lock().unwrap_or_else(|e| e.into_inner());
         let base = 100 + std::process::id() % 700;
         let n = (base..base + 50).find(|n| {
             !Path::new(&format!("/tmp/.X{n}-lock")).exists()
@@ -988,6 +992,56 @@ mod tests {
             screen.changes(id, true).unwrap(),
             Changes::Whole(_)
         ));
+    }
+
+    #[test]
+    fn xvfb_parts_rebuild_exactly_what_a_whole_capture_shows() {
+        let Some(server) = xvfb() else {
+            eprintln!("Xvfb not available: skipped");
+            return;
+        };
+        let mut screen = X11Screen::connect(Some(&server.display)).unwrap();
+        let id = screen.monitors().unwrap()[0].id;
+        let Changes::Whole(mut frame) = screen.changes(id, false).unwrap() else {
+            panic!("the first frame is whole");
+        };
+        let mut rng = 0x2545_f491_4f6c_dd1du64;
+        let mut next = |n: u64| {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            rng % n
+        };
+        // Small squares anywhere, some across the screen edge, one or two between frames: after
+        // each frame, the frame rebuilt from the parts must be what the screen shows.
+        let mut with_parts = 0;
+        for i in 0..400 {
+            let (w, h) = (1 + next(40) as u16, 1 + next(40) as u16);
+            let (x, y) = (next(330) as i16 - 5, next(250) as i16 - 5);
+            draw(&server.display, None, x, y, w, h, next(256) as u8);
+            if i % 2 == 0 && next(2) == 0 {
+                continue;
+            }
+            // A round trip on the screen's connection: the damage event, which the server sent
+            // before this reply, has been read.
+            screen.x.conn.get_input_focus().unwrap().reply().unwrap();
+            match screen.changes(id, false).unwrap() {
+                Changes::Whole(whole) => frame = whole,
+                Changes::Parts(parts) => {
+                    with_parts += usize::from(!parts.is_empty());
+                    for p in parts {
+                        let (pw, ph) = (p.pixels.width as usize, p.pixels.height as usize);
+                        for row in 0..ph {
+                            let dst = ((p.y as usize + row) * 320 + p.x as usize) * 4;
+                            frame.bgra[dst..dst + pw * 4]
+                                .copy_from_slice(&p.pixels.bgra[row * pw * 4..][..pw * 4]);
+                        }
+                    }
+                }
+            }
+            assert!(frame == screen.capture(id).unwrap(), "frame {i} differs");
+        }
+        assert!(with_parts > 100, "only {with_parts} frames with parts");
     }
 
     #[test]
