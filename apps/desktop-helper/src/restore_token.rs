@@ -7,7 +7,9 @@
 //!
 //! - In `$XDG_STATE_HOME/devicemesh/portal-token`, or `~/.local/state/devicemesh/portal-token`
 //!   when `XDG_STATE_HOME` is unset, empty or not an absolute path (the XDG base directory rule
-//!   for a relative path). No home folder: no file, and every session prompts.
+//!   for a relative path). No home folder: no file, and every session prompts. That file holds
+//!   the `control` token; the `view` token is kept the same way in `portal-token-view` beside
+//!   it ([`VIEW_FILE_NAME`]), because the portal keeps ScreenCast and RemoteDesktop grants apart.
 //! - Folders this module creates get mode 0700 (the XDG rule). The `devicemesh` folder must be a
 //!   real folder (not a link) owned by the user; a wider mode is set back to 0700 when a token is
 //!   stored.
@@ -40,8 +42,10 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
-/// The file name in the state folder.
+/// The file name in the state folder (the `control` token).
 pub const FILE_NAME: &str = "portal-token";
+/// The file of the `view` token, beside [`FILE_NAME`].
+pub const VIEW_FILE_NAME: &str = "portal-token-view";
 /// The folder under the XDG state folder.
 pub const FOLDER: &str = "devicemesh";
 /// Longest token accepted, in bytes. Portal tokens are UUIDs (36 bytes).
@@ -122,6 +126,13 @@ impl TokenFile {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// The file `name` in the same folder, with the same owner.
+    pub fn beside(&self, name: &str) -> Self {
+        let mut other = self.clone();
+        other.path.set_file_name(name);
+        other
     }
 
     fn folder(&self) -> io::Result<&Path> {
@@ -386,6 +397,14 @@ mod tests {
         assert_eq!(path_from(None, None), None);
         assert_eq!(path_from(None, os("")), None);
         assert_eq!(path_from(os("x"), os("home")), None);
+    }
+
+    #[test]
+    fn the_view_token_is_kept_beside_the_control_token() {
+        let control = TokenFile::at(PathBuf::from("/s/devicemesh/portal-token")).unwrap();
+        let view = control.beside(VIEW_FILE_NAME);
+        assert_eq!(view.path(), Path::new("/s/devicemesh/portal-token-view"));
+        assert_eq!(control.path(), Path::new("/s/devicemesh/portal-token"));
     }
 
     #[test]

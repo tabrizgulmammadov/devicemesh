@@ -186,24 +186,59 @@ impl TokenStore for NoTokenFolder {
     }
 }
 
+/// The restore tokens of `allow`, one per mode. The portal keeps ScreenCast grants (`view`) and
+/// RemoteDesktop grants (`control`) apart (xdg-desktop-portal 1.18.4, its tables `screencast`
+/// and `remote-desktop`), so a token restores only a session of its own mode, and a token passed
+/// to the other mode is spent for nothing.
+pub struct Tokens {
+    pub view: Arc<dyn TokenStore>,
+    pub control: Arc<dyn TokenStore>,
+}
+
+impl Tokens {
+    /// No token is kept for either mode ([`NoTokenFolder`]).
+    pub fn none() -> Self {
+        Self {
+            view: Arc::new(NoTokenFolder),
+            control: Arc::new(NoTokenFolder),
+        }
+    }
+
+    /// The store of a stream's mode. With `ask` the other mode's token is deleted too, so that
+    /// `ask` leaves no token behind after its first stream, whatever the mode.
+    fn for_stream(&self, consent: Consent, mode: DesktopMode) -> Arc<dyn TokenStore> {
+        let (own, other) = if mode.allows_input() {
+            (&self.control, &self.view)
+        } else {
+            (&self.view, &self.control)
+        };
+        if consent.is_ask()
+            && let Err(e) = other.delete()
+        {
+            log(&format!("portal token: {e}"));
+        }
+        own.clone()
+    }
+}
+
 /// The monitor list of the running session, which the control connection shows too.
 type Published = Arc<Mutex<Option<(u64, Vec<Monitor>)>>>;
 
 /// The Wayland backend: portal sessions, PipeWire frames, portal input.
 pub struct Wayland {
-    tokens: Arc<dyn TokenStore>,
+    tokens: Arc<Tokens>,
     session: Option<String>,
     published: Published,
     next: AtomicU64,
 }
 
 impl Wayland {
-    /// `tokens` keeps the portal's restore token for `allow` ([`crate::restore_token`]).
+    /// `tokens` keeps the portal's restore tokens for `allow` ([`crate::restore_token`]).
     /// `session` is the logind session whose `LockedHint` is read (`XDG_SESSION_ID`); `None`
     /// reads logind's `auto` session of the program.
-    pub fn new(tokens: Arc<dyn TokenStore>, session: Option<String>) -> Self {
+    pub fn new(tokens: Tokens, session: Option<String>) -> Self {
         Self {
-            tokens,
+            tokens: Arc::new(tokens),
             session,
             published: Published::default(),
             next: AtomicU64::new(1),
@@ -261,7 +296,7 @@ type Link = Rc<RefCell<Option<Live>>>;
 /// The screen of one stream, or the control connection's monitor list.
 struct WaylandScreen {
     id: u64,
-    tokens: Arc<dyn TokenStore>,
+    tokens: Arc<Tokens>,
     published: Published,
     link: Link,
     frames: Option<Frames>,
@@ -275,13 +310,13 @@ impl WaylandScreen {
         if self.link.borrow().is_some() {
             return Ok(());
         }
-        let started =
-            wayland_consent::portal_step(consent, mode, self.tokens.as_ref(), &PortalThreads)
-                .await
-                .map_err(|r| Refused {
-                    reason: r.reason,
-                    why: r.why,
-                })?;
+        let tokens = self.tokens.for_stream(consent, mode);
+        let started = wayland_consent::portal_step(consent, mode, tokens.as_ref(), &PortalThreads)
+            .await
+            .map_err(|r| Refused {
+                reason: r.reason,
+                why: r.why,
+            })?;
         let (granted, commands) = started.session;
         let placed = place(&granted.streams);
         if placed.is_empty() {
@@ -331,6 +366,11 @@ impl Capturer for WaylandScreen {
     fn capture(&mut self, id: u32) -> Result<Frame, String> {
         let link = self.link.borrow();
         let live = link.as_ref().ok_or("no portal session")?;
+        // The desktop ended the session (the person at the device stopped sharing): PipeWire
+        // may only pause the stream then, so the last frame would show on forever.
+        if live.commands.is_closed() {
+            return Err("the portal session ended".into());
+        }
         let index = live
             .placed
             .iter()
@@ -554,6 +594,55 @@ mod tests {
         assert!(store.delete().is_ok());
     }
 
+    #[tokio::test]
+    async fn the_view_token_and_the_control_token_never_replace_each_other() {
+        use crate::wayland_consent::portal_step;
+        use crate::wayland_consent::testing::{Behaviour, FakePortal, MemoryTokens, Prompt};
+        // An `allow` device whose control grant is stored. The portal keeps ScreenCast and
+        // RemoteDesktop grants apart, so the control token restores only a control session.
+        let control = Arc::new(MemoryTokens::holding("control-1"));
+        let view = Arc::new(MemoryTokens::default());
+        let tokens = Tokens {
+            view: view.clone(),
+            control: control.clone(),
+        };
+        let portal = FakePortal::new(Behaviour::Desktop {
+            valid_token: Some("control-1".into()),
+            next_token: Some("control-2".into()),
+            prompt: Prompt::Approve(Some("view-1".into())),
+        });
+        // A view session: the control token is not spent on it.
+        let store = tokens.for_stream(Consent::Allow, DesktopMode::View);
+        portal_step(Consent::Allow, DesktopMode::View, store.as_ref(), &portal)
+            .await
+            .unwrap();
+        assert_eq!(portal.requests()[0].restore_token, None);
+        assert_eq!(view.token().as_deref(), Some("view-1"));
+        assert_eq!(control.token().as_deref(), Some("control-1"));
+        // The next control session still starts without the dialog.
+        let store = tokens.for_stream(Consent::Allow, DesktopMode::Control);
+        portal_step(
+            Consent::Allow,
+            DesktopMode::Control,
+            store.as_ref(),
+            &portal,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            portal.requests()[1].restore_token.as_deref(),
+            Some("control-1")
+        );
+        assert_eq!(portal.prompts(), 1);
+        assert_eq!(control.token().as_deref(), Some("control-2"));
+        // `ask` deletes both at the next stream of either mode.
+        let store = tokens.for_stream(Consent::Ask, DesktopMode::View);
+        portal_step(Consent::Ask, DesktopMode::View, store.as_ref(), &portal)
+            .await
+            .unwrap();
+        assert_eq!((view.token(), control.token()), (None, None));
+    }
+
     fn live_input(
         placed: Vec<Placed>,
     ) -> (WaylandInput, tokio::sync::mpsc::UnboundedReceiver<Command>) {
@@ -567,6 +656,18 @@ mod tests {
             },
             rx,
         )
+    }
+
+    #[test]
+    fn capture_fails_once_the_desktop_ended_the_portal_session() {
+        let placed = place(&[stream(50, Some((0, 0)), Some((8, 6)))]);
+        let (input, rx) = live_input(placed);
+        let backend = Wayland::new(Tokens::none(), None);
+        let mut screen = backend.screen(input.link.clone());
+        // The session thread is gone (the desktop closed the session), the stream still runs.
+        drop(rx);
+        let e = screen.capture(0).unwrap_err();
+        assert!(e.contains("portal session ended"), "{e}");
     }
 
     #[test]
@@ -630,7 +731,7 @@ mod tests {
 
     #[test]
     fn the_control_list_shows_the_running_session_and_falls_back_after_it() {
-        let backend = Wayland::new(Arc::new(NoTokenFolder), None);
+        let backend = Wayland::new(Tokens::none(), None);
         let mut lister = backend.capturer().unwrap();
         assert_eq!(lister.monitors().unwrap(), before_session());
         let mut screen = backend.screen(Link::default());

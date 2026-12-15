@@ -19,11 +19,12 @@
 use super::PortalStream;
 use crate::log;
 use crate::wayland_consent::{PersistMode, PortalError, Request};
-use ashpd::desktop::Session;
 use ashpd::desktop::remote_desktop::{
     Axis, DeviceType, KeyState, RemoteDesktop, SelectDevicesOptions,
 };
 use ashpd::desktop::screencast::{CursorMode, Screencast, SelectSourcesOptions, SourceType};
+use ashpd::desktop::{Session, SessionPortal};
+use ashpd::zbus::export::futures_core::Stream;
 use ashpd::{AppID, register_host_app_with_connection};
 use std::os::fd::OwnedFd;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -66,9 +67,12 @@ pub(crate) trait PortalCalls {
     /// open the PipeWire remote.
     async fn start(&mut self, request: &Request) -> Result<Granted, PortalError>;
     /// Send one input event in the session.
-    async fn input(&mut self, command: Command) -> Result<(), String>;
+    async fn input(&self, command: Command) -> Result<(), String>;
     /// End the session, if one was made.
     async fn close(&mut self);
+    /// Returns when the desktop ended the started session (the portal's `Closed`: the person at
+    /// the device stopped sharing, or the portal went away); never when that cannot be known.
+    async fn closed(&self);
 }
 
 /// The session of a running stream.
@@ -285,7 +289,7 @@ impl PortalCalls for Ashpd {
         }
     }
 
-    async fn input(&mut self, command: Command) -> Result<(), String> {
+    async fn input(&self, command: Command) -> Result<(), String> {
         let Some(Held::Remote(rd, session)) = &self.held else {
             return Err("this portal session has no input (view mode)".into());
         };
@@ -331,6 +335,33 @@ impl PortalCalls for Ashpd {
         };
         if let Err(e) = result {
             log(&format!("portal: closing the session: {e}"));
+        }
+    }
+
+    async fn closed(&self) {
+        match &self.held {
+            Some(Held::Cast(s)) => until_closed(s).await,
+            Some(Held::Remote(_, s)) => until_closed(s).await,
+            None => std::future::pending().await,
+        }
+    }
+}
+
+/// Returns on the `Closed` signal of `session`, or when the signals end (the bus connection is
+/// gone, and the portal closes the sessions of a peer that left): the session is over either
+/// way. Never returns when the signal cannot be received.
+async fn until_closed<T: SessionPortal>(session: &Session<T>) {
+    match session.receive_closed().await {
+        Ok(signal) => {
+            let mut signal = std::pin::pin!(signal);
+            std::future::poll_fn(|cx| signal.as_mut().poll_next(cx)).await;
+        }
+        Err(e) => {
+            log(&format!(
+                "portal: the session's Closed signal: {e}; a session the desktop ends is not \
+                 noticed"
+            ));
+            std::future::pending().await
         }
     }
 }
