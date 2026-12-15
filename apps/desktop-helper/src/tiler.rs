@@ -1,8 +1,11 @@
 //! Changed tiles of a monitor (ADR 0026, Decision 7): 64×64 BGRA tiles (smaller at the right and
-//! bottom edge) that differ from the previous frame, each compressed with zstd level 1.
+//! bottom edge) that differ from the previous frame, each compressed with zstd level 1. A screen
+//! that knows which parts changed sends only those ([`Tiler::parts`]); their tiles are still
+//! compared pixel by pixel.
 
-use crate::capture::Frame;
+use crate::capture::{Frame, Part};
 use devicemesh_protocol::{MAX_DESKTOP_MESSAGE, MAX_TILE_BYTES, TILE_SIZE, Tile, ToViewer};
+use std::collections::BTreeSet;
 
 /// zstd level: the spike found level 3 barely smaller and slower (ADR 0026, Spike results).
 const LEVEL: i32 = 1;
@@ -47,46 +50,119 @@ impl Tiler {
             .take()
             .filter(|p| p.width == frame.width && p.height == frame.height);
         let side = usize::from(TILE_SIZE);
-        let mut tiles = Vec::new();
+        let mut changed = Vec::new();
         for ty in (0..h).step_by(side) {
             for tx in (0..w).step_by(side) {
                 let tw = side.min(w - tx);
                 let th = side.min(h - ty);
-                let changed = match &prev {
+                let differs = match &prev {
                     None => true,
                     Some(p) => (ty..ty + th).any(|y| {
                         let i = (y * w + tx) * 4;
                         p.bgra[i..i + tw * 4] != frame.bgra[i..i + tw * 4]
                     }),
                 };
-                if !changed {
-                    continue;
+                if differs {
+                    changed.push((ty / side, tx / side));
                 }
-                let mut raw = Vec::with_capacity(tw * th * 4);
-                for y in ty..ty + th {
-                    let i = (y * w + tx) * 4;
-                    raw.extend_from_slice(&frame.bgra[i..i + tw * 4]);
-                }
-                let zstd = self.zstd.compress(&raw).map_err(|e| format!("zstd: {e}"))?;
-                if zstd.len() > MAX_TILE_BYTES {
-                    return Err(format!("a tile compressed to {} bytes", zstd.len()));
-                }
-                tiles.push(Tile {
-                    x: tx as u16,
-                    y: ty as u16,
-                    w: tw as u16,
-                    h: th as u16,
-                    zstd,
-                });
             }
         }
+        let msgs = self.send(&frame, changed);
         self.prev = Some(frame);
-        if tiles.is_empty() {
+        msgs
+    }
+
+    /// Whether a frame came since [`Tiler::new`] or [`Tiler::reset`], so that
+    /// [`Tiler::parts`] has one to update.
+    pub fn has_frame(&self) -> bool {
+        self.prev.is_some()
+    }
+
+    /// The `Frame` messages for parts of the monitor captured again ([`crate::capture::Changes::Parts`]): each
+    /// part is copied into the previous frame, and the tiles it covers are compared pixel by
+    /// pixel; the rest of the frame is taken as unchanged. None when no pixel changed.
+    pub fn parts(&mut self, parts: Vec<Part>) -> Result<Vec<ToViewer>, String> {
+        if parts.is_empty() {
             return Ok(Vec::new());
+        }
+        let mut prev = self
+            .prev
+            .take()
+            .ok_or("parts of a frame came before the whole frame")?;
+        let applied = apply(&mut prev, &parts);
+        let msgs = applied.and_then(|changed| self.send(&prev, changed.into_iter().collect()));
+        self.prev = Some(prev);
+        msgs
+    }
+
+    /// The messages for these tiles `(row, column)` of `frame`, in that order.
+    fn send(
+        &mut self,
+        frame: &Frame,
+        changed: Vec<(usize, usize)>,
+    ) -> Result<Vec<ToViewer>, String> {
+        if changed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (w, h) = (frame.width as usize, frame.height as usize);
+        let side = usize::from(TILE_SIZE);
+        let mut tiles = Vec::with_capacity(changed.len());
+        for (row, col) in changed {
+            let (tx, ty) = (col * side, row * side);
+            let tw = side.min(w - tx);
+            let th = side.min(h - ty);
+            let mut raw = Vec::with_capacity(tw * th * 4);
+            for y in ty..ty + th {
+                let i = (y * w + tx) * 4;
+                raw.extend_from_slice(&frame.bgra[i..i + tw * 4]);
+            }
+            let zstd = self.zstd.compress(&raw).map_err(|e| format!("zstd: {e}"))?;
+            if zstd.len() > MAX_TILE_BYTES {
+                return Err(format!("a tile compressed to {} bytes", zstd.len()));
+            }
+            tiles.push(Tile {
+                x: tx as u16,
+                y: ty as u16,
+                w: tw as u16,
+                h: th as u16,
+                zstd,
+            });
         }
         self.number = self.number.wrapping_add(1);
         Ok(split(self.number, tiles))
     }
+}
+
+/// Copy `parts` into `frame` and return the tiles `(row, column)` where a pixel changed.
+fn apply(frame: &mut Frame, parts: &[Part]) -> Result<BTreeSet<(usize, usize)>, String> {
+    let (w, h) = (frame.width as usize, frame.height as usize);
+    let side = usize::from(TILE_SIZE);
+    let mut changed = BTreeSet::new();
+    for part in parts {
+        let (px, py) = (part.x as usize, part.y as usize);
+        let (pw, ph) = (part.pixels.width as usize, part.pixels.height as usize);
+        if px + pw > w || py + ph > h {
+            return Err(format!(
+                "part {pw}x{ph} at ({px}, {py}) is outside the frame {w}x{h}"
+            ));
+        }
+        for y in 0..ph {
+            let dst = ((py + y) * w + px) * 4;
+            let src = y * pw * 4;
+            for col in px / side..(px + pw).div_ceil(side) {
+                // The columns of this tile that the part covers.
+                let x0 = (col * side).max(px) - px;
+                let x1 = ((col + 1) * side).min(px + pw) - px;
+                let new = &part.pixels.bgra[src + x0 * 4..src + x1 * 4];
+                let old = &mut frame.bgra[dst + x0 * 4..dst + x1 * 4];
+                if old != new {
+                    old.copy_from_slice(new);
+                    changed.insert(((py + y) / side, col));
+                }
+            }
+        }
+    }
+    Ok(changed)
 }
 
 /// Group tiles into `Frame` messages that each encode within [`MAX_DESKTOP_MESSAGE`].
@@ -193,6 +269,84 @@ mod tests {
         tiler.reset();
         assert_eq!(tiles(&tiler.frame(frame(128, 64, 3)).unwrap()).len(), 2);
         assert_eq!(tiles(&tiler.frame(frame(64, 64, 3)).unwrap()).len(), 1);
+    }
+
+    fn part(x: u32, y: u32, w: u32, h: u32, fill: u8) -> Part {
+        Part {
+            x,
+            y,
+            pixels: frame(w, h, fill),
+        }
+    }
+
+    #[test]
+    fn parts_compare_only_their_tiles_and_send_only_changed_pixels() {
+        let mut tiler = Tiler::new().unwrap();
+        assert!(!tiler.has_frame());
+        tiler.frame(frame(200, 100, 0)).unwrap();
+        assert!(tiler.has_frame());
+        // No parts, or parts with the same pixels: nothing.
+        assert!(tiler.parts(Vec::new()).unwrap().is_empty());
+        assert!(
+            tiler
+                .parts(vec![part(0, 0, 200, 100, 0)])
+                .unwrap()
+                .is_empty()
+        );
+
+        // A part across four tiles, not on the tile grid: (60, 60) to (70, 70).
+        let msgs = tiler.parts(vec![part(60, 60, 10, 10, 9)]).unwrap();
+        let all = tiles(&msgs);
+        let at: Vec<_> = all.iter().map(|t| (t.x, t.y, t.w, t.h)).collect();
+        assert_eq!(
+            at,
+            vec![
+                (0, 0, 64, 64),
+                (64, 0, 64, 64),
+                (0, 64, 64, 36),
+                (64, 64, 64, 36)
+            ]
+        );
+        // The tile holds the new pixels and the old ones around them.
+        let px = unpack(&all[0]);
+        assert_eq!(&px[(63 * 64 + 63) * 4..][..4], &[9; 4]);
+        assert_eq!(&px[(59 * 64 + 59) * 4..][..4], &[0; 4]);
+        // The frame kept the part: the same pixels again, or the whole frame with them, send
+        // nothing.
+        assert!(
+            tiler
+                .parts(vec![part(60, 60, 10, 10, 9)])
+                .unwrap()
+                .is_empty()
+        );
+        let mut whole = frame(200, 100, 0);
+        for y in 60..70 {
+            let i = (y * 200 + 60) * 4;
+            whole.bgra[i..i + 40].fill(9);
+        }
+        assert!(tiler.frame(whole).unwrap().is_empty());
+
+        // Two parts where only one pixel differs: one tile, in the next frame number.
+        let mut one = part(128, 64, 72, 36, 0);
+        one.pixels.bgra[(10 * 72 + 5) * 4] = 1;
+        let msgs = tiler.parts(vec![part(0, 0, 32, 32, 0), one]).unwrap();
+        assert!(matches!(msgs[0], ToViewer::Frame { number: 3, .. }));
+        let at: Vec<_> = tiles(&msgs).iter().map(|t| (t.x, t.y)).collect();
+        assert_eq!(at, vec![(128, 64)]);
+    }
+
+    #[test]
+    fn parts_need_a_frame_first_and_must_fit_it() {
+        let mut tiler = Tiler::new().unwrap();
+        let err = tiler.parts(vec![part(0, 0, 1, 1, 0)]).unwrap_err();
+        assert!(err.contains("before the whole frame"), "{err}");
+        tiler.frame(frame(100, 70, 0)).unwrap();
+        let err = tiler.parts(vec![part(90, 0, 11, 1, 0)]).unwrap_err();
+        assert!(err.contains("outside"), "{err}");
+        // The frame stays after a refused part.
+        assert!(tiler.has_frame());
+        tiler.reset();
+        assert!(!tiler.has_frame());
     }
 
     #[test]
