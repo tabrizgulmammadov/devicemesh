@@ -924,12 +924,18 @@ jobs:
 
               minisign -V -p minisign.pub -m FILE
           EOF
+          # ADR 0029: on main the release creates the tag on this commit (`--target`). Creating the
+          # ref first through the git refs API was refused with "Resource not accessible by
+          # integration" (HTTP 403) in run 49490237484, 2026-12-15. A re-run finds the tag on the
+          # same commit; a tag on another commit stops the job.
+          target=()
           if [ "$GITHUB_REF_TYPE" = branch ]; then
-            # ADR 0029: the tag on this commit of main. A re-run finds it on the same commit.
-            if ! gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA" > /dev/null; then
-              at=$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq .object.sha)
+            if at=$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq .object.sha 2> /dev/null); then
               [ "$at" = "$GITHUB_SHA" ] || { echo "Tag $TAG exists on $at, not on $GITHUB_SHA." >&2; exit 1; }
             fi
+            target=(--target "$GITHUB_SHA")
+          else
+            target=(--verify-tag)
           fi
           if gh release view "$TAG" > /dev/null 2>&1; then
             # A re-run of this job after a failed copy below: copy the files of that release, so both
@@ -942,7 +948,7 @@ jobs:
               "$MINISIGN" -V -q -p docs/minisign.pub -m "$f"
             done
           else
-            gh release create "$TAG" dist/* --verify-tag --title "DeviceMesh $VERSION" --notes-file notes.md
+            gh release create "$TAG" dist/* "${target[@]}" --title "DeviceMesh $VERSION" --notes-file notes.md
           fi
 
       # ADR 0029: the same files in the public release repository, one release per version.
