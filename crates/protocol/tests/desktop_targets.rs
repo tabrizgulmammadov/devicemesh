@@ -166,10 +166,11 @@ fn new_end_reasons_round_trip_and_an_unknown_one_is_refused() {
         (EndReason::DeniedAtDevice, 5),
         (EndReason::NotAnswered, 6),
         (EndReason::SignInNotAllowed, 7),
+        (EndReason::NoPortal, 8),
     ] {
         let body = ToViewer::End(reason).encode().unwrap();
         assert_eq!(body, vec![0x03, byte]);
         assert_eq!(ToViewer::decode(&body).unwrap(), ToViewer::End(reason));
     }
-    assert!(ToViewer::decode(&[0x03, 8]).is_err());
+    assert!(ToViewer::decode(&[0x03, 9]).is_err());
 }

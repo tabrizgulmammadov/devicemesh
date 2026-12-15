@@ -10,6 +10,8 @@
 //! `xcap` and `enigo` on Windows and macOS (`native`), and the consent dialog and indicator
 //! windows ([`ui`], egui on every OS). [`upgrade`] makes a helper that an upgrade replaced exit,
 //! so that its starter runs the new program.
+//! [`wayland_consent`] and [`restore_token`] hold the consent rules of the Wayland program (ADR
+//! 0028): the portal dialog, the stored restore token and logind's `LockedHint`.
 
 pub mod capture;
 pub mod consent;
@@ -19,10 +21,12 @@ pub mod evdev;
 pub mod framing;
 pub mod input;
 pub mod keys;
+pub mod restore_token;
 pub mod stream;
 pub mod tiler;
 pub mod ui;
 pub mod upgrade;
+pub mod wayland_consent;
 
 #[cfg(any(windows, target_os = "macos"))]
 pub mod native;

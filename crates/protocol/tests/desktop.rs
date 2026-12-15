@@ -153,6 +153,7 @@ fn viewer_messages_round_trip() {
         ToViewer::End(EndReason::DeniedAtDevice),
         ToViewer::End(EndReason::NotAnswered),
         ToViewer::End(EndReason::SignInNotAllowed),
+        ToViewer::End(EndReason::NoPortal),
     ];
     for m in msgs {
         let body = m.encode().unwrap();
@@ -230,7 +231,7 @@ fn trailing_bytes_unknown_tags_and_bad_values_are_refused() {
     ] {
         assert!(ToAgent::decode(bad).is_err(), "{bad:?}");
     }
-    for bad in [&[0x10][..], &[0x03, 8][..], &[0x7f][..]] {
+    for bad in [&[0x10][..], &[0x03, 9][..], &[0x7f][..]] {
         assert!(ToViewer::decode(bad).is_err(), "{bad:?}");
     }
 }
