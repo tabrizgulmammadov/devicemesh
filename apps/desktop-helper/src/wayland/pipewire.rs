@@ -1,7 +1,8 @@
 //! Frames of the granted streams through PipeWire (ADR 0028, Decision 3).
 //!
 //! The portal's PipeWire remote (`OpenPipeWireRemote`) is read on a thread of its own, with one
-//! PipeWire stream per granted node. Each stream asks for raw video in BGRx or BGRA, at most
+//! PipeWire stream per granted node. Each stream asks for raw video in BGRx, BGRA, RGBx or RGBA
+//! (a compositor that draws with GL may offer only RGBx), at most
 //! [`MAX_FPS`] frames a second, in shared memory (MemPtr or MemFd, no DMA-BUF modifier), so no
 //! GPU import is needed. Every frame that arrives is copied into the tiler's input (tight BGRA,
 //! alpha 255) and kept as the stream's latest frame; the stream loop takes it at its own pace.
@@ -30,12 +31,15 @@ use std::time::{Duration, Instant};
 /// The largest width and height a stream is asked for ([`format_pod`]): no frame is larger.
 pub const MAX_SIDE: u32 = 8192;
 
-/// The pixel layouts the helper asks for. Both are 4 bytes a pixel, blue first.
+/// The pixel layouts the helper asks for, all 4 bytes a pixel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Layout {
-    /// The fourth byte has no meaning.
+    /// Blue first; the fourth byte has no meaning.
     Bgrx,
     Bgra,
+    /// Red first; the fourth byte has no meaning.
+    Rgbx,
+    Rgba,
 }
 
 /// The video format PipeWire agreed on for one stream.
@@ -82,7 +86,11 @@ pub fn to_frame(format: Format, stride: i32, bytes: &[u8]) -> Result<Frame, Stri
         let start = y * stride;
         bgra.extend_from_slice(&bytes[start..start + row]);
     }
+    let red_first = matches!(layout, Layout::Rgbx | Layout::Rgba);
     for px in bgra.as_chunks_mut::<4>().0 {
+        if red_first {
+            px.swap(0, 2);
+        }
         px[3] = 0xFF;
     }
     Frame::new(width, height, bgra)
@@ -325,6 +333,8 @@ fn listen(
             let layout = match info.format() {
                 VideoFormat::BGRx => Layout::Bgrx,
                 VideoFormat::BGRA => Layout::Bgra,
+                VideoFormat::RGBx => Layout::Rgbx,
+                VideoFormat::RGBA => Layout::Rgba,
                 other => {
                     log(&format!(
                         "PipeWire stream {node}: unexpected format {other:?}"
@@ -403,7 +413,7 @@ fn pod(obj: Object) -> Result<Vec<u8>, String> {
     .map_err(|e| format!("PipeWire pod: {e:?}"))
 }
 
-/// EnumFormat: raw video in BGRx (preferred) or BGRA, any size, at most [`MAX_FPS`] frames a
+/// EnumFormat: raw video in BGRx (preferred), BGRA, RGBx or RGBA, any size, at most [`MAX_FPS`] frames a
 /// second. No modifier is offered, so the producer has no reason to pick DMA-BUF.
 fn format_pod() -> Result<Vec<u8>, String> {
     let fps = MAX_FPS;
@@ -422,6 +432,8 @@ fn format_pod() -> Result<Vec<u8>, String> {
                     alternatives: vec![
                         spa::utils::Id(VideoFormat::BGRx.as_raw()),
                         spa::utils::Id(VideoFormat::BGRA.as_raw()),
+                        spa::utils::Id(VideoFormat::RGBx.as_raw()),
+                        spa::utils::Id(VideoFormat::RGBA.as_raw()),
                     ],
                 },
             ))),
@@ -522,6 +534,16 @@ mod tests {
         let bytes = [10, 20, 30, 0, 0, 0, 0, 0, 40, 50, 60, 128];
         let f = to_frame(format(Layout::Bgra, 1, 2), 8, &bytes).unwrap();
         assert_eq!(f.bgra, vec![10, 20, 30, 255, 40, 50, 60, 255]);
+    }
+
+    #[test]
+    fn rgbx_and_rgba_become_bgra() {
+        // xdg-desktop-portal-wlr on a GL renderer offers RGBx (CI run of #182, 2026-12-15).
+        let bytes = [1, 2, 3, 0, 4, 5, 6, 7];
+        let f = to_frame(format(Layout::Rgbx, 2, 1), 8, &bytes).unwrap();
+        assert_eq!(f.bgra, vec![3, 2, 1, 255, 6, 5, 4, 255]);
+        let f = to_frame(format(Layout::Rgba, 2, 1), 8, &bytes).unwrap();
+        assert_eq!(f.bgra, vec![3, 2, 1, 255, 6, 5, 4, 255]);
     }
 
     #[test]

@@ -4,6 +4,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+### Fixed
+
+- The Wayland desktop helper also takes RGBx and RGBA frames from the ScreenCast stream, not only BGRx and BGRA. `xdg-desktop-portal-wlr` on a GL renderer offers only RGBx (CI run of #182), so screen sharing from such a compositor failed with "unexpected format".
+
 ## [0.1.3] - 2026-12-15
 
 ### Changed
