@@ -81,16 +81,9 @@ jobs:
           for _ in $(seq 50); do compgen -G "/dev/dri/renderD*" >/dev/null && break; sleep 0.1; done
           ls -l /dev/dri
           sudo chmod a+rw /dev/dri/*
-          # xdg-desktop-portal-wlr needs a DMA-BUF format from screencopy, so sway draws with gles2
-          # (Mesa kms_swrast) on the vkms card node; pixman offers none (run of #179, 2026-12-15).
-          # vkms has no driver link on newer kernels (a faux device), so match its device path.
-          for c in /sys/class/drm/card[0-9]*; do
-            case $(basename "$c") in *-*) continue ;; esac # a connector, such as card0-Virtual-1
-            dev=$(readlink -f "$c/device")
-            echo "$(basename "$c"): $dev"
-            case $dev in *vkms*) echo "WLR_RENDER_DRM_DEVICE=/dev/dri/$(basename "$c")" >> "$GITHUB_ENV" ;; esac
-          done
-          grep WLR_RENDER_DRM_DEVICE "$GITHUB_ENV"
+          # xdg-desktop-portal-wlr needs a DMA-BUF format from screencopy, so sway draws with gles2;
+          # pixman offers none (run of #179, 2026-12-15). wlroots 0.17 takes only a render node, so
+          # it opens the vgem one; the vkms card is not accepted.
       - name: Headless sway, ScreenCast with and without a restore token, RemoteDesktop refused
         working-directory: spikes/desktop-capture
         env:
