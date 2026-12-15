@@ -42,8 +42,8 @@ pub const UPDATE_CHECK_MS: u64 = 3 * 60 * 1000;
 /// No `Hello` with the new version this long after the update: the bot says so (ADR 0024).
 pub const UPDATE_WAIT_MS: u64 = 20 * 60 * 1000;
 
-pub const HELP: &str = "DeviceMesh bot. Send /menu: every action is a button there. \
-Open DeviceMesh shows the same in a page.\n\
+pub const HELP: &str = "DeviceMesh bot. Everything is in the app: tap Open DeviceMesh \
+under the message field. If the page is down, send /menu: every action is a button there.\n\
 Text commands also work:\n\
 /menu: buttons for every device and action, in this chat\n\
 /pair: create a code that pairs one new device\n\
@@ -60,6 +60,11 @@ Text commands also work:\n\
 /desktop NAME: view the screen in DeviceMesh Viewer; /desktop NAME control asks first, \
 /desktop NAME stop ends a session\n\
 /help: show this text";
+
+/// The answer to `/start` and to any text that is not a command, when a Mini App page is set
+/// (ADR 0030). Telegram cannot open the page without a tap, so the text points to the button.
+pub const APP_ONLY: &str = "Everything is in the DeviceMesh app. Tap Open DeviceMesh \
+under the message field.";
 
 /// Bot profile (`devicemesh-bot profile`). Limits from the Bot API: name 64, short 120, description 512.
 pub const PROFILE_NAME: &str = "DeviceMesh";
@@ -375,6 +380,8 @@ pub struct Bot {
     pub mailbox: Option<String>,
     /// When the bot last read the mailbox without an error. In memory; the page shows it.
     pub mail_checked_at: Option<u64>,
+    /// A Mini App page is set (`miniapp_url`): the chat shows only its button (ADR 0030).
+    pub app: bool,
     /// The controller signing keys, to sign viewer links (threat T31). In memory only: the caller
     /// sets them from the secret file with [`Bot::set_link_keys`].
     link_keys: Vec<SigningKey>,
@@ -549,6 +556,7 @@ impl Bot {
             relay: None,
             mailbox: None,
             mail_checked_at: None,
+            app: false,
         };
         bot.rotate_if_full()?;
         Ok(bot)
@@ -1032,10 +1040,12 @@ impl Bot {
             })?;
             self.owner_user = Some(from.id);
             self.start = None;
-            return Ok(Some((
-                msg.chat.id,
-                "This Telegram account now controls this DeviceMesh bot. Send /help.".into(),
-            )));
+            let text = if self.app {
+                format!("This Telegram account now controls this DeviceMesh bot. {APP_ONLY}")
+            } else {
+                "This Telegram account now controls this DeviceMesh bot. Send /help.".into()
+            };
+            return Ok(Some((msg.chat.id, text)));
         }
         if self.owner_user != Some(from.id) {
             return Ok(self.ignore());
@@ -1097,12 +1107,16 @@ impl Bot {
                     None => return Ok(None),
                 }
             }
-            // The Start button sends /start: the owner gets the menu.
+            // The Start button sends /start. With a page, only its button (ADR 0030).
+            "/start" if self.app => APP_ONLY.into(),
+            // `/menu` stays as the typed fallback for when the page is down (ADR 0030).
             "/menu" | "/start" => {
                 let (text, keys) = self.menu_home(now_ms);
                 self.keys = keys;
                 text
             }
+            "/help" => HELP.into(),
+            _ if self.app => APP_ONLY.into(),
             _ => HELP.into(),
         };
         Ok(Some((msg.chat.id, reply)))

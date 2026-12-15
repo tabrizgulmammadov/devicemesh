@@ -369,7 +369,7 @@ async fn fake_telegram(
 async fn profile_sets_texts_owner_menu_and_photo() {
     let (url, server) = fake_telegram(&[TRUE; 5]).await;
     let tg = Telegram::with_api(&url, "123:TOKEN").unwrap();
-    tg.set_profile(OWNER, b"\xFF\xD8fake-jpeg\xFF\xD9")
+    tg.set_profile(OWNER, true, b"\xFF\xD8fake-jpeg\xFF\xD9")
         .await
         .unwrap();
     let seen = server.await.unwrap();
@@ -418,6 +418,65 @@ async fn profile_sets_texts_owner_menu_and_photo() {
     );
     assert!(photo.contains("filename=\"avatar.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n"));
     assert!(seen[4].windows(9).any(|w| w == b"fake-jpeg"));
+}
+
+/// ADR 0030: with a Mini App page the profile removes the owner's command list.
+#[tokio::test(flavor = "current_thread")]
+async fn profile_with_a_page_deletes_the_owner_command_list() {
+    let (url, server) = fake_telegram(&[TRUE; 5]).await;
+    let tg = Telegram::with_api(&url, "123:TOKEN").unwrap();
+    tg.set_profile(OWNER, false, b"\xFF\xD8fake-jpeg\xFF\xD9")
+        .await
+        .unwrap();
+    let seen = server.await.unwrap();
+    let r = String::from_utf8_lossy(&seen[3]);
+    assert!(r.contains("/deleteMyCommands "), "{r}");
+    assert!(
+        r.contains(&format!(
+            "{{\"scope\":{{\"chat_id\":{OWNER},\"type\":\"chat\"}}}}"
+        )),
+        "{r}"
+    );
+}
+
+/// ADR 0030: which menu button and command list the owner's chat gets.
+#[test]
+fn chat_menu_shows_only_the_page_when_one_is_set() {
+    use devicemesh_bot::telegram::{MenuButton, chat_menu};
+    let live = "https://pages.example/app/?api=https://bot.tail.ts.net";
+    assert_eq!(chat_menu(true, Some(live)), (MenuButton::App(live), false));
+    assert_eq!(chat_menu(true, None), (MenuButton::Default, false));
+    assert_eq!(chat_menu(false, None), (MenuButton::Commands, true));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn menu_button_types_on_the_wire() {
+    use devicemesh_bot::telegram::MenuButton;
+    let (url, server) = fake_telegram(&[TRUE; 3]).await;
+    let tg = Telegram::with_api(&url, "123:TOKEN").unwrap();
+    tg.set_chat_menu_button(OWNER, MenuButton::App("https://pages.example/"))
+        .await
+        .unwrap();
+    tg.set_chat_menu_button(OWNER, MenuButton::Default)
+        .await
+        .unwrap();
+    tg.set_chat_menu_button(OWNER, MenuButton::Commands)
+        .await
+        .unwrap();
+    let seen = server.await.unwrap();
+    let json = |r: &Vec<u8>| -> serde_json::Value {
+        let end = r.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        serde_json::from_slice(&r[end + 4..]).unwrap()
+    };
+    let types: Vec<_> = seen
+        .iter()
+        .map(|r| json(r)["menu_button"]["type"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(types, ["web_app", "default", "commands"]);
+    assert_eq!(
+        json(&seen[0])["menu_button"]["web_app"]["url"],
+        "https://pages.example/"
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]

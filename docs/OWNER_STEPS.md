@@ -82,6 +82,7 @@ On each OS:
 | 5.3 | With live mode on (3.4): open the page from the chat menu button. Run `status` on a device. | The list loads, the page stays open and shows the outcome. |
 | 5.4 | Restart a device. | The restart message changes to the final result after the device starts again, and a new note arrives too. |
 | 5.5 | On the bot host, block `api.telegram.org` for 10 minutes (firewall rule or a hosts file line `0.0.0.0 api.telegram.org`). Run `/status` on a device just before. Remove the block. | The bot keeps running. The replies arrive after the block ends, in order. |
+| 5.6 | After the bot updates to the release with ADR 0030, close and open the bot chat. Type `/`, then any word. | Only the Open DeviceMesh button shows under the message field. No command list opens on `/`. Any word gets "Everything is in the DeviceMesh app…". `/menu` still shows the buttons. |
 
 ## 6. Mail checks
 

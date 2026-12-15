@@ -40,7 +40,7 @@ Run the install script once on the controller host (ADR 0016, ADR 0007 accounts)
 
 | Command | Does | Needs a connection to the agent |
 |---------|------|---------------------------------|
-| `/menu` | The button menu (ADR 0025). `/start` from the owner does the same. Status: implemented 2026-12-14 (Linux tests) | No |
+| `/menu` | The button menu (ADR 0025). `/start` from the owner does the same only when no `miniapp_url` is set; with a page, `/start` and any other text answer with the Open DeviceMesh button only (ADR 0030). Status: implemented 2026-12-14 (Linux tests) | No |
 | `/devices` | List all devices. Now: alias, Device ID prefix, OS, authorization state, and `screen` or `no screen` when the last `Hello` showed it (ARCHITECTURE.md, "Display information"). Status: planned | No (uses the registry) |
 | `/device <name>` | Details of one device | No |
 | `/status <name>` | Live status: alias, OS, agent version, uptime, addresses, display (`Display: …`) and `Remote desktop: on` or `off`. Status: implemented (step 7); display 2026-12-15 (Linux tests) | Yes |
@@ -62,6 +62,10 @@ Run the install script once on the controller host (ADR 0016, ADR 0007 accounts)
 | `/sessions <name>` | Phase 4: remote desktop sessions | Yes |
 
 Without `<name>`, the bot shows a keyboard with all authorized devices.
+
+## Only the Mini App in the chat (ADR 0030)
+
+With `miniapp_url` set, the chat shows only the Mini App. `/start`, and any text that is not a command, answer "Everything is in the DeviceMesh app. Tap Open DeviceMesh under the message field." with the one keyboard button. The owner's chat has no command list (`deleteMyCommands`). The menu button opens the page in live mode, and is Telegram's default without it, because only the keyboard button can act then. Telegram cannot open a Mini App by itself when the chat opens; one tap is always needed. The typed commands, `/menu` and `/help` still work if the page is down. The pairing code and the command output stay in the chat (T24).
 
 ## Button menu (ADR 0025)
 
@@ -154,10 +158,10 @@ Setup on the bot host (the owner's steps; they need a Tailscale account):
    api_url = "https://home-pc.tail1234.ts.net"
    ```
    `api_listen` must be a loopback address with the same port as step 3. `api_url` is the address from step 3 with no path and no `/` at the end.
-5. Restart `devicemesh-bot run` or the service. The log shows "Live Mini App endpoint on http://127.0.0.1:8787". The bot sets the chat menu button to DeviceMesh.
+5. Restart `devicemesh-bot run` or the service. The log shows "Live Mini App endpoint on http://127.0.0.1:8787". The bot sets the chat menu button to DeviceMesh. Optional: in BotFather, set the bot's Main Mini App to the same address with `?api=` (the address the menu button opens), so the bot profile shows "Launch app".
 6. In Telegram, open the bot chat and tap the menu button. Open "Diagnostics": "live link" shows the address.
 
-To turn live mode off: remove `api_listen` and `api_url`, restart the bot (the menu button goes back to the command list), then run `tailscale funnel reset`.
+To turn live mode off: remove `api_listen` and `api_url`, restart the bot (the menu button goes back to Telegram's default; with no `miniapp_url` either, to the command list), then run `tailscale funnel reset`.
 
 ## Name resolution
 

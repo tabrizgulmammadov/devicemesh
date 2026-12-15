@@ -60,15 +60,26 @@ fn buttons(config: &Config, bot: &Bot, keys: &Keys) -> Option<serde_json::Value>
     telegram::markup(keys, url.as_deref())
 }
 
-/// The owner's chat menu button: the live Mini App when it is set, else the command list.
+/// The owner's chat menu button and command list (ADR 0030): with a Mini App page the chat
+/// shows only the page, from the menu button in live mode and from the keyboard button always.
+/// Without a page, the command list.
 async fn set_menu(tg: &Telegram, config: &Config, owner: i64) {
-    let url = config
+    let live = config
         .miniapp_url
         .as_deref()
         .filter(|_| config.api_url.is_some())
         .map(|base| live::app_base(base, config.api_url.as_deref()));
-    if let Err(e) = tg.set_chat_menu_button(owner, url.as_deref()).await {
+    let (button, commands) = telegram::chat_menu(config.miniapp_url.is_some(), live.as_deref());
+    if let Err(e) = tg.set_chat_menu_button(owner, button).await {
         devicemesh_store::log_line!("{e}; the chat menu button is not set");
+    }
+    let r = if commands {
+        tg.set_commands(owner).await
+    } else {
+        tg.delete_commands(owner).await
+    };
+    if let Err(e) = r {
+        devicemesh_store::log_line!("{e}; the chat command list is not changed");
     }
 }
 
@@ -630,6 +641,7 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
     send_all(&tg, &config, &mut bot, &mut outbox).await?;
     bot.relay = config.relay_url.clone();
     bot.mailbox = Some(config.mail_address.clone());
+    bot.app = config.miniapp_url.is_some();
     let mut controllers = bind_controllers(&bot, &secret, config.relay_url.as_ref()).await?;
     // Viewer links are signed with the current controller key (threat T31). While a change is
     // open the bot holds both keys, so it can sign with the new one once the change ends.
@@ -939,17 +951,20 @@ async fn run(mut args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         #[cfg(windows)]
         Some("service") => run_service(&paths),
         Some("profile") => {
-            let (secret, _) = load(&paths)?;
+            let (secret, config) = load(&paths)?;
             let owner = Bot::open(&paths)?
                 .owner_user
                 .ok_or("No owner bound yet. Open the start link from `init` first.")?;
             Telegram::new(&secret.bot_token)?
                 .set_profile(
                     owner,
+                    config.miniapp_url.is_none(),
                     include_bytes!("../../../assets/brand/bot-avatar.jpg"),
                 )
                 .await?;
-            println!("Bot profile set: name, descriptions, owner command menu, photo.");
+            println!(
+                "Bot profile set: name, descriptions, owner command menu (none with a Mini App), photo."
+            );
             Ok(())
         }
         _ => Err(USAGE.into()),

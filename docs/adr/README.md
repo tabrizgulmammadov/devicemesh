@@ -33,3 +33,4 @@ Use the `adr` skill to add a record. Only the owner changes a status to `Accepte
 | [0027](0027-desktop-helper-pipe.md) | Sessions, screens and the local pipe for the desktop helper | Accepted |
 | [0028](0028-remote-desktop-wayland.md) | Remote desktop on Wayland: the desktop portal and PipeWire | Accepted |
 | [0029](0029-release-from-main.md) | Release from main, with the bot programs and the bot's own update | Accepted |
+| [0030](0030-mini-app-only-chat.md) | The chat shows only the Mini App | Accepted |
