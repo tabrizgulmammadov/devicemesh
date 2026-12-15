@@ -93,12 +93,26 @@ Headers and the subject are hints for search and for the owner's view. The bot t
 |------|------|--------|
 | `PAIR_REQUEST` | `devicemesh-agent pair` | `pairing_id`, alias, OS, OS version, agent version, public key, addresses, MAC (ADR 0004 pairing path) |
 | `BOOT` | New boot marker | boot time, addresses, recovered operations |
-| `RECOVERED` | Agent crash restart (reason `agent_crash`, outage length 0 because the crash time is not known), or network outage of 30 minutes or more (reason `network_outage`, outage length from the first failed STUN ask to the first answer) | reason, outage length, addresses, recovered operations |
+| `RECOVERED` | Agent crash restart (reason `agent_crash`, outage length 0 because the crash time is not known), or network outage of 30 minutes or more (reason `network_outage`, outage length from the first failed STUN ask to the first answer, also across an agent restart on the same boot: see "Network outage and agent restarts") | reason, outage length, addresses, recovered operations |
 | `IP_CHANGED` | Address set changed and stable for 60 seconds | all addresses, discovery time |
 | `VPN_CHANGED` | VPN interface up or down | VPN addresses |
 | `AGENT_UPDATED` | Version differs from the stored one | old and new version |
 | `SECURITY` | Rejected command, state reset, many failed connections | type, count |
 | `OPERATION_RESULT` | Result that the bot could not receive live | command ID, state |
+
+### Network outage and agent restarts
+
+The agent keeps the time of the first failed STUN ask of an outage in `state.json` (`offline_since`, ADR 0008), from that ask until the outage is over and its `RECOVERED` event is in the outbox. So an outage keeps its start across an agent restart on the same boot (crash, kill, service restart or clean stop):
+
+| Case | Events |
+|------|--------|
+| Agent restarts during an outage, network back after it | One `RECOVERED` (`network_outage`) when the network returns, with the length from the first failed ask before the restart. A crash also gives `RECOVERED` (`agent_crash`, length 0) at the start. |
+| Network back at the first ask of the start | Same rule. After a crash the start queues both, `agent_crash` first, then `network_outage`. Each reports one fact and only `network_outage` carries the length, so the outage is never counted twice. The bot handles both reasons the same way (addresses and recovered operations). |
+| Outage shorter than 30 minutes in all | Nothing. |
+| The device booted during the outage | `BOOT` only. The outage start of the old boot is dropped and `BOOT` carries nothing about it: an outage after the boot is measured from its own first failed ask. |
+| The stored start is after now (the clock went back) or before this boot (the clock jumped forward) | Nothing, and the start is dropped. Clock checks use the boot time with 2 minutes of tolerance (as for power results, ADR 0006). |
+
+Limits: time while the agent did not run counts as outage, because the agent cannot tell when the network came back; a long clean stop during an outage therefore gives a long length. A clock jump forward after the outage started, but less than the time since the boot, is not detected. A `state.json` of an older agent has no `offline_since` and loads as "no outage"; an older agent ignores the field.
 
 No event carries the display report (ARCHITECTURE.md, "Display information"): it travels only in `Hello`, so it costs no email of the daily send budget. A session that starts or ends or a monitor change sends no mail.
 
