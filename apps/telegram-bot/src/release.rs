@@ -11,7 +11,7 @@ use std::time::Duration;
 /// GitHub answers with a redirect to `.../releases/tag/vX.Y.Z`.
 pub const LATEST: &str = "https://github.com/tabrizgulmammadov/devicemesh-releases/releases/latest";
 /// How often the bot asks.
-pub const EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+pub const EVERY: Duration = Duration::from_secs(15 * 60);
 
 /// The version in a `Location` such as `https://github.com/OWNER/REPO/releases/tag/v0.3.0`.
 pub fn tag_version(location: &str) -> Option<Version> {

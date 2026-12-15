@@ -101,8 +101,10 @@ Invoke-Native sc.exe @("description", $Name, "DeviceMesh bot: the owner's Telegr
 Invoke-Native sc.exe @("sidtype", $Name, "unrestricted") | Out-Null
 # The bot needs no privilege (ADR 0007).
 Invoke-Native sc.exe @("privs", $Name, "SeChangeNotifyPrivilege") | Out-Null
-# Restart twice after a crash, then no action (the SCM repeats the last action); reset the count after one day.
-Invoke-Native sc.exe @("failure", $Name, "reset=", "86400", "actions=", "restart/60000/restart/60000//1000") | Out-Null
+# Always restart after a crash, 60 s later (the SCM repeats the last action); reset the count after one day.
+# failureflag 1: a stop with an error exit code counts as a failure too.
+Invoke-Native sc.exe @("failure", $Name, "reset=", "86400", "actions=", "restart/60000/restart/60000/restart/60000") | Out-Null
+Invoke-Native sc.exe @("failureflag", $Name, "1") | Out-Null
 
 # The data directory holds the controller key, the bot token and the mailbox password.
 # Only the bot service, SYSTEM and Administrators get access; the agent service gets none.
