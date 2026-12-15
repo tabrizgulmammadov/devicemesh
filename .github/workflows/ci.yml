@@ -93,6 +93,8 @@ jobs:
         working-directory: spikes/desktop-capture
         env:
           WLR_RENDERER: gles2
+          # vgem has no Mesa driver, so EGL falls back to llvmpipe.
+          WLR_RENDERER_ALLOW_SOFTWARE: "1"
         run: ./wayland-headless.sh
 
   deny:
