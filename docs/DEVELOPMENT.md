@@ -51,6 +51,8 @@ Desktop helper (ADR 0026, step 4): `apps/desktop-helper` is a workspace member, 
 
 Remote desktop spike (ADR 0026): `cargo run --release --locked --example spike` in `spikes/desktop-capture` on a desktop session. For Windows and macOS, run the `desktop-measure` workflow from the Actions tab ("Run workflow"); the results are on the run page.
 
+Wayland spike (ADR 0028): `cargo run --release --locked --example wayland` in `spikes/desktop-capture`, in a Wayland session with `xdg-desktop-portal` (Linux only; needs `libpipewire-0.3-dev` and libclang). `./wayland-headless.sh` runs it on a headless sway with `xdg-desktop-portal-wlr`; ADR 0028 (Spike results) has the packages and what it needs.
+
 ## Local development without a service
 
 Both programs take `--config <dir>` and `--foreground`. In development, use `~/.config/devicemesh/` for the agent and `~/.config/devicemesh-bot/` for the bot. Use a separate test bot (its own BotFather token) and run `devicemesh-bot init` again for development, so that development has its own `OwnerId`. The mailbox is the shared project mailbox. Mail of other environments is skipped by `OwnerId`.

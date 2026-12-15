@@ -30,13 +30,13 @@ Facts checked on 2026-12-14. Sources are at the end; "not verified" marks what w
 |---|---|---|---|---|
 | GNOME (`xdg-desktop-portal-gnome`) | Yes | Yes | Yes since 45 ("Implement restoration of remote desktop sessions") | Yes since 45 ("communicate via an EIS socket") |
 | KDE (`xdg-desktop-portal-kde`) | Yes | Yes, version 2 | Yes; restore after a reboot fixed in 6.1.1, a token given with restore unticked fixed in 6.6.6. Plasma 6.3 also lets an administrator pre-grant remote desktop: `flatpak permission-set kde-authorized remote-desktop APP_ID yes` | Portal side merged (`xdg-desktop-portal-kde!279`); the KWin version is not verified |
-| wlroots (`xdg-desktop-portal-wlr`: sway, others) | Yes | No: it implements only Screenshot and ScreenCast | ScreenCast restore tokens since 0.7.0; `chooser_type = none` with `output_name` picks a monitor with no dialog | Not planned (libei tracking issue) |
+| wlroots (`xdg-desktop-portal-wlr`: sway, others) | Yes | No: it implements only Screenshot and ScreenCast | ScreenCast restore tokens since 0.7.0, only when the backend runs with `XDPW_PERSIST_MODE` set (0.7.1 source, see Spike results); `chooser_type = none` with `output_name` picks a monitor with no dialog | Not planned (libei tracking issue) |
 
-Ubuntu 24.04 ships `xdg-desktop-portal` 1.18.4, `xdg-desktop-portal-gnome` 46.2, `xdg-desktop-portal-kde` 5.27.11 (Plasma 5: no restore fix, no pre-grant) and `xdg-desktop-portal-wlr` 0.7.1 (`apt-cache policy`). Whether 1.18.4 carries RemoteDesktop version 2 is not verified.
+Ubuntu 24.04 ships `xdg-desktop-portal` 1.18.4, `xdg-desktop-portal-gnome` 46.2, `xdg-desktop-portal-kde` 5.27.11 (Plasma 5: no restore fix, no pre-grant) and `xdg-desktop-portal-wlr` 0.7.1 (`apt-cache policy`). 1.18.4 sets RemoteDesktop version 2 and has no `org.freedesktop.host.portal.Registry` (its source; the Registry also checked over D-Bus, see Spike results).
 
 The dialog: GNOME shows "Remote Desktop" / "Allow remote access" for a RemoteDesktop session (a third-party report; exact text not verified). KDE has a restore checkbox in its dialog (KDE bug 517454). The person picks the screens in the dialog, not the calling program. Both desktops show their own sign while a screen is shared (exact form not verified).
 
-**App ID.** The permission store keys tokens and grants by app ID. For a program that is not a Flatpak, the portal reads the app ID from the systemd unit name (`app-…` only); otherwise it is empty. `org.freedesktop.host.portal.Registry` lets a host program set its app ID; it must be the first portal call. ashpd has `register_host_app`. KDE warns that a host program "may impersonate any app_id", and that the empty app ID matches too broadly.
+**App ID.** The permission store keys tokens and grants by app ID. For a program that is not a Flatpak, the portal reads the app ID from the systemd unit name (`app-…` only); otherwise it is empty. `org.freedesktop.host.portal.Registry` lets a host program set its app ID; it must be the first portal call. ashpd has `register_host_app`. xdg-desktop-portal 1.18.4 (Ubuntu 24.04) has no Registry, so there the app ID comes only from the unit name (Spike results). KDE warns that a host program "may impersonate any app_id", and that the empty app ID matches too broadly.
 
 **Sign-in screen.** GNOME's own remote login uses Mutter's private API and GDM's handover between a system daemon, the greeter and the user session. A GNOME developer says the portals are for sharing a running physical session, and that for the remote login case "there is currently no alternative" to the private API. For third parties, GDM's maintainer suggests an autostart file in `/usr/share/gdm/greeter/autostart/`. Whether the portal runs in the GDM greeter is not verified; we assume it does not. ADR 0027 Decision 2 already leaves Linux greeters out.
 
@@ -104,7 +104,7 @@ Option A. In detail:
    - `view`: ScreenCast only, `SourceType::MONITOR`, `multiple = true`, cursor `EMBEDDED` if offered. No input devices are asked for, so the dialog offers no control.
    - `control`: RemoteDesktop with `KEYBOARD | POINTER`, plus ScreenCast `select_sources` on the same session.
    - The session ends with the stream: Stop, `End`, viewer gone, 30 minutes idle.
-3. **Frames.** The helper opens the stream with `OpenPipeWireRemote` and reads it with `pipewire`, asking for shared-memory buffers in BGRx or BGRA, so no GPU import is needed. Whether every backend offers shared memory is not verified (spike). Frames go into the existing tiler. Frame rate stays at most 15 a second.
+3. **Frames.** The helper opens the stream with `OpenPipeWireRemote` and reads it with `pipewire`, asking for shared-memory buffers in BGRx or BGRA, so no GPU import is needed. `xdg-desktop-portal-wlr` 0.7.1 uses shared memory (MemFd) when the consumer offers no DMA-BUF modifier (its source; not run, see Spike results). GNOME and KDE: not verified. Frames go into the existing tiler. Frame rate stays at most 15 a second.
 4. **Screens.** On Wayland the person at the device picks the screens in the portal dialog. So the helper's monitor list (ADR 0027 Decision 5) is the list of granted streams, with the position and size the portal gives. Before a session it lists one entry, "Chosen at the device". The owner can switch only between granted streams; another screen needs a new session and a new dialog. This may need a small protocol change (spike decides, with the `protocol-change` tests).
 5. **Input.** Version 1 uses `NotifyPointerMotionAbsolute` (stream node and logical position), `NotifyPointerButton` (evdev), `NotifyPointerAxis` and `NotifyKeyboardKeycode` with a table from the protocol's HID usage IDs to evdev key codes. EIS through `reis` (MIT, pure Rust) comes later, when a backend needs it or `Notify*` is dropped; the two cannot be mixed in one session. wlroots has no RemoteDesktop portal: there `control` ends with a clear reason and `view` works.
 6. **Lock screen.** With `ask`, the helper ends the stream with `End(SignInNotAllowed)` while logind says the session is locked (`LockedHint`), the same rule as the Windows lock screen in ADR 0027. Whether every desktop sets `LockedHint` is not verified.
@@ -153,14 +153,14 @@ Run time, `.deb` Recommends: `libpipewire-0.3-0t64 | libpipewire-0.3-0` (Ubuntu 
 ## Test plan
 
 - Unit tests (any OS): HID to evdev table; portal streams to the monitor list; the consent rules for `ask` and `allow` with a fake portal (Cancel, no answer, token stored, token refused, token deleted with `ask`); `LockedHint` handling; the autostart script choosing the program by `XDG_SESSION_TYPE`.
-- CI, view mode (to try in Plan step 1): `ubuntu-24.04` with `sway` 1.9 headless (`WLR_BACKENDS=headless`), `pipewire`, `wireplumber`, `xdg-desktop-portal` and `xdg-desktop-portal-wlr` 0.7.1 with `chooser_type = none`, all in `dbus-run-session`. The wlr chooser makes no dialog, so the Wayland program can open a ScreenCast session and send tiles to a fake agent. Whether this runs on a GitHub runner without a GPU is not verified.
+- CI, view mode (to try in Plan step 1): `ubuntu-24.04` with `sway` 1.9 headless (`WLR_BACKENDS=headless`), `pipewire`, `wireplumber`, `xdg-desktop-portal` and `xdg-desktop-portal-wlr` 0.7.1 with `chooser_type = none`, all in `dbus-run-session`. The wlr chooser makes no dialog, so the Wayland program can open a ScreenCast session and send tiles to a fake agent. Spike result: `xdg-desktop-portal-wlr` 0.7.1 fails ScreenCast `Start` when the compositor has no DRM render node, so the job needs a runner with one; whether GitHub's `ubuntu-24.04` runner has one is not verified (Spike results, "A CI job").
 - Weston (`weston --backend=headless`) is not useful here: no portal backend for Weston is known to us (not verified).
 - GNOME in CI: `mutter --headless --wayland --no-x11 --virtual-monitor 1024x768` runs headless (gnome-remote-desktop's own tests use it), but `xdg-desktop-portal-gnome` would show a dialog that nothing in CI can answer. Not planned for CI.
 - By hand on the owner's devices: GNOME 46+ and Plasma 6 on Wayland; view and control; Allow, Deny and no answer in both dialogs; `allow` with a token across a sign-out and a reboot; revoke in the desktop settings; the lock screen; the indicator on top; sway for view only.
 
 ## Plan (steps, each one or more PRs)
 
-1. Spike in `spikes/desktop-capture`: ScreenCast and RemoteDesktop with `ashpd` and `pipewire` on GNOME and KDE (frame rate, CPU, shared memory buffers, restore token across a reboot, `Notify*` input), and the sway CI job. Results go into this ADR. About 2 to 3 days.
+1. Spike in `spikes/desktop-capture`: ScreenCast and RemoteDesktop with `ashpd` and `pipewire` on GNOME and KDE (frame rate, CPU, shared memory buffers, restore token across a reboot, `Notify*` input), and the sway CI job. Results go into this ADR. About 2 to 3 days. Status 2026-12-15: the example and the headless sway script are done and ran in a container (Spike results). Frames were not measured there (no DRM render node); GNOME and KDE wait for the owner's devices; the CI job is described, not added.
 2. The Wayland program: portal session, PipeWire frames into the tiler, the monitor list from the streams, possibly the protocol change. About 3 to 4 days.
 3. Input with `Notify*` and the evdev table. About 1 to 2 days.
 4. Consent on Wayland: the second dialog, the token file, `LockedHint`, the end reason for "no portal". About 2 days.
@@ -169,6 +169,74 @@ Run time, `.deb` Recommends: `libpipewire-0.3-0t64 | libpipewire-0.3-0` (Ubuntu 
 7. Later, own PR: EIS through `reis` when needed.
 
 Total about two to three weeks of work, plus the owner's tests on real desktops.
+
+## Spike results (2026-12-15, sway in a container only)
+
+Code: `spikes/desktop-capture/examples/wayland.rs` and `spikes/desktop-capture/wayland-headless.sh` (outside the workspace, not built by CI). The example registers the app ID, opens a ScreenCast session (`MONITOR`, `multiple`, cursor `EMBEDDED` when offered, `persist_mode = 2`, restore token from `--token-file`), calls `Start` and `OpenPipeWireRemote`, and reads N frames with `pipewire`, asking for BGRx or BGRA in shared memory (MemPtr or MemFd, no modifier). It prints the format, data type, frames a second and CPU time per frame. `--remote-desktop` uses a RemoteDesktop session (`KEYBOARD | POINTER`) with ScreenCast sources on it and sends one `NotifyPointerMotionAbsolute` to the middle of the first stream, right after `Start`. `Data::data()` in `libspa` is safe, so the spike keeps `unsafe_code = "forbid"`.
+
+Run on 2026-12-15 in an Ubuntu 24.04 cloud container: a Firecracker VM, 4 vCPU, no GPU, no `/dev/dri`, no systemd, as root. Packages: sway 1.9, `xdg-desktop-portal` 1.18.4, `xdg-desktop-portal-wlr` 0.7.1, PipeWire 1.0.5, WirePlumber 0.4.17, foot 1.16.2. GNOME and KDE were not run: they need the owner's desktops.
+
+| Check | Result |
+|---|---|
+| Build on Ubuntu 24.04 | `libpipewire-0.3-dev` 1.0.5 and `libclang-dev` (clang 18) are enough for `pipewire-sys`. The example links `libpipewire-0.3.so.0` (`readelf -d`). Cargo builds all dev-dependencies of the spike, so the X11 spike's packages are needed too. Cold release build: 84 s. |
+| sway 1.9 headless, no GPU | Starts with `WLR_BACKENDS=headless`, `WLR_RENDERER=pixman`: one output `HEADLESS-1`, 1920×1080. `WLR_RENDERER=gles2` fails: "Cannot create GLES2 renderer: no DRM FD available". `grim` (screencopy into shared memory) works. |
+| Portal interfaces | ScreenCast version 5 (the backend's version is 4), source types `MONITOR` only, cursor modes `HIDDEN` and `EMBEDDED`. RemoteDesktop: not exported. `org.freedesktop.host.portal.Registry`: absent. |
+| `register_host_app` | `org.freedesktop.DBus.Error.InvalidArgs: No such interface "org.freedesktop.host.portal.Registry"`. The example goes on with an empty app ID. |
+| ScreenCast `CreateSession`, `SelectSources` | OK. `chooser_type = none` with `output_name = HEADLESS-1` picks the output without a dialog; a `dmenu` chooser is called and its choice is used. |
+| ScreenCast `Start` | Fails: "Portal request didn't succeed with no information" (response 2). Backend log: "wlroots: unable to receive a valid format from wlr_screencopy". |
+| RemoteDesktop (`--remote-desktop`) | Fails before `CreateSession`: `org.freedesktop.DBus.Error.InvalidArgs: No such interface "org.freedesktop.portal.RemoteDesktop"`. Expected on wlroots. |
+| Shared memory, pixel format, frame rate at 15, CPU per frame, restore token, second run with the token | Not measured: `Start` fails first. |
+| `wayland-headless.sh` | 8 s for its three steps after the build. Exit code 1 here, because step 1 fails. |
+
+Why `Start` fails. The Wayland debug log of the backend shows the compositor's screencopy frame sending `buffer` (shared memory, XRGB8888, 1920×1080, stride 7680) and `buffer_done`, but no `linux_dmabuf`: the pixman renderer has no DMA-BUF. `xdg-desktop-portal-wlr` 0.7.1 (`start_screencast` in `src/screencast/screencast.c`) refuses a cast when the shared memory format is missing or, because its ScreenCast version is 4 (a constant, `XDP_CAST_PROTO_VER`), when the DMA-BUF format is missing. So it needs a compositor with a DRM render node (a GPU or a virtual one), even for a consumer that reads shared memory. This is a limit of that backend version, not of the portal or the example.
+
+Read in the sources, not run:
+
+- Shared memory on wlr: `xdg-desktop-portal-wlr` 0.7.1 uses DMA-BUF only when the consumer's format has a modifier, and MemFd shared memory otherwise (`src/screencast/pipewire_screencast.c`). The example offers no modifier.
+- Restore token on wlr: `xdg-desktop-portal-wlr` 0.7.1 keeps `persist_mode` only when it runs with `XDPW_PERSIST_MODE=permanent` (or `transient`) in its environment, and sets it to 0 otherwise (`setup_target`). Its restore data is the output name. On a user's sway this is the user's setting, not ours; the script sets it.
+- RemoteDesktop version 2: `xdg-desktop-portal` 1.18.4 sets version 2 and has `ConnectToEIS` and the clipboard (`src/remote-desktop.c`). It exports RemoteDesktop only when a backend implements it, so the property could not be read here.
+- App ID on Ubuntu 24.04: 1.18.4 has no Registry. It takes a host program's app ID only from its systemd user unit, `app-[<launcher>-]<ID>-<random>.scope` or `.slice`, or `app-[<launcher>-]<ID>[@<random>].service` (`src/xdp-utils.c`), and uses an empty ID otherwise. So on Ubuntu 24.04 the Wayland program must run in such a unit to be named in the dialog and the permission store, for example `systemd-run --user --scope --unit=app-io.github.tabrizgulmammadov.devicemesh.desktop-RANDOM`. Not tried (no systemd user session in the container). With an empty ID the permission store keeps the grant under the empty key (`src/restore-token.c`); the token itself still has to be presented, so this adds nothing to T32.
+
+Other findings:
+
+- WirePlumber 0.4.17 disconnects at start where no systemd-logind runs ("failed to start systemd logind monitor"), because its Bluetooth monitor loads the logind module. The script turns Bluetooth off in WirePlumber's user configuration. PipeWire needs the session manager to link the stream.
+- `xdg-document-portal`, which the portal starts, mounts a FUSE folder in `XDG_RUNTIME_DIR/doc`; the script unmounts it.
+- PipeWire 1.0.5's own `videotestsrc` crashed the PipeWire daemon (segmentation fault) when the example linked to it, so it could not stand in for a screen source to measure the PipeWire side alone. Cause not investigated.
+- In the spike, `xcap` turns on ashpd's `async-io` feature, and ashpd refuses `async-io` and `tokio` together, so the spike uses `async-io` with `zbus::block_on`. The Wayland program has no `xcap` on Linux, so `tokio` stays the plan there. The PipeWire loop runs on the main thread, because some `pipewire` 0.10.1 calls assert the thread named "main".
+- The spike's lock file gains no package (`ashpd` and `pipewire` were there through `xcap`). The main workspace, its `Cargo.lock` and `cargo deny check` are unchanged.
+
+### A CI job (not added; for a later step)
+
+- Runner: it needs a DRM render node (`/dev/dri/renderD*`) for `xdg-desktop-portal-wlr` 0.7.1. Whether GitHub's `ubuntu-24.04` runner has one, or can get one with `sudo modprobe vkms`, is not verified. Without one, `wayland-headless.sh` prints a note and exits 1 at step 1, as here.
+- Packages: `sudo apt-get install -y --no-install-recommends sway xdg-desktop-portal xdg-desktop-portal-wlr pipewire wireplumber dbus foot libpipewire-0.3-dev libclang-dev clang pkg-config libwayland-dev libxkbcommon-dev libegl-dev libgbm-dev libxdo-dev`. The last five are for `xcap` and `enigo`, which the spike also builds. Here `apt-get` took 16 s, with `clang` and `libpipewire-0.3-dev` already installed.
+- Command: `cd spikes/desktop-capture && ./wayland-headless.sh`. It builds the example (84 s cold here) and runs three steps in about 8 s, each in a new D-Bus session with a new compositor, PipeWire and portal: (1) ScreenCast with `persist_mode = 2` and no chooser; (2) the same with the restore token and a chooser that records each call, which must not be called; (3) `--remote-desktop`, which must fail with the RemoteDesktop error. Exit code 0 only if all three hold. Logs stay in the folder it prints.
+- Not tried: running it as a non-root user (the container ran as root), and on arm64.
+
+### On the owner's desktops (GNOME 46+, Plasma 6, Wayland)
+
+Not measured here: view, control, `Notify*` input, restore after sign-out and after a reboot, the dialogs (text, the "remember" option), shared memory or DMA-BUF only, frame rate and CPU per frame, the app ID in the dialog. Commands, in a Wayland session (`echo $XDG_SESSION_TYPE` prints `wayland`):
+
+```sh
+# Build packages (Ubuntu or Debian; Fedora names not verified)
+sudo apt-get install -y libpipewire-0.3-dev libclang-dev clang pkg-config \
+  libwayland-dev libxkbcommon-dev libegl-dev libgbm-dev libxdo-dev
+git clone https://github.com/tabrizgulmammadov/devicemesh && cd devicemesh/spikes/desktop-capture
+
+# 1. View: a dialog shows; pick a screen and allow, tick "remember" if offered.
+cargo run --release --locked --example wayland -- --frames 150 --fps 15 --token-file /tmp/dm-view-token
+# 2. View again with the token: no dialog expected. Then sign out and in, and reboot, and run it again.
+cargo run --release --locked --example wayland -- --frames 150 --fps 15 --token-file /tmp/dm-view-token
+# 3. Control: the RemoteDesktop dialog; the pointer should jump to the middle of the first screen.
+cargo run --release --locked --example wayland -- --remote-desktop --frames 60 --token-file /tmp/dm-control-token
+# 4. Control again with the token, then after a reboot.
+cargo run --release --locked --example wayland -- --remote-desktop --frames 60 --token-file /tmp/dm-control-token
+# 5. The app ID on a portal without the Registry (Ubuntu 24.04): run 1 inside an app unit and
+#    see whether the dialog names it.
+systemd-run --user --scope --unit=app-io.github.tabrizgulmammadov.devicemesh.desktop-spike \
+  cargo run --release --locked --example wayland -- --frames 30
+```
+
+For each run, keep the printed lines (`registry`, `format`, `data_type` (MemFd, MemPtr or DmaBuf), `fps`, `cpu_ms_per_frame`, `restore_token_returned`, `notify_pointer_motion_absolute`, any `error`), whether a dialog showed and its text, and the desktop and portal versions (`gnome-shell --version` or `plasmashell --version`, and `/usr/libexec/xdg-desktop-portal --version`). On a still screen a desktop may send few frames; move a window during the run. Afterwards, revoke the grants in the desktop's settings (where exactly is not verified).
 
 ## Questions for the owner (answered)
 
@@ -180,7 +248,7 @@ The owner accepted this ADR on 2026-12-15 (task chat: "Qəbul edirəm"), with th
 
 ## Not verified
 
-The KWin version with EIS; whether `xdg-desktop-portal` 1.18.4 has RemoteDesktop version 2; the exact GNOME and KDE dialog text and when a "remember" option shows; whether closing the portal session closes its dialog; shared memory buffers on every backend; `LockedHint` on every desktop; Xwayland windows kept on top by Mutter and KWin; the portal in the GDM greeter; whether Mutter limits callers of its private API; the GNOME Shell screenshot restriction for GNOME 46; libclang on the GitHub runner images; the sway CI job on a runner without a GPU; a portal backend for Weston; Fedora package names; how fast desktops drop the X11 session.
+The KWin version with EIS; the exact GNOME and KDE dialog text and when a "remember" option shows; whether closing the portal session closes its dialog; shared memory buffers on GNOME and KDE; frame rate, CPU per frame and restore tokens through the portal on any desktop (Spike results); `NotifyPointerMotionAbsolute` on GNOME and KDE; the app ID through a systemd `app-…` unit on Ubuntu 24.04; which `xdg-desktop-portal` version added the Registry; `LockedHint` on every desktop; Xwayland windows kept on top by Mutter and KWin; the portal in the GDM greeter; whether Mutter limits callers of its private API; the GNOME Shell screenshot restriction for GNOME 46; libclang on the GitHub runner images; a DRM render node on GitHub's runners (a GPU or the `vkms` module); a portal backend for Weston; Fedora package names; how fast desktops drop the X11 session.
 
 ## Sources
 
@@ -203,4 +271,5 @@ The KWin version with EIS; whether `xdg-desktop-portal` 1.18.4 has RemoteDesktop
 - GNOME discourse, remoting the GDM greeter: https://discourse.gnome.org/t/question-about-remoting-the-gdm-greeter-session/32812
 - gnome-remote-desktop tests with headless Mutter: https://lists.gnome.org/archives/commits-list/2022-May/msg08259.html
 - Third-party report of the GNOME dialog and restore tokens: https://screenconnect.product.connectwise.com/communities/1/topics/5169-bug-linux-client-repeatedly-opens-gnome-remote-desktop-permission-dialogs-and-ignores-restore-token
+- Ubuntu 24.04 source packages read for the spike (`apt-get source`): `xdg-desktop-portal-wlr` 0.7.1-1build2 (`src/screencast/screencast.c`, `src/screencast/pipewire_screencast.c`, `src/core/main.c`), `xdg-desktop-portal` 1.18.4-1ubuntu2.24.04.3 (`src/remote-desktop.c`, `src/screen-cast.c`, `src/xdp-utils.c`, `src/restore-token.c`)
 - Crate sources read locally: `ashpd` 0.14.3, `pipewire` and `pipewire-sys` 0.10.1, `libspa` 0.10.1, `zbus` 6.6.0, `xcap` 0.10.1, `winit` 0.30.13; `reis` 0.7.1 from https://crates.io/crates/reis
