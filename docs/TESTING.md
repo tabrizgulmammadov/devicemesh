@@ -205,7 +205,7 @@ By hand on the owner's devices, in a Wayland session (`echo $XDG_SESSION_TYPE` p
 | `control`: mouse and keys reach the session | [ ] | [ ] | n/a: `control` ends with the "no portal" reason |
 | `ask`: DeviceMesh's dialog, then the portal dialog; Allow, Deny and no answer in each | [ ] | [ ] | [ ] |
 | `allow`: the token across a sign-out and a reboot, no prompt after the first time | [ ] | [ ] | [ ] with `XDPW_PERSIST_MODE` set |
-| Revoke in the desktop settings, and delete `$XDG_STATE_HOME/devicemesh/portal-token`: the dialog shows again | [ ] | [ ] | n/a |
+| Revoke in the desktop settings, and delete `$XDG_STATE_HOME/devicemesh/portal-token` and `portal-token-view`: the dialog shows again | [ ] | [ ] | n/a |
 | The lock screen ends an `ask` session | [ ] | [ ] | [ ] |
 | The DeviceMesh window with Stop stays on top (Xwayland), and the desktop's own sharing sign shows | [ ] | [ ] | [ ] |
 | The dialog and the permission store name DeviceMesh (app ID; on Ubuntu 24.04 only inside an `app-…` systemd unit) | [ ] | [ ] | n/a |
