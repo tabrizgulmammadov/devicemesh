@@ -2,8 +2,9 @@
 //! capture and [`Tiler`] of the stream, at its frame rate, on the primary monitor of `DISPLAY`.
 //! `scripts/measure-resources.sh` runs it on Xvfb and reads its CPU time from `/proc`.
 //!
-//! `measure_stream capture SECONDS` prints one line: frames, tiles and encoded bytes per second.
-//! Tiles and bytes leave out the first frame, which is sent whole.
+//! `measure_stream capture SECONDS` prints one line: frames, whole captures, tiles and encoded
+//! bytes per second, and whether the server reports damage (then a frame captures only what
+//! changed). Tiles and bytes leave out the first frame, which is sent whole.
 //! `measure_stream draw SECONDS SIDE` changes a SIDE×SIDE square at the top left of the screen
 //! with random pixels 15 times a second, for the "changing screen" case; run it as a second
 //! process, so its own CPU does not count for the helper.
@@ -33,7 +34,7 @@ fn main() {
 
 #[cfg(all(unix, not(target_os = "macos")))]
 mod x11 {
-    use devicemesh_desktop::capture::Capturer;
+    use devicemesh_desktop::capture::{Capturer, Changes};
     use devicemesh_desktop::stream::FRAME_INTERVAL;
     use devicemesh_desktop::tiler::Tiler;
     use devicemesh_desktop::x11::X11Screen;
@@ -43,7 +44,7 @@ mod x11 {
     use x11rb::protocol::xproto::{ConnectionExt, CreateGCAux, ImageFormat};
 
     /// Capture and tile the primary monitor at the stream's frame rate, as `stream::run_stream`
-    /// does after `Start`, and count what it would send.
+    /// does after `Start` (`Capturer::changes`), and count what it would send.
     pub fn capture(seconds: u64) -> Result<(), String> {
         let mut screen = X11Screen::connect(None)?;
         let monitors = screen.monitors()?;
@@ -54,11 +55,18 @@ mod x11 {
             .ok_or("no monitor")?
             .clone();
         let mut tiler = Tiler::new()?;
-        let (mut frames, mut tiles, mut bytes) = (0u64, 0u64, 0u64);
+        let (mut frames, mut wholes, mut tiles, mut bytes) = (0u64, 0u64, 0u64, 0u64);
         let start = Instant::now();
         let mut next = start;
         while start.elapsed() < Duration::from_secs(seconds) {
-            for msg in tiler.frame(screen.capture(m.id)?)? {
+            let msgs = match screen.changes(m.id, !tiler.has_frame())? {
+                Changes::Whole(frame) => {
+                    wholes += 1;
+                    tiler.frame(frame)?
+                }
+                Changes::Parts(parts) => tiler.parts(parts)?,
+            };
+            for msg in msgs {
                 if frames == 0 {
                     continue;
                 }
@@ -73,10 +81,13 @@ mod x11 {
         }
         let s = start.elapsed().as_secs_f64();
         println!(
-            "monitor {}x{}: {:.1} frames/s, {:.1} tiles/s, {:.0} KiB/s encoded",
+            "monitor {}x{}, damage {}: {:.1} frames/s, {:.1} whole captures/s, {:.1} tiles/s, \
+             {:.0} KiB/s encoded",
             m.width,
             m.height,
+            if screen.tracks_damage() { "yes" } else { "no" },
             frames as f64 / s,
+            wholes as f64 / s,
             tiles as f64 / s,
             bytes as f64 / s / 1024.0
         );

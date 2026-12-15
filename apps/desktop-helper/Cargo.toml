@@ -24,8 +24,9 @@ zstd = { version = "0.14.5", default-features = false }
 # Linux: X11 through the X protocol in Rust (one connection, XTEST for input). No C library and
 # no system package at build time. xcap and enigo are not used here: on Linux xcap always pulls
 # PipeWire and Wayland (C libraries, `target-lexicon` at build time) and enigo links libxkbcommon.
+# DAMAGE and XFIXES (what changed on the screen) are features of the same crate.
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
-x11rb = { version = "0.13.2", features = ["randr", "xtest"] }
+x11rb = { version = "0.13.2", features = ["damage", "randr", "xfixes", "xtest"] }
 
 # Wayland (ADR 0028): the portal through `ashpd` and frames through `pipewire`, only with the
 # feature `wayland`, which builds `devicemesh-desktop-wayland`. The default build (the X11 helper)

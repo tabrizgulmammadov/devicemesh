@@ -19,7 +19,7 @@
 //! screen, UAC prompt, Ctrl+Alt+Del) ends the stream with `End(SignInNotAllowed)` before anything
 //! is captured from it or sent to it, as the agent does for the sign-in screen.
 
-use crate::capture::Capturer;
+use crate::capture::{Capturer, Changes};
 use crate::consent::{ASK_WAIT, Answer, SHOW_WAIT, Showing, Ui};
 use crate::desktop::{Desktop, may_share};
 use crate::framing::{Bodies, write_body};
@@ -219,8 +219,17 @@ async fn serve(
                     let _ = send(w, &ToViewer::End(EndReason::SignInNotAllowed)).await;
                     return Err(why);
                 }
-                let frame = match capturer.capture(shown.monitor.id) {
-                    Ok(frame) => frame,
+                // The whole monitor for a new picture; otherwise what changed, which may be
+                // nothing (X11 with DAMAGE), and then nothing is sent.
+                let whole = need_screen || !tiler.has_frame();
+                let frame = match capturer.changes(shown.monitor.id, whole) {
+                    Ok(Changes::Whole(frame)) => frame,
+                    Ok(Changes::Parts(parts)) => {
+                        for msg in tiler.parts(parts)? {
+                            send(w, &msg).await?;
+                        }
+                        continue;
+                    }
                     Err(e) => {
                         end(w).await;
                         return Err(format!("capture: {e}"));
@@ -642,6 +651,50 @@ mod tests {
         agent.send(&ToHelper::Monitor { id: 1 }.encode()).await;
         let result = run_stream(io, fixed(), &mut screen, &mut sink, allow_ui()).await;
         assert!(result.unwrap_err().contains("not Start"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn with_damage_only_damaged_parts_are_captured_and_compared() {
+        let (mut agent, io) = pair();
+        let mut screen = FakeScreen::two_monitors();
+        let pixels = screen.pixels();
+        let damage = screen.damage();
+        let mut sink = FakeSink::default();
+        let test = async {
+            agent.start(DesktopMode::View, 1).await;
+            assert!(matches!(agent.next().await, ToViewer::Screen { .. }));
+            assert_eq!(tile_count(&agent.next().await), 4);
+            // No damage: frame intervals pass, nothing is sent.
+            let quiet = tokio::time::timeout(FRAME_INTERVAL * 5, agent.bodies.next()).await;
+            assert!(quiet.is_err(), "nothing damaged, nothing sent");
+            // Damage over pixels that did not change: compared, nothing sent.
+            damage.lock().unwrap().push((0, 0, 100, 70));
+            let quiet = tokio::time::timeout(FRAME_INTERVAL * 3, agent.bodies.next()).await;
+            assert!(quiet.is_err(), "same pixels, nothing sent");
+            // One changed pixel at (70, 66) with its damage: the one tile that holds it.
+            pixels.lock().unwrap()[(66 * 100 + 70) * 4] = 0xFF;
+            damage.lock().unwrap().push((70, 66, 1, 1));
+            let msg = agent.next().await;
+            let ToViewer::Frame { tiles, .. } = &msg else {
+                panic!("{msg:?}");
+            };
+            let at: Vec<_> = tiles.iter().map(|t| (t.x, t.y, t.w, t.h)).collect();
+            assert_eq!(at, vec![(64, 64, 36, 6)]);
+            // A monitor switch captures the whole new monitor.
+            agent.send(&ToHelper::Monitor { id: 2 }.encode()).await;
+            assert!(matches!(agent.next().await, ToViewer::Screen { .. }));
+            assert_eq!(tile_count(&agent.next().await), 4);
+            drop(agent);
+        };
+        let (result, ()) = tokio::join!(
+            run_stream(io, fixed(), &mut screen, &mut sink, allow_ui()),
+            test
+        );
+        assert_eq!(result, Ok(()));
+        assert_eq!(screen.wholes(), 2, "the start and the switch");
+        // The whole first frame, the two damaged parts and the whole of monitor 2: no capture
+        // while nothing was damaged.
+        assert_eq!(screen.captures(), 4);
     }
 
     #[tokio::test(start_paused = true)]

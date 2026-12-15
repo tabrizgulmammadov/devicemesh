@@ -3,24 +3,36 @@
 //! The spike saw `xcap` fail some captures because it opens a new connection each time (ADR 0026,
 //! Spike results); here a broken connection is opened again a few times before a capture fails.
 //!
+//! What changed (the DAMAGE and XFIXES extensions): the screen watches the root window, and a
+//! frame captures only the 64×64 tiles that the damage touches, or nothing when nothing was
+//! damaged. A whole frame still comes every [`REFRESH`] frames, in case a driver or compositor
+//! draws without reporting damage, and on every frame when the server has no DAMAGE.
+//!
 //! Wayland sessions are served by `devicemesh-desktop-wayland` through the portal (ADR 0028,
 //! the `wayland` module), not here.
 
-use crate::capture::{Capturer, Frame};
+use crate::capture::{Capturer, Changes, Frame, Part};
 use crate::control::Backend;
 use crate::input::InputSink;
 use crate::keys::{Key, Side};
-use devicemesh_protocol::{Button, Monitor};
+use devicemesh_protocol::{Button, Monitor, TILE_SIZE};
 use std::collections::HashMap;
 use x11rb::connection::{Connection, RequestConnection};
-use x11rb::errors::ReplyError;
+use x11rb::errors::{ReplyError, ReplyOrIdError};
+use x11rb::protocol::Event;
+use x11rb::protocol::damage::{self, ConnectionExt as _};
 use x11rb::protocol::randr::ConnectionExt as _;
-use x11rb::protocol::xproto::{self, ConnectionExt as _, ImageFormat, ImageOrder, Window};
+use x11rb::protocol::xfixes::{self, ConnectionExt as _};
+use x11rb::protocol::xproto::{
+    self, ConnectionExt as _, GetImageReply, ImageFormat, ImageOrder, Window,
+};
 use x11rb::protocol::xtest::{self, ConnectionExt as _};
 use x11rb::rust_connection::RustConnection;
 
 /// Captures tried again on a new connection before one fails.
 const RECONNECTS: u32 = 3;
+/// With damage, a whole frame at least this often, in frames: 2 s at 15 frames a second.
+const REFRESH: u32 = 30;
 
 /// The X11 backend: the display from `DISPLAY`.
 pub struct X11;
@@ -55,16 +67,28 @@ pub struct X11Screen {
     display: Option<String>,
     x: Display,
     rects: HashMap<u32, (i16, i16, u16, u16)>,
+    /// `None` on a server without DAMAGE or XFIXES: every frame is whole.
+    watch: Option<Watch>,
+    planner: Planner,
 }
 
 impl X11Screen {
     /// `display` like `:1`; `None` for `DISPLAY`.
     pub fn connect(display: Option<&str>) -> Result<Self, String> {
+        let x = open(display)?;
+        let watch = watch(&x)?;
         Ok(Self {
             display: display.map(str::to_owned),
-            x: open(display)?,
+            x,
             rects: HashMap::new(),
+            watch,
+            planner: Planner::default(),
         })
+    }
+
+    /// Whether the server reports damage, so unchanged frames are not captured.
+    pub fn tracks_damage(&self) -> bool {
+        self.watch.is_some()
     }
 
     fn list(&mut self) -> Result<Vec<Monitor>, Fail> {
@@ -114,44 +138,306 @@ impl X11Screen {
         Ok(out)
     }
 
-    fn grab(&mut self, id: u32) -> Result<Frame, Fail> {
+    /// Position and size of monitor `id` on the root window.
+    fn rect(&mut self, id: u32) -> Result<(i16, i16, u16, u16), Fail> {
         if !self.rects.contains_key(&id) {
             self.list()?;
         }
-        let &(x, y, w, h) = self
-            .rects
+        self.rects
             .get(&id)
-            .ok_or_else(|| Fail::Other(format!("no monitor {id}")))?;
+            .copied()
+            .ok_or_else(|| Fail::Other(format!("no monitor {id}")))
+    }
+
+    fn grab(&mut self, id: u32) -> Result<Frame, Fail> {
+        let (x, y, w, h) = self.rect(id)?;
         let conn = &self.x.conn;
         let reply = conn
             .get_image(ImageFormat::Z_PIXMAP, self.x.root, x, y, w, h, !0)?
             .reply()?;
-        let setup = conn.setup();
-        let bpp = setup
-            .pixmap_formats
-            .iter()
-            .find(|f| f.depth == reply.depth)
-            .map(|f| f.bits_per_pixel);
-        if bpp != Some(32) || setup.image_byte_order != ImageOrder::LSB_FIRST {
-            return Err(Fail::Other(format!(
-                "depth {} is not supported, only 32 bit pixels with the low byte first",
-                reply.depth
-            )));
+        pixels(conn, reply, w, h)
+    }
+
+    fn grab_changes(&mut self, id: u32, whole: bool) -> Result<Changes, Fail> {
+        let (x, y, w, h) = self.rect(id)?;
+        let monitor = Rect::new(x, y, w, h);
+        let damage = self.damage()?;
+        match self.planner.plan(id, monitor, whole, damage.as_deref()) {
+            Plan::Whole => self.grab(id).map(Changes::Whole),
+            Plan::Nothing => Ok(Changes::Parts(Vec::new())),
+            Plan::Areas(areas) => {
+                let conn = &self.x.conn;
+                // All requests first, then the replies: one round trip.
+                let mut cookies = Vec::with_capacity(areas.len());
+                for a in &areas {
+                    let (ax, ay) = ((monitor.x + a.x) as i16, (monitor.y + a.y) as i16);
+                    let (aw, ah) = (a.w as u16, a.h as u16);
+                    let cookie =
+                        conn.get_image(ImageFormat::Z_PIXMAP, self.x.root, ax, ay, aw, ah, !0)?;
+                    cookies.push((a, cookie));
+                }
+                let mut parts = Vec::with_capacity(cookies.len());
+                for (a, cookie) in cookies {
+                    parts.push(Part {
+                        x: a.x as u32,
+                        y: a.y as u32,
+                        pixels: pixels(conn, cookie.reply()?, a.w as u16, a.h as u16)?,
+                    });
+                }
+                Ok(Changes::Parts(parts))
+            }
         }
-        // 32 bits a pixel, least significant byte first: B, G, R and a byte with no meaning.
-        let mut bgra = reply.data;
-        for px in bgra.as_chunks_mut::<4>().0 {
-            px[3] = 0xFF;
+    }
+
+    /// The rectangles of the root window damaged since the call before; `None` when the server
+    /// cannot tell (no DAMAGE, or the watch is new). Without a damage event since the call
+    /// before, nothing was damaged and no request is sent.
+    fn damage(&mut self) -> Result<Option<Vec<Rect>>, Fail> {
+        let conn = &self.x.conn;
+        // Events stay queued until read, so read them all, also without a watch.
+        let mut seen = false;
+        while let Some(event) = conn.poll_for_event()? {
+            if let Event::DamageNotify(e) = event
+                && self.watch.as_ref().is_some_and(|w| w.damage == e.damage)
+            {
+                seen = true;
+            }
         }
-        Frame::new(u32::from(w), u32::from(h), bgra).map_err(Fail::Other)
+        let Some(watch) = self.watch.as_mut() else {
+            return Ok(None);
+        };
+        // The report level `NonEmpty` sends one event when the damage stops being empty, so the
+        // damage is emptied on every event: the next drawing sends the next event. The server
+        // empties it before it takes any image of this frame, so a drawing after that is either
+        // in the image or sends an event.
+        if std::mem::take(&mut watch.fresh) {
+            conn.damage_subtract(watch.damage, x11rb::NONE, x11rb::NONE)?;
+            return Ok(None);
+        }
+        if !seen {
+            return Ok(Some(Vec::new()));
+        }
+        conn.damage_subtract(watch.damage, x11rb::NONE, watch.region)?;
+        let region = conn.xfixes_fetch_region(watch.region)?.reply()?;
+        Ok(Some(
+            region
+                .rectangles
+                .iter()
+                .map(|r| Rect::new(r.x, r.y, r.width, r.height))
+                .collect(),
+        ))
+    }
+
+    /// Run `op`, opening the display again a few times when the connection broke.
+    fn retry<T>(&mut self, mut op: impl FnMut(&mut Self) -> Result<T, Fail>) -> Result<T, String> {
+        let mut tries = 0;
+        loop {
+            match op(self) {
+                Ok(done) => return Ok(done),
+                Err(Fail::Broken(e)) if tries < RECONNECTS => {
+                    crate::log(&format!("X11 connection broke ({e}), opening it again"));
+                    tries += 1;
+                    self.reconnect()?;
+                }
+                Err(Fail::Broken(e) | Fail::Other(e)) => return Err(err(e)),
+            }
+        }
     }
 
     /// Open the display again after the connection broke.
     fn reconnect(&mut self) -> Result<(), String> {
         self.x = open(self.display.as_deref())?;
+        self.watch = watch(&self.x)?;
         self.rects.clear();
         Ok(())
     }
+}
+
+/// A `GetImage` reply of a `w`×`h` rectangle as a frame.
+fn pixels(conn: &RustConnection, reply: GetImageReply, w: u16, h: u16) -> Result<Frame, Fail> {
+    let setup = conn.setup();
+    let bpp = setup
+        .pixmap_formats
+        .iter()
+        .find(|f| f.depth == reply.depth)
+        .map(|f| f.bits_per_pixel);
+    if bpp != Some(32) || setup.image_byte_order != ImageOrder::LSB_FIRST {
+        return Err(Fail::Other(format!(
+            "depth {} is not supported, only 32 bit pixels with the low byte first",
+            reply.depth
+        )));
+    }
+    // 32 bits a pixel, least significant byte first: B, G, R and a byte with no meaning.
+    let mut bgra = reply.data;
+    for px in bgra.as_chunks_mut::<4>().0 {
+        px[3] = 0xFF;
+    }
+    Frame::new(u32::from(w), u32::from(h), bgra).map_err(Fail::Other)
+}
+
+/// The damage of the root window, through DAMAGE and XFIXES.
+struct Watch {
+    damage: damage::Damage,
+    /// Where the damage is moved to be read.
+    region: xfixes::Region,
+    /// Made since the last frame: what was drawn before is not known.
+    fresh: bool,
+}
+
+/// Watch the root window for damage; `None` when the server lacks DAMAGE or XFIXES, or refuses
+/// the watch, and then every frame is captured whole.
+fn watch(x: &Display) -> Result<Option<Watch>, String> {
+    match try_watch(x) {
+        Ok(Some(watch)) => Ok(Some(watch)),
+        Ok(None) => {
+            crate::log("the X server has no DAMAGE or XFIXES: every frame is captured whole");
+            Ok(None)
+        }
+        Err(Fail::Other(e)) => {
+            crate::log(&format!("X11 damage: {e}; every frame is captured whole"));
+            Ok(None)
+        }
+        Err(Fail::Broken(e)) => Err(err(e)),
+    }
+}
+
+fn try_watch(x: &Display) -> Result<Option<Watch>, Fail> {
+    let conn = &x.conn;
+    for name in [damage::X11_EXTENSION_NAME, xfixes::X11_EXTENSION_NAME] {
+        if conn.extension_information(name)?.is_none() {
+            return Ok(None);
+        }
+    }
+    // Both extensions want the client's version before any other request; regions came with
+    // XFIXES 2.
+    conn.xfixes_query_version(2, 0)?.reply()?;
+    conn.damage_query_version(1, 1)?.reply()?;
+    let region = conn.generate_id()?;
+    conn.xfixes_create_region(region, &[])?.check()?;
+    let damage = conn.generate_id()?;
+    conn.damage_create(damage, x.root, damage::ReportLevel::NON_EMPTY)?
+        .check()?;
+    Ok(Some(Watch {
+        damage,
+        region,
+        fresh: true,
+    }))
+}
+
+/// A rectangle in pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Rect {
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+}
+
+impl Rect {
+    fn new(x: i16, y: i16, w: u16, h: u16) -> Self {
+        Self {
+            x: x.into(),
+            y: y.into(),
+            w: w.into(),
+            h: h.into(),
+        }
+    }
+}
+
+/// What to capture of a monitor for one frame.
+#[derive(Debug, PartialEq, Eq)]
+enum Plan {
+    Whole,
+    /// Nothing was damaged.
+    Nothing,
+    /// These rectangles of the monitor, in its own pixels, on the tile grid.
+    Areas(Vec<Rect>),
+}
+
+/// Turns the reported damage into what to capture: the whole monitor for the first frame,
+/// when asked, after a change of monitor or of its place or size, when the server cannot tell
+/// what was damaged, and every [`REFRESH`] frames; otherwise the damaged tiles.
+#[derive(Default)]
+struct Planner {
+    /// The monitor of the last whole frame and its place on the root window.
+    last: Option<(u32, Rect)>,
+    /// Frames since the last whole one.
+    since_whole: u32,
+}
+
+impl Planner {
+    /// `monitor` and `damage` in root window pixels.
+    fn plan(&mut self, id: u32, monitor: Rect, whole: bool, damage: Option<&[Rect]>) -> Plan {
+        let due = whole || self.last != Some((id, monitor)) || self.since_whole + 1 >= REFRESH;
+        if !due
+            && let Some(damage) = damage
+            && let Some(areas) = areas(monitor, damage)
+        {
+            self.since_whole += 1;
+            return if areas.is_empty() {
+                Plan::Nothing
+            } else {
+                Plan::Areas(areas)
+            };
+        }
+        self.last = Some((id, monitor));
+        self.since_whole = 0;
+        Plan::Whole
+    }
+}
+
+/// The tiles of `monitor` that `damage` touches, as rectangles of the monitor in its own
+/// pixels: one for each run of tiles in a tile row, joined with the one of the row above when
+/// it has the same columns. `None` when more than half the tiles are touched: one whole image
+/// then costs less than many parts.
+fn areas(monitor: Rect, damage: &[Rect]) -> Option<Vec<Rect>> {
+    let side = i32::from(TILE_SIZE);
+    let (cols, rows) = ((monitor.w + side - 1) / side, (monitor.h + side - 1) / side);
+    let at = |row: i32, col: i32| (row * cols + col) as usize;
+    let mut dirty = vec![false; (cols * rows).max(0) as usize];
+    for d in damage {
+        // The damage inside the monitor, in the monitor's pixels.
+        let x0 = d.x.max(monitor.x) - monitor.x;
+        let y0 = d.y.max(monitor.y) - monitor.y;
+        let x1 = (d.x + d.w).min(monitor.x + monitor.w) - monitor.x;
+        let y1 = (d.y + d.h).min(monitor.y + monitor.h) - monitor.y;
+        if x0 >= x1 || y0 >= y1 {
+            continue;
+        }
+        for row in y0 / side..=(y1 - 1) / side {
+            for col in x0 / side..=(x1 - 1) / side {
+                dirty[at(row, col)] = true;
+            }
+        }
+    }
+    if dirty.iter().filter(|d| **d).count() * 2 > dirty.len() {
+        return None;
+    }
+    let mut out: Vec<Rect> = Vec::new();
+    for row in 0..rows {
+        let mut col = 0;
+        while col < cols {
+            if !dirty[at(row, col)] {
+                col += 1;
+                continue;
+            }
+            let first = col;
+            while col < cols && dirty[at(row, col)] {
+                col += 1;
+            }
+            let (x, y) = (first * side, row * side);
+            let w = (col * side).min(monitor.w) - x;
+            let h = (y + side).min(monitor.h) - y;
+            match out
+                .iter_mut()
+                .find(|a| a.x == x && a.w == w && a.y + a.h == y)
+            {
+                Some(above) => above.h += h,
+                None => out.push(Rect { x, y, w, h }),
+            }
+        }
+    }
+    Some(out)
 }
 
 /// Why a request failed: the connection broke (open it again) or anything else.
@@ -163,6 +449,16 @@ enum Fail {
 impl From<x11rb::errors::ConnectionError> for Fail {
     fn from(e: x11rb::errors::ConnectionError) -> Self {
         Fail::Broken(e.to_string())
+    }
+}
+
+impl From<ReplyOrIdError> for Fail {
+    fn from(e: ReplyOrIdError) -> Self {
+        match e {
+            ReplyOrIdError::ConnectionError(e) => Fail::Broken(e.to_string()),
+            ReplyOrIdError::X11Error(e) => Fail::Other(format!("{:?} error", e.error_kind)),
+            ReplyOrIdError::IdsExhausted => Fail::Other("no X ids left".into()),
+        }
     }
 }
 
@@ -191,18 +487,11 @@ impl Capturer for X11Screen {
     }
 
     fn capture(&mut self, id: u32) -> Result<Frame, String> {
-        let mut tries = 0;
-        loop {
-            match self.grab(id) {
-                Ok(frame) => return Ok(frame),
-                Err(Fail::Broken(e)) if tries < RECONNECTS => {
-                    crate::log(&format!("X11 connection broke ({e}), opening it again"));
-                    tries += 1;
-                    self.reconnect()?;
-                }
-                Err(Fail::Broken(e) | Fail::Other(e)) => return Err(err(e)),
-            }
-        }
+        self.retry(|screen| screen.grab(id))
+    }
+
+    fn changes(&mut self, id: u32, whole: bool) -> Result<Changes, String> {
+        self.retry(|screen| screen.grab_changes(id, whole))
     }
 }
 
@@ -408,6 +697,15 @@ mod tests {
 
     /// `None` when Xvfb is not installed or does not come up.
     fn xvfb() -> Option<Xvfb> {
+        xvfb_with(&[])
+    }
+
+    /// Xvfb with more arguments, like `-extension DAMAGE` to turn one off.
+    fn xvfb_with(extra: &[&str]) -> Option<Xvfb> {
+        // One server comes up at a time, so tests that run at once pick different displays
+        // (a server makes its lock file only when it starts).
+        static STARTING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one = STARTING.lock().unwrap_or_else(|e| e.into_inner());
         let base = 100 + std::process::id() % 700;
         let n = (base..base + 50).find(|n| {
             !Path::new(&format!("/tmp/.X{n}-lock")).exists()
@@ -425,6 +723,7 @@ mod tests {
                 // test's own connection can meet that reset ("Connection reset by peer").
                 "-noreset",
             ])
+            .args(extra)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
@@ -477,5 +776,288 @@ mod tests {
         input.button(Button::Left, true).unwrap();
         input.button(Button::Left, false).unwrap();
         input.wheel(1, -2).unwrap();
+    }
+
+    fn rect(x: i32, y: i32, w: i32, h: i32) -> Rect {
+        Rect { x, y, w, h }
+    }
+
+    /// A 320x240 monitor at (100, 50) on the root window: 5×4 tiles, the last row 48 high.
+    const M: Rect = Rect {
+        x: 100,
+        y: 50,
+        w: 320,
+        h: 240,
+    };
+
+    #[test]
+    fn no_damage_captures_nothing_after_the_whole_first_frame() {
+        let mut planner = Planner::default();
+        assert_eq!(planner.plan(1, M, false, Some(&[])), Plan::Whole);
+        for _ in 0..5 {
+            assert_eq!(planner.plan(1, M, false, Some(&[])), Plan::Nothing);
+        }
+        // Damage only outside the monitor (another monitor): nothing either.
+        let elsewhere = [
+            rect(0, 0, 100, 400),
+            rect(420, 50, 10, 10),
+            rect(100, 290, 5, 5),
+        ];
+        assert_eq!(planner.plan(1, M, false, Some(&elsewhere)), Plan::Nothing);
+    }
+
+    #[test]
+    fn damage_in_one_region_captures_only_its_tiles() {
+        let mut planner = Planner::default();
+        planner.plan(1, M, false, None);
+        // Root (170, 60), 5x5: monitor (70, 10), in the tile at column 1, row 0.
+        let one = [rect(170, 60, 5, 5)];
+        assert_eq!(
+            planner.plan(1, M, false, Some(&one)),
+            Plan::Areas(vec![rect(64, 0, 64, 64)])
+        );
+        // Across the corner of four tiles: one rectangle of 2×2 tiles.
+        let corner = [rect(100 + 120, 50 + 60, 20, 20)];
+        assert_eq!(
+            planner.plan(1, M, false, Some(&corner)),
+            Plan::Areas(vec![rect(64, 0, 128, 128)])
+        );
+        // The bottom right corner, partly beyond the monitor: the smaller edge tile.
+        let edge = [rect(100 + 300, 50 + 230, 50, 50)];
+        assert_eq!(
+            planner.plan(1, M, false, Some(&edge)),
+            Plan::Areas(vec![rect(256, 192, 64, 48)])
+        );
+        // Two separate places in one row and one below: three rectangles, the tiles with the
+        // same columns joined.
+        let two = [
+            rect(100, 50, 1, 1),
+            rect(100 + 200, 50, 1, 1),
+            rect(100 + 200, 50 + 64, 1, 1),
+        ];
+        assert_eq!(
+            planner.plan(1, M, false, Some(&two)),
+            Plan::Areas(vec![rect(0, 0, 64, 64), rect(192, 0, 64, 128)])
+        );
+    }
+
+    #[test]
+    fn without_damage_from_the_server_every_frame_is_whole() {
+        let mut planner = Planner::default();
+        for _ in 0..3 {
+            assert_eq!(planner.plan(1, M, false, None), Plan::Whole);
+        }
+    }
+
+    #[test]
+    fn a_whole_frame_comes_every_refresh_frames_and_when_asked_or_moved() {
+        let mut planner = Planner::default();
+        assert_eq!(planner.plan(1, M, false, Some(&[])), Plan::Whole);
+        for _ in 1..REFRESH {
+            assert_eq!(planner.plan(1, M, false, Some(&[])), Plan::Nothing);
+        }
+        assert_eq!(planner.plan(1, M, false, Some(&[])), Plan::Whole);
+        assert_eq!(planner.plan(1, M, false, Some(&[])), Plan::Nothing);
+        // Asked for, another monitor, the same monitor moved or resized.
+        assert_eq!(planner.plan(1, M, true, Some(&[])), Plan::Whole);
+        assert_eq!(planner.plan(2, M, false, Some(&[])), Plan::Whole);
+        let moved = rect(0, 0, 320, 240);
+        assert_eq!(planner.plan(2, moved, false, Some(&[])), Plan::Whole);
+        assert_eq!(planner.plan(2, moved, false, Some(&[])), Plan::Nothing);
+        // More than half the tiles damaged: one whole image, which also restarts the count.
+        let most = [rect(0, 0, 320, 160)];
+        assert_eq!(planner.plan(2, moved, false, Some(&most)), Plan::Whole);
+        let half = [rect(0, 0, 320, 128)];
+        assert!(matches!(
+            planner.plan(2, moved, false, Some(&half)),
+            Plan::Areas(_)
+        ));
+    }
+
+    /// Draw a `w`×`h` square of `fill` at (x, y) of `window` on another connection, and wait
+    /// until the server did.
+    fn draw(display: &str, window: Option<Window>, x: i16, y: i16, w: u16, h: u16, fill: u8) {
+        let (conn, n) = x11rb::connect(Some(display)).unwrap();
+        let screen = &conn.setup().roots[n];
+        let gc = conn.generate_id().unwrap();
+        let target = window.unwrap_or(screen.root);
+        conn.create_gc(gc, target, &xproto::CreateGCAux::new())
+            .unwrap();
+        let data = vec![fill; usize::from(w) * usize::from(h) * 4];
+        conn.put_image(
+            ImageFormat::Z_PIXMAP,
+            target,
+            gc,
+            w,
+            h,
+            x,
+            y,
+            0,
+            screen.root_depth,
+            &data,
+        )
+        .unwrap();
+        conn.get_input_focus().unwrap().reply().unwrap();
+    }
+
+    /// `changes` until it gives parts, a few times, since the damage event comes on its own.
+    fn parts_after_damage(screen: &mut X11Screen, id: u32) -> Vec<Part> {
+        for _ in 0..50 {
+            match screen.changes(id, false).unwrap() {
+                Changes::Parts(parts) if parts.is_empty() => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Changes::Parts(parts) => return parts,
+                Changes::Whole(_) => panic!("a whole frame, not the damaged parts"),
+            }
+        }
+        panic!("no damage reported");
+    }
+
+    #[test]
+    fn xvfb_damage_captures_only_what_was_drawn() {
+        let Some(server) = xvfb() else {
+            eprintln!("Xvfb not available: skipped");
+            return;
+        };
+        let mut screen = X11Screen::connect(Some(&server.display)).unwrap();
+        assert!(screen.tracks_damage());
+        let id = screen.monitors().unwrap()[0].id;
+        assert!(matches!(screen.changes(id, false).unwrap(), Changes::Whole(f) if f.width == 320));
+        // Nothing drawn: nothing captured.
+        assert_eq!(
+            screen.changes(id, false).unwrap(),
+            Changes::Parts(Vec::new())
+        );
+
+        // A square on the root window at (70, 10): the tile at (64, 0), with its pixels.
+        draw(&server.display, None, 70, 10, 5, 5, 0x40);
+        let parts = parts_after_damage(&mut screen, id);
+        assert_eq!(parts.len(), 1);
+        let p = &parts[0];
+        assert_eq!((p.x, p.y, p.pixels.width, p.pixels.height), (64, 0, 64, 64));
+        let at = |x: usize, y: usize| &p.pixels.bgra[(y * 64 + x) * 4..][..4];
+        assert_eq!(at(70 - 64, 10), &[0x40, 0x40, 0x40, 0xFF]);
+        assert_ne!(at(0, 0), &[0x40, 0x40, 0x40, 0xFF]);
+        assert_eq!(
+            screen.changes(id, false).unwrap(),
+            Changes::Parts(Vec::new())
+        );
+
+        // Drawing in a child window is damage of the root too.
+        let (conn, n) = x11rb::connect(Some(&server.display)).unwrap();
+        let root = conn.setup().roots[n].root;
+        let child = conn.generate_id().unwrap();
+        conn.create_window(
+            x11rb::COPY_DEPTH_FROM_PARENT,
+            child,
+            root,
+            200,
+            150,
+            50,
+            50,
+            0,
+            xproto::WindowClass::INPUT_OUTPUT,
+            x11rb::COPY_FROM_PARENT,
+            &xproto::CreateWindowAux::new(),
+        )
+        .unwrap();
+        conn.map_window(child).unwrap();
+        conn.get_input_focus().unwrap().reply().unwrap();
+        // Mapping drew nothing (no background); empty what it may have damaged.
+        let _ = screen.changes(id, false).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        let _ = screen.changes(id, false).unwrap();
+        draw(&server.display, Some(child), 10, 10, 4, 4, 0x80);
+        let parts = parts_after_damage(&mut screen, id);
+        let covers = parts.iter().any(|p| {
+            (p.x..p.x + p.pixels.width).contains(&210)
+                && (p.y..p.y + p.pixels.height).contains(&160)
+        });
+        assert!(
+            covers,
+            "{:?}",
+            parts.iter().map(|p| (p.x, p.y)).collect::<Vec<_>>()
+        );
+
+        // A whole frame every REFRESH frames, also with nothing drawn.
+        let mut wholes = 0;
+        for _ in 0..REFRESH {
+            if matches!(screen.changes(id, false).unwrap(), Changes::Whole(_)) {
+                wholes += 1;
+            }
+        }
+        assert_eq!(wholes, 1);
+        assert!(matches!(
+            screen.changes(id, true).unwrap(),
+            Changes::Whole(_)
+        ));
+    }
+
+    #[test]
+    fn xvfb_parts_rebuild_exactly_what_a_whole_capture_shows() {
+        let Some(server) = xvfb() else {
+            eprintln!("Xvfb not available: skipped");
+            return;
+        };
+        let mut screen = X11Screen::connect(Some(&server.display)).unwrap();
+        let id = screen.monitors().unwrap()[0].id;
+        let Changes::Whole(mut frame) = screen.changes(id, false).unwrap() else {
+            panic!("the first frame is whole");
+        };
+        let mut rng = 0x2545_f491_4f6c_dd1du64;
+        let mut next = |n: u64| {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            rng % n
+        };
+        // Small squares anywhere, some across the screen edge, one or two between frames: after
+        // each frame, the frame rebuilt from the parts must be what the screen shows.
+        let mut with_parts = 0;
+        for i in 0..400 {
+            let (w, h) = (1 + next(40) as u16, 1 + next(40) as u16);
+            let (x, y) = (next(330) as i16 - 5, next(250) as i16 - 5);
+            draw(&server.display, None, x, y, w, h, next(256) as u8);
+            if i % 2 == 0 && next(2) == 0 {
+                continue;
+            }
+            // A round trip on the screen's connection: the damage event, which the server sent
+            // before this reply, has been read.
+            screen.x.conn.get_input_focus().unwrap().reply().unwrap();
+            match screen.changes(id, false).unwrap() {
+                Changes::Whole(whole) => frame = whole,
+                Changes::Parts(parts) => {
+                    with_parts += usize::from(!parts.is_empty());
+                    for p in parts {
+                        let (pw, ph) = (p.pixels.width as usize, p.pixels.height as usize);
+                        for row in 0..ph {
+                            let dst = ((p.y as usize + row) * 320 + p.x as usize) * 4;
+                            frame.bgra[dst..dst + pw * 4]
+                                .copy_from_slice(&p.pixels.bgra[row * pw * 4..][..pw * 4]);
+                        }
+                    }
+                }
+            }
+            assert!(frame == screen.capture(id).unwrap(), "frame {i} differs");
+        }
+        assert!(with_parts > 100, "only {with_parts} frames with parts");
+    }
+
+    #[test]
+    fn xvfb_without_damage_captures_every_frame_whole() {
+        let Some(server) = xvfb_with(&["-extension", "DAMAGE"]) else {
+            eprintln!("Xvfb not available: skipped");
+            return;
+        };
+        let mut screen = X11Screen::connect(Some(&server.display)).unwrap();
+        assert!(!screen.tracks_damage());
+        let id = screen.monitors().unwrap()[0].id;
+        for _ in 0..3 {
+            assert!(matches!(
+                screen.changes(id, false).unwrap(),
+                Changes::Whole(_)
+            ));
+        }
     }
 }

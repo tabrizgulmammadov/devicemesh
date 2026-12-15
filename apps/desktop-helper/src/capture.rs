@@ -43,6 +43,24 @@ impl Frame {
     }
 }
 
+/// A rectangle of a monitor's frame that was captured again, at `(x, y)` in the frame's pixels.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Part {
+    pub x: u32,
+    pub y: u32,
+    pub pixels: Frame,
+}
+
+/// What changed on a monitor since the previous [`Capturer::changes`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Changes {
+    /// The whole monitor: every tile is compared.
+    Whole(Frame),
+    /// Only these parts may differ from the frame before, which keeps its size; the rest of the
+    /// monitor is unchanged. None: nothing changed, so nothing is captured or sent.
+    Parts(Vec<Part>),
+}
+
 /// Why a screen could not be opened for a stream, and the end reason the viewer gets.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Refused {
@@ -68,12 +86,23 @@ pub trait Capturer {
     /// One frame of monitor `id`. Its size may differ from the monitor's size in desktop units
     /// (macOS gives pixels, the monitor list gives points).
     fn capture(&mut self, id: u32) -> Result<Frame, String>;
+    /// What changed on monitor `id` since the previous call. With `whole` (the first frame, a
+    /// monitor switch) the answer is [`Changes::Whole`]; so is the first answer for a monitor.
+    /// A screen that can tell which parts changed (X11 with DAMAGE) captures only those. The
+    /// default captures the whole monitor every time.
+    fn changes(&mut self, id: u32, whole: bool) -> Result<Changes, String> {
+        let _ = whole;
+        self.capture(id).map(Changes::Whole)
+    }
 }
 
 #[cfg(test)]
 pub(crate) mod testing {
     use super::*;
     use std::sync::{Arc, Mutex};
+
+    /// Damaged rectangles `(x, y, w, h)` of monitor 1, shared with a test.
+    pub type Damage = Arc<Mutex<Vec<(u32, u32, u32, u32)>>>;
 
     /// Two monitors of 100x70 side by side: 1 at (0, 0), primary, with pixels a test can change;
     /// 2 at (100, 0), grey.
@@ -84,6 +113,9 @@ pub(crate) mod testing {
         captures: usize,
         opened: Vec<(DesktopMode, Consent)>,
         refuse: Option<Refused>,
+        damage: Option<Damage>,
+        last: Option<u32>,
+        wholes: usize,
     }
 
     impl FakeScreen {
@@ -95,7 +127,27 @@ pub(crate) mod testing {
                 captures: 0,
                 opened: Vec::new(),
                 refuse: None,
+                damage: None,
+                last: None,
+                wholes: 0,
             }
+        }
+
+        /// Tell what changed, as X11 with DAMAGE does: after a whole first frame,
+        /// [`Capturer::changes`] gives only the rectangles `(x, y, w, h)` put in this list since
+        /// the call before, and nothing when it is empty.
+        pub fn damage(&mut self) -> Damage {
+            self.damage.get_or_insert_default().clone()
+        }
+
+        /// The calls of [`Capturer::capture`] that gave a frame.
+        pub fn captures(&self) -> usize {
+            self.captures
+        }
+
+        /// The answers [`Changes::Whole`] of [`Capturer::changes`].
+        pub fn wholes(&self) -> usize {
+            self.wholes
         }
 
         /// [`Capturer::open`] refuses with this.
@@ -161,6 +213,33 @@ pub(crate) mod testing {
                 _ => return Err(format!("no monitor {id}")),
             };
             Frame::new(100, 70, bgra)
+        }
+
+        fn changes(&mut self, id: u32, whole: bool) -> Result<Changes, String> {
+            let Some(damage) = self.damage.clone() else {
+                return self.capture(id).map(Changes::Whole);
+            };
+            if whole || self.last != Some(id) {
+                self.last = Some(id);
+                self.wholes += 1;
+                return self.capture(id).map(Changes::Whole);
+            }
+            let rects = std::mem::take(&mut *damage.lock().map_err(|e| e.to_string())?);
+            let mut parts = Vec::new();
+            for (x, y, w, h) in rects {
+                let frame = self.capture(id)?;
+                let mut bgra = Vec::new();
+                for row in y..y + h {
+                    let i = ((row * frame.width + x) * 4) as usize;
+                    bgra.extend_from_slice(&frame.bgra[i..i + (w * 4) as usize]);
+                }
+                parts.push(Part {
+                    x,
+                    y,
+                    pixels: Frame::new(w, h, bgra)?,
+                });
+            }
+            Ok(Changes::Parts(parts))
         }
     }
 }
