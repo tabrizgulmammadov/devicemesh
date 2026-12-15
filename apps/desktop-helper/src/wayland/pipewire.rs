@@ -27,6 +27,9 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+/// The largest width and height a stream is asked for ([`format_pod`]): no frame is larger.
+pub const MAX_SIDE: u32 = 8192;
+
 /// The pixel layouts the helper asks for. Both are 4 bytes a pixel, blue first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Layout {
@@ -437,8 +440,8 @@ fn format_pod() -> Result<Vec<u8>, String> {
                 height: 1
             },
             Rectangle {
-                width: 8192,
-                height: 8192
+                width: MAX_SIDE,
+                height: MAX_SIDE
             }
         ),
         spa::pod::property!(

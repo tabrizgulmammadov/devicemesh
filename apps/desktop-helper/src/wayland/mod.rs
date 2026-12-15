@@ -191,6 +191,29 @@ pub fn locate(placed: &[Placed], x: i32, y: i32) -> Option<(u32, f64, f64)> {
         .map(|(_, node, lx, ly)| (node, lx, ly))
 }
 
+/// The size of the black frame shown before a screen's first frame: its logical size, scaled
+/// down to fit [`pipewire::MAX_SIDE`] with its shape kept, because the portal's size claim is
+/// not checked and no stream sends a larger frame. The viewer's positions on it still reach the
+/// screen ([`crate::input::Shown::to_desktop`] scales from the frame to the monitor).
+pub fn placeholder_size(width: u16, height: u16) -> (u32, u32) {
+    let (w, h) = (u64::from(width.max(1)), u64::from(height.max(1)));
+    let max = u64::from(pipewire::MAX_SIDE);
+    let (w, h) = if w.max(h) <= max {
+        (w, h)
+    } else if w >= h {
+        (max, (h * max / w).max(1))
+    } else {
+        ((w * max / h).max(1), max)
+    };
+    (w as u32, h as u32)
+}
+
+/// The black frame before a screen's first frame ([`placeholder_size`]).
+pub fn placeholder(width: u16, height: u16) -> Result<Frame, String> {
+    let (w, h) = placeholder_size(width, height);
+    Frame::new(w, h, [0, 0, 0, 0xFF].repeat(w as usize * h as usize))
+}
+
 /// The portal sessions of the Wayland program, each on a thread of its own ([`session`]).
 struct PortalThreads;
 
@@ -425,11 +448,10 @@ impl Capturer for WaylandScreen {
         }
         match last {
             Some(frame) => Ok(frame.clone()),
-            // Nothing came yet: black at the screen's logical size until the first frame.
+            // Nothing came yet: black until the first frame.
             None => {
                 let m = &live.placed[index].monitor;
-                let (w, h) = (u32::from(m.width), u32::from(m.height));
-                Frame::new(w, h, [0, 0, 0, 0xFF].repeat(w as usize * h as usize))
+                placeholder(m.width, m.height)
             }
         }
     }
@@ -669,6 +691,28 @@ mod tests {
             (placed[0].monitor.width, placed[1].monitor.width),
             (1920, 1280)
         );
+    }
+
+    #[test]
+    fn the_black_frame_before_the_first_one_is_never_larger_than_a_stream_can_send() {
+        assert_eq!(placeholder_size(1920, 1080), (1920, 1080));
+        assert_eq!(placeholder_size(8192, 8192), (8192, 8192));
+        // A size no PipeWire stream here sends is scaled down, keeping its shape.
+        assert_eq!(placeholder_size(u16::MAX, u16::MAX), (8192, 8192));
+        assert_eq!(placeholder_size(16384, 4096), (8192, 2048));
+        assert_eq!(placeholder_size(4096, 32768), (1024, 8192));
+        assert_eq!(placeholder_size(u16::MAX, 1), (8192, 1));
+        let f = placeholder(640, 480).unwrap();
+        assert_eq!((f.width, f.height, f.bgra.len()), (640, 480, 640 * 480 * 4));
+        assert_eq!(&f.bgra[..4], &[0, 0, 0, 0xFF]);
+        // The viewer's position on it still reaches the screen's logical position.
+        let placed = place(&[stream(50, Some((0, 0)), Some((16384, 4096)))]);
+        let shown = Shown {
+            monitor: placed[0].monitor.clone(),
+            frame: placeholder_size(16384, 4096),
+        };
+        let (x, y) = shown.to_desktop(4096, 1024);
+        assert_eq!(locate(&placed, x, y), Some((50, 8192.0, 2048.0)));
     }
 
     #[test]
