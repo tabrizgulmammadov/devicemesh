@@ -5,6 +5,9 @@
 # If the bot has no identity yet, the script asks for the bot token and the mailbox app password, runs init,
 # starts the daemon and shows the one-time owner link. --bot and --mail are needed only for that first run.
 # --uninstall keeps the data directory (controller key, registry, journal) and the _devicemeshbot user.
+# The script also installs the update helper (ADR 0024, bot self-update): the LaunchDaemon
+# devicemesh.bot.update as root, its folder, and one sudoers line that lets _devicemeshbot start it.
+# An install from before 2026-12-15 needs one more run of this script.
 # Without BINARY the installed binary stays: run it so after rebind-owner or set-mail-password as root.
 # Safe to run again: each step converges to the same end state.
 set -eu
@@ -16,6 +19,10 @@ bin=/usr/local/bin/devicemesh-bot
 data="/Library/Application Support/DeviceMesh/bot"
 logs=/Library/Logs/DeviceMeshBot
 plist=/Library/LaunchDaemons/$label.plist
+update_label=devicemesh.bot.update
+update_plist=/Library/LaunchDaemons/$update_label.plist
+update_dir="/Library/Application Support/DeviceMesh/bot-update"
+sudoers=/etc/sudoers.d/devicemesh-bot
 
 fail() { echo "$*" >&2; exit 1; }
 
@@ -35,7 +42,9 @@ read_secret() {
 
 if [ "${1:-}" = "--uninstall" ]; then
     launchctl bootout system/$label 2>/dev/null || true
-    rm -f "$plist" "$bin"
+    launchctl bootout system/$update_label 2>/dev/null || true
+    rm -f "$plist" "$update_plist" "$sudoers" "$bin" "$bin.next"
+    rm -rf "$update_dir"
     echo "devicemesh-bot removed. The controller key, registry and journal stay in $data."
     exit 0
 fi
@@ -106,6 +115,19 @@ fi
 # Only root-owned folders and single-link files: a hard link that the service user made to a system file
 # stays as it is (T27). -h changes a symbolic link itself, never its target.
 find "$data" -user root \( -type d -o -type f -links 1 \) -exec chown -h $user:$user {} +
+
+# Update helper: runs as root only when the bot starts it. Its folder is root's and readable by the bot
+# for the result file; its log stays there too, because the bot owns its own log folder.
+install -d -o root -g wheel -m 0755 "$update_dir"
+install -m 0644 -o root -g wheel "$here/devicemesh.bot.update.plist" "$update_plist"
+launchctl bootout system/$update_label 2>/dev/null || true
+launchctl bootstrap system "$update_plist"
+# The only privileged path of the bot. visudo checks the file before it goes live.
+tmp=$(mktemp)
+echo "$user ALL=(root) NOPASSWD: /bin/launchctl kickstart system/$update_label" >"$tmp"
+visudo -cf "$tmp" >/dev/null || { rm -f "$tmp"; fail "sudoers check failed."; }
+install -m 0440 -o root -g wheel "$tmp" "$sudoers"
+rm -f "$tmp"
 
 install -m 0644 -o root -g wheel "$here/devicemesh.bot.plist" "$plist"
 launchctl bootstrap system "$plist"

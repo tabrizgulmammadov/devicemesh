@@ -4,6 +4,9 @@
 # If the bot has no identity yet, the script asks for the bot token and the mailbox app password, runs init,
 # starts the service and shows the one-time owner link. -Bot and -Mail are needed only for that first run.
 # -Uninstall removes the service. It keeps the data directory (controller key, registry, journal).
+# The script also installs the update helper (ADR 0024, bot self-update): the demand-start SYSTEM service
+# DeviceMeshBotUpdate, which the bot service may only start. An install from before 2026-12-15 needs one
+# more run of this script (without -Binary is enough).
 # Safe to run again: each step converges to the same end state.
 param(
     [string]$Binary,
@@ -23,11 +26,21 @@ $BinDir = Join-Path $env:ProgramFiles "DeviceMesh"
 $Exe = Join-Path $BinDir "devicemesh-bot.exe"
 $Root = Join-Path $env:ProgramData "DeviceMesh"
 $DataDir = Join-Path $Root "bot"
+# Update helper: runs from its own copy, because the program it replaces cannot be replaced while it runs.
+$UpdateName = "DeviceMeshBotUpdate"
+$UpdateExe = Join-Path $BinDir "devicemesh-bot-update.exe"
+$UpdateDir = Join-Path $Root "bot-update"
 
 function Invoke-Native([string]$Program, [string[]]$Arguments) {
     $out = & $Program @Arguments
     if ($LASTEXITCODE -ne 0) { throw "$Program $($Arguments -join ' ') failed ($LASTEXITCODE): $out" }
     $out
+}
+
+function Get-Sha256([string]$Path) {
+    $stream = [IO.File]::OpenRead($Path)
+    try { [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($stream)) }
+    finally { $stream.Dispose() }
 }
 
 function Read-Secret([string]$Prompt) {
@@ -45,7 +58,12 @@ if ($Uninstall) {
         Stop-Service -Name $Name -Force -ErrorAction SilentlyContinue
         Invoke-Native sc.exe @("delete", $Name) | Out-Null
     }
-    Remove-Item -Force -ErrorAction SilentlyContinue $Exe
+    if (Get-Service -Name $UpdateName -ErrorAction SilentlyContinue) {
+        Stop-Service -Name $UpdateName -Force -ErrorAction SilentlyContinue
+        Invoke-Native sc.exe @("delete", $UpdateName) | Out-Null
+    }
+    Remove-Item -Force -ErrorAction SilentlyContinue $Exe, "$Exe.next", $UpdateExe, "$UpdateExe.old"
+    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $UpdateDir
     Write-Host "$Name removed. The controller key, registry and journal stay in $DataDir."
     exit 0
 }
@@ -57,7 +75,7 @@ if (-not $initialized -and (-not $Bot -or -not $Mail)) { throw "The bot has no i
 # A folder that a normal user made first could hold a planted controller key or registry (T26),
 # so refuse links and folders not owned by Administrators, SYSTEM or this user.
 $trusted = @("S-1-5-32-544", "S-1-5-18", [Security.Principal.WindowsIdentity]::GetCurrent().User.Value)
-foreach ($dir in $Root, $DataDir) {
+foreach ($dir in $Root, $DataDir, $UpdateDir) {
     if (-not (Test-Path $dir)) { continue }
     $item = Get-Item -Force $dir
     if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "$dir is a link. Remove it, then run again." }
@@ -97,6 +115,34 @@ Invoke-Native icacls.exe @($Root, "/inheritance:r", "/grant:r",
     "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F", "*${sid}:RX") | Out-Null
 Invoke-Native icacls.exe @($DataDir, "/inheritance:r", "/grant:r",
     "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F", "*${sid}:(OI)(CI)M", "*S-1-3-4:(OI)(CI)M") | Out-Null
+
+# Update helper. A running .exe can be renamed but not replaced, so an old copy moves aside first.
+$same = (Test-Path $UpdateExe) -and ((Get-Sha256 $UpdateExe) -eq (Get-Sha256 $Exe))
+if (-not $same) {
+    Remove-Item -Force -ErrorAction SilentlyContinue "$UpdateExe.old"
+    if (Test-Path $UpdateExe) { Move-Item -Force $UpdateExe "$UpdateExe.old" }
+    Copy-Item -Force $Exe $UpdateExe
+}
+Remove-Item -Force -ErrorAction SilentlyContinue "$UpdateExe.old"
+# The helper folder: SYSTEM and Administrators write; the bot reads the result file.
+New-Item -ItemType Directory -Force $UpdateDir | Out-Null
+Invoke-Native icacls.exe @($UpdateDir, "/inheritance:r", "/grant:r",
+    "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F", "*${sid}:(OI)(CI)RX") | Out-Null
+$updatePath = "\`"$UpdateExe\`" --config \`"$DataDir\`" update-helper \`"$UpdateDir\`""
+if (Get-Service -Name $UpdateName -ErrorAction SilentlyContinue) {
+    Invoke-Native sc.exe @("config", $UpdateName, "binPath=", $updatePath, "start=", "demand", "obj=", "LocalSystem") | Out-Null
+} else {
+    Invoke-Native sc.exe @("create", $UpdateName, "binPath=", $updatePath, "start=", "demand", "obj=", "LocalSystem",
+        "DisplayName=", "DeviceMesh bot update helper") | Out-Null
+}
+Invoke-Native sc.exe @("description", $UpdateName, "DeviceMesh bot update helper: installs a signed bot release when the bot asks.") | Out-Null
+# The bot's service SID may start the helper and read its state (RP, LC), nothing else.
+$sd = ((Invoke-Native sc.exe @("sdshow", $UpdateName)) -join "").Trim()
+$ace = "(A;;RPLC;;;$sid)"
+$sd = $sd.Replace($ace, "")
+$at = $sd.IndexOf("S:")
+$sd = if ($at -ge 0) { $sd.Insert($at, $ace) } else { $sd + $ace }
+Invoke-Native sc.exe @("sdset", $UpdateName, $sd) | Out-Null
 
 $link = $null
 if (-not $initialized) {

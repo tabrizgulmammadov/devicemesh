@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>devicemesh.bot.update</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/local/bin/devicemesh-bot</string>
+        <string>--config</string>
+        <string>/Library/Application Support/DeviceMesh/bot</string>
+        <string>update-helper</string>
+        <string>/Library/Application Support/DeviceMesh/bot-update</string>
+    </array>
+    <key>RunAtLoad</key>
+    <false/>
+    <key>Umask</key>
+    <integer>18</integer>
+    <key>StandardOutPath</key>
+    <string>/Library/Application Support/DeviceMesh/bot-update/helper.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Library/Application Support/DeviceMesh/bot-update/helper.log</string>
+</dict>
+</plist>

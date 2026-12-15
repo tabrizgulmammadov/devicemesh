@@ -5,6 +5,9 @@
 # If the bot has no identity yet, the script asks for the bot token and the mailbox app password, runs init,
 # starts the service and shows the one-time owner link. --bot and --mail are needed only for that first run.
 # --uninstall keeps /var/lib/devicemesh-bot (controller key, registry, journal).
+# The script also installs the update helper (ADR 0024, bot self-update): the oneshot unit
+# devicemesh-bot-update.service, its folder /var/lib/devicemesh-bot-update and a polkit rule that lets
+# the bot user start that one unit. An install from before 2026-12-15 needs one more run of this script.
 # Without BINARY the installed binary stays: run it so after rebind-owner or set-mail-password as root.
 # Safe to run again: each step converges to the same end state.
 set -eu
@@ -14,6 +17,9 @@ user=devicemesh-bot
 bin=/usr/local/bin/devicemesh-bot
 data=/var/lib/devicemesh-bot
 unit=/etc/systemd/system/devicemesh-bot.service
+update_unit=/etc/systemd/system/devicemesh-bot-update.service
+update_dir=/var/lib/devicemesh-bot-update
+rule=/etc/polkit-1/rules.d/50-devicemesh-bot.rules
 
 fail() { echo "$*" >&2; exit 1; }
 
@@ -34,7 +40,9 @@ command -v systemctl >/dev/null || fail "systemd is required (ADR 0007)."
 
 if [ "${1:-}" = "--uninstall" ]; then
     systemctl disable --now devicemesh-bot.service 2>/dev/null || true
-    rm -f "$unit" "$bin"
+    systemctl stop devicemesh-bot-update.service 2>/dev/null || true
+    rm -f "$unit" "$update_unit" "$rule" "$bin" "$bin.next"
+    rm -rf "$update_dir"
     systemctl daemon-reload
     echo "devicemesh-bot removed. The controller key, registry and journal stay in $data."
     exit 0
@@ -69,6 +77,14 @@ systemctl stop devicemesh-bot.service 2>/dev/null || true
 [ -z "$binary" ] || install -m 0755 "$binary" "$bin"
 install -d -o $user -g $user -m 0700 "$data"
 install -m 0644 "$here/devicemesh-bot.service" "$unit"
+# Update helper: runs as root only when the bot starts it. Its folder is root's and readable by the
+# bot for the result file; the helper refuses a folder that anyone else can write.
+install -m 0644 "$here/devicemesh-bot-update.service" "$update_unit"
+install -d -o root -g root -m 0755 "$update_dir"
+install -d -m 0755 /etc/polkit-1/rules.d
+install -m 0644 "$here/50-devicemesh-bot.rules" "$rule"
+command -v pkcheck >/dev/null ||
+    echo "polkit is not installed: the bot cannot start its update helper, so it cannot update itself." >&2
 systemctl daemon-reload
 
 link=""
