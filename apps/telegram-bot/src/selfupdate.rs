@@ -57,22 +57,9 @@ const MAX_SIGNATURE: u64 = 64 * 1024;
 
 /// File name of the plain bot program in a release, for `os` and `arch`
 /// (`std::env::consts::OS` and `ARCH`). `None`: no such file is built.
-/// The names are the release workflow's (owner's request, 2026-12-15); not yet checked against a
-/// published release.
+/// One definition with the release workflow, in `devicemesh_release` (ADR 0029).
 pub fn asset_name(version: Version, os: &str, arch: &str) -> Option<String> {
-    let arch = match arch {
-        "x86_64" => "x86_64",
-        "aarch64" => "arm64",
-        _ => return None,
-    };
-    match os {
-        "linux" => Some(format!("devicemesh-bot-{version}-linux-{arch}")),
-        "macos" => Some(format!("devicemesh-bot-{version}-macos-{arch}")),
-        "windows" if arch == "x86_64" => {
-            Some(format!("devicemesh-bot-{version}-windows-{arch}.exe"))
-        }
-        _ => None,
-    }
+    devicemesh_release::asset_name(version, devicemesh_release::Kind::bot(os)?, arch)
 }
 
 /// Check a downloaded program file: the release key signed it, the signature names the file for

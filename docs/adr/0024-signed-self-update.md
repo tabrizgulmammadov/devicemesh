@@ -102,8 +102,12 @@ Not verified: the swap, the restart and the rollback through a real service on e
 ## Open items for the owner
 
 1. Make the release key (docs/DEVELOPMENT.md, Release), so the agent and the helper can carry it. Done 2026-12-14: `docs/minisign.pub`.
-2. Who builds and uploads the release files while CI is stopped by billing (docs/OWNER_STEPS.md, 1.2). Decided 2026-12-14: A, by hand ("Əl ilə"). The workflow in the private repository builds and signs; the owner uploads (docs/RELEASE_REPOSITORY.md, Publish a release by hand).
+2. Who builds and uploads the release files while CI is stopped by billing (docs/OWNER_STEPS.md, 1.2). Decided 2026-12-14: A, by hand ("Əl ilə"). The workflow in the private repository builds and signs; the owner uploads (docs/RELEASE_REPOSITORY.md, Publish a release by hand). Changed on 2026-12-15 by ADR 0029: the workflow publishes a new version on `main` to `devicemesh-releases` itself.
 
 ## Update 2026-12-14: source repository public
 
 The owner made `tabrizgulmammadov/devicemesh` public. Option A (releases in the source repository) would now work without a token. Source B stays: the release repository holds only signed files, a device never reads the source repository, and docs, scripts and the agent already use `devicemesh-releases`. The facts above that say "private" describe 2026-12-13.
+
+## Update 2026-12-15: release from main and the bot's own update
+
+ADR 0029: a new workspace version on `main` is released and copied to `devicemesh-releases` by the workflow, and each release holds the signed bot programs. The bot updates its own program without a hand step, which replaces point 6 above for the bot program. Agents still update only through the owner's Update.
