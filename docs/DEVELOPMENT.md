@@ -72,7 +72,9 @@ Windows local test of both programs: `powershell -ExecutionPolicy Bypass -File s
 
 ## Release
 
-The `release` workflow (ADR 0017) runs on a `v*` tag. It signs each package and `SHA256SUMS` with minisign (ADR 0010). One time, the owner makes the release key on their own computer, so the only copy of the private key is theirs and the CI secret. [RELEASE_KEY.md](RELEASE_KEY.md) has these steps as commands for Windows, Linux and macOS:
+The `release` workflow (ADR 0017, ADR 0029) runs on every push to `main` and on a `v*` tag. On `main` it reads the workspace version (`[workspace.package]` in `Cargo.toml`, the version of `devicemesh-agent`): when the tag `vX.Y.Z` exists, every job after `prepare` is skipped; when it does not, the workflow builds and install-tests every package, builds the bot programs (`devicemesh-bot-X.Y.Z-linux-x86_64`, `-linux-arm64`, `-macos-arm64`, `-macos-x86_64`, `-windows-x86_64.exe`; names in `crates/release`), signs all files, creates the tag on that commit and the GitHub release, and copies the same files to `devicemesh-releases` with the secret `RELEASES_TOKEN` ([RELEASE_REPOSITORY.md](RELEASE_REPOSITORY.md), Automatic publish). So to release, raise the version in `Cargo.toml` in a pull request; do not push a tag by hand. A pushed `v*` tag that matches the version still releases. Runs of one ref wait for each other. A pull request that touches the packaging runs the same jobs with a throwaway key and publishes nothing.
+
+The workflow signs each file and `SHA256SUMS` with minisign (ADR 0010). One time, the owner makes the release key on their own computer, so the only copy of the private key is theirs and the CI secret. [RELEASE_KEY.md](RELEASE_KEY.md) has these steps as commands for Windows, Linux and macOS:
 
 1. Install minisign 2 (`winget install jedisct1.minisign`, `brew install minisign`, or the official 2.0.1 build on Linux, because distribution packages are often 0.x).
 2. Make the key pair with no password, because CI signs without a prompt: `minisign -G -W -p minisign.pub -s minisign.key`.
@@ -80,7 +82,7 @@ The `release` workflow (ADR 0017) runs on a `v*` tag. It signs each package and 
 4. Add the whole content of `minisign.key` as the repository secret `MINISIGN_KEY` (Settings, Secrets and variables, Actions).
 5. Keep a backup of `minisign.key` offline. Never commit it: `.gitignore` excludes `*.key`.
 
-Then a tag `vX.Y.Z` on `main` builds, signs and publishes the GitHub release. The release fails at the signing step if the secret or `docs/minisign.pub` is missing.
+Then a new version on `main` (or a tag `vX.Y.Z`) builds, signs and publishes the release. The release fails at the signing step if the secret or `docs/minisign.pub` is missing. Without `RELEASES_TOKEN` the source repository's release is still made and the run's summary warns that `devicemesh-releases` was not updated.
 
 ## Commits
 

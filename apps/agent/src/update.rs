@@ -126,9 +126,10 @@ fn same_file(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
 }
 
 /// The OS installer for a checked release file. Fixed programs; only the file path varies.
-pub fn installer(kind: Kind, file: &Path) -> (PathBuf, Vec<OsString>) {
+/// `None` for a bot program (ADR 0029): the helper installs agent packages only.
+pub fn installer(kind: Kind, file: &Path) -> Option<(PathBuf, Vec<OsString>)> {
     let file = file.as_os_str().to_owned();
-    match kind {
+    Some(match kind {
         Kind::Deb => ("/usr/bin/dpkg".into(), vec!["-i".into(), file]),
         Kind::Rpm => ("/usr/bin/rpm".into(), vec!["-U".into(), file]),
         Kind::MacPkg => (
@@ -137,7 +138,8 @@ pub fn installer(kind: Kind, file: &Path) -> (PathBuf, Vec<OsString>) {
         ),
         // NSIS silent mode: no pages, no pairing; the setup stops and starts the service.
         Kind::WindowsSetup => (file.into(), vec!["/S".into()]),
-    }
+        Kind::BotLinux | Kind::BotMacos | Kind::BotWindows => return None,
+    })
 }
 
 /// The helper folder must belong to root and be writable by no one else, or the agent could swap
@@ -347,9 +349,9 @@ pub fn run(data_dir: &Path, work: &Path) -> Result<Version, String> {
     let (version, file) = prepare(&inbox, work, kind, std::env::consts::ARCH, key, running)?;
     // One request, one try: a failed install is not repeated at the next start.
     let _ = std::fs::remove_file(inbox.join(REQUEST));
+    let (program, args) = installer(kind, &file).ok_or("not an agent package")?;
     let agent = agent_program()?;
     let old = keep_old(&agent, work)?;
-    let (program, args) = installer(kind, &file);
     let out = std::process::Command::new(&program)
         .args(&args)
         .env("DEBIAN_FRONTEND", "noninteractive")

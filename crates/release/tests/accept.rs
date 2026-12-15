@@ -173,3 +173,85 @@ fn asset_names_match_the_release_workflow() {
         [format!("{NAME}.minisig2"), format!("{NAME}.minisig")]
     );
 }
+
+#[test]
+fn bot_names_match_the_release_workflow() {
+    // ADR 0029: release.yml writes exactly these names, and the bot's own update asks for them.
+    let ver = v("0.2.0");
+    let name = |kind, arch| asset_name(ver, kind, arch);
+    assert_eq!(
+        name(Kind::BotLinux, "x86_64").as_deref(),
+        Some("devicemesh-bot-0.2.0-linux-x86_64")
+    );
+    assert_eq!(
+        name(Kind::BotLinux, "aarch64").as_deref(),
+        Some("devicemesh-bot-0.2.0-linux-arm64")
+    );
+    assert_eq!(
+        name(Kind::BotMacos, "aarch64").as_deref(),
+        Some("devicemesh-bot-0.2.0-macos-arm64")
+    );
+    assert_eq!(
+        name(Kind::BotMacos, "x86_64").as_deref(),
+        Some("devicemesh-bot-0.2.0-macos-x86_64")
+    );
+    assert_eq!(
+        name(Kind::BotWindows, "x86_64").as_deref(),
+        Some("devicemesh-bot-0.2.0-windows-x86_64.exe")
+    );
+    // Not built.
+    assert_eq!(name(Kind::BotWindows, "aarch64"), None);
+    for kind in [Kind::BotLinux, Kind::BotMacos, Kind::BotWindows] {
+        assert_eq!(name(kind, "riscv64"), None);
+        assert_eq!(name(kind, "x86"), None);
+        assert!(!kind.is_agent_package());
+    }
+    for kind in [Kind::Deb, Kind::Rpm, Kind::MacPkg, Kind::WindowsSetup] {
+        assert!(kind.is_agent_package());
+    }
+}
+
+#[test]
+fn the_bot_kind_follows_the_os() {
+    assert_eq!(Kind::bot("linux"), Some(Kind::BotLinux));
+    assert_eq!(Kind::bot("macos"), Some(Kind::BotMacos));
+    assert_eq!(Kind::bot("windows"), Some(Kind::BotWindows));
+    for os in ["", "freebsd", "android", "ios", "Linux", "darwin"] {
+        assert_eq!(Kind::bot(os), None, "{os:?}");
+    }
+    // This build's own OS has a bot release on the three supported systems.
+    if cfg!(any(target_os = "linux", target_os = "macos", windows)) {
+        assert!(Kind::bot(std::env::consts::OS).is_some());
+    }
+}
+
+#[test]
+fn a_signed_agent_package_is_not_a_bot_program() {
+    // The signature is good, but it names the .deb, so it cannot pass as the bot.
+    let r = accept(
+        PQ_KEY,
+        FILE,
+        PQ_SIG,
+        v("0.2.0"),
+        Kind::BotLinux,
+        X86,
+        v("0.1.0"),
+    );
+    assert_eq!(
+        r,
+        Err(Error::Name {
+            signed: NAME.into(),
+            wanted: "devicemesh-bot-0.2.0-linux-x86_64".into()
+        })
+    );
+    let r = accept(
+        PQ_KEY,
+        FILE,
+        PQ_SIG,
+        v("0.2.0"),
+        Kind::BotWindows,
+        "aarch64",
+        v("0.1.0"),
+    );
+    assert_eq!(r, Err(Error::NoAsset));
+}

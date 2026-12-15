@@ -95,7 +95,7 @@ fn a_link_in_the_update_folder_is_refused() {
 fn installers_are_fixed_programs() {
     let file = Path::new("/w/files/x");
     let cmd = |kind| {
-        let (p, a) = installer(kind, file);
+        let (p, a) = installer(kind, file).unwrap();
         let a: Vec<String> = a.iter().map(|s| s.to_string_lossy().into()).collect();
         (p.to_string_lossy().into_owned(), a)
     };
@@ -118,6 +118,10 @@ fn installers_are_fixed_programs() {
         cmd(Kind::WindowsSetup),
         ("/w/files/x".into(), vec!["/S".into()])
     );
+    // The helper never runs a bot program (ADR 0029).
+    for kind in [Kind::BotLinux, Kind::BotMacos, Kind::BotWindows] {
+        assert_eq!(installer(kind, file), None);
+    }
 }
 
 #[test]

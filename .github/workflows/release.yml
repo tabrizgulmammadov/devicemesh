@@ -4,10 +4,15 @@ name: release
 # Each package also holds the desktop helper devicemesh-desktop and the viewer devicemesh-view (ADR 0026 step 7);
 # the Linux packages also hold the Wayland helper devicemesh-desktop-wayland (ADR 0028 step 5);
 # on macOS the viewer is the app /Applications/DeviceMesh Viewer.app, so devicemesh-view:// links open it.
-# A v* tag builds, install-tests, signs and publishes a GitHub release.
-# A pull request that touches the packaging does the same with a throwaway signing key and publishes nothing.
+# Each release also holds the plain bot programs devicemesh-bot-<ver>-<os>-<cpu> (ADR 0029).
+# A push to main releases the workspace version when its tag v<version> does not exist yet (ADR 0029): it
+# builds, install-tests, signs, creates the tag and the GitHub release, and copies the files to
+# devicemesh-releases. When the tag exists, every job after prepare is skipped.
+# A v* tag does the same for that tag.
+# A pull request that touches the packaging builds and signs with a throwaway key and publishes nothing.
 on:
   push:
+    branches: [main]
     tags: ["v*"]
   pull_request:
     paths:
@@ -19,11 +24,20 @@ on:
 permissions:
   contents: read
 
+# One run at a time per ref: pushes to main wait for each other, so the second sees the tag of the first
+# (ADR 0029). A pull request's newer run cancels its older one; a publishing run is never cancelled.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   prepare:
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.version.outputs.version }}
+      # build: run the build, test and signing jobs. publish: sign with the release key and publish.
+      build: ${{ steps.version.outputs.build }}
+      publish: ${{ steps.version.outputs.publish }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch, 2026-12-14
@@ -31,12 +45,33 @@ jobs:
         run: |
           version=$(cargo metadata --no-deps --format-version 1 --locked |
             jq -r '.packages[] | select(.name == "devicemesh-agent") | .version')
-          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
-            echo "Tag $GITHUB_REF_NAME does not match the agent version $version." >&2
-            exit 1
-          fi
+          echo "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "Version '$version' is not X.Y.Z." >&2; exit 1; }
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          case "$GITHUB_EVENT_NAME:$GITHUB_REF_TYPE" in
+            push:tag)
+              if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+                echo "Tag $GITHUB_REF_NAME does not match the agent version $version." >&2
+                exit 1
+              fi
+              build=true publish=true ;;
+            push:branch)
+              # ADR 0029: release only a version that has no tag yet. Exit code 2: no such tag.
+              rc=0
+              git ls-remote --exit-code --tags origin "refs/tags/v$version" > /dev/null || rc=$?
+              case $rc in
+                0) build=false publish=false
+                   echo "Tag v$version exists: nothing to release. Raise the version in Cargo.toml to release." \
+                     >> "$GITHUB_STEP_SUMMARY" ;;
+                2) build=true publish=true
+                   echo "Version $version has no tag yet: building and publishing v$version." >> "$GITHUB_STEP_SUMMARY" ;;
+                *) echo "git ls-remote failed ($rc)." >&2; exit 1 ;;
+              esac ;;
+            *) build=true publish=false ;;
+          esac
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
       - name: Third-party license notice (ADR 0012 point 2)
+        if: steps.version.outputs.build == 'true'
         run: |
           cargo install --locked --features cli cargo-about@0.9.3
           # One part per program in the packages, each with the crates of that program only.
@@ -66,6 +101,7 @@ jobs:
           grep -q '^  ashpd ' THIRD_PARTY_LICENSES.txt
           grep -q '^  pipewire ' THIRD_PARTY_LICENSES.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.version.outputs.build == 'true'
         with:
           name: notice
           path: THIRD_PARTY_LICENSES.txt
@@ -73,26 +109,33 @@ jobs:
 
   linux:
     needs: prepare
+    if: needs.prepare.outputs.build == 'true'
     strategy:
       fail-fast: false
       matrix:
         include:
           - runner: ubuntu-24.04
             arch: amd64
+            bot_arch: x86_64
             nfpm: nfpm_2.49.0_Linux_x86_64.tar.gz
             nfpm_sha256: 2afaa5ffb5e3493402e31e7c67a5a1fb42133e3f66fc315ca0051934125561c7
           - runner: ubuntu-24.04-arm
             arch: arm64
+            bot_arch: arm64
             nfpm: nfpm_2.49.0_Linux_arm64.tar.gz
             nfpm_sha256: d4eee71839e92c68cbd3b101640bad32d2856fc551acae0635be9118e48c9d9c
     runs-on: ${{ matrix.runner }}
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
       NFPM_ARCH: ${{ matrix.arch }}
+      # ADR 0029, the name crates/release gives Kind::BotLinux.
+      BOT: devicemesh-bot-${{ needs.prepare.outputs.version }}-linux-${{ matrix.bot_arch }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch, 2026-12-14
-      - run: cargo build --release --locked -p devicemesh-agent -p devicemesh-desktop -p devicemesh-view
+      - run: >-
+          cargo build --release --locked -p devicemesh-agent -p devicemesh-desktop -p devicemesh-view
+          -p devicemesh-bot
       # The Wayland helper (ADR 0028 step 5): libpipewire for pipewire-sys, libclang for its bindgen, as in ci.yml.
       # Built natively on both runners (amd64, arm64), so no cross sysroot. Only its own binary is built with
       # the feature, so devicemesh-desktop above stays the default build, which links no libpipewire.
@@ -115,12 +158,14 @@ jobs:
       - name: Stage files
         run: |
           mkdir -p dist
+          # The bot program (ADR 0029): a plain file next to the packages, not in them.
+          install -m 0755 target/release/devicemesh-bot "dist/$BOT"
           cp target/release/devicemesh-agent target/release/devicemesh-desktop target/release/devicemesh-desktop-wayland \
             target/release/devicemesh-view target/pkg/
           sed 's#/usr/local/bin/devicemesh-agent#/usr/bin/devicemesh-agent#' \
             scripts/install/linux/devicemesh-agent.service > target/pkg/devicemesh-agent.service
           grep -q '^ExecStart=/usr/bin/devicemesh-agent ' target/pkg/devicemesh-agent.service
-          for b in devicemesh-agent devicemesh-desktop devicemesh-desktop-wayland devicemesh-view; do
+          for b in devicemesh-agent devicemesh-desktop devicemesh-desktop-wayland devicemesh-view devicemesh-bot; do
             glibc=$(objdump -T "target/release/$b" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -n 1)
             echo "Linux $NFPM_ARCH $b needs $glibc or newer." >> "$GITHUB_STEP_SUMMARY"
           done
@@ -139,6 +184,28 @@ jobs:
             done
           done
           readelf -d target/release/devicemesh-desktop-wayland | grep -q 'NEEDED.*\[libpipewire-0\.3\.so\.0\]'
+          # The bot program runs on its own, so it may link the C library only.
+          needed=$(readelf -d "dist/$BOT" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' | sort | tr '\n' ' ')
+          echo "devicemesh-bot NEEDED: $needed"
+          for lib in $needed; do
+            case $lib in
+              libc.so.6 | libm.so.6 | libgcc_s.so.1 | ld-linux-*.so.*) ;;
+              *) echo "devicemesh-bot links $lib: a plain bot program must not need it." >&2; exit 1 ;;
+            esac
+          done
+
+      - name: Bot program smoke test (ADR 0029)
+        run: |
+          bot=dist/$BOT
+          test -x "$bot"
+          # Without a command it prints the usage and exits with 1. It has no --version.
+          rc=0
+          out=$("$bot" 2>&1) || rc=$?
+          test "$rc" = 1
+          grep -q '^usage:' <<<"$out"
+          grep -q 'devicemesh-bot \[--config DIR\] run' <<<"$out"
+          # Its version is in the program (its HTTP user agent).
+          grep -aFq "devicemesh-bot/$VERSION" "$bot"
 
       - run: ./nfpm package --config scripts/package/linux/nfpm.yaml --packager deb --target dist/
       - run: ./nfpm package --config scripts/package/linux/nfpm.yaml --packager rpm --target dist/
@@ -374,6 +441,7 @@ jobs:
 
   macos:
     needs: prepare
+    if: needs.prepare.outputs.build == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -391,6 +459,8 @@ jobs:
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
       PKG_ID: io.github.tabrizgulmammadov.devicemesh.agent
+      # ADR 0029, the name crates/release gives Kind::BotMacos.
+      BOT: devicemesh-bot-${{ needs.prepare.outputs.version }}-macos-${{ matrix.arch }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch, 2026-12-14
@@ -398,7 +468,7 @@ jobs:
           targets: ${{ matrix.target }}
       - run: >-
           cargo build --release --locked -p devicemesh-agent -p devicemesh-desktop -p devicemesh-view
-          --target ${{ matrix.target }}
+          -p devicemesh-bot --target ${{ matrix.target }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: notice
@@ -473,6 +543,21 @@ jobs:
           cat target/distribution.xml
           productbuild --distribution target/distribution.xml --resources "$res" --package-path target \
             "dist/devicemesh-agent-$VERSION-macos-${{ matrix.arch }}.pkg"
+
+      - name: Bot program and smoke test (ADR 0029)
+        run: |
+          bot=dist/$BOT
+          install -m 0755 "target/${{ matrix.target }}/release/devicemesh-bot" "$bot"
+          test "$(lipo -archs "$bot")" = ${{ matrix.arch }}
+          # Native on both runners. Without a command it prints the usage and exits with 1; no --version.
+          rc=0
+          out=$("$bot" 2>&1) || rc=$?
+          test "$rc" = 1
+          grep -q '^usage:' <<<"$out"
+          grep -q 'devicemesh-bot \[--config DIR\] run' <<<"$out"
+          grep -aFq "devicemesh-bot/$VERSION" "$bot"
+          # Only system libraries.
+          if otool -L "$bot" | tail -n +2 | grep -Ev '^[[:space:]]+(/usr/lib/|/System/Library/)'; then exit 1; fi
 
       - name: Install test
         run: |
@@ -584,9 +669,12 @@ jobs:
 
   windows:
     needs: prepare
+    if: needs.prepare.outputs.build == 'true'
     runs-on: windows-latest
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
+      # ADR 0029, the name crates/release gives Kind::BotWindows.
+      BOT: devicemesh-bot-${{ needs.prepare.outputs.version }}-windows-x86_64.exe
       # NSIS publishes no SHA-256. This value is from a download on 2026-12-09 (trust on first use).
       NSIS_SHA256: ba63dffc4410ee89193e1cb5a41989991bd77c61068da17e3156d136b7b0b3d8
     defaults:
@@ -595,7 +683,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch, 2026-12-14
-      - run: cargo build --release --locked -p devicemesh-agent -p devicemesh-desktop -p devicemesh-view
+      - run: >-
+          cargo build --release --locked -p devicemesh-agent -p devicemesh-desktop -p devicemesh-view
+          -p devicemesh-bot
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: notice
@@ -616,6 +706,22 @@ jobs:
           & "$env:RUNNER_TEMP\nsis-3.13\makensis.exe" /V3 "/DROOT=$PWD" "/DVERSION=$env:VERSION" `
             "/DOUT=$PWD\dist\devicemesh-agent-$env:VERSION-setup.exe" scripts\package\windows\installer.nsi
           if ($LASTEXITCODE -ne 0) { throw "makensis failed ($LASTEXITCODE)." }
+
+      - name: Bot program and smoke test (ADR 0029)
+        run: |
+          $bot = Join-Path $PWD "dist\$env:BOT"
+          Copy-Item target\release\devicemesh-bot.exe $bot
+          # Without a command it prints the usage on stderr and exits with 1; it has no --version.
+          $err = Join-Path $env:RUNNER_TEMP "bot-usage.txt"
+          $p = Start-Process -FilePath $bot -NoNewWindow -Wait -PassThru -RedirectStandardError $err
+          if ($p.ExitCode -ne 1) { throw "devicemesh-bot exit code $($p.ExitCode), expected 1." }
+          if (-not (Select-String -Path $err -Pattern '^usage:' -Quiet)) { Get-Content $err; throw "No usage text." }
+          if (-not (Select-String -Path $err -Pattern 'devicemesh-bot [--config DIR] service' -SimpleMatch -Quiet)) {
+            throw "The usage does not name the Windows service command."
+          }
+          # Its version is in the program (its HTTP user agent).
+          $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($bot))
+          if (-not $text.Contains("devicemesh-bot/$env:VERSION")) { throw "devicemesh-bot/$env:VERSION is not in the program." }
 
       - name: Install test (silent mode, no pairing)
         run: |
@@ -735,6 +841,7 @@ jobs:
 
   release:
     needs: [prepare, linux, macos, windows]
+    if: needs.prepare.outputs.build == 'true'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -742,6 +849,9 @@ jobs:
       attestations: write
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
+      PUBLISH: ${{ needs.prepare.outputs.publish }}
+      TAG: v${{ needs.prepare.outputs.version }}
+      RELEASES_REPO: tabrizgulmammadov/devicemesh-releases
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -759,10 +869,11 @@ jobs:
 
       - name: Sign (ADR 0010)
         env:
-          MINISIGN_KEY: ${{ secrets.MINISIGN_KEY }}
+          # Only a publishing run reads the release key; a pull request signs with a throwaway key.
+          MINISIGN_KEY: ${{ needs.prepare.outputs.publish == 'true' && secrets.MINISIGN_KEY || '' }}
         run: |
           key=$RUNNER_TEMP/signing.key
-          if [ "$GITHUB_REF_TYPE" = tag ]; then
+          if [ "$PUBLISH" = true ]; then
             [ -n "$MINISIGN_KEY" ] || { echo "The repository secret MINISIGN_KEY is not set." >&2; exit 1; }
             [ -f docs/minisign.pub ] || { echo "docs/minisign.pub is missing." >&2; exit 1; }
             printf '%s\n' "$MINISIGN_KEY" > "$key"
@@ -773,7 +884,18 @@ jobs:
             pub=$RUNNER_TEMP/test.pub
           fi
           cd dist
+          # Every file the jobs made: 7 packages and 5 bot programs (ADR 0017, ADR 0029).
+          for f in "devicemesh-agent_${VERSION}_amd64.deb" "devicemesh-agent_${VERSION}_arm64.deb" \
+            "devicemesh-agent-${VERSION}-1.x86_64.rpm" "devicemesh-agent-${VERSION}-1.aarch64.rpm" \
+            "devicemesh-agent-${VERSION}-macos-arm64.pkg" "devicemesh-agent-${VERSION}-macos-x86_64.pkg" \
+            "devicemesh-agent-${VERSION}-setup.exe" \
+            "devicemesh-bot-${VERSION}-linux-x86_64" "devicemesh-bot-${VERSION}-linux-arm64" \
+            "devicemesh-bot-${VERSION}-macos-arm64" "devicemesh-bot-${VERSION}-macos-x86_64" \
+            "devicemesh-bot-${VERSION}-windows-x86_64.exe"; do
+            [ -f "$f" ] || { echo "$f is missing." >&2; exit 1; }
+          done
           files=$(ls)
+          test "$(echo "$files" | wc -l)" = 12
           sha256sum $files > SHA256SUMS
           # shellcheck disable=SC2086 # package file names have no spaces
           "$MINISIGN" -S -s "$key" -m $files SHA256SUMS
@@ -782,22 +904,75 @@ jobs:
           ls -l
 
       - name: Attestation (public repository only)
-        if: github.ref_type == 'tag' && !github.event.repository.private
+        if: needs.prepare.outputs.publish == 'true' && !github.event.repository.private
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-checksums: dist/SHA256SUMS
 
       - name: GitHub release
-        if: github.ref_type == 'tag'
+        if: needs.prepare.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           cat > notes.md <<EOF
-          DeviceMesh agent $VERSION.
+          DeviceMesh $VERSION: the agent packages and the bot programs.
 
-          Install the file for your system, then pair the device (see README.md).
+          Install the agent package for your system, then pair the device (see README.md). The
+          devicemesh-bot-* files are the bot program alone, for the bot host.
           Check a file before you install it, with minisign 2 and docs/minisign.pub:
 
               minisign -V -p minisign.pub -m FILE
           EOF
-          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "DeviceMesh agent $VERSION" --notes-file notes.md
+          if [ "$GITHUB_REF_TYPE" = branch ]; then
+            # ADR 0029: the tag on this commit of main. A re-run finds it on the same commit.
+            if ! gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA" > /dev/null; then
+              at=$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq .object.sha)
+              [ "$at" = "$GITHUB_SHA" ] || { echo "Tag $TAG exists on $at, not on $GITHUB_SHA." >&2; exit 1; }
+            fi
+          fi
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            # A re-run of this job after a failed copy below: copy the files of that release, so both
+            # repositories hold the same signatures, not the ones signed again above.
+            echo "The release $TAG exists in $GH_REPO already: not made again." >> "$GITHUB_STEP_SUMMARY"
+            rm -rf dist
+            gh release download "$TAG" --dir dist
+            for f in dist/*; do
+              case $f in *.minisig2 | *.minisig) continue ;; esac
+              "$MINISIGN" -V -q -p docs/minisign.pub -m "$f"
+            done
+          else
+            gh release create "$TAG" dist/* --verify-tag --title "DeviceMesh $VERSION" --notes-file notes.md
+          fi
+
+      # ADR 0029: the same files in the public release repository, one release per version.
+      - name: Copy to devicemesh-releases
+        if: needs.prepare.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::warning::RELEASES_TOKEN is not set: $TAG was not copied to $RELEASES_REPO."
+            {
+              echo "### $RELEASES_REPO not updated"
+              echo
+              echo "The secret RELEASES_TOKEN is not set, so the copy of $TAG to $RELEASES_REPO was skipped."
+              echo "The release in this repository exists. Set the secret (docs/OWNER_STEPS.md, 2.5), then"
+              echo "re-run this job, or publish by hand (docs/RELEASE_REPOSITORY.md)."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          want=$(cd dist && ls | sort)
+          if have=$(gh release view "$TAG" --repo "$RELEASES_REPO" --json assets --jq '.assets[].name' 2> /dev/null); then
+            # Releases there are immutable: a release that exists stays as it is.
+            if [ "$(echo "$have" | sort)" != "$want" ]; then
+              echo "$RELEASES_REPO has a release $TAG with other files:" >&2
+              diff <(echo "$want") <(echo "$have" | sort) >&2 || true
+              exit 1
+            fi
+            echo "$RELEASES_REPO has $TAG with the same files already." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          gh release create "$TAG" dist/* --repo "$RELEASES_REPO" --title "DeviceMesh $VERSION" \
+            --notes "Signed DeviceMesh $VERSION: agent packages and bot programs. Verify each file with minisign and the release key in README.md."
+          echo "Published $TAG in $RELEASES_REPO: $(echo "$want" | wc -l) files." >> "$GITHUB_STEP_SUMMARY"

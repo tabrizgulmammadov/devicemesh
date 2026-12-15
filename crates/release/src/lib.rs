@@ -1,4 +1,4 @@
-//! Release file check shared by the agent and the update helper (ADR 0024).
+//! Release file check shared by the agent, the update helper (ADR 0024) and the bot (ADR 0029).
 //!
 //! The download host is not trusted. A file is accepted only when the release key signed it, the
 //! signed file name is the exact name this device asked for, and its version is higher than the
@@ -57,33 +57,62 @@ impl<'de> serde::Deserialize<'de> for Version {
     }
 }
 
-/// Package kind of a release file (ADR 0017).
+/// Kind of a release file: an agent package (ADR 0017) or a plain bot program (ADR 0029).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Deb,
     Rpm,
     MacPkg,
     WindowsSetup,
+    /// The `devicemesh-bot` program alone, for the bot's own update. Not a package.
+    BotLinux,
+    BotMacos,
+    BotWindows,
 }
 
-/// File name the release workflow gives the package of `kind` for `arch`
-/// (`std::env::consts::ARCH`). `None`: no such package is built.
-/// Names checked against nFPM 2.49.0 output and release.yml on 2026-12-14.
+impl Kind {
+    /// The bot program kind for `os` (`std::env::consts::OS`). `None`: no bot is released for it.
+    pub fn bot(os: &str) -> Option<Kind> {
+        match os {
+            "linux" => Some(Kind::BotLinux),
+            "macos" => Some(Kind::BotMacos),
+            "windows" => Some(Kind::BotWindows),
+            _ => None,
+        }
+    }
+
+    /// An agent package that an OS installer takes, not a bot program.
+    pub fn is_agent_package(self) -> bool {
+        matches!(
+            self,
+            Kind::Deb | Kind::Rpm | Kind::MacPkg | Kind::WindowsSetup
+        )
+    }
+}
+
+/// File name the release workflow gives the file of `kind` for `arch`
+/// (`std::env::consts::ARCH`). `None`: no such file is built.
+/// Package names checked against nFPM 2.49.0 output and release.yml on 2026-12-14; bot names
+/// are the ones release.yml writes since 2026-12-15.
 pub fn asset_name(version: Version, kind: Kind, arch: &str) -> Option<String> {
-    let deb_arch = match arch {
-        "x86_64" => "amd64",
-        "aarch64" => "arm64",
+    // Debian's name for the CPU, and the short name the other files use.
+    let (deb_arch, short_arch) = match arch {
+        "x86_64" => ("amd64", "x86_64"),
+        "aarch64" => ("arm64", "arm64"),
         _ => return None,
     };
+    let windows_x64 = arch == "x86_64";
     Some(match kind {
         Kind::Deb => format!("devicemesh-agent_{version}_{deb_arch}.deb"),
         Kind::Rpm => format!("devicemesh-agent-{version}-1.{arch}.rpm"),
-        Kind::MacPkg => {
-            let mac_arch = if arch == "aarch64" { "arm64" } else { arch };
-            format!("devicemesh-agent-{version}-macos-{mac_arch}.pkg")
+        Kind::MacPkg => format!("devicemesh-agent-{version}-macos-{short_arch}.pkg"),
+        Kind::WindowsSetup if windows_x64 => format!("devicemesh-agent-{version}-setup.exe"),
+        Kind::BotLinux => format!("devicemesh-bot-{version}-linux-{short_arch}"),
+        Kind::BotMacos => format!("devicemesh-bot-{version}-macos-{short_arch}"),
+        Kind::BotWindows if windows_x64 => {
+            format!("devicemesh-bot-{version}-windows-{short_arch}.exe")
         }
-        Kind::WindowsSetup if arch == "x86_64" => format!("devicemesh-agent-{version}-setup.exe"),
-        Kind::WindowsSetup => return None,
+        Kind::WindowsSetup | Kind::BotWindows => return None,
     })
 }
 
