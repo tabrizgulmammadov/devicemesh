@@ -192,6 +192,42 @@ fn options(size: [f32; 2], title: &str, centered: bool) -> eframe::NativeOptions
     }
 }
 
+/// Open a window like the consent dialog, draw `frames` frames and close it: whether this PC can
+/// show the helper's windows at all (CI runs it on Windows runners, which have no GPU). Returns
+/// the frames drawn. Call it on the main thread.
+pub fn check_window(frames: u32) -> Result<u32, String> {
+    let drawn = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let app = Check {
+        frames,
+        drawn: drawn.clone(),
+    };
+    open(
+        options([440.0, 170.0], "DeviceMesh: window check", true),
+        Box::new(app),
+    )?;
+    Ok(drawn.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+struct Check {
+    frames: u32,
+    drawn: std::sync::Arc<std::sync::atomic::AtomicU32>,
+}
+
+impl eframe::App for Check {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        ui.label("DeviceMesh window check");
+        let n = self
+            .drawn
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            + 1;
+        if n >= self.frames {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        } else {
+            ui.ctx().request_repaint();
+        }
+    }
+}
+
 /// What the dialog does after a frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DialogStep {
