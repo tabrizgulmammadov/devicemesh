@@ -32,3 +32,4 @@ Use the `adr` skill to add a record. Only the owner changes a status to `Accepte
 | [0026](0026-remote-desktop.md) | Remote desktop: a helper in the user's session, a viewer app, iroh only | Accepted |
 | [0027](0027-desktop-helper-pipe.md) | Sessions, screens and the local pipe for the desktop helper | Accepted |
 | [0028](0028-remote-desktop-wayland.md) | Remote desktop on Wayland: the desktop portal and PipeWire | Accepted |
+| [0029](0029-release-from-main.md) | Release from main, with the bot programs and the bot's own update | Accepted |
