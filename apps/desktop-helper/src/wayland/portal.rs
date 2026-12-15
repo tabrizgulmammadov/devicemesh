@@ -15,8 +15,12 @@
 //!
 //! `persist_mode` and the restore token come in the [`Request`] that the consent rules
 //! ([`crate::wayland_consent::portal_step`]) make from the consent setting and the token file.
+//!
+//! Input goes through `Notify*`, or through EIS when [`super::eis::choose`] says so; the choice
+//! is made once per session, right after `Start` (ADR 0028, Plan step 7).
 
 use super::PortalStream;
+use super::eis::{self, Eis, InputPath, Screen};
 use crate::log;
 use crate::wayland_consent::{PersistMode, PortalError, Request};
 use ashpd::desktop::remote_desktop::{
@@ -71,14 +75,21 @@ pub(crate) trait PortalCalls {
     /// End the session, if one was made.
     async fn close(&mut self);
     /// Returns when the desktop ended the started session (the portal's `Closed`: the person at
-    /// the device stopped sharing, or the portal went away); never when that cannot be known.
+    /// the device stopped sharing, or the portal went away, or the EIS server of the session
+    /// ended its connection); never when that cannot be known.
     async fn closed(&self);
 }
 
 /// The session of a running stream.
 enum Held {
     Cast(Session<Screencast>),
-    Remote(RemoteDesktop, Session<RemoteDesktop>),
+    Remote(RemoteDesktop, Session<RemoteDesktop>, Input),
+}
+
+/// Where the input of a RemoteDesktop session goes.
+enum Input {
+    Notify,
+    Eis(Box<Eis>),
 }
 
 /// The portal through `ashpd` on the session bus.
@@ -140,6 +151,7 @@ fn streams(granted: &[ashpd::desktop::screencast::Stream]) -> Vec<PortalStream> 
             node: s.pipe_wire_node_id(),
             position: s.position(),
             size: s.size(),
+            mapping_id: s.mapping_id().map(str::to_owned),
         })
         .collect()
 }
@@ -225,7 +237,9 @@ impl Ashpd {
             .await
             .map_err(at("RemoteDesktop.CreateSession"))?;
         // Held from here, as in `cast`.
-        let Held::Remote(rd, session) = self.held.insert(Held::Remote(rd, session)) else {
+        let Held::Remote(rd, session, input) =
+            self.held.insert(Held::Remote(rd, session, Input::Notify))
+        else {
             return Err(PortalError::Failed("RemoteDesktop session not held".into()));
         };
         // For a RemoteDesktop session the backend takes persist_mode and the token from
@@ -260,12 +274,53 @@ impl Ashpd {
             .open_pipe_wire_remote(session, Default::default())
             .await
             .map_err(at("ScreenCast.OpenPipeWireRemote"))?;
+        let streams = streams(response.streams());
+        *input = input_path(rd, session, &streams).await?;
         Ok(Granted {
-            streams: streams(response.streams()),
+            streams,
             remote,
             restore_token: response.restore_token().map(str::to_owned),
         })
     }
+}
+
+/// The input of a started RemoteDesktop session: `Notify*`, or EIS when [`eis::choose`] says so
+/// for [`eis::INPUT_ENV`] and the portal's version. A failed EIS connection fails the start: the
+/// portal takes no `Notify*` after `ConnectToEIS`, so the session could take no input.
+async fn input_path(
+    rd: &RemoteDesktop,
+    session: &Session<RemoteDesktop>,
+    streams: &[PortalStream],
+) -> Result<Input, PortalError> {
+    let setting = std::env::var(eis::INPUT_ENV).ok();
+    let (path, note) = eis::choose(setting.as_deref(), rd.version());
+    if let Some(note) = note {
+        log(&note);
+    }
+    if path == InputPath::Notify {
+        return Ok(Input::Notify);
+    }
+    // A failed call hands out no socket, so `Notify*` should still work (not verified on a
+    // desktop); input goes there.
+    let fd = match rd.connect_to_eis(session, Default::default()).await {
+        Ok(fd) => fd,
+        Err(e) => {
+            log(&format!(
+                "portal: ConnectToEIS: {e}; input goes through Notify*"
+            ));
+            return Ok(Input::Notify);
+        }
+    };
+    let eis = Eis::connect(fd, streams.iter().map(Screen::from).collect())
+        .await
+        .map_err(|e| {
+            PortalError::Failed(format!(
+                "{e}; the portal takes no Notify* after ConnectToEIS, so the session could take \
+                 no input"
+            ))
+        })?;
+    log("portal: input goes through EIS");
+    Ok(Input::Eis(Box::new(eis)))
 }
 
 impl PortalCalls for Ashpd {
@@ -278,9 +333,13 @@ impl PortalCalls for Ashpd {
     }
 
     async fn input(&self, command: Command) -> Result<(), String> {
-        let Some(Held::Remote(rd, session)) = &self.held else {
+        let Some(Held::Remote(rd, session, input)) = &self.held else {
             return Err("this portal session has no input (view mode)".into());
         };
+        match input {
+            Input::Notify => {}
+            Input::Eis(eis) => return eis.send(&command),
+        }
         let state = |down| {
             if down {
                 KeyState::Pressed
@@ -318,7 +377,13 @@ impl PortalCalls for Ashpd {
     async fn close(&mut self) {
         let result = match self.held.take() {
             Some(Held::Cast(s)) => s.close().await,
-            Some(Held::Remote(_, s)) => s.close().await,
+            Some(Held::Remote(_, s, input)) => {
+                // After the releases (`super::session`), before the session goes.
+                if let Input::Eis(eis) = &input {
+                    eis.stop();
+                }
+                s.close().await
+            }
             None => return,
         };
         if let Err(e) = result {
@@ -329,7 +394,21 @@ impl PortalCalls for Ashpd {
     async fn closed(&self) {
         match &self.held {
             Some(Held::Cast(s)) => until_closed(s).await,
-            Some(Held::Remote(_, s)) => until_closed(s).await,
+            // The EIS events (seats, devices) are read while the session runs; the session ends
+            // when the EIS server ends the connection.
+            Some(Held::Remote(_, s, Input::Eis(eis))) => {
+                tokio::select! {
+                    () = until_closed(s) => {}
+                    () = eis.run() => {
+                        // The portal session still runs: close it here, because the caller
+                        // takes this return for a session the desktop closed.
+                        if let Err(e) = s.close().await {
+                            log(&format!("portal: closing the session after EIS ended: {e}"));
+                        }
+                    }
+                }
+            }
+            Some(Held::Remote(_, s, _)) => until_closed(s).await,
             None => std::future::pending().await,
         }
     }

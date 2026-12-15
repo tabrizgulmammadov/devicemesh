@@ -21,8 +21,10 @@
 //!   changed list on to the viewer. No protocol change is needed.
 //! - Input (Decision 5): `NotifyPointerMotionAbsolute` with the node of the stream under the
 //!   pointer ([`locate`]), buttons, discrete wheel steps and key codes, all evdev codes
-//!   ([`crate::evdev`]).
+//!   ([`crate::evdev`]). With `DEVICEMESH_WAYLAND_INPUT=eis` and a RemoteDesktop portal of
+//!   version 2, the same input goes through EIS instead ([`eis`], Plan step 7).
 
+pub mod eis;
 pub mod logind;
 pub mod pipewire;
 pub mod portal;
@@ -61,6 +63,8 @@ pub struct PortalStream {
     pub position: Option<(i32, i32)>,
     /// Size in the compositor's logical space, if the portal gives one.
     pub size: Option<(i32, i32)>,
+    /// The portal's `mapping_id`, which names the stream's region of an EIS device.
+    pub mapping_id: Option<String>,
 }
 
 /// A granted stream as a monitor of the helper's list.
@@ -551,6 +555,7 @@ mod tests {
             node,
             position,
             size,
+            mapping_id: None,
         }
     }
 
