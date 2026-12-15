@@ -4,6 +4,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-15
+
 ### Added
 
 - The bot updates itself (ADR 0024, "Bot self-update"). When the newest release in `devicemesh-releases` is newer than the bot, it says "Updating the bot to X.Y.Z.", downloads its own program for its OS and CPU and the signature, checks them with the built-in release key like the agent does (exact file name in the trusted comment, no downgrade, no reinstall), and starts a new update helper that runs as root or SYSTEM. The helper checks the file again, keeps the old program, swaps in the new one and restarts the bot service; if the new bot does not poll Telegram within 5 minutes, it puts the old one back. The bot then says "Bot updated to X.Y.Z." or why it failed. On by default (`auto_update` in the bot `config.toml`); `/updatebot` and the menu button "Update the bot to X.Y.Z" update at once. An existing bot service needs one more run of `install-bot` for the helper and its start right. Not verified on a real service yet.
@@ -101,6 +103,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 - The source repository is public since 2026-12-14. Docs no longer call it private; CI billing is no longer an owner step; `devicemesh-releases` stays the update source (ADR 0024, Update).
 - Telegram Mini App redesign: filter tiles, device cards with the OS and last seen time, a details sheet, Telegram bottom buttons, and a note when the page was not opened from the chat button.
 
-[Unreleased]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.2...HEAD
+[0.1.2]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/tabrizgulmammadov/devicemesh/releases/tag/v0.1.0
