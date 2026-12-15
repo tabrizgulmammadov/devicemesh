@@ -299,6 +299,7 @@ mod tests {
                             node: 44,
                             position: Some((0, 0)),
                             size: Some((800, 600)),
+                            mapping_id: None,
                         }],
                         remote: remote.into(),
                         restore_token: None,
