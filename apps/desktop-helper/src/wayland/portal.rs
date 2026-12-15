@@ -84,6 +84,12 @@ enum Held {
 /// The portal through `ashpd` on the session bus.
 #[derive(Default)]
 pub struct Ashpd {
+    /// The session from `CreateSession` on, also while the desktop's dialog shows, so that
+    /// [`PortalCalls::close`] calls `Session.Close` when the start failed or was abandoned (the
+    /// stream ended during the dialog, or nobody answered within 30 s and the start was
+    /// dropped). `Close` "ends all related user interaction (dialogs, etc)" (the portal's
+    /// `org.freedesktop.portal.Session`), so the dialog does not stay after the stream ended
+    /// (not verified on a desktop).
     held: Option<Held>,
 }
 
@@ -179,42 +185,33 @@ impl Ashpd {
             .create_session(Default::default())
             .await
             .map_err(at("ScreenCast.CreateSession"))?;
+        // Held from here, so that `close` ends it, with its dialog, in every case (see `held`).
+        let Held::Cast(session) = self.held.insert(Held::Cast(session)) else {
+            return Err(PortalError::Failed("ScreenCast session not held".into()));
+        };
         let sources = sources
             .set_persist_mode(persist_mode(request.persist))
             .set_restore_token(request.restore_token.as_deref());
-        let started = async {
-            sc.select_sources(&session, sources)
-                .await
-                .map_err(at("ScreenCast.SelectSources"))?
-                .response()
-                .map_err(at("ScreenCast.SelectSources"))?;
-            let response = sc
-                .start(&session, None, Default::default())
-                .await
-                .map_err(at("ScreenCast.Start"))?
-                .response()
-                .map_err(at("ScreenCast.Start"))?;
-            let remote = sc
-                .open_pipe_wire_remote(&session, Default::default())
-                .await
-                .map_err(at("ScreenCast.OpenPipeWireRemote"))?;
-            Ok(Granted {
-                streams: streams(response.streams()),
-                remote,
-                restore_token: response.restore_token().map(str::to_owned),
-            })
-        }
-        .await;
-        match started {
-            Ok(granted) => {
-                self.held = Some(Held::Cast(session));
-                Ok(granted)
-            }
-            Err(e) => {
-                let _ = session.close().await;
-                Err(e)
-            }
-        }
+        sc.select_sources(session, sources)
+            .await
+            .map_err(at("ScreenCast.SelectSources"))?
+            .response()
+            .map_err(at("ScreenCast.SelectSources"))?;
+        let response = sc
+            .start(session, None, Default::default())
+            .await
+            .map_err(at("ScreenCast.Start"))?
+            .response()
+            .map_err(at("ScreenCast.Start"))?;
+        let remote = sc
+            .open_pipe_wire_remote(session, Default::default())
+            .await
+            .map_err(at("ScreenCast.OpenPipeWireRemote"))?;
+        Ok(Granted {
+            streams: streams(response.streams()),
+            remote,
+            restore_token: response.restore_token().map(str::to_owned),
+        })
     }
 
     /// `control`: RemoteDesktop with keyboard and pointer, and the screens on the same session.
@@ -227,56 +224,47 @@ impl Ashpd {
             .create_session(Default::default())
             .await
             .map_err(at("RemoteDesktop.CreateSession"))?;
+        // Held from here, as in `cast`.
+        let Held::Remote(rd, session) = self.held.insert(Held::Remote(rd, session)) else {
+            return Err(PortalError::Failed("RemoteDesktop session not held".into()));
+        };
         // For a RemoteDesktop session the backend takes persist_mode and the token from
         // SelectDevices (ADR 0028, Context).
         let devices = SelectDevicesOptions::default()
             .set_devices(DeviceType::KEYBOARD | DeviceType::POINTER)
             .set_persist_mode(persist_mode(request.persist))
             .set_restore_token(request.restore_token.as_deref());
-        let started = async {
-            rd.select_devices(&session, devices)
-                .await
-                .map_err(at("RemoteDesktop.SelectDevices"))?
-                .response()
-                .map_err(at("RemoteDesktop.SelectDevices"))?;
-            sc.select_sources(&session, sources)
-                .await
-                .map_err(at("ScreenCast.SelectSources"))?
-                .response()
-                .map_err(at("ScreenCast.SelectSources"))?;
-            let response = rd
-                .start(&session, None, Default::default())
-                .await
-                .map_err(at("RemoteDesktop.Start"))?
-                .response()
-                .map_err(at("RemoteDesktop.Start"))?;
-            let devices = response.devices();
-            if !devices.contains(DeviceType::POINTER | DeviceType::KEYBOARD) {
-                log(&format!(
-                    "portal: the desktop granted only {devices:?}; the rest of the input is dropped"
-                ));
-            }
-            let remote = sc
-                .open_pipe_wire_remote(&session, Default::default())
-                .await
-                .map_err(at("ScreenCast.OpenPipeWireRemote"))?;
-            Ok(Granted {
-                streams: streams(response.streams()),
-                remote,
-                restore_token: response.restore_token().map(str::to_owned),
-            })
+        rd.select_devices(session, devices)
+            .await
+            .map_err(at("RemoteDesktop.SelectDevices"))?
+            .response()
+            .map_err(at("RemoteDesktop.SelectDevices"))?;
+        sc.select_sources(session, sources)
+            .await
+            .map_err(at("ScreenCast.SelectSources"))?
+            .response()
+            .map_err(at("ScreenCast.SelectSources"))?;
+        let response = rd
+            .start(session, None, Default::default())
+            .await
+            .map_err(at("RemoteDesktop.Start"))?
+            .response()
+            .map_err(at("RemoteDesktop.Start"))?;
+        let devices = response.devices();
+        if !devices.contains(DeviceType::POINTER | DeviceType::KEYBOARD) {
+            log(&format!(
+                "portal: the desktop granted only {devices:?}; the rest of the input is dropped"
+            ));
         }
-        .await;
-        match started {
-            Ok(granted) => {
-                self.held = Some(Held::Remote(rd, session));
-                Ok(granted)
-            }
-            Err(e) => {
-                let _ = session.close().await;
-                Err(e)
-            }
-        }
+        let remote = sc
+            .open_pipe_wire_remote(session, Default::default())
+            .await
+            .map_err(at("ScreenCast.OpenPipeWireRemote"))?;
+        Ok(Granted {
+            streams: streams(response.streams()),
+            remote,
+            restore_token: response.restore_token().map(str::to_owned),
+        })
     }
 }
 

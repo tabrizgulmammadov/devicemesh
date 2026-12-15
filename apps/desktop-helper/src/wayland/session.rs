@@ -3,7 +3,9 @@
 //! The stream opens it when the agent starts the stream ([`open`]) and holds the command
 //! sender. The thread answers once with what the portal granted, then sends each input event to
 //! the portal in order, and ends the portal session when the sender is dropped: at the end of the
-//! stream, or while the desktop's dialog still shows when the agent closed the stream first.
+//! stream, or while the desktop's dialog still shows when the agent closed the stream first or
+//! nobody answered the dialog in time (the start is dropped then). It calls the portal's
+//! `Session.Close` in each of these cases, also for a session whose start never finished.
 //! When the desktop ends the session itself (the person at the device stops sharing), the
 //! thread ends too, and the stream sees the sender closed.
 //! Input never waits for D-Bus on the stream's thread, and the stream's runtime never blocks on
