@@ -4,6 +4,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+### Changed
+
+- The bot looks for a new release every 15 minutes, not every 6 hours, so a release from `main` reaches the running bot within about 15 minutes. The bot service always restarts after it stops on its own: Windows restarts it 60 s after every crash or error exit (before: twice, then not), Linux uses `Restart=always`, macOS `KeepAlive` true. Needs one more run of `install-bot` on an existing host.
+
 ## [0.1.2] - 2026-12-15
 
 ### Added
