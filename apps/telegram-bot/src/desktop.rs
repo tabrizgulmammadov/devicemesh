@@ -5,9 +5,10 @@
 use crate::menu::{Tap, ago};
 use crate::registry::AuthState;
 use crate::{Bot, BotError, CONFIRM_TTL_MS, Dial, Keys, shown_text};
+pub use devicemesh_protocol::DesktopMode;
 use devicemesh_protocol::{
-    DesktopGrant, DesktopMode, DeviceId, GRANT_TTL_MS, Op, OpResult, OpState, Reject, Uuid,
-    VerifyingKey, ViewerKey, ViewerLink, fingerprint, key_from_text, key_to_text,
+    DesktopGrant, DeviceId, GRANT_TTL_MS, Op, OpResult, OpState, Reject, Uuid, VerifyingKey,
+    ViewerKey, ViewerLink, fingerprint, key_from_text, key_to_text,
 };
 use serde::{Deserialize, Serialize};
 
@@ -55,7 +56,7 @@ pub fn fingerprint_tag(print: &str) -> Option<u64> {
 }
 
 /// `a1b2-c3d4-e5f6-0718`: the form [`fingerprint`] writes.
-fn looks_like_fingerprint(word: &str) -> bool {
+pub(crate) fn looks_like_fingerprint(word: &str) -> bool {
     let parts: Vec<&str> = word.split('-').collect();
     parts.len() == 4
         && parts
@@ -116,7 +117,7 @@ impl Bot {
         }
     }
 
-    fn viewer_list(&self, now_ms: u64) -> String {
+    pub(crate) fn viewer_list(&self, now_ms: u64) -> String {
         let bot_key = self.bot_key_line();
         if self.state.viewers.is_empty() {
             return format!("{NO_VIEWER}\n\n{bot_key}");
@@ -179,7 +180,7 @@ impl Bot {
         self.state.save(&self.paths)
     }
 
-    fn revoke_viewer(&mut self, print: &str, now_ms: u64) -> Result<String, BotError> {
+    pub(crate) fn revoke_viewer(&mut self, print: &str, now_ms: u64) -> Result<String, BotError> {
         let print = print.trim().to_ascii_lowercase();
         let Some(v) = self
             .state
@@ -306,6 +307,30 @@ impl Bot {
                 )))
             }
         }
+    }
+
+    /// A session asked from the Mini App (ADR 0030). The page showed the warning for control,
+    /// as for a restart (ADR 0018), so control does not ask again here. The grant still names
+    /// only a viewer that the owner added in the chat with Yes, so an altered page (T24) cannot
+    /// open a session for a viewer of its own.
+    pub(crate) fn desktop_from_page(
+        &mut self,
+        update_id: i64,
+        chat_id: i64,
+        id: DeviceId,
+        mode: DesktopMode,
+        print: Option<&str>,
+        now_ms: u64,
+    ) -> Result<Option<String>, BotError> {
+        if self.state.registry.get(id).map(|d| d.auth) != Some(AuthState::Authorized) {
+            return Ok(Some("Only an approved device gets commands.".into()));
+        }
+        let viewer = match self.pick_viewer(id, mode, print) {
+            Ok(v) => v,
+            Err(text) => return Ok(Some(text)),
+        };
+        self.queue_grant(update_id, chat_id, id, &viewer, mode, now_ms)?;
+        Ok(None)
     }
 
     /// Journal and queue the grant. The session ID is new for each grant.

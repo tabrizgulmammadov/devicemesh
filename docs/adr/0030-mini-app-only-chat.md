@@ -24,11 +24,29 @@ Facts, read 2026-12-15 ([Telegram Mini Apps](https://core.telegram.org/bots/weba
 5. The functions that only the chat has today move into the page in a second step: the bot's own update, the remote desktop for a viewer that the owner already added, and the viewer list with remove. These keep every security check, because the bot does the same registry checks for a page action as for a typed command.
 6. These stay in the chat on purpose: the pairing code with its Copy button (the page never holds it, T24) and the command output (ADR 0011). Adding a viewer key from the page is not moved without the owner's decision: an altered page (T24) could add its own viewer key and then open a control session.
 
+## Step 2: the chat functions in the page (2026-12-15)
+
+Point 5 is built. Page actions (version 2, strict fields):
+
+| `op` | Fields | What the bot does |
+|---|---|---|
+| `updatebot` | `ver` | Updates itself only if `ver` is the release it offers now (`b` in the snapshot). Any other `ver` gets "The page showed an older release". |
+| `desktop` | `dev`, `mode` (`view` or `control`), optional `fp` | Checks that the device is approved, picks a stored viewer (`fp` when there are several), and sends the grant. The link comes in the chat, as for `/desktop`. |
+| `desktopstop` | `dev` | Ends the session on an approved device. |
+| `viewers` | none | Sends the viewer list and the bot key fingerprint to the chat. |
+| `viewerrevoke` | `fp` | Removes that stored viewer. |
+
+- `mode` is allowed only with `desktop`, and `fp` only with `desktop` and `viewerrevoke`. `fp` must look like a fingerprint. Any other field or `op`, `vieweradd` included, is refused.
+- The snapshot adds `b` (the bot release on offer) and `vw` (viewer fingerprints with the time they were added). It never holds the bot key fingerprint: the owner compares that in the chat (T31).
+- The page asks the owner before a control session, before the end of a session, before a viewer is removed and before the bot update. The bot does not ask again in the chat for a control session from the page, like restart and shutdown (ADR 0018). A grant names only a viewer that the owner added in the chat, so an altered page (T24) can open a session only to the owner's own viewer.
+- Viewer add stays in the chat (point 6). The page shows "/viewer add CODE" as a hint when there is no viewer.
+
 ## Consequences
 
 - The owner sees one thing in the chat: the Open DeviceMesh button. One tap opens the page.
 - Without live mode the page still closes after each action, and the answer is a chat message (ADR 0021).
 - With live mode the page opens from the menu button and the profile too, and stays open. Setting the Main Mini App in BotFather to `miniapp_url` with `?api=` adds "Launch app" to the profile (docs/TELEGRAM_INTEGRATION.md, Live Mini App with Tailscale Funnel, step 5).
+- The page and the bot must match: a page with the step 2 actions needs a bot release with step 2. An older bot refuses the new actions with its usual error, so publish the bot release first, then the page.
 - Not checked in a real Telegram chat: `deleteMyCommands`, `MenuButtonDefault` with no command list, and how the persistent keyboard shows on each Telegram app (docs/OWNER_STEPS.md, 5.6).
 
 ## Sources

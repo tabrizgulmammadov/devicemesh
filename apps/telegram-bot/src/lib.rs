@@ -1638,6 +1638,41 @@ impl Bot {
             Some(AppAction::Ping) => {
                 format!("Mini App data received: {} bytes.", data.len())
             }
+            Some(AppAction::BotUpdate(v)) => {
+                // The page's version must still be the one on offer: the caller says
+                // "Updating the bot to X" (ADR 0024).
+                if self.bot_update_offer() == Some(v) {
+                    self.self_update = Some(v);
+                    return Ok(None);
+                }
+                match self.ask_self_update() {
+                    None => {
+                        self.self_update = None;
+                        "The page showed an older release. Tap Open DeviceMesh for the new list."
+                            .into()
+                    }
+                    Some(text) => text,
+                }
+            }
+            Some(AppAction::Desktop(id, mode, fp)) => {
+                match self.desktop_from_page(update_id, chat_id, id, mode, fp.as_deref(), now_ms)? {
+                    Some(text) => text,
+                    None => return Ok(None),
+                }
+            }
+            Some(AppAction::DesktopStop(id)) => {
+                if self
+                    .find(&id.to_string(), |a| a == AuthState::Authorized)
+                    .is_none()
+                {
+                    "Only an approved device gets commands.".into()
+                } else {
+                    self.queue_dial(update_id, chat_id, Op::DesktopStop, id, now_ms, false)?;
+                    return Ok(None);
+                }
+            }
+            Some(AppAction::Viewers) => self.viewer_list(now_ms),
+            Some(AppAction::ViewerRevoke(fp)) => self.revoke_viewer(&fp, now_ms)?,
             None => "The Mini App sent an action that this bot does not know. \
                      Update the page or use a text command."
                 .into(),
@@ -1669,6 +1704,8 @@ impl Bot {
         let quiet = matches!(parsed, Some(AppAction::Devices | AppAction::Ping));
         // The pairing code goes to the chat only, never into the page (T24, audit M2).
         let pair = matches!(parsed, Some(AppAction::Pair));
+        // The bot key to compare with the viewer is read in the chat only (T31).
+        let viewers = matches!(parsed, Some(AppAction::Viewers));
         // Not a Telegram update: the command record keeps the current read position.
         let update_id = self.last_update_id.unwrap_or(0);
         let reply = self.app_action(update_id, user, action, now_ms)?;
@@ -1676,6 +1713,8 @@ impl Bot {
             text: reply.as_ref().map(|(_, t)| {
                 if pair {
                     "The pairing code is in the chat.".into()
+                } else if viewers {
+                    "The viewer list and the bot key are in the chat.".into()
                 } else {
                     t.clone()
                 }
@@ -1735,9 +1774,24 @@ impl Bot {
             .map(|c| c.expires_at)
             .filter(|&e| e >= now_ms)
             .max();
-        serde_json::json!({
+        let mut snap = serde_json::json!({
             "v": 1, "t": now_ms, "d": devices, "p": pairing, "m": self.mail_checked_at,
-        })
+        });
+        // A newer bot release for the page's "Update the bot" button (ADR 0030).
+        if let Some(v) = self.bot_update_offer() {
+            snap["b"] = v.to_string().into();
+        }
+        // Viewer fingerprints, to pick one for a session and to remove one (ADR 0030). A
+        // fingerprint is a hash of a public key. The bot key stays in the chat (T31).
+        if !self.state.viewers.is_empty() {
+            snap["vw"] = self
+                .state
+                .viewers
+                .iter()
+                .map(|v| serde_json::json!({ "f": v.fingerprint(), "t": v.added_at }))
+                .collect();
+        }
+        snap
     }
 
     pub fn name(&self, id: DeviceId) -> String {
@@ -1784,11 +1838,23 @@ pub enum AppAction {
     Run(Op, DeviceId),
     /// Spike check: the bot received `sendData`.
     Ping,
+    /// Update the bot to this release, the one the page showed (ADR 0030).
+    BotUpdate(devicemesh_release::Version),
+    /// A remote desktop grant for a viewer the owner added in the chat, picked by its
+    /// fingerprint when there are more than one. The page confirmed control (ADR 0030).
+    Desktop(DeviceId, desktop::DesktopMode, Option<String>),
+    /// End the remote desktop session on a device.
+    DesktopStop(DeviceId),
+    /// The viewer list and the bot key, in the chat only (T31).
+    Viewers,
+    /// Remove the viewer with this fingerprint. The page confirmed it.
+    ViewerRevoke(String),
 }
 
 impl AppAction {
-    /// `{"v":2,"op":"...","dev":"<Device ID>"}`, `dev` only where the action needs it, and
-    /// `"ver":"X.Y.Z"` only with `update`.
+    /// `{"v":2,"op":"...","dev":"<Device ID>"}`, `dev` only where the action needs it,
+    /// `"ver":"X.Y.Z"` only with `update` and `updatebot`, `"mode":"view|control"` only with
+    /// `desktop`, and `"fp":"<viewer fingerprint>"` only with `desktop` and `viewerrevoke`.
     /// Version 1 pages asked only; they get no action, so a cached old page cannot act without a warning.
     /// Anything else, extra fields included, is None.
     pub fn parse(data: &str) -> Option<Self> {
@@ -1798,18 +1864,34 @@ impl AppAction {
             v: u32,
             op: String,
             dev: Option<DeviceId>,
-            /// Only with `update`: the version the page showed.
+            /// Only with `update` and `updatebot`: the version the page showed.
             ver: Option<devicemesh_release::Version>,
+            /// Only with `desktop`.
+            mode: Option<String>,
+            /// Only with `desktop` (optional) and `viewerrevoke` (required).
+            fp: Option<String>,
         }
         // Telegram limits sendData to 4096 bytes; do not trust that here.
         if data.len() > 4096 {
             return None;
         }
         let w: Wire = serde_json::from_str(data).ok()?;
-        if w.v != 2 || (w.ver.is_some() && w.op != "update") {
+        let op = w.op.as_str();
+        if w.v != 2
+            || (w.ver.is_some() && !matches!(op, "update" | "updatebot"))
+            || (w.mode.is_some() && op != "desktop")
+            || (w.fp.is_some() && !matches!(op, "desktop" | "viewerrevoke"))
+        {
             return None;
         }
-        Some(match (w.op.as_str(), w.dev) {
+        let fp = match w.fp {
+            Some(f) => {
+                let f = f.to_ascii_lowercase();
+                desktop::looks_like_fingerprint(&f).then_some(f)?.into()
+            }
+            None => None,
+        };
+        Some(match (op, w.dev) {
             ("devices", None) => Self::Devices,
             ("pair", None) => Self::Pair,
             ("ping", None) => Self::Ping,
@@ -1823,6 +1905,18 @@ impl AppAction {
             ("shutdown", Some(id)) => Self::Run(Op::Shutdown, id),
             ("rotatekey", Some(id)) => Self::Run(Op::RotateKey, id),
             ("update", Some(id)) => Self::Run(Op::Update(w.ver?), id),
+            ("updatebot", None) => Self::BotUpdate(w.ver?),
+            ("desktop", Some(id)) => {
+                let mode = match w.mode?.as_str() {
+                    "view" => desktop::DesktopMode::View,
+                    "control" => desktop::DesktopMode::Control,
+                    _ => return None,
+                };
+                Self::Desktop(id, mode, fp)
+            }
+            ("desktopstop", Some(id)) => Self::DesktopStop(id),
+            ("viewers", None) => Self::Viewers,
+            ("viewerrevoke", None) => Self::ViewerRevoke(fp?),
             _ => return None,
         })
     }

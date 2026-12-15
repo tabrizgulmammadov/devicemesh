@@ -332,6 +332,56 @@ fn mini_app_data_is_parsed_strictly() {
     for bad in [&update_no_ver, &update_bad_ver, &ver_on_restart] {
         assert_eq!(AppAction::parse(bad), None, "{bad}");
     }
+    // ADR 0030: the functions that moved from the chat into the page.
+    let fp = "a1b2-c3d4-e5f6-0718";
+    assert_eq!(
+        AppAction::parse(r#"{"v":2,"op":"updatebot","ver":"0.3.0"}"#),
+        Some(AppAction::BotUpdate(Version::parse("0.3.0").unwrap()))
+    );
+    assert_eq!(
+        AppAction::parse(&format!(
+            r#"{{"v":2,"op":"desktop","dev":"{id}","mode":"view"}}"#
+        )),
+        Some(AppAction::Desktop(id, DesktopMode::View, None))
+    );
+    assert_eq!(
+        AppAction::parse(&format!(
+            r#"{{"v":2,"op":"desktop","dev":"{id}","mode":"control","fp":"A1B2-C3D4-E5F6-0718"}}"#
+        )),
+        Some(AppAction::Desktop(
+            id,
+            DesktopMode::Control,
+            Some(fp.into())
+        ))
+    );
+    assert_eq!(
+        AppAction::parse(&format!(r#"{{"v":2,"op":"desktopstop","dev":"{id}"}}"#)),
+        Some(AppAction::DesktopStop(id))
+    );
+    assert_eq!(
+        AppAction::parse(r#"{"v":2,"op":"viewers"}"#),
+        Some(AppAction::Viewers)
+    );
+    assert_eq!(
+        AppAction::parse(&format!(r#"{{"v":2,"op":"viewerrevoke","fp":"{fp}"}}"#)),
+        Some(AppAction::ViewerRevoke(fp.into()))
+    );
+    for bad in [
+        r#"{"v":2,"op":"updatebot"}"#.to_owned(),
+        format!(r#"{{"v":2,"op":"updatebot","dev":"{id}","ver":"0.3.0"}}"#),
+        format!(r#"{{"v":2,"op":"desktop","dev":"{id}"}}"#),
+        format!(r#"{{"v":2,"op":"desktop","dev":"{id}","mode":"stop"}}"#),
+        format!(r#"{{"v":2,"op":"desktop","dev":"{id}","mode":"view","fp":"not-a-print"}}"#),
+        r#"{"v":2,"op":"desktop","mode":"view"}"#.to_owned(),
+        format!(r#"{{"v":2,"op":"status","dev":"{id}","mode":"view"}}"#),
+        format!(r#"{{"v":2,"op":"status","dev":"{id}","fp":"{fp}"}}"#),
+        format!(r#"{{"v":2,"op":"desktopstop","dev":"{id}","mode":"view"}}"#),
+        r#"{"v":2,"op":"viewerrevoke"}"#.to_owned(),
+        // Adding a viewer key stays in the chat: no page action exists for it.
+        r#"{"v":2,"op":"vieweradd","fp":"a1b2-c3d4-e5f6-0718"}"#.to_owned(),
+    ] {
+        assert_eq!(AppAction::parse(&bad), None, "{bad}");
+    }
     let long = format!(r#"{{"v":2,"op":"ping","x":"{}"}}"#, "a".repeat(5000));
     let confirm = format!(r#"{{"v":2,"op":"restart confirm","dev":"{id}"}}"#);
     let extra = format!(r#"{{"v":2,"op":"status","dev":"{id}","x":1}}"#);
