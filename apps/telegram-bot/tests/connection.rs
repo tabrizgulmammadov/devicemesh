@@ -302,6 +302,14 @@ async fn status_and_net_diag_answer() {
             matches!(r.state, OpState::Completed { .. }),
             "{op:?}: {r:?}"
         );
+        if op == Op::Status {
+            let OpState::Completed { output: Some(out) } = &r.state else {
+                panic!("{r:?}");
+            };
+            // Remote desktop is off in this agent, so no helper reports sessions.
+            assert!(out.contains("\nDisplay: "), "{out}");
+            assert!(out.ends_with("\nRemote desktop: off"), "{out}");
+        }
     }
 }
 
@@ -520,6 +528,8 @@ async fn agent_that_stops_after_the_command() -> (Setup, tokio::task::JoinHandle
         agent_version: "0.1.0".into(),
         session_nonce: "nonce".into(),
         unacked: Vec::new(),
+        // An agent before the display report.
+        display: None,
     };
     let hello = Envelope::seal(Kind::Hello, &hello, &device).unwrap();
     let task = tokio::spawn(async move {

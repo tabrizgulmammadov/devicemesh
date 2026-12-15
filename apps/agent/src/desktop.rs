@@ -14,8 +14,8 @@
 //! nobody can answer (ADR 0027, Decision 8): the viewer gets `End(SignInNotAllowed)`.
 
 use devicemesh_protocol::{
-    Consent, DesktopGrant, EndReason, MAX_DESKTOP_MESSAGE, MAX_TARGETS, SessionKind, Target,
-    ToAgent, ToHelper, ToViewer, Uuid, ViewerKey,
+    Consent, DesktopGrant, DisplayKind, DisplaySession, EndReason, MAX_DESKTOP_MESSAGE,
+    MAX_TARGETS, SessionKind, Target, ToAgent, ToHelper, ToViewer, Uuid, ViewerKey,
 };
 use std::future::Future;
 use std::pin::Pin;
@@ -47,6 +47,14 @@ pub trait Helpers: Send + Sync {
     /// `ToHelper::Open` and got the matching `FromHelper::Stream`. The caller sends
     /// `ToHelper::Start` next. `None` when the session has no helper or it did not answer.
     fn open(&self, session: u32) -> HelperFuture;
+    /// The display report of each session in [`Helpers::targets`]. The servers know the display
+    /// system from the OS check; this default does not.
+    fn displays(&self) -> Vec<DisplaySession> {
+        self.targets()
+            .iter()
+            .map(|t| DisplaySession::new(DisplayKind::Unknown, &t.monitors))
+            .collect()
+    }
 }
 
 /// How often a running session looks for changed targets, to send them to the viewer again.
@@ -207,6 +215,15 @@ impl Desktop {
 
     pub fn enabled(&self) -> bool {
         self.enabled
+    }
+
+    /// The sessions that have a helper now, for the display report. Empty with remote desktop
+    /// off: no helper runs then.
+    pub fn display_sessions(&self) -> Vec<DisplaySession> {
+        match (&self.helpers, self.enabled) {
+            (Some(h), true) => h.displays(),
+            _ => Vec::new(),
+        }
     }
 
     /// Store a grant from a verified command. Returns the text for the command result.
