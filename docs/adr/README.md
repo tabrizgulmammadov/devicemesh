@@ -31,4 +31,4 @@ Use the `adr` skill to add a record. Only the owner changes a status to `Accepte
 | [0025](0025-chat-button-menu.md) | Button menu in the chat | Accepted |
 | [0026](0026-remote-desktop.md) | Remote desktop: a helper in the user's session, a viewer app, iroh only | Accepted |
 | [0027](0027-desktop-helper-pipe.md) | Sessions, screens and the local pipe for the desktop helper | Accepted |
-| [0028](0028-remote-desktop-wayland.md) | Remote desktop on Wayland: the desktop portal and PipeWire | Proposed |
+| [0028](0028-remote-desktop-wayland.md) | Remote desktop on Wayland: the desktop portal and PipeWire | Accepted |

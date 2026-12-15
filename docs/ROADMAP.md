@@ -54,7 +54,7 @@ Status 2026-12-14: the owner asked to start (task chat: "anydeks kimi funksional
 - Evaluate FreeRDP (Apache-2.0) and noVNC (MPL-2.0) first. RustDesk is AGPL-3.0 and TigerVNC is GPL-2.0, so their reuse needs a license decision.
 - Visible session indicator, explicit consent, no hidden capture, no bypass of OS privacy permissions.
 - Known limits: Windows secure desktop and Session 0, Wayland portal permissions, macOS Screen Recording permission that cannot be granted silently.
-- Wayland: ADR 0028 Proposed on 2026-12-14, waits for the owner.
+- Wayland: ADR 0028 Accepted on 2026-12-15 (portal and PipeWire). Next: the spike (ADR 0028 Plan step 1).
 - Transport over iroh, never through Telegram.
 
 ## Phase 5: hardening
