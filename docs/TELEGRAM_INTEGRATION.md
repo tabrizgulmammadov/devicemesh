@@ -124,7 +124,7 @@ The snapshot also has `p` (expiry of the open pairing code) and, per device, `l`
 
 Page layout since 2026-12-13 (owner request, redesign): a header with the snapshot age, filter tiles (All, Active, Pending, Revoked), one card per device with its OS icon, state and "seen" time (since 2026-12-15 also `screen` or `no screen` from the snapshot field `x`, absent when not known; the sheet has a Display row then), Approve and Reject on pending cards, and a bottom sheet with the device details and its actions. Refresh and Pair a device are Telegram's own bottom buttons on Bot API 7.10 and later, and page buttons before that. The page uses Telegram's theme colors, back button and haptic feedback.
 
-Launch check: Telegram leaves `initData` empty only for a keyboard-button launch, and only that launch can use `sendData`. A page opened from the menu button, the bot profile or a link shows "Open DeviceMesh from the chat button" with the steps, and sends nothing. A Mini App that works from every launch and stays open needs a live link to the bot: ADR 0021 (Accepted), below.
+Launch check: Telegram leaves `initData` empty only for a keyboard-button launch, and only that launch can use `sendData`. A page opened from the menu button, the bot profile or a link shows only "Open DeviceMesh inside the bot chat" with the steps (no device list, no buttons), and sends nothing. A Mini App that works from every launch and stays open needs a live link to the bot: ADR 0021 (Accepted), below.
 
 - The bot opens it only from a reply keyboard button. The bot puts a display snapshot in the URL fragment `#s=...`.
 - The page sends one action with `sendData` (up to 4096 bytes) and closes. The bot gets it as `web_app_data` in a normal message.

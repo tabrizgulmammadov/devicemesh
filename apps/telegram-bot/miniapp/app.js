@@ -507,6 +507,7 @@ const read = readSnapshot();
 snap = read.snap;
 render();
 $("launch").hidden = canAct;
+document.body.classList.toggle("cannot-act", !canAct);
 if (live) {
   document.body.classList.add("live");
   // A launch from the menu button has no snapshot: ask for the list at once.

@@ -1556,3 +1556,21 @@ fn pairing_code_message_names_the_mailbox_and_the_page_shows_the_last_mail_check
     bot.mail_checked_at = Some(NOW - 30_000);
     assert_eq!(bot.app_snapshot(NOW)["m"], NOW - 30_000);
 }
+
+#[test]
+fn mini_app_update_dials_the_device_with_that_version() {
+    let (_, mut bot) = setup();
+    let mut n = Next(1);
+    let id = approved(&mut bot, &mut n, "tabriz/work-pc");
+    let data = format!(r#"{{"v":2,"op":"update","dev":"{id}","ver":"0.1.4"}}"#);
+    let reply = bot.handle(&app(30, OWNER, &data), NOW).unwrap();
+    assert!(reply.is_none(), "{reply:?}");
+    let dials = bot.take_dials();
+    let [d] = dials.as_slice() else {
+        panic!("{}", dials.len())
+    };
+    assert_eq!(
+        (d.target.device_id, d.op),
+        (id, Op::Update(Version::parse("0.1.4").unwrap()))
+    );
+}
