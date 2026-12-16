@@ -1238,7 +1238,7 @@ dependencies = [
 
 [[package]]
 name = "devicemesh-agent"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "devicemesh-protocol",
  "devicemesh-release",
@@ -1259,7 +1259,7 @@ dependencies = [
 
 [[package]]
 name = "devicemesh-bot"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "aes-gcm 0.10.3",
  "argon2",
@@ -1292,7 +1292,7 @@ dependencies = [
 
 [[package]]
 name = "devicemesh-desktop"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "ashpd",
  "devicemesh-protocol",
@@ -1311,7 +1311,7 @@ dependencies = [
 
 [[package]]
 name = "devicemesh-macurl"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
@@ -1319,7 +1319,7 @@ dependencies = [
 
 [[package]]
 name = "devicemesh-protocol"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "aes-gcm 0.10.3",
  "base64 0.23.1",
@@ -1337,7 +1337,7 @@ dependencies = [
 
 [[package]]
 name = "devicemesh-release"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "minisign-verify",
  "serde",
@@ -1345,7 +1345,7 @@ dependencies = [
 
 [[package]]
 name = "devicemesh-store"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "serde",
  "serde_json",
@@ -1353,7 +1353,7 @@ dependencies = [
 
 [[package]]
 name = "devicemesh-view"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "devicemesh-agent",
  "devicemesh-bot",
@@ -1371,7 +1371,7 @@ dependencies = [
 
 [[package]]
 name = "devicemesh-winsession"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "devicemesh-protocol",
  "tokio",

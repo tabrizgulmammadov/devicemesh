@@ -4,6 +4,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-12-16
+
 ### Fixed
 - A device name with a slash, like `tabriz/macbook`, shows as typed. It showed as `tabriz?macbook`. A slash is still replaced at the start of a name, where Telegram would show it as a command.
 - Mini App: a part that the page hides stays hidden. The page's own styles showed it anyway, so the "Open DeviceMesh" notice and the bot update banner stayed on screen, and the in-page Refresh and Pair a device buttons showed under Telegram's own bottom buttons (iOS, 2026-12-16).
@@ -129,7 +131,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 - The source repository is public since 2026-12-14. Docs no longer call it private; CI billing is no longer an owner step; `devicemesh-releases` stays the update source (ADR 0024, Update).
 - Telegram Mini App redesign: filter tiles, device cards with the OS and last seen time, a details sheet, Telegram bottom buttons, and a note when the page was not opened from the chat button.
 
-[Unreleased]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.4...HEAD
+[Unreleased]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.5...HEAD
+[0.1.5]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.1...v0.1.2
