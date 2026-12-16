@@ -41,6 +41,8 @@
 }
 
 * { box-sizing: border-box; }
+/* The hidden attribute wins over every display rule below (.banner, .bar and the rest). */
+[hidden] { display: none !important; }
 html { -webkit-text-size-adjust: 100%; }
 body {
   margin: 0;
@@ -175,6 +177,9 @@ b { font-weight: 650; }
   background: color-mix(in srgb, var(--hint) 14%, transparent); color: var(--text); cursor: pointer;
 }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* A launch that cannot act (the chat list's Open, the bot profile): only the notice and the diagnostics. */
+body.cannot-act #main > :not(#launch):not(#diag), body.cannot-act #bar, body.cannot-act #fresh { display: none !important; }
 
 /* Bottom bar */
 .bar {

@@ -4,6 +4,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+### Fixed
+
+- Mini App: a part that the page hides stays hidden. The page's own styles showed it anyway, so the "Open DeviceMesh" notice and the bot update banner stayed on screen, and the in-page Refresh and Pair a device buttons showed under Telegram's own bottom buttons (iOS, 2026-12-16).
+- Mini App: opened from the chat list or the bot profile, where it can neither list devices nor act, the page shows only the notice that says how to open it in the bot chat.
+
 ## [0.1.4] - 2026-12-15
 
 ### Added

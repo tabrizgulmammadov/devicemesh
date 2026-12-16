@@ -52,16 +52,15 @@
 </header>
 
 <main id="main">
-  <!-- Shown when the page cannot send actions back: it was not opened from the chat keyboard button. -->
+  <!-- Shown alone when the page cannot send actions back: it was not opened from the chat keyboard button. -->
   <section id="launch" class="banner warn" hidden>
     <svg class="ic" aria-hidden="true"><use href="#i-info"/></svg>
     <div>
-      <h2>Open DeviceMesh from the chat button</h2>
-      <p>This page can act only when you open it with the <b>Open DeviceMesh</b> button under the message field.</p>
+      <h2>Open DeviceMesh inside the bot chat</h2>
+      <p>Opened from the chat list or the bot profile, this page gets no device list and cannot send actions. Telegram allows that only from the <b>Open DeviceMesh</b> button in the bot chat.</p>
       <ol>
-        <li>Close this page.</li>
-        <li>In the bot chat, tap the keyboard icon next to the message field.</li>
-        <li>Tap <b>Open DeviceMesh</b>.</li>
+        <li>Close this page and open the bot chat.</li>
+        <li>Tap <b>Open DeviceMesh</b> under the message field. If you see the keyboard icon instead, tap it first.</li>
       </ol>
       <p class="sub">No button there? Send any message to the bot, and it answers with the button.</p>
       <button id="launch-close" class="btn tonal" type="button" hidden>Close this page</button>
