@@ -4,6 +4,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+### Changed
+- Mini App: with no viewer added, the Remote desktop part of a device shows the three steps to add one, and that the device needs remote desktop turned on. It showed one small grey line.
+
 ## [0.1.5] - 2026-12-16
 
 ### Fixed

@@ -142,7 +142,15 @@
     <h3>Remote desktop</h3>
     <label id="sheet-viewer-row" class="vpick" hidden>Viewer <select id="sheet-viewer"></select></label>
     <div id="sheet-desk-ops" class="ops"></div>
-    <p id="sheet-desk-none" class="sub" hidden>Add a viewer first: send /viewer add CODE in the chat.</p>
+    <div id="sheet-desk-none" class="desk-none" hidden>
+      <p><b>No viewer yet.</b> View screen and Control show here once you add the computer you connect from.</p>
+      <ol>
+        <li>On that computer, open <b>DeviceMesh Viewer</b>. It shows a code.</li>
+        <li>In the bot chat, send <b>/viewer add CODE</b> and confirm.</li>
+        <li>Open this page again from the chat.</li>
+      </ol>
+      <p class="sub">This device also needs remote desktop turned on (agent 0.1.4 or newer).</p>
+    </div>
   </div>
   <div id="sheet-danger" class="danger-zone"></div>
   <p class="hint hint-send">The answer comes as a message in the chat. The page closes after each action.</p>
