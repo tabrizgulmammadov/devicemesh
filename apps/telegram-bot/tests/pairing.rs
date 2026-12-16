@@ -274,7 +274,7 @@ fn alias_cannot_add_a_fake_line_to_the_approval_message() {
     let code = code_in(&n.say(&mut bot, "/pair"));
     let (env, _, _) = request(&code, "<b>PC</b>`x`");
     let ask = bot.accept_pair(&env, NOW).unwrap().unwrap();
-    assert!(ask.contains("Device: ?b?PC??b??x? ("), "{ask}");
+    assert!(ask.contains("Device: ?b?PC?/b??x? ("), "{ask}");
 }
 
 fn app(id: i64, from: i64, data: &str) -> Update {

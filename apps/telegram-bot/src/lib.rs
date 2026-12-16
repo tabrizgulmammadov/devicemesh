@@ -1923,12 +1923,14 @@ impl AppAction {
 }
 
 /// Alias and OS come from the device: keep plain characters only, so they cannot
-/// add a line (a fake fingerprint) or reorder text in a Telegram message.
+/// add a line (a fake fingerprint) or reorder text in a Telegram message. A slash is kept
+/// inside a name ("tabriz/macbook") but not first, where Telegram would show a command.
 fn shown(text: &str) -> String {
     text.chars()
         .take(32)
-        .map(|c| {
-            if c.is_alphanumeric() || " -_.()".contains(c) {
+        .enumerate()
+        .map(|(i, c)| {
+            if c.is_alphanumeric() || " -_.()".contains(c) || (c == '/' && i > 0) {
                 c
             } else {
                 '?'
@@ -2148,4 +2150,16 @@ pub fn default_dir() -> PathBuf {
         .or_else(|| std::env::var_os("USERPROFILE"))
         .unwrap_or_default();
     Path::new(&home).join(".config").join("devicemesh-bot")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shown;
+
+    #[test]
+    fn a_slash_inside_a_name_is_kept_but_not_first() {
+        assert_eq!(shown("tabriz/macbook"), "tabriz/macbook");
+        assert_eq!(shown("/start"), "?start");
+        assert_eq!(shown("a\nb\u{202e}c"), "a?b?c");
+    }
 }
