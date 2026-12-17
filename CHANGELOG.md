@@ -10,7 +10,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ### Fixed
 
-- Bot self-update: a failed download says why (DNS, TLS, timeout or refused), not only "error sending request".
+- Bot self-update and Telegram polling: a failed request says why (DNS, TLS, timeout, reset or refused), not only "error sending request".
 - Windows setup: the pair box on the last page has a one-line label again, and the page text says to send /pair first.
 
 ## [0.1.5] - 2026-12-16

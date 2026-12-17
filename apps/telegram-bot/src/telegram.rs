@@ -140,7 +140,9 @@ impl Telegram {
         method: &str,
         req: reqwest::RequestBuilder,
     ) -> Result<T, TelegramError> {
-        let fail = |e: reqwest::Error| TelegramError::new(e.without_url().to_string());
+        // without_url: the URL holds the bot token. The causes say why (DNS, TLS, timeout, reset).
+        let fail =
+            |e: reqwest::Error| TelegramError::new(crate::selfupdate::with_cause(&e.without_url()));
         let resp: Response<T> = req.send().await.map_err(fail)?.json().await.map_err(fail)?;
         match (resp.ok, resp.result) {
             (true, Some(r)) => Ok(r),
