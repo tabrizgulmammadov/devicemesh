@@ -7,6 +7,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 ### Changed
 - Mini App: with no viewer added, the Remote desktop part of a device shows the three steps to add one, and that the device needs remote desktop turned on. It showed one small grey line.
 
+### Fixed
+
+- Windows setup: the pair box on the last page has a one-line label again, and the page text says to send /pair first.
+
 ## [0.1.5] - 2026-12-16
 
 ### Fixed

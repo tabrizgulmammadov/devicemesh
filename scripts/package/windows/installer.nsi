@@ -43,7 +43,9 @@ VIAddVersionKey "LegalCopyright" "MIT OR Apache-2.0"
 ; A function, because MUI puts RUN_PARAMETERS in a double-quoted string and a quoted path splits it.
 !define MUI_FINISHPAGE_RUN
 !define MUI_FINISHPAGE_RUN_FUNCTION PairNow
-!define MUI_FINISHPAGE_RUN_TEXT "Pair this device now (you need the /pair code from Telegram)"
+; The check box has room for one line, so the label stays short and the page text says what it needs.
+!define MUI_FINISHPAGE_TEXT "DeviceMesh Agent is installed on this computer.$\r$\n$\r$\nTo pair it now, send /pair to your bot in Telegram, then tick the box below and click Finish. A window asks for the code.$\r$\n$\r$\nTo pair later, run devicemesh-pair.ps1 from the DeviceMesh folder in Program Files as an administrator."
+!define MUI_FINISHPAGE_RUN_TEXT "Pair this device now"
 !define MUI_FINISHPAGE_RUN_NOTCHECKED
 
 !insertmacro MUI_PAGE_WELCOME
