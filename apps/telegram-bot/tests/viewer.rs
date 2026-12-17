@@ -813,6 +813,112 @@ async fn a_view_grant_reaches_the_agent_and_the_link_opens_that_session() {
     ep.close().await;
 }
 
+/// The messages of a Mini App screen stream until `stop` says enough.
+async fn read_stream(
+    rx: &mut tokio::sync::mpsc::Receiver<hyper::body::Bytes>,
+    mut stop: impl FnMut(u8, &[u8]) -> bool,
+) {
+    let mut buf: Vec<u8> = Vec::new();
+    loop {
+        while buf.len() >= 4 {
+            let n = u32::from_be_bytes(buf[..4].try_into().unwrap()) as usize;
+            if buf.len() < 4 + n {
+                break;
+            }
+            let msg: Vec<u8> = buf.drain(..4 + n).skip(4).collect();
+            if n > 0 && stop(msg[0], &msg[1..]) {
+                return;
+            }
+        }
+        let more = tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv())
+            .await
+            .expect("the stream goes on")
+            .expect("the stream is open");
+        buf.extend_from_slice(&more);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_mini_app_screen_gets_the_picture_from_the_agent_without_a_chat_message() {
+    let mut t = T::with_clock(agent::now_ms);
+    let id = real_agent(&mut t, true).await;
+    let web = devicemesh_bot::screen::WebScreen::new(tokio::runtime::Handle::current()).unwrap();
+    // Without the live link the page gets a reason and nothing goes out.
+    let action = format!(r#"{{"v":2,"op":"screen","dev":"{id}","mode":"control"}}"#);
+    assert!(t.page(&action).unwrap().contains("live link"));
+    assert!(t.bot.take_dials().is_empty());
+
+    t.bot.web_viewer = Some(web.viewer_key());
+    let token = web.begin(id).unwrap();
+    let mut rx = web.stream(&token, 640).unwrap();
+    read_stream(&mut rx, |kind, body| kind == 1 && body[0] == 0).await;
+    assert_eq!(t.page(&action), None);
+    let (reply, op) = dial_op(&mut t).await;
+    assert_eq!(reply, "", "the chat stays quiet");
+    let Op::DesktopGrant(grant) = op else {
+        panic!("{op:?}");
+    };
+    assert_eq!(grant.mode, DesktopMode::Control);
+    assert_eq!(
+        key_to_text(&VerifyingKey::from_bytes(&grant.viewer_key.0).unwrap()),
+        web.viewer_key()
+    );
+    for event in t.bot.take_web_events() {
+        match event {
+            WebEvent::Granted(link) => web.granted(&link),
+            WebEvent::Failed(_, why) => panic!("{why}"),
+        }
+    }
+    // The device's 1280 × 720 screen, scaled to the page's 640, then the first picture.
+    let mut size = None;
+    read_stream(&mut rx, |kind, body| {
+        if kind == 2 {
+            size = Some(body.to_vec());
+        }
+        kind == 3
+    })
+    .await;
+    let size = size.expect("the size comes before the picture");
+    assert_eq!(&size[..8], &[2, 128, 1, 104, 5, 0, 2, 208]);
+    assert_eq!(size[8], 1, "control mode");
+    // Input reaches the session; stop ends it.
+    use devicemesh_bot::screen::Event;
+    assert_eq!(web.input(&token, &[Event::Move(10, 10)]), Ok(()));
+    assert!(web.stop(&token));
+    read_stream(&mut rx, |kind, body| kind == 1 && body[0] == 2).await;
+    assert!(web.input(&token, &[Event::Move(10, 10)]).is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mini_app_screen_on_a_device_with_remote_desktop_off_gives_the_reason() {
+    let mut t = T::with_clock(agent::now_ms);
+    let id = real_agent(&mut t, false).await;
+    let web = devicemesh_bot::screen::WebScreen::new(tokio::runtime::Handle::current()).unwrap();
+    t.bot.web_viewer = Some(web.viewer_key());
+    let token = web.begin(id).unwrap();
+    let mut rx = web.stream(&token, 640).unwrap();
+    t.page(&format!(
+        r#"{{"v":2,"op":"screen","dev":"{id}","mode":"view"}}"#
+    ));
+    assert_eq!(dial_reply(&mut t).await, "");
+    let mut text = String::new();
+    for event in t.bot.take_web_events() {
+        match event {
+            WebEvent::Failed(dev, why) => web.failed(dev, why),
+            WebEvent::Granted(_) => panic!("granted"),
+        }
+    }
+    read_stream(&mut rx, |kind, body| {
+        if kind == 1 && body[0] == 2 {
+            text = String::from_utf8_lossy(&body[1..]).into_owned();
+            return true;
+        }
+        false
+    })
+    .await;
+    assert!(text.contains("off"), "{text}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn with_remote_desktop_off_the_reply_gives_the_reason() {
     let mut t = T::with_clock(agent::now_ms);

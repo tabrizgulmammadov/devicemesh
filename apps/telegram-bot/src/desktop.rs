@@ -333,6 +333,48 @@ impl Bot {
         Ok(None)
     }
 
+    /// The device's screen in the Mini App (ADR 0031): a grant to the bot's own viewer key. The
+    /// page showed the warning for control. None: the grant went out.
+    pub(crate) fn screen_from_page(
+        &mut self,
+        update_id: i64,
+        chat_id: i64,
+        id: DeviceId,
+        mode: DesktopMode,
+        now_ms: u64,
+    ) -> Result<Option<String>, BotError> {
+        if self.state.registry.get(id).map(|d| d.auth) != Some(AuthState::Authorized) {
+            return Ok(Some("Only an approved device gets commands.".into()));
+        }
+        let Some(key) = self.web_viewer.clone() else {
+            return Ok(Some(
+                "The screen needs the live link (api_url in the bot config, ADR 0021).".into(),
+            ));
+        };
+        let viewer = Viewer {
+            key,
+            added_at: now_ms,
+        };
+        self.queue_grant(update_id, chat_id, id, &viewer, mode, now_ms)?;
+        Ok(None)
+    }
+
+    /// A grant to the Mini App screen's viewer key.
+    pub(crate) fn is_web_grant(&self, op: Op) -> bool {
+        let Op::DesktopGrant(g) = op else {
+            return false;
+        };
+        self.web_viewer
+            .as_deref()
+            .and_then(|k| key_from_text(k).ok())
+            .is_some_and(|k| k.to_bytes() == g.viewer_key.0)
+    }
+
+    /// Grants to the Mini App screen that finished since the last call.
+    pub fn take_web_events(&mut self) -> Vec<crate::WebEvent> {
+        std::mem::take(&mut self.web_events)
+    }
+
     /// Journal and queue the grant. The session ID is new for each grant.
     fn queue_grant(
         &mut self,
@@ -459,8 +501,11 @@ impl Bot {
     }
 
     /// The reply to a desktop command, in place of the plain result text. None: the usual text.
-    pub(crate) fn desktop_answer(&self, dial: &Dial, r: &OpResult) -> Option<String> {
+    pub(crate) fn desktop_answer(&mut self, dial: &Dial, r: &OpResult) -> Option<String> {
         let name = self.name(dial.target.device_id);
+        if self.is_web_grant(dial.op) {
+            return Some(self.web_answer(dial, r));
+        }
         match (dial.op, &r.state) {
             (Op::DesktopGrant(g), OpState::Completed { .. }) => {
                 let Some(signer) = self.link_key() else {
@@ -519,6 +564,47 @@ impl Bot {
             )),
             _ => None,
         }
+    }
+}
+
+impl Bot {
+    /// The Mini App screen's grant finished: hand the session to the main loop. The chat stays
+    /// quiet; the page shows the screen or why not.
+    fn web_answer(&mut self, dial: &Dial, r: &OpResult) -> String {
+        let id = dial.target.device_id;
+        let event = match (dial.op, &r.state) {
+            (Op::DesktopGrant(g), OpState::Completed { .. }) => {
+                crate::WebEvent::Granted(Box::new(ViewerLink {
+                    device_id: id,
+                    device_key: dial.target.key,
+                    session_id: g.session_id,
+                    mode: g.mode,
+                    addrs: dial.target.addrs.clone(),
+                    relay: dial.target.relay.as_ref().map(ToString::to_string),
+                    name: self.name(id),
+                    expires_at: g.expires_at,
+                }))
+            }
+            (
+                _,
+                OpState::Rejected {
+                    reason: Reject::Malformed,
+                },
+            ) => crate::WebEvent::Failed(
+                id,
+                "The agent on this device is too old for remote desktop. Update it first.".into(),
+            ),
+            (_, OpState::Failed { reason }) => crate::WebEvent::Failed(
+                id,
+                format!(
+                    "The device did not open the screen: {}.",
+                    shown_text(reason).trim_end_matches('.')
+                ),
+            ),
+            (_, other) => crate::WebEvent::Failed(id, format!("The device answered {other:?}.")),
+        };
+        self.web_events.push(event);
+        String::new()
     }
 }
 

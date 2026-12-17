@@ -78,6 +78,10 @@ fn code_in(reply: &str) -> PairingCode {
 
 /// What `devicemesh-agent pair` sends (apps/agent/src/lib.rs).
 fn request(code: &PairingCode, alias: &str) -> (Envelope, DeviceId, SigningKey) {
+    request_from(code, alias, "windows")
+}
+
+fn request_from(code: &PairingCode, alias: &str, os: &str) -> (Envelope, DeviceId, SigningKey) {
     let key = generate_signing_key().unwrap();
     let id = DeviceId::new();
     let req = PairRequest {
@@ -86,7 +90,7 @@ fn request(code: &PairingCode, alias: &str) -> (Envelope, DeviceId, SigningKey) 
         device_id: id,
         device_public_key: key_to_text(&key.verifying_key()),
         alias: alias.into(),
-        os: "windows".into(),
+        os: os.into(),
         os_version: String::new(),
         agent_version: "0.1.0".into(),
         addresses: Addresses {
@@ -98,6 +102,21 @@ fn request(code: &PairingCode, alias: &str) -> (Envelope, DeviceId, SigningKey) 
         mac: pair_mac(code, id, &key.verifying_key()),
     };
     (Envelope::seal(Kind::Pair, &req, &key).unwrap(), id, key)
+}
+
+#[test]
+fn approving_a_mac_says_which_permissions_the_screen_needs() {
+    let (_paths, mut bot) = setup();
+    let mut n = Next(1);
+    let code = code_in(&n.say(&mut bot, "/pair"));
+    let (env, id, _key) = request_from(&code, "MACBOOK", "macos");
+    bot.accept_pair(&env, NOW + 1).unwrap().unwrap();
+    let reply = n.say(&mut bot, &format!("/approve {id}"));
+    assert!(reply.starts_with("Approved MACBOOK."), "{reply}");
+    assert!(
+        reply.contains("Screen Recording") && reply.contains("Accessibility"),
+        "{reply}"
+    );
 }
 
 fn auth(bot: &Bot, id: DeviceId) -> Option<AuthState> {

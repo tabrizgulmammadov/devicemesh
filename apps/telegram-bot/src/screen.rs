@@ -1,0 +1,618 @@
+//! The Mini App screen (ADR 0031): the bot is the viewer, and the page shows the device's screen
+//! through the live endpoint (ADR 0021).
+//!
+//! The bot holds one viewer key in memory, new at each start, and grants a session to it like to
+//! any viewer (ADR 0026). It dials the device over iroh with [`devicemesh_viewer_session`], keeps
+//! the screen scaled to the page's width, and streams the parts that changed as JPEG patches on
+//! one open HTTP response. Input comes back as small posts. Only one session runs at a time.
+//!
+//! The page gets a random token from the owner's open request (checked in the main loop: Telegram
+//! `initData`, owner); the stream and the input posts must carry it. A new open ends the old
+//! session, so an old token stops working.
+
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use devicemesh_protocol::{
+    Button, DesktopMode, DeviceId, SigningKey, ToAgent, ViewerLink, generate_signing_key,
+    key_to_text,
+};
+use devicemesh_viewer_session::{Ended, Session, Status};
+use hyper::body::Bytes;
+use tokio::sync::{mpsc, watch};
+
+/// Side of the squares compared to find the changed parts.
+const BLOCK: usize = 32;
+/// At most this many pictures a second go to the page.
+const MAX_FPS: u64 = 30;
+/// Sent when nothing changed for this long, so proxies keep the stream open.
+const KEEPALIVE: Duration = Duration::from_secs(10);
+/// JPEG quality of the patches.
+const QUALITY: u8 = 72;
+/// Width limits of the picture the page asks for.
+pub const MIN_WIDTH: u16 = 320;
+pub const MAX_WIDTH: u16 = 2560;
+/// Largest input post: this many events.
+pub const MAX_EVENTS: usize = 200;
+
+const M_STATUS: u8 = 1;
+const M_SIZE: u8 = 2;
+const M_PATCH: u8 = 3;
+
+/// Status codes in a status message.
+const S_CONNECTING: u8 = 0;
+const S_CONNECTED: u8 = 1;
+const S_ENDED: u8 = 2;
+
+pub struct WebScreen {
+    key: SigningKey,
+    rt: tokio::runtime::Handle,
+    inner: Mutex<Inner>,
+    /// Goes up on every change of the session or its screen.
+    changed: watch::Sender<u64>,
+}
+
+#[derive(Default)]
+struct Inner {
+    token: Option<String>,
+    device: Option<DeviceId>,
+    session: Option<Session>,
+    /// A sentence for the page when no session runs: why it failed.
+    note: Option<String>,
+}
+
+fn bump(tx: &watch::Sender<u64>) {
+    tx.send_modify(|v| *v = v.wrapping_add(1));
+}
+
+impl WebScreen {
+    pub fn new(rt: tokio::runtime::Handle) -> Result<Arc<Self>, devicemesh_protocol::Error> {
+        Ok(Arc::new(Self {
+            key: generate_signing_key()?,
+            rt,
+            inner: Mutex::new(Inner::default()),
+            changed: watch::channel(0).0,
+        }))
+    }
+
+    /// The viewer key that the grants name, as the bot stores viewer keys.
+    pub fn viewer_key(&self) -> String {
+        key_to_text(&self.key.verifying_key())
+    }
+
+    fn inner(&self) -> std::sync::MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The owner asked for the screen of `device`; the grant is on its way. Ends a running
+    /// session and gives the page a new token.
+    pub fn begin(&self, device: DeviceId) -> Result<String, devicemesh_protocol::Error> {
+        let mut seed = [0u8; 32];
+        getrandom::fill(&mut seed).map_err(|_| devicemesh_protocol::Error::Rng)?;
+        let token: String = seed.iter().map(|b| format!("{b:02x}")).collect();
+        let mut inner = self.inner();
+        if let Some(s) = inner.session.take() {
+            s.disconnect();
+        }
+        *inner = Inner {
+            token: Some(token.clone()),
+            device: Some(device),
+            session: None,
+            note: None,
+        };
+        drop(inner);
+        bump(&self.changed);
+        Ok(token)
+    }
+
+    /// The device took the grant: dial it. Ignored when the page asked for another device since.
+    pub fn granted(&self, link: &ViewerLink) {
+        let mut inner = self.inner();
+        if inner.device != Some(link.device_id) || inner.session.is_some() {
+            return;
+        }
+        let tx = self.changed.clone();
+        inner.session = Some(Session::start(&self.rt, &self.key, link, move || bump(&tx)));
+        drop(inner);
+        bump(&self.changed);
+    }
+
+    /// The device refused the grant or could not be reached.
+    pub fn failed(&self, device: DeviceId, why: String) {
+        let mut inner = self.inner();
+        if inner.device != Some(device) || inner.session.is_some() {
+            return;
+        }
+        inner.note = Some(why);
+        drop(inner);
+        bump(&self.changed);
+    }
+
+    fn token_ok(&self, token: &str) -> bool {
+        let inner = self.inner();
+        inner.token.as_deref().is_some_and(|t| {
+            t.len() == token.len()
+                && t.bytes()
+                    .zip(token.bytes())
+                    .fold(0u8, |a, (x, y)| a | (x ^ y))
+                    == 0
+        })
+    }
+
+    /// End the session of this token.
+    pub fn stop(&self, token: &str) -> bool {
+        if !self.token_ok(token) {
+            return false;
+        }
+        let mut inner = self.inner();
+        if let Some(s) = inner.session.take() {
+            s.disconnect();
+        }
+        *inner = Inner::default();
+        drop(inner);
+        bump(&self.changed);
+        true
+    }
+
+    /// Input from the page, already in screen pixels. Dropped in view mode by the session.
+    pub fn input(&self, token: &str, events: &[Event]) -> Result<(), &'static str> {
+        if !self.token_ok(token) {
+            return Err("this screen session ended; open it again");
+        }
+        let inner = self.inner();
+        let Some(s) = inner.session.as_ref() else {
+            return Err("the screen is not connected yet");
+        };
+        if s.mode() != DesktopMode::Control {
+            return Err("this session is view only");
+        }
+        let (w, h) = s.view(|v| {
+            v.screen
+                .as_ref()
+                .map_or((0, 0), |sc| (sc.width(), sc.height()))
+        });
+        for e in events {
+            let msg = match *e {
+                Event::Move(x, y) if x < w && y < h => ToAgent::MouseMove { x, y },
+                Event::Move(..) => continue,
+                Event::Button(b, down) => ToAgent::Button { button: b, down },
+                Event::Wheel(dx, dy) => ToAgent::Wheel { dx, dy },
+                Event::Key(code, down) => ToAgent::Key { code, down },
+            };
+            s.send(msg);
+        }
+        Ok(())
+    }
+
+    /// The picture stream for the page, `width` pixels wide at most. None: wrong token.
+    /// Each message is a `u32` big-endian length and a body that starts with its kind.
+    pub fn stream(self: &Arc<Self>, token: &str, width: u16) -> Option<mpsc::Receiver<Bytes>> {
+        if !self.token_ok(token) {
+            return None;
+        }
+        let (tx, rx) = mpsc::channel(4);
+        let me = self.clone();
+        let token = token.to_owned();
+        let width = width.clamp(MIN_WIDTH, MAX_WIDTH);
+        self.rt.spawn(async move {
+            me.feed(&token, width, tx).await;
+        });
+        Some(rx)
+    }
+
+    async fn feed(self: Arc<Self>, token: &str, width: u16, tx: mpsc::Sender<Bytes>) {
+        let mut changed = self.changed.subscribe();
+        let mut out = Scaler::default();
+        let mut last_status: Option<(u8, String)> = None;
+        let mut last_version = u64::MAX;
+        let min_gap = Duration::from_millis(1000 / MAX_FPS);
+        loop {
+            if !self.token_ok(token) {
+                let _ = tx.send(status(S_ENDED, "The screen session ended.")).await;
+                return;
+            }
+            // What to send now, taken under the lock; JPEG work happens after it.
+            let (st, frame) = {
+                let inner = self.inner();
+                match (&inner.session, &inner.note) {
+                    (None, Some(note)) => ((S_ENDED, note.clone()), None),
+                    (None, None) => ((S_CONNECTING, "Asking the device.".into()), None),
+                    (Some(s), _) => {
+                        let st = match s.status() {
+                            Status::Connecting => {
+                                (S_CONNECTING, "Connecting to the device.".into())
+                            }
+                            Status::Connected => (S_CONNECTED, String::new()),
+                            Status::Ended(e) => (S_ENDED, ended_text(&e)),
+                        };
+                        let frame = s.view(|v| {
+                            (v.screen_version != last_version).then(|| {
+                                last_version = v.screen_version;
+                                v.screen
+                                    .as_ref()
+                                    .map(|sc| out.take(sc.width(), sc.height(), sc.rgba(), width))
+                            })
+                        });
+                        let mode = s.mode();
+                        (st, frame.flatten().map(|patches| (patches, mode)))
+                    }
+                }
+            };
+            if last_status.as_ref() != Some(&st) {
+                if tx.send(status(st.0, &st.1)).await.is_err() {
+                    break;
+                }
+                last_status = Some(st.clone());
+            }
+            if let Some((patches, mode)) = frame {
+                if patches.resized && tx.send(size(&out, mode)).await.is_err() {
+                    break;
+                }
+                for p in patches.rects {
+                    let Some(body) = out.patch(p) else { continue };
+                    if tx.send(body).await.is_err() {
+                        break;
+                    }
+                }
+            }
+            if st.0 == S_ENDED {
+                // The page keeps the last picture and offers to open the screen again.
+                break;
+            }
+            tokio::select! {
+                r = changed.changed() => if r.is_err() { break },
+                () = tokio::time::sleep(KEEPALIVE) => {
+                    if tx.send(Bytes::from_static(&[0, 0, 0, 0])).await.is_err() {
+                        break;
+                    }
+                }
+            }
+            tokio::time::sleep(min_gap).await;
+        }
+        // The page went away: end the session it watched, so the device's indicator goes too.
+        if tx.is_closed() {
+            self.stop(token);
+        }
+    }
+}
+
+/// One input event from the page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Event {
+    Move(u16, u16),
+    Button(Button, bool),
+    Wheel(i16, i16),
+    Key(u16, bool),
+}
+
+/// `[["m",x,y],["b",0|1|2,1|0],["w",dx,dy],["k",code,1|0]]`. None: anything else.
+pub fn parse_events(v: &serde_json::Value) -> Option<Vec<Event>> {
+    let list = v.as_array()?;
+    if list.len() > MAX_EVENTS {
+        return None;
+    }
+    list.iter()
+        .map(|e| {
+            let e = e.as_array()?;
+            let n = |i: usize| e.get(i).and_then(serde_json::Value::as_i64);
+            let kind = e.first()?.as_str()?;
+            let want = if kind == "b" || kind == "k" || kind == "m" || kind == "w" {
+                3
+            } else {
+                0
+            };
+            if e.len() != want {
+                return None;
+            }
+            Some(match kind {
+                "m" => Event::Move(u16::try_from(n(1)?).ok()?, u16::try_from(n(2)?).ok()?),
+                "b" => Event::Button(
+                    match n(1)? {
+                        0 => Button::Left,
+                        1 => Button::Middle,
+                        2 => Button::Right,
+                        _ => return None,
+                    },
+                    flag(n(2)?)?,
+                ),
+                "w" => Event::Wheel(i16::try_from(n(1)?).ok()?, i16::try_from(n(2)?).ok()?),
+                "k" => Event::Key(u16::try_from(n(1)?).ok()?, flag(n(2)?)?),
+                _ => return None,
+            })
+        })
+        .collect()
+}
+
+fn flag(n: i64) -> Option<bool> {
+    match n {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
+    }
+}
+
+fn ended_text(e: &Ended) -> String {
+    e.message()
+}
+
+fn frame_of(kind: u8, body: &[u8]) -> Bytes {
+    let len = u32::try_from(body.len() + 1).unwrap_or(u32::MAX);
+    let mut b = Vec::with_capacity(body.len() + 5);
+    b.extend(len.to_be_bytes());
+    b.push(kind);
+    b.extend(body);
+    Bytes::from(b)
+}
+
+fn status(code: u8, text: &str) -> Bytes {
+    let mut body = vec![code];
+    body.extend(text.as_bytes());
+    frame_of(M_STATUS, &body)
+}
+
+fn size(s: &Scaler, mode: DesktopMode) -> Bytes {
+    let mut body = Vec::with_capacity(9);
+    for v in [s.dw, s.dh, s.sw, s.sh] {
+        body.extend(v.to_be_bytes());
+    }
+    body.push(u8::from(mode == DesktopMode::Control));
+    frame_of(M_SIZE, &body)
+}
+
+/// A rectangle of the scaled picture, in pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rect {
+    pub x: u16,
+    pub y: u16,
+    pub w: u16,
+    pub h: u16,
+}
+
+pub struct Patches {
+    /// The scaled size changed: the page starts a new picture.
+    pub resized: bool,
+    pub rects: Vec<Rect>,
+}
+
+/// The screen scaled to the page's width, and what the page has already.
+#[derive(Default)]
+pub struct Scaler {
+    sw: u16,
+    sh: u16,
+    dw: u16,
+    dh: u16,
+    /// RGB, `dw × dh × 3`.
+    now: Vec<u8>,
+    /// What the page has.
+    sent: Vec<u8>,
+}
+
+impl Scaler {
+    /// Scale `rgba` (`sw × sh`) to at most `width` wide and list the changed rectangles.
+    pub fn take(&mut self, sw: u16, sh: u16, rgba: &[u8], width: u16) -> Patches {
+        let (sw_, sh_) = (usize::from(sw), usize::from(sh));
+        let dw = sw.min(width).max(1);
+        let dh = u16::try_from((sh_ * usize::from(dw)).div_ceil(sw_.max(1)))
+            .unwrap_or(sh)
+            .max(1);
+        let resized = (sw, sh, dw, dh) != (self.sw, self.sh, self.dw, self.dh);
+        let (dw_, dh_) = (usize::from(dw), usize::from(dh));
+        if resized {
+            *self = Self {
+                sw,
+                sh,
+                dw,
+                dh,
+                now: vec![0; dw_ * dh_ * 3],
+                sent: Vec::new(),
+            };
+        }
+        if rgba.len() < sw_ * sh_ * 4 {
+            return Patches {
+                resized,
+                rects: Vec::new(),
+            };
+        }
+        // Area average over the source pixels under each target pixel (box filter): text stays
+        // readable when a large screen shrinks to a phone.
+        for y in 0..dh_ {
+            let y0 = y * sh_ / dh_;
+            let y1 = ((y + 1) * sh_ / dh_).max(y0 + 1).min(sh_);
+            for x in 0..dw_ {
+                let x0 = x * sw_ / dw_;
+                let x1 = ((x + 1) * sw_ / dw_).max(x0 + 1).min(sw_);
+                let (mut r, mut g, mut b) = (0u32, 0u32, 0u32);
+                for sy in y0..y1 {
+                    let row = &rgba[(sy * sw_ + x0) * 4..(sy * sw_ + x1) * 4];
+                    for p in row.as_chunks::<4>().0 {
+                        r += u32::from(p[0]);
+                        g += u32::from(p[1]);
+                        b += u32::from(p[2]);
+                    }
+                }
+                let n = u32::try_from((y1 - y0) * (x1 - x0)).unwrap_or(1).max(1);
+                let o = (y * dw_ + x) * 3;
+                self.now[o] = u8::try_from(r / n).unwrap_or(255);
+                self.now[o + 1] = u8::try_from(g / n).unwrap_or(255);
+                self.now[o + 2] = u8::try_from(b / n).unwrap_or(255);
+            }
+        }
+        let rects = self.changed();
+        Patches { resized, rects }
+    }
+
+    /// Runs of changed blocks on each row of blocks. Everything when the page has nothing.
+    fn changed(&self) -> Vec<Rect> {
+        let (dw, dh) = (usize::from(self.dw), usize::from(self.dh));
+        let fresh = self.sent.len() != self.now.len();
+        let mut rects = Vec::new();
+        for by in (0..dh).step_by(BLOCK) {
+            let h = BLOCK.min(dh - by);
+            let mut run: Option<usize> = None;
+            // One step past the last block closes a run that reaches the right edge.
+            for bx in (0..=dw.div_ceil(BLOCK)).map(|i| i * BLOCK) {
+                let dirty = bx < dw && {
+                    let w = BLOCK.min(dw - bx);
+                    fresh
+                        || (by..by + h).any(|y| {
+                            let a = (y * dw + bx) * 3;
+                            self.now[a..a + w * 3] != self.sent[a..a + w * 3]
+                        })
+                };
+                match (dirty, run) {
+                    (true, None) => run = Some(bx),
+                    (false, Some(start)) => {
+                        rects.push(Rect {
+                            x: u16::try_from(start).unwrap_or(0),
+                            y: u16::try_from(by).unwrap_or(0),
+                            w: u16::try_from(bx.min(dw) - start).unwrap_or(0),
+                            h: u16::try_from(h).unwrap_or(0),
+                        });
+                        run = None;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        rects
+    }
+
+    /// One patch as a message, and mark it sent. None: JPEG failed.
+    fn patch(&mut self, r: Rect) -> Option<Bytes> {
+        let dw = usize::from(self.dw);
+        let (x, y, w, h) = (
+            usize::from(r.x),
+            usize::from(r.y),
+            usize::from(r.w),
+            usize::from(r.h),
+        );
+        let mut rgb = Vec::with_capacity(w * h * 3);
+        for row in y..y + h {
+            let a = (row * dw + x) * 3;
+            rgb.extend_from_slice(self.now.get(a..a + w * 3)?);
+        }
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, QUALITY)
+            .encode(
+                &rgb,
+                u32::from(r.w),
+                u32::from(r.h),
+                image::ExtendedColorType::Rgb8,
+            )
+            .ok()?;
+        if self.sent.len() != self.now.len() {
+            self.sent = vec![0; self.now.len()];
+        }
+        for row in y..y + h {
+            let a = (row * dw + x) * 3;
+            self.sent[a..a + w * 3].copy_from_slice(&self.now[a..a + w * 3]);
+        }
+        let mut body = Vec::with_capacity(8 + jpeg.len());
+        for v in [r.x, r.y, r.w, r.h] {
+            body.extend(v.to_be_bytes());
+        }
+        body.extend(jpeg);
+        Some(frame_of(M_PATCH, &body))
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn solid(w: u16, h: u16, c: u8) -> Vec<u8> {
+        vec![c; usize::from(w) * usize::from(h) * 4]
+    }
+
+    #[test]
+    fn a_new_screen_is_sent_whole_and_a_still_one_not_again() {
+        let mut s = Scaler::default();
+        let p = s.take(200, 100, &solid(200, 100, 9), 100);
+        assert!(p.resized);
+        assert_eq!((s.dw, s.dh), (100, 50));
+        // Two rows of blocks, each one run over the whole width.
+        assert_eq!(
+            p.rects,
+            vec![
+                Rect {
+                    x: 0,
+                    y: 0,
+                    w: 100,
+                    h: 32
+                },
+                Rect {
+                    x: 0,
+                    y: 32,
+                    w: 100,
+                    h: 18
+                }
+            ]
+        );
+        for r in p.rects {
+            assert!(s.patch(r).is_some());
+        }
+        let p = s.take(200, 100, &solid(200, 100, 9), 100);
+        assert!(!p.resized);
+        assert!(p.rects.is_empty());
+    }
+
+    #[test]
+    fn only_the_changed_block_is_sent() {
+        let mut s = Scaler::default();
+        let mut px = solid(128, 64, 0);
+        for r in s.take(128, 64, &px, 128).rects {
+            s.patch(r).unwrap();
+        }
+        // One pixel in the block at (64, 32).
+        let o = (40 * 128 + 70) * 4;
+        px[o..o + 3].copy_from_slice(&[255, 255, 255]);
+        assert_eq!(
+            s.take(128, 64, &px, 128).rects,
+            vec![Rect {
+                x: 64,
+                y: 32,
+                w: 32,
+                h: 32
+            }]
+        );
+    }
+
+    #[test]
+    fn a_small_screen_is_not_enlarged() {
+        let mut s = Scaler::default();
+        s.take(300, 200, &solid(300, 200, 1), 2000);
+        assert_eq!((s.dw, s.dh), (300, 200));
+    }
+
+    #[test]
+    fn events_parse_and_anything_else_is_refused() {
+        let v = serde_json::json!([
+            ["m", 10, 20],
+            ["b", 0, 1],
+            ["b", 2, 0],
+            ["w", 0, -3],
+            ["k", 4, 1]
+        ]);
+        assert_eq!(
+            parse_events(&v).unwrap(),
+            vec![
+                Event::Move(10, 20),
+                Event::Button(Button::Left, true),
+                Event::Button(Button::Right, false),
+                Event::Wheel(0, -3),
+                Event::Key(4, true),
+            ]
+        );
+        for bad in [
+            serde_json::json!([["m", -1, 0]]),
+            serde_json::json!([["b", 3, 1]]),
+            serde_json::json!([["k", 4, 2]]),
+            serde_json::json!([["x", 1, 1]]),
+            serde_json::json!([["m", 1]]),
+            serde_json::json!({"m": 1}),
+        ] {
+            assert_eq!(parse_events(&bad), None, "{bad}");
+        }
+    }
+}

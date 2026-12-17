@@ -65,6 +65,9 @@ fn paired_in(dir: std::path::PathBuf) -> (SigningKey, OwnerId, Paths) {
         expires_at: now_ms() + 600_000,
     };
     let paths = Paths::new(dir);
+    // These tests expect remote desktop off; pairing with no file turns it on (ADR 0031).
+    std::fs::create_dir_all(&paths.dir).unwrap();
+    std::fs::write(paths.config(), "remote_desktop = false\n").unwrap();
     pair(
         &paths,
         PairInput {
