@@ -160,7 +160,7 @@ Setup on the bot host (the owner's steps; they need a Tailscale account):
    api_url = "https://home-pc.tail1234.ts.net"
    ```
    `api_listen` must be a loopback address with the same port as step 3. `api_url` is the address from step 3 with no path and no `/` at the end.
-5. Restart `devicemesh-bot run` or the service. The log shows "Live Mini App endpoint on http://127.0.0.1:8787". The bot sets the chat menu button to DeviceMesh. Optional: in BotFather, set the bot's Main Mini App to the same address with `?api=` (the address the menu button opens), so the bot profile shows "Launch app".
+5. Restart `devicemesh-bot run` or the service. The log shows "Live Mini App endpoint on http://127.0.0.1:8787". The bot sets the chat menu button to DeviceMesh, and its replies take the Open DeviceMesh keyboard button off the screen: that button opens the page without initData, so it could only use sendData, with Telegram's "Data from ..." note. Optional: in BotFather, set the bot's Main Mini App to the same address with `?api=` (the address the menu button opens), so the bot profile shows "Launch app".
 6. In Telegram, open the bot chat and tap the menu button. Open "Diagnostics": "live link" shows the address.
 
 To turn live mode off: remove `api_listen` and `api_url`, restart the bot (the menu button goes back to Telegram's default; with no `miniapp_url` either, to the command list), then run `tailscale funnel reset`.

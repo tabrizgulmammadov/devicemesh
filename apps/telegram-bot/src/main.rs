@@ -53,6 +53,9 @@ fn now_ms() -> u64 {
 /// The buttons for a reply. Each reply carries a fresh Mini App button, so its snapshot
 /// is never older than the last reply.
 fn buttons(config: &Config, bot: &Bot, keys: &Keys) -> Option<serde_json::Value> {
+    if config.miniapp_url.is_some() && config.api_url.is_some() {
+        return Some(telegram::live_markup(keys));
+    }
     let url = config
         .miniapp_url
         .as_deref()
@@ -61,7 +64,7 @@ fn buttons(config: &Config, bot: &Bot, keys: &Keys) -> Option<serde_json::Value>
 }
 
 /// The owner's chat menu button and command list (ADR 0030): with a Mini App page the chat
-/// shows only the page, from the menu button in live mode and from the keyboard button always.
+/// shows only the page: from the menu button in live mode, from the keyboard button otherwise.
 /// Without a page, the command list.
 async fn set_menu(tg: &Telegram, config: &Config, owner: i64) {
     let live = config

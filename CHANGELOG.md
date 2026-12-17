@@ -5,6 +5,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 ## [Unreleased]
 
 ### Changed
+- Live mode: the chat shows one DeviceMesh button, the menu button. Replies take the Open DeviceMesh keyboard button off the screen; it could only send with Telegram's "Data from ..." note.
 - Mini App: opened from the chat list or the bot profile, the page shows an "Open DeviceMesh in one tap" screen with an Add to Home Screen button (Telegram 8.0 and later) and where the devices are. It showed a warning box.
 - Mini App: with no viewer added, the Remote desktop part of a device shows the three steps to add one, and that the device needs remote desktop turned on. It showed one small grey line.
 

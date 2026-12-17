@@ -523,6 +523,21 @@ fn mini_app_runs_an_operation_and_the_snapshot_shows_its_outcome() {
 }
 
 #[test]
+fn live_mode_keeps_one_button() {
+    use devicemesh_bot::telegram::live_markup;
+    assert_eq!(
+        live_markup(&Keys::App),
+        serde_json::json!({ "remove_keyboard": true })
+    );
+    let m = live_markup(&Keys::Copy("dm1-abc".into()));
+    assert_eq!(m["inline_keyboard"][0][0]["copy_text"]["text"], "dm1-abc");
+    let m = live_markup(&Keys::Commands(vec!["/approve X".into()]));
+    let rows = m["keyboard"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0][0], serde_json::json!({ "text": "/approve X" }));
+}
+
+#[test]
 fn buttons_follow_the_reply() {
     use devicemesh_bot::telegram::markup;
     let base = "https://owner.github.io/devicemesh/#s=x";
