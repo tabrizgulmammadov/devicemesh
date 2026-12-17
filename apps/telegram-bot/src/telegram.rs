@@ -379,6 +379,14 @@ pub fn chat_menu<'a>(page: bool, live: Option<&'a str>) -> (MenuButton<'a>, bool
     }
 }
 
+/// The buttons for one reply in live mode (ADR 0021). The chat menu button opens the page with
+/// its live link. A keyboard button would open the same page without initData, so it could only
+/// use sendData, with Telegram's "Data from ..." note in the chat. Replies carry no such button
+/// and take one that an earlier reply left off the screen.
+pub fn live_markup(keys: &Keys) -> serde_json::Value {
+    markup(keys, None).unwrap_or_else(|| serde_json::json!({ "remove_keyboard": true }))
+}
+
 /// The buttons for one reply. `app_url`: the Mini App button (ADR 0011), on a reply keyboard.
 /// A message has one `reply_markup`, so the inline Copy button replaces the keyboard
 /// for that message; the keyboard from the earlier message stays on screen.
