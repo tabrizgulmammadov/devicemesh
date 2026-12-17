@@ -147,7 +147,7 @@ The bot checks each request: the `Origin` must be the `miniapp_url` origin, the 
 
 Setup on the bot host (the owner's steps; they need a Tailscale account):
 
-1. Install Tailscale 1.38.3 or later and sign in ([Tailscale Funnel](https://tailscale.com/docs/features/tailscale-funnel)).
+1. Install Tailscale 1.38.3 or later and sign in ([Tailscale Funnel](https://tailscale.com/docs/features/tailscale-funnel)). On macOS, Funnel needs the open source `tailscaled`, not the App Store or Standalone app ([macOS variants](https://tailscale.com/kb/1065/macos-variants)): `brew install --formula tailscale`, `sudo brew services start tailscale`, `sudo tailscale up`, and `sudo tailscale ...` for the commands below.
 2. In the Tailscale admin console, turn on MagicDNS and HTTPS certificates. The first `tailscale funnel` command asks to add the `funnel` node attribute to the policy if it is missing.
 3. Publish the bot port in the background, so it stays on after a restart:
    ```
