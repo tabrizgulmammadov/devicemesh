@@ -4,13 +4,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+## [0.1.6] - 2026-12-17
+
 ### Changed
 - Live mode: the chat shows one DeviceMesh button, the menu button. Replies take the Open DeviceMesh keyboard button off the screen; it could only send with Telegram's "Data from ..." note.
 - Mini App: opened from the chat list or the bot profile, the page shows an "Open DeviceMesh in one tap" screen with an Add to Home Screen button (Telegram 8.0 and later) and where the devices are. It showed a warning box.
 - Mini App: with no viewer added, the Remote desktop part of a device shows the three steps to add one, and that the device needs remote desktop turned on. It showed one small grey line.
 
 ### Fixed
-
 - Bot self-update and Telegram polling: a failed request says why (DNS, TLS, timeout, reset or refused), not only "error sending request".
 - Windows setup: the pair box on the last page has a one-line label again, and the page text says to send /pair first.
 
@@ -32,7 +33,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 - The chat shows only the Mini App (ADR 0030). With `miniapp_url` set, `/start` and any text that is not a command answer with one line and the Open DeviceMesh button, not the button menu. The owner's chat has no command list, and without live mode the menu button is Telegram's default. `/menu`, `/help` and the typed commands still work if the page is down. Telegram cannot open a Mini App by itself when the chat opens, so one tap on the button is still needed.
 
 ### Fixed
-
 - The Wayland desktop helper also takes RGBx and RGBA frames from the ScreenCast stream, not only BGRx and BGRA. `xdg-desktop-portal-wlr` on a GL renderer offers only RGBx (CI run of #182), so screen sharing from such a compositor failed with "unexpected format".
 - On Windows the consent dialog, the session indicator and the viewer open on a PC without a GPU driver. They draw with wgpu on Direct3D 12, which falls back to WARP (drawing on the CPU); before, they used OpenGL and failed with "egui_glow requires opengl 2.0+" (CI runner, #184). Linux (Mesa llvmpipe) and macOS already drew without a GPU. CI now opens both windows on Windows, Linux and macOS.
 
@@ -90,7 +90,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 - Linux desktop autostart: in a Wayland session (`XDG_SESSION_TYPE=wayland`) the autostart script now starts `/usr/bin/devicemesh-desktop-wayland`, with the same socket wait and upgrade loop as the X11 helper, when that program is installed and executable; without it a Wayland session is still skipped. The Linux packages ship that program (ADR 0028, step 5; see Added). The viewer has a message for the new end reason `NoPortal`: the Wayland desktop has no screen sharing portal for the mode (for example `control` on sway) or it did not start. The agent, the helper and the viewer should be updated together: an older viewer shows that the device sent a message it does not understand.
 
 ### Fixed
-
 - A network outage that spans an agent restart on the same boot is no longer lost. The agent keeps the time of the first failed STUN ask in `state.json`, so when the network returns it sends one `RECOVERED` (`network_outage`) with the length from that ask; before, the new process measured a new outage from its own first failed ask and often sent nothing. After a crash the start also sends `RECOVERED` (`agent_crash`) as before. A boot during the outage gives `BOOT` only. A stored start that the clock makes impossible (after now, or before the boot) is dropped. Older `state.json` files load unchanged (docs/EMAIL_INTEGRATION.md, "Network outage and agent restarts").
 - Remote desktop: the agent no longer breaks a session when viewer input arrives while a large frame from the helper is half read. It keeps partly read messages in a buffer.
 - Agent and bot: a disk that was full for a moment no longer leaves a journal that stops the next start with "damaged at line N". A full disk could take the first part of a journal line; the next record then followed the broken part, so `ops.jsonl`, `outbox.jsonl` or the bot's `journal.jsonl` was damaged in the middle. A failed write is now cut back, and the record is reported as not written.
@@ -104,7 +103,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 - The `/pair` message names the mailbox that the bot reads and the `devicemesh-pair` steps. The Mini App pairing banner shows when the bot last read the mailbox.
 
 ### Fixed
-
 - Windows `devicemesh-pair.ps1` gives a removed agent data folder its service rights again before pairing, and says so when the service stops right after it starts. Before, the service could not read its identity and stopped with no log.
 - `devicemesh-agent pair` signs in to the mail server first and stops with a clear message when the address or app password is wrong. Before, pairing finished and the service only logged "Mail not sent", so the bot never saw the device.
 - `devicemesh-bot init` and `set-mail-password` refuse a bot token or mail password that was not pasted whole. The Windows bot install script says to paste with a right click.
@@ -141,7 +139,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 - The source repository is public since 2026-12-14. Docs no longer call it private; CI billing is no longer an owner step; `devicemesh-releases` stays the update source (ADR 0024, Update).
 - Telegram Mini App redesign: filter tiles, device cards with the OS and last seen time, a details sheet, Telegram bottom buttons, and a note when the page was not opened from the chat button.
 
-[Unreleased]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.5...HEAD
+[Unreleased]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.6...HEAD
+[0.1.6]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.2...v0.1.3
