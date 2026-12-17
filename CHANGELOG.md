@@ -4,6 +4,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+### Added
+- The device's screen in the Mini App (ADR 0031): in live mode, View screen and Control open the screen inside the page, with touch, mouse and keyboard. No viewer app and no link.
+- Pairing a new device turns remote desktop on with consent `allow`, so the screen is ready after install. Turn it off with `devicemesh-remote-desktop off` before pairing, or untick "Allow remote desktop" in the Windows installer.
+- On macOS, the pair script, the bot's approval answer and the page say to turn on Screen Recording and Accessibility once.
+
+### Changed
+- The desktop helper sends up to 30 frames a second (was 15).
+
 ### Fixed
 - `devicemesh-remote-desktop` on macOS and Linux no longer prints "getcwd: cannot access parent directories" lines when it is run from a home folder.
 
