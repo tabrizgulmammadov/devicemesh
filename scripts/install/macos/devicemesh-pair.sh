@@ -86,3 +86,13 @@ echo "      devicemesh-agent is running."
 # The service sends the queued mail at start: for a new device, the signed pairing request.
 echo "[3/3] Sending the device mail..."
 wait_mail tail -n +$((seen + 1)) "$log"
+
+# Remote desktop is on after pairing (ADR 0031). macOS lets only the person at the Mac allow screen
+# capture and input, so open the page where they do it.
+if sudo -u $user cat "$data/config.toml" 2>/dev/null | grep -Eq '^[[:space:]]*remote_desktop[[:space:]]*=[[:space:]]*true'; then
+    echo "Remote desktop: in System Settings > Privacy & Security, turn on devicemesh-desktop under"
+    echo "Screen Recording and under Accessibility (add /usr/local/bin/devicemesh-desktop with + if it is missing)."
+    if [ -n "${SUDO_USER:-}" ]; then
+        sudo -u "$SUDO_USER" open "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture" 2>/dev/null || true
+    fi
+fi

@@ -4,7 +4,8 @@
 ; THIRD_PARTY_LICENSES.txt.
 ; Remote desktop (ADR 0026, ADR 0027): the agent starts devicemesh-desktop.exe in each session only when
 ; remote_desktop = true is in its config.toml. The viewer gets a Start menu entry and the devicemesh-view:// links.
-; The unticked option "Allow remote desktop" (/REMOTEDESKTOP=1 in silent mode) runs devicemesh-remote-desktop.ps1 on.
+; The option "Allow remote desktop", ticked by default (ADR 0031), runs devicemesh-remote-desktop.ps1 on -Consent allow;
+; unticked on a device that is not paired yet, it runs "off", so pairing keeps it off. /REMOTEDESKTOP=0 unticks it in silent mode.
 ; The install steps are in install-agent.ps1 (ADR 0016). Pairing is the last page; silent mode (/S) skips it.
 Unicode true
 ; LZMA is CPL-1.0; zlib keeps it out of the setup file (ADR 0017).
@@ -39,7 +40,7 @@ VIAddVersionKey "LegalCopyright" "MIT OR Apache-2.0"
 
 !define MUI_ICON "${ROOT}\assets\brand\devicemesh.ico"
 !define MUI_UNICON "${ROOT}\assets\brand\devicemesh.ico"
-!define MUI_WELCOMEPAGE_TEXT "Manage your own Windows, Linux and macOS devices from Telegram.$\r$\n$\r$\nThis setup installs the DeviceMesh agent as the service DeviceMeshAgent. The service starts after you pair this device.$\r$\n$\r$\nIt also installs the DeviceMesh viewer (Start menu) and the desktop helper, which runs only when remote desktop is turned on in the agent's settings."
+!define MUI_WELCOMEPAGE_TEXT "Manage your own Windows, Linux and macOS devices from Telegram.$\r$\n$\r$\nThis setup installs the DeviceMesh agent as the service DeviceMeshAgent. The service starts after you pair this device.$\r$\n$\r$\nIt also installs the desktop helper for remote desktop: the owner sees and controls this screen from the Telegram bot, and a notice shows on the screen during a session."
 ; A function, because MUI puts RUN_PARAMETERS in a double-quoted string and a quoted path splits it.
 !define MUI_FINISHPAGE_RUN
 !define MUI_FINISHPAGE_RUN_FUNCTION PairNow
@@ -51,7 +52,7 @@ VIAddVersionKey "LegalCopyright" "MIT OR Apache-2.0"
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_LICENSE "${ROOT}\target\pkg\LICENSE.txt"
 !define MUI_COMPONENTSPAGE_NODESC
-!define MUI_COMPONENTSPAGE_TEXT_TOP "Allow remote desktop lets the owner view or control this computer. It stays off unless you tick it, and the person at the screen is asked before each session."
+!define MUI_COMPONENTSPAGE_TEXT_TOP "Allow remote desktop lets the owner view and control this computer from the Telegram bot, also the lock and sign-in screens, without a question at the screen. Untick it to keep remote desktop off."
 !insertmacro MUI_PAGE_COMPONENTS
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
@@ -118,14 +119,29 @@ Section "DeviceMesh agent" SecAgent
     WriteRegDWORD HKLM "${KEY}" "NoRepair" 1
 SectionEnd
 
-; Unticked by default (ADR 0026): it turns remote desktop on, it never turns it off. The script writes
-; remote_desktop = true into config.toml (pairing keeps it) and runs the service as LocalSystem (ADR 0027).
-Section /o "Allow remote desktop" SecRemoteDesktop
+; Ticked by default (ADR 0031): installing is the one consent. The script writes remote_desktop = true and
+; remote_desktop_consent = "allow" into config.toml (pairing keeps them) and runs the service as LocalSystem (ADR 0027).
+Section "Allow remote desktop" SecRemoteDesktop
     ${DisableX64FSRedirection}
-    nsExec::ExecToLog '${PS} -File "$INSTDIR\devicemesh-remote-desktop.ps1" on'
+    nsExec::ExecToLog '${PS} -File "$INSTDIR\devicemesh-remote-desktop.ps1" on -Consent allow'
     Pop $0
     ${If} $0 != 0
         Abort "Turning on remote desktop failed (devicemesh-remote-desktop.ps1 exit code $0). See the details above."
+    ${EndIf}
+SectionEnd
+
+; Unticked on a device that is not paired yet: write "off", or pairing would turn it on (ADR 0031).
+; A paired device keeps its setting: an update never turns remote desktop off.
+; A hidden section, so it runs before the finish page can start pairing. $APPDATA is ProgramData: .onInit sets SetShellVarContext all.
+Section "-Remote desktop off" SecRemoteDesktopOff
+    ${IfNot} ${SectionIsSelected} ${SecRemoteDesktop}
+    ${AndIfNot} ${FileExists} "$APPDATA\DeviceMesh\agent\secret"
+        ${DisableX64FSRedirection}
+        nsExec::ExecToLog '${PS} -File "$INSTDIR\devicemesh-remote-desktop.ps1" off'
+        Pop $0
+        ${If} $0 != 0
+            Abort "Turning off remote desktop failed (devicemesh-remote-desktop.ps1 exit code $0). See the details above."
+        ${EndIf}
     ${EndIf}
 SectionEnd
 
@@ -139,13 +155,13 @@ Function .onInit
     SetRegView 64
     ; The Start menu entry is for every user.
     SetShellVarContext all
-    ; Silent mode has no components page: /REMOTEDESKTOP=1 ticks the option.
+    ; Silent mode has no components page: /REMOTEDESKTOP=0 unticks the option.
     ${GetParameters} $R0
     ClearErrors
     ${GetOptions} $R0 "/REMOTEDESKTOP=" $R1
     ${IfNot} ${Errors}
-    ${AndIf} $R1 == "1"
-        SectionSetFlags ${SecRemoteDesktop} ${SF_SELECTED}
+    ${AndIf} $R1 == "0"
+        SectionSetFlags ${SecRemoteDesktop} 0
     ${EndIf}
 FunctionEnd
 
