@@ -4,6 +4,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+### Fixed
+- `devicemesh-remote-desktop` on macOS and Linux no longer prints "getcwd: cannot access parent directories" lines when it is run from a home folder.
+
 ## [0.1.6] - 2026-12-17
 
 ### Changed
