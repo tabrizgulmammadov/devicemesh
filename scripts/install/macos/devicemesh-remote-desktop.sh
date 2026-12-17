@@ -6,6 +6,8 @@
 # every other line and the file's mode. Before pairing it writes only these lines; pairing keeps them.
 # "ask" (the default) asks the person at the screen before each session; "allow" does not.
 set -eu
+# The agent account cannot read the caller's folder; start there and the shell prints getcwd errors.
+cd /
 
 user=_devicemesh
 label=devicemesh.agent
