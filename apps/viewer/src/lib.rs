@@ -9,7 +9,7 @@
 pub mod config;
 pub mod keymap;
 pub mod note;
-pub mod session;
+pub use devicemesh_viewer_session as session;
 pub mod trust;
 
 /// The window's renderer. Windows: wgpu on Direct3D 12, which uses WARP (the CPU) when there is no

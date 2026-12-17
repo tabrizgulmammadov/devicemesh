@@ -14,6 +14,7 @@ categories = ["gui", "network-programming"]
 [dependencies]
 devicemesh-protocol = { version = "0.1.6", path = "../../crates/protocol" }
 devicemesh-store = { version = "0.1.6", path = "../../crates/store" }
+devicemesh-viewer-session = { version = "0.1.6", path = "../../crates/viewer-session" }
 # No default features: no wgpu, no bundled fonts (OFL and Ubuntu font licenses), no accesskit.
 # glow and winit load OpenGL, X11 and Wayland at run time, so no system packages at build time.
 # Text uses the fonts of the OS (`system_fonts`). No `clipboard`: on Windows it needs `clipboard-win`
