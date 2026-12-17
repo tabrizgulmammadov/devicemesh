@@ -1,0 +1,19 @@
+[package]
+name = "devicemesh-viewer-session"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "One DeviceMesh remote desktop session without a window: the viewer app and the bot's Mini App screen use it (ADR 0026, ADR 0031)."
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+devicemesh-protocol = { version = "0.1.6", path = "../protocol" }
+iroh = { version = "1.6.0", default-features = false, features = ["tls-aws-lc-rs"] }
+tokio = { version = "1.54.1", features = ["rt", "rt-multi-thread", "macros", "time", "sync", "io-util"] }
+zstd = { version = "0.14.5", default-features = false }
+
+[lints]
+workspace = true

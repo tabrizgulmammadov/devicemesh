@@ -28,7 +28,7 @@ pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 pub const MAX_SIDE: u16 = 8192;
 
 /// Read a link the owner pasted or the OS passed. The error is a sentence for the owner.
-/// This checks the form only; [`crate::trust::check_link`] also checks the signature.
+/// This checks the form only; `devicemesh_view::trust::check_link` also checks the signature.
 pub fn parse_link(text: &str) -> Result<SignedViewerLink, String> {
     let link = SignedViewerLink::parse(text).map_err(|e| {
         format!("This is not a DeviceMesh viewer link ({e}). Copy the whole link from the bot.")

@@ -280,3 +280,53 @@ body.native-buttons .toast { bottom: calc(var(--bottom) + 16px); }
 .hero-how { display: grid; gap: 6px; width: 100%; max-width: 420px; margin-top: 10px; padding: 14px 16px; text-align: left;
   background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); font-size: 14px; line-height: 1.5; }
 .hero-how p { margin: 0; }
+
+/* The device's screen (ADR 0031): a full-page view over everything else. */
+.screen {
+  position: fixed; inset: 0; z-index: 40;
+  display: grid; grid-template-rows: auto 1fr auto;
+  background: #000000; color: #f8fafc;
+  padding: calc(var(--top) + 8px) 0 var(--bottom);
+  animation: fade .16s var(--ease);
+}
+body.screen-open { padding: 0; }
+body.screen-open .bar { display: none; }
+.screen-top { display: flex; align-items: center; gap: 12px; padding: 0 12px 8px; }
+.screen-top .grow { flex: 1; min-width: 0; }
+.screen-top h2 { font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.screen-top .sub { margin: 0; font-size: 13px; color: #94a3b8; }
+.screen-top .btn { min-height: 40px; padding: 8px 12px; }
+.screen .btn { opacity: 1; pointer-events: auto; }
+.screen .btn.danger { background: rgb(220 38 38 / .22); color: #fca5a5; }
+.screen-stage { position: relative; min-height: 0; overflow: hidden; display: grid; place-items: center; }
+#screen-canvas {
+  display: block; width: 100%; height: 100%;
+  object-fit: contain; image-rendering: auto;
+  touch-action: none; -webkit-user-select: none; user-select: none;
+}
+#screen-canvas.control { cursor: none; }
+.screen-over {
+  position: absolute; inset: 0; pointer-events: none;
+  display: grid; place-content: center; justify-items: center; gap: 12px; padding: 24px;
+}
+.screen-over > * { pointer-events: auto; }
+.screen-status {
+  margin: 0; max-width: 520px; padding: 10px 14px; border-radius: 12px;
+  background: rgb(15 23 42 / .82); color: #e2e8f0; font-size: 14px; text-align: center; line-height: 1.45;
+}
+.screen-status.error { color: #fecaca; }
+.screen-keys {
+  display: flex; gap: 6px; overflow-x: auto; padding: 8px 12px;
+  background: rgb(15 23 42 / .92); scrollbar-width: none;
+}
+.screen-keys::-webkit-scrollbar { display: none; }
+.key {
+  flex: 0 0 auto; display: grid; place-items: center;
+  min-width: 44px; min-height: 44px; padding: 0 12px; border: 0; border-radius: 10px;
+  background: rgb(148 163 184 / .2); color: #f8fafc; font: inherit; font-size: 14px; font-weight: 600; cursor: pointer;
+}
+.key:active { background: rgb(148 163 184 / .4); }
+/* Takes the phone keyboard's text; it stays on the page but out of sight. */
+.screen-type { position: absolute; left: 0; bottom: 0; width: 1px; height: 1px; opacity: 0; border: 0; padding: 0; font-size: 16px; }
+.desk-note { margin: 4px 0 0; font-size: 13px; line-height: 1.5; color: var(--hint); }
+body.screen-open .toast { z-index: 50; bottom: calc(var(--bottom) + 72px); }

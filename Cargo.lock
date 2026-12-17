@@ -1269,6 +1269,7 @@ dependencies = [
  "devicemesh-protocol",
  "devicemesh-release",
  "devicemesh-store",
+ "devicemesh-viewer-session",
  "form_urlencoded",
  "futures-util",
  "getrandom 0.4.3",
@@ -1276,6 +1277,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "image",
  "iroh",
  "iroh-relay",
  "reqwest",
@@ -1360,12 +1362,23 @@ dependencies = [
  "devicemesh-macurl",
  "devicemesh-protocol",
  "devicemesh-store",
+ "devicemesh-viewer-session",
  "eframe",
  "iroh",
  "serde",
  "tokio",
  "wgpu",
  "winit",
+ "zstd",
+]
+
+[[package]]
+name = "devicemesh-viewer-session"
+version = "0.1.6"
+dependencies = [
+ "devicemesh-protocol",
+ "iroh",
+ "tokio",
  "zstd",
 ]
 
@@ -2789,6 +2802,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]

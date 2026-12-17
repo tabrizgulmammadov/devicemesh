@@ -54,10 +54,21 @@ try {
         }
     }
     Write-Host "[2/3] Starting $Name..."
-    & sc.exe config $Name start= auto | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "sc.exe config failed ($LASTEXITCODE)." }
     $since = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     $wasRunning = (Get-Service -Name $Name).Status -eq "Running"
+    # Pairing turns remote desktop on (ADR 0031), which needs the service as LocalSystem (ADR 0027).
+    # install-agent.ps1 -NoPair sets the account from config.toml, the same as devicemesh-remote-desktop.ps1.
+    $config = Join-Path $DataDir "config.toml"
+    $remoteDesktop = (Test-Path $config) -and
+        [bool](Select-String -CaseSensitive -Path $config -Pattern '^\s*remote_desktop\s*=\s*true\s*(#.*)?$')
+    $account = (Get-CimInstance Win32_Service -Filter "Name='$Name'").StartName
+    if ($remoteDesktop -and $account -ne "LocalSystem") {
+        & (Join-Path $PSHOME "powershell.exe") -NoProfile -ExecutionPolicy Bypass `
+            -File (Join-Path $PSScriptRoot "install-agent.ps1") -NoPair
+        if ($LASTEXITCODE -ne 0) { throw "install-agent.ps1 -NoPair failed ($LASTEXITCODE)." }
+    }
+    & sc.exe config $Name start= auto | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "sc.exe config failed ($LASTEXITCODE)." }
     if (-not $wasRunning) { Start-Service -Name $Name }
     Start-Sleep -Seconds 5
     if ((Get-Service -Name $Name).Status -eq "Stopped") {

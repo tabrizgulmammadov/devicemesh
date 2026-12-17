@@ -4,10 +4,11 @@ use devicemesh_bot::live;
 use devicemesh_bot::mail::{self, MailOutcome};
 use devicemesh_bot::outbox::{self, Outbox};
 use devicemesh_bot::registry::Outcome;
+use devicemesh_bot::screen::WebScreen;
 use devicemesh_bot::selfupdate;
 use devicemesh_bot::telegram::{self, Telegram};
 use devicemesh_bot::{
-    Bot, BotError, Config, InitInput, Keys, Live, Paths, Secret, default_dir,
+    Bot, BotError, Config, InitInput, Keys, Live, Paths, Secret, WebEvent, default_dir,
     finish_controller_key, finish_controller_key_in_run, init, load, rebind_owner,
     rotate_controller_key, set_mail_password,
 };
@@ -131,6 +132,7 @@ async fn answer_live(
     secret: &Secret,
     bot: &mut Bot,
     outbox: &mut Outbox,
+    web: Option<&Arc<WebScreen>>,
     call: live::Call,
 ) -> Result<(), BotError> {
     let (status, body) =
@@ -141,6 +143,7 @@ async fn answer_live(
             }
             Live::Done {
                 text,
+                screen,
                 chat,
                 snapshot,
             } => {
@@ -148,9 +151,14 @@ async fn answer_live(
                 if let Some(reply) = chat {
                     queue_reply(tg, config, bot, outbox, reply, keys).await;
                 }
+                // The grant went out: the page streams the screen with this token (ADR 0031).
+                let token = match (screen, web) {
+                    (Some(id), Some(web)) => Some(web.begin(id)?),
+                    _ => None,
+                };
                 (
                     200,
-                    serde_json::json!({ "ok": true, "text": text, "s": snapshot }),
+                    serde_json::json!({ "ok": true, "text": text, "s": snapshot, "tk": token }),
                 )
             }
         };
@@ -652,17 +660,23 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
     let (done_tx, mut done_rx) = tokio::sync::mpsc::unbounded_channel();
     let done_tx: Done = done_tx;
     let (api_tx, mut api_rx) = tokio::sync::mpsc::channel::<live::Call>(16);
+    let mut web = None;
     if let (Some(addr), Some(base)) = (config.api_listen, config.miniapp_url.as_deref()) {
         let listener = live::bind(addr)
             .await
             .map_err(|e| format!("Mini App endpoint on {addr}: {e}"))?;
         let origin = live::origin_of(base).ok_or("miniapp_url has no origin")?;
+        // The screen in the Mini App (ADR 0031): the bot is the viewer, with a key in memory only.
+        let screen = WebScreen::new(tokio::runtime::Handle::current())?;
+        bot.web_viewer = Some(screen.viewer_key());
         tokio::spawn(live::serve(
             listener,
             origin,
             secret.bot_token.clone(),
             api_tx.clone(),
+            screen.clone(),
         ));
+        web = Some(screen);
         devicemesh_store::log_line!(
             "Live Mini App endpoint on http://{addr}; Tailscale Funnel publishes it."
         );
@@ -729,7 +743,7 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
                 continue;
             }
             Some(call) = api_rx.recv() => {
-                answer_live(&tg, &config, &secret, &mut bot, &mut outbox, call).await?;
+                answer_live(&tg, &config, &secret, &mut bot, &mut outbox, web.as_ref(), call).await?;
                 send_all(&tg, &config, &mut bot, &mut outbox).await?;
                 delete_closed_codes(&tg, &mut bot).await;
                 start_dials(&mut bot, &controllers, &done_tx);
@@ -741,6 +755,13 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
                     None => None,
                 };
                 let text = bot.finish_dial(&d, result, now_ms())?;
+                for event in bot.take_web_events() {
+                    match (event, web.as_ref()) {
+                        (WebEvent::Granted(link), Some(w)) => w.granted(&link),
+                        (WebEvent::Failed(id, why), Some(w)) => w.failed(id, why),
+                        _ => {}
+                    }
+                }
                 // Empty: a version check that found nothing new (ADR 0024).
                 if text.is_empty() {
                 } else if bot.awaits_result(d.command_id) {

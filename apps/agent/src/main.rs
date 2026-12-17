@@ -272,6 +272,10 @@ fn run(mut args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             println!(
                 "This must match the controller fingerprint that the bot host printed. If not, revoke this device."
             );
+            let (_, config) = load(&paths)?;
+            for line in remote_desktop_lines(&config) {
+                println!("{line}");
+            }
             Ok(())
         }
         Some("send") => {
@@ -327,4 +331,25 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// What pairing tells the person at the device about remote desktop (ADR 0031).
+fn remote_desktop_lines(config: &devicemesh_agent::Config) -> Vec<&'static str> {
+    if !config.remote_desktop {
+        return vec!["Remote desktop: off. Turn it on with devicemesh-remote-desktop on."];
+    }
+    let mut lines = vec![
+        if config.remote_desktop_consent == devicemesh_protocol::Consent::Allow {
+            "Remote desktop: on. The owner can view and control this screen from the Telegram bot; a notice shows on the screen during a session."
+        } else {
+            "Remote desktop: on. The person at the screen is asked before each session."
+        },
+        "Turn it off with devicemesh-remote-desktop off.",
+    ];
+    if cfg!(target_os = "macos") {
+        lines.push(
+            "macOS: once, in System Settings > Privacy & Security, turn on devicemesh-desktop under Screen Recording and under Accessibility (add /usr/local/bin/devicemesh-desktop with + if it is not listed). Without them the screen stays black and input does nothing.",
+        );
+    }
+    lines
 }

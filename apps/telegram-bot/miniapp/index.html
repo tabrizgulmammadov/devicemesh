@@ -37,6 +37,7 @@
   <symbol id="i-screen" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4M10 8l4 2-4 2z"/></symbol>
   <symbol id="i-pointer" viewBox="0 0 24 24"><path d="M5 3l14 7-6 2-2 6z"/></symbol>
   <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></symbol>
+  <symbol id="i-keyboard" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8"/></symbol>
   <symbol id="i-device" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></symbol>
 </svg>
 
@@ -146,6 +147,8 @@
     <h3>Remote desktop</h3>
     <label id="sheet-viewer-row" class="vpick" hidden>Viewer <select id="sheet-viewer"></select></label>
     <div id="sheet-desk-ops" class="ops"></div>
+    <p id="sheet-desk-live" class="sub" hidden>The screen opens here. A notice shows on the device while you watch or control it.</p>
+    <p id="sheet-desk-mac" class="desk-note" hidden><b>Mac:</b> once, in System Settings &gt; Privacy &amp; Security, turn on <b>devicemesh-desktop</b> under Screen Recording and under Accessibility. Without them the screen stays black and input does nothing.</p>
     <div id="sheet-desk-none" class="desk-none" hidden>
       <p><b>No viewer yet.</b> View screen and Control show here once you add the computer you connect from.</p>
       <ol>
@@ -161,6 +164,37 @@
   <p class="hint hint-live">The answer shows here and in the chat.</p>
 </section>
 
+<!-- ADR 0031: the device's screen, in live mode. -->
+<section id="screen" class="screen" role="dialog" aria-modal="true" aria-labelledby="screen-title" hidden>
+  <div class="screen-top">
+    <div class="grow">
+      <h2 id="screen-title"></h2>
+      <p id="screen-mode" class="sub"></p>
+    </div>
+    <button id="screen-stop" class="btn danger" type="button"><svg class="ic" aria-hidden="true"><use href="#i-stop"/></svg>Stop</button>
+  </div>
+  <div class="screen-stage">
+    <canvas id="screen-canvas" width="16" height="9" aria-label="The device's screen"></canvas>
+    <div class="screen-over">
+      <p id="screen-status" class="screen-status" role="status" hidden></p>
+      <button id="screen-retry" class="btn primary" type="button" hidden>Open again</button>
+    </div>
+  </div>
+  <div id="screen-keys" class="screen-keys" hidden>
+    <button id="screen-kbd" class="key" type="button" aria-label="Type"><svg class="ic" aria-hidden="true"><use href="#i-keyboard"/></svg></button>
+    <button class="key" type="button" data-hid="41">Esc</button>
+    <button class="key" type="button" data-hid="43">Tab</button>
+    <button class="key" type="button" data-hid="42" aria-label="Backspace">&#9003;</button>
+    <button class="key" type="button" data-hid="40">Enter</button>
+    <button class="key" type="button" data-hid="80" aria-label="Left">&#8592;</button>
+    <button class="key" type="button" data-hid="82" aria-label="Up">&#8593;</button>
+    <button class="key" type="button" data-hid="81" aria-label="Down">&#8595;</button>
+    <button class="key" type="button" data-hid="79" aria-label="Right">&#8594;</button>
+  </div>
+  <input id="screen-type" class="screen-type" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="Type on the device">
+</section>
+
 <script src="app.js"></script>
+<script src="screen.js"></script>
 </body>
 </html>

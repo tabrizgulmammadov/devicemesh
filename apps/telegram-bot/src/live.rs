@@ -8,13 +8,15 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use hmac::{KeyInit, Mac};
-use http_body_util::{BodyExt, Full, Limited};
-use hyper::body::{Bytes, Incoming};
+use http_body_util::{BodyExt, Full, Limited, combinators::BoxBody};
+use hyper::body::{Body, Bytes, Frame, Incoming};
 use hyper::header::{self, HeaderValue};
 use hyper::{Method, Request, Response, StatusCode};
 use serde::Deserialize;
 use tokio::net::TcpListener;
 use tokio::sync::{Semaphore, mpsc, oneshot};
+
+use crate::screen::{self, WebScreen};
 
 type HmacSha256 = hmac::Hmac<sha2::Sha256>;
 
@@ -26,8 +28,14 @@ pub const MAX_AGE_SECS: u64 = 3600;
 pub const MAX_BODY: usize = 8192;
 /// Requests per minute for the whole endpoint. The page sends a few per action.
 pub const RATE_PER_MINUTE: u32 = 60;
+/// Screen requests per minute (ADR 0031): the page posts input about 30 times a second.
+pub const SCREEN_RATE_PER_MINUTE: u32 = 2400;
 /// Connections served at the same time.
 const MAX_CONNECTIONS: usize = 32;
+/// A request that streams no screen ends after this.
+const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+/// A screen stream ends after this; the grant behind it lasts 10 minutes.
+const STREAM_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum InitDataError {
@@ -184,18 +192,106 @@ pub struct Call {
 struct Window {
     start: Instant,
     count: u32,
+    limit: u32,
 }
 
 impl Window {
+    fn new(limit: u32) -> Self {
+        Self {
+            start: Instant::now(),
+            count: 0,
+            limit,
+        }
+    }
+
     fn allow(&mut self, now: Instant) -> bool {
         if now.duration_since(self.start) >= Duration::from_secs(60) {
             self.start = now;
             self.count = 0;
         }
         self.count += 1;
-        self.count <= RATE_PER_MINUTE
+        self.count <= self.limit
     }
 }
+
+/// The two windows: one for chat actions, one for screen requests.
+struct Windows {
+    calls: Mutex<Window>,
+    screen: Mutex<Window>,
+}
+
+impl Windows {
+    fn allow(&self, screen: bool) -> bool {
+        let w = if screen { &self.screen } else { &self.calls };
+        w.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .allow(Instant::now())
+    }
+}
+
+/// A screen request from the page (ADR 0031). The token is the one that the `screen`
+/// action returned; it is the only way to the session.
+#[derive(Debug, PartialEq, Eq)]
+enum ScreenCall {
+    /// `{"v":2,"op":"screenstream","tk":"...","w":1280}`: the picture stream.
+    Stream(String, u16),
+    /// `{"v":2,"op":"screeninput","tk":"...","e":[...]}`: input events.
+    Input(String, Vec<screen::Event>),
+    /// `{"v":2,"op":"screenstop","tk":"..."}`: end the session.
+    Stop(String),
+}
+
+impl ScreenCall {
+    /// None: not a screen request; the main loop answers it.
+    fn parse(action: &str) -> Option<Result<Self, ()>> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            v: u32,
+            op: String,
+            tk: String,
+            w: Option<u16>,
+            e: Option<serde_json::Value>,
+        }
+        let head: serde_json::Value = serde_json::from_str(action).ok()?;
+        let op = head.get("op")?.as_str()?;
+        if !matches!(op, "screenstream" | "screeninput" | "screenstop") {
+            return None;
+        }
+        let Ok(w) = serde_json::from_value::<Wire>(head) else {
+            return Some(Err(()));
+        };
+        let token_ok = w.tk.len() == 64 && w.tk.bytes().all(|c| c.is_ascii_hexdigit());
+        if w.v != 2 || !token_ok {
+            return Some(Err(()));
+        }
+        Some(match (w.op.as_str(), w.w, w.e) {
+            ("screenstream", Some(width), None) => Ok(Self::Stream(w.tk, width)),
+            ("screeninput", None, Some(e)) => screen::parse_events(&e)
+                .map(|e| Self::Input(w.tk, e))
+                .ok_or(()),
+            ("screenstop", None, None) => Ok(Self::Stop(w.tk)),
+            _ => Err(()),
+        })
+    }
+}
+
+/// The picture stream as a response body.
+struct StreamBody(mpsc::Receiver<Bytes>);
+
+impl Body for StreamBody {
+    type Data = Bytes;
+    type Error = Infallible;
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<Frame<Bytes>, Infallible>>> {
+        self.0.poll_recv(cx).map(|b| b.map(|b| Ok(Frame::data(b))))
+    }
+}
+
+type Answer = Response<BoxBody<Bytes, Infallible>>;
 
 /// Bind the endpoint. Only a loopback address: Tailscale Funnel proxies to 127.0.0.1.
 pub async fn bind(addr: SocketAddr) -> std::io::Result<TcpListener> {
@@ -214,16 +310,17 @@ pub async fn serve(
     origin: String,
     bot_token: String,
     calls: mpsc::Sender<Call>,
+    screen: Arc<WebScreen>,
 ) {
     let Ok(origin) = HeaderValue::from_str(&origin) else {
         return;
     };
     let bot_token: Arc<str> = bot_token.into();
     let gate = Arc::new(Semaphore::new(MAX_CONNECTIONS));
-    let window = Arc::new(Mutex::new(Window {
-        start: Instant::now(),
-        count: 0,
-    }));
+    let window = Arc::new(Windows {
+        calls: Mutex::new(Window::new(RATE_PER_MINUTE)),
+        screen: Mutex::new(Window::new(SCREEN_RATE_PER_MINUTE)),
+    });
     loop {
         let stream = match listener.accept().await {
             Ok((s, _)) => s,
@@ -237,11 +334,12 @@ pub async fn serve(
         let Ok(permit) = gate.clone().try_acquire_owned() else {
             continue;
         };
-        let (origin, token, calls, window) = (
+        let (origin, token, calls, window, screen) = (
             origin.clone(),
             bot_token.clone(),
             calls.clone(),
             window.clone(),
+            screen.clone(),
         );
         tokio::spawn(async move {
             let service = hyper::service::service_fn(move |req| {
@@ -251,6 +349,7 @@ pub async fn serve(
                     token.clone(),
                     calls.clone(),
                     window.clone(),
+                    screen.clone(),
                 )
             });
             let conn = hyper::server::conn::http1::Builder::new()
@@ -258,7 +357,8 @@ pub async fn serve(
                 .header_read_timeout(Duration::from_secs(10))
                 .keep_alive(false)
                 .serve_connection(hyper_util::rt::TokioIo::new(stream), service);
-            let _ = tokio::time::timeout(Duration::from_secs(30), conn).await;
+            // Each request bounds its own wait (CALL_TIMEOUT); a screen stream ends by itself.
+            let _ = tokio::time::timeout(STREAM_TIMEOUT, conn).await;
             drop(permit);
         });
     }
@@ -269,20 +369,25 @@ async fn handle(
     origin: HeaderValue,
     bot_token: Arc<str>,
     calls: mpsc::Sender<Call>,
-    window: Arc<Mutex<Window>>,
-) -> Result<Response<Full<Bytes>>, Infallible> {
-    let answer = |status: u16, body: String| {
-        let mut r = Response::new(Full::new(Bytes::from(body)));
+    window: Arc<Windows>,
+    screen: Arc<WebScreen>,
+) -> Result<Answer, Infallible> {
+    let reply = |status: u16, body: BoxBody<Bytes, Infallible>, kind: &'static str| {
+        let mut r = Response::new(body);
         *r.status_mut() = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST);
         let h = r.headers_mut();
-        h.insert(
-            header::CONTENT_TYPE,
-            HeaderValue::from_static("application/json"),
-        );
+        h.insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
         h.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin.clone());
         h.insert(header::VARY, HeaderValue::from_static("Origin"));
         h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
         Ok(r)
+    };
+    let answer = |status: u16, body: String| {
+        reply(
+            status,
+            Full::new(Bytes::from(body)).boxed(),
+            "application/json",
+        )
     };
     let error = |text: &str| serde_json::json!({ "ok": false, "error": text }).to_string();
     // A browser always sends Origin on a cross-origin POST. Other sites' pages get nothing.
@@ -292,8 +397,9 @@ async fn handle(
     if req.method() != Method::POST || req.uri().path() != "/v1" {
         return answer(404, error("not found"));
     }
-    let Ok(body) = Limited::new(req.into_body(), MAX_BODY).collect().await else {
-        return answer(413, error("request too large"));
+    let body = Limited::new(req.into_body(), MAX_BODY).collect();
+    let Ok(Ok(body)) = tokio::time::timeout(Duration::from_secs(10), body).await else {
+        return answer(413, error("request too large or too slow"));
     };
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -310,14 +416,36 @@ async fn handle(
     if let Err(e) = verify_init_data(&wire.init_data, &bot_token, now_ms) {
         return answer(401, error(&e.to_string()));
     }
+    let screen_call = ScreenCall::parse(&wire.action);
     // Count only requests that Telegram signed, so others cannot use up the owner's limit
     // (audit L5). Bad requests cost one HMAC; the connection cap bounds them.
-    let allowed = window
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .allow(Instant::now());
-    if !allowed {
+    if !window.allow(screen_call.is_some()) {
         return answer(429, error("too many requests; wait a minute"));
+    }
+    // Screen requests skip the main loop: the token came from an owner request (ADR 0031).
+    match screen_call {
+        None => {}
+        Some(Err(())) => return answer(400, error("bad screen request")),
+        Some(Ok(ScreenCall::Stream(token, width))) => {
+            let Some(rx) = screen.stream(&token, width) else {
+                return answer(410, error("this screen session ended; open it again"));
+            };
+            return reply(
+                200,
+                BodyExt::boxed(StreamBody(rx)),
+                "application/octet-stream",
+            );
+        }
+        Some(Ok(ScreenCall::Input(token, events))) => {
+            return match screen.input(&token, &events) {
+                Ok(()) => answer(200, serde_json::json!({ "ok": true }).to_string()),
+                Err(why) => answer(409, error(why)),
+            };
+        }
+        Some(Ok(ScreenCall::Stop(token))) => {
+            screen.stop(&token);
+            return answer(200, serde_json::json!({ "ok": true }).to_string());
+        }
     }
     let (tx, rx) = oneshot::channel();
     let call = Call {
@@ -328,9 +456,10 @@ async fn handle(
     if calls.try_send(call).is_err() {
         return answer(503, error("the bot is busy; try again"));
     }
-    match rx.await {
-        Ok((status, body)) => answer(status, body),
-        Err(_) => answer(503, error("the bot stopped")),
+    match tokio::time::timeout(CALL_TIMEOUT, rx).await {
+        Ok(Ok((status, body))) => answer(status, body),
+        Ok(Err(_)) => answer(503, error("the bot stopped")),
+        Err(_) => answer(504, error("the bot took too long; try again")),
     }
 }
 
@@ -384,12 +513,52 @@ mod tests {
     #[test]
     fn window_allows_the_rate_and_resets_after_a_minute() {
         let t = Instant::now();
-        let mut w = Window { start: t, count: 0 };
+        let mut w = Window::new(RATE_PER_MINUTE);
+        w.start = t;
         for _ in 0..RATE_PER_MINUTE {
             assert!(w.allow(t));
         }
         assert!(!w.allow(t));
         assert!(w.allow(t + Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn screen_requests_are_parsed_and_others_go_to_the_main_loop() {
+        let tk = "ab".repeat(32);
+        assert_eq!(ScreenCall::parse(r#"{"v":2,"op":"devices"}"#), None);
+        assert_eq!(ScreenCall::parse("not json"), None);
+        assert_eq!(
+            ScreenCall::parse(&format!(
+                r#"{{"v":2,"op":"screenstream","tk":"{tk}","w":1280}}"#
+            )),
+            Some(Ok(ScreenCall::Stream(tk.clone(), 1280)))
+        );
+        assert_eq!(
+            ScreenCall::parse(&format!(r#"{{"v":2,"op":"screenstop","tk":"{tk}"}}"#)),
+            Some(Ok(ScreenCall::Stop(tk.clone())))
+        );
+        assert_eq!(
+            ScreenCall::parse(&format!(
+                r#"{{"v":2,"op":"screeninput","tk":"{tk}","e":[["m",3,4]]}}"#
+            )),
+            Some(Ok(ScreenCall::Input(
+                tk.clone(),
+                vec![screen::Event::Move(3, 4)]
+            )))
+        );
+        // A short token, an extra field, a missing width: refused, not passed on.
+        assert_eq!(
+            ScreenCall::parse(r#"{"v":2,"op":"screenstop","tk":"ab"}"#),
+            Some(Err(()))
+        );
+        assert_eq!(
+            ScreenCall::parse(&format!(r#"{{"v":2,"op":"screenstop","tk":"{tk}","x":1}}"#)),
+            Some(Err(()))
+        );
+        assert_eq!(
+            ScreenCall::parse(&format!(r#"{{"v":2,"op":"screenstream","tk":"{tk}"}}"#)),
+            Some(Err(()))
+        );
     }
 
     #[test]

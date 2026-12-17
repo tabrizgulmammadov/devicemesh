@@ -164,6 +164,7 @@ fn the_owner_gets_a_fresh_list_and_a_pairing_code_from_the_live_page() {
         text,
         chat,
         snapshot,
+        ..
     } = bot
         .live(TOKEN, &data, r#"{"v":2,"op":"devices"}"#, NOW)
         .unwrap()
@@ -180,6 +181,7 @@ fn the_owner_gets_a_fresh_list_and_a_pairing_code_from_the_live_page() {
         text,
         chat,
         snapshot,
+        ..
     } = bot
         .live(TOKEN, &data, r#"{"v":2,"op":"pair"}"#, NOW)
         .unwrap()
@@ -233,10 +235,24 @@ fn post(origin: &str, path: &str, body: &str) -> String {
 
 /// An endpoint whose main loop answers each call with its action.
 async fn endpoint() -> std::net::SocketAddr {
+    endpoint_with_screen().await.0
+}
+
+async fn endpoint_with_screen() -> (
+    std::net::SocketAddr,
+    std::sync::Arc<devicemesh_bot::screen::WebScreen>,
+) {
     let listener = live::bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
     let addr = listener.local_addr().unwrap();
     let (tx, mut rx) = tokio::sync::mpsc::channel::<live::Call>(4);
-    tokio::spawn(live::serve(listener, ORIGIN.into(), TOKEN.into(), tx));
+    let screen = devicemesh_bot::screen::WebScreen::new(tokio::runtime::Handle::current()).unwrap();
+    tokio::spawn(live::serve(
+        listener,
+        ORIGIN.into(),
+        TOKEN.into(),
+        tx,
+        screen.clone(),
+    ));
     tokio::spawn(async move {
         while let Some(call) = rx.recv().await {
             let body =
@@ -244,7 +260,7 @@ async fn endpoint() -> std::net::SocketAddr {
             let _ = call.answer.send((200, body.to_string()));
         }
     });
-    addr
+    (addr, screen)
 }
 
 /// A page request body with initData that Telegram signed just now.
@@ -314,6 +330,87 @@ async fn requests_without_valid_init_data_do_not_use_up_the_rate_limit() {
     }
     let over = http(addr, post(ORIGIN, "/v1", &page_body(TOKEN, "x"))).await;
     assert!(over.starts_with("HTTP/1.1 429"), "{over}");
+}
+
+#[tokio::test]
+async fn the_screen_streams_only_with_the_token_of_the_owner_request() {
+    let (addr, screen) = endpoint_with_screen().await;
+    let device = devicemesh_protocol::DeviceId::new();
+    let token = screen.begin(device).unwrap();
+    let wrong = "cd".repeat(32);
+    let stream = |tk: &str| {
+        page_body(
+            TOKEN,
+            &format!(r#"{{"v":2,"op":"screenstream","tk":"{tk}","w":1280}}"#),
+        )
+    };
+    let gone = http(addr, post(ORIGIN, "/v1", &stream(&wrong))).await;
+    assert!(gone.starts_with("HTTP/1.1 410"), "{gone}");
+    let bad = http(
+        addr,
+        post(
+            ORIGIN,
+            "/v1",
+            &page_body(TOKEN, r#"{"v":2,"op":"screenstop","tk":"x"}"#),
+        ),
+    )
+    .await;
+    assert!(bad.starts_with("HTTP/1.1 400"), "{bad}");
+    // Not connected yet: input is refused, the stream says it asks the device.
+    let input = http(
+        addr,
+        post(
+            ORIGIN,
+            "/v1",
+            &page_body(
+                TOKEN,
+                &format!(r#"{{"v":2,"op":"screeninput","tk":"{token}","e":[["m",1,1]]}}"#),
+            ),
+        ),
+    )
+    .await;
+    assert!(input.starts_with("HTTP/1.1 409"), "{input}");
+
+    let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+    s.write_all(post(ORIGIN, "/v1", &stream(&token)).as_bytes())
+        .await
+        .unwrap();
+    let mut buf = vec![0u8; 4096];
+    let mut got = Vec::new();
+    while !String::from_utf8_lossy(&got).contains("Asking the device") {
+        let n = tokio::time::timeout(std::time::Duration::from_secs(5), s.read(&mut buf))
+            .await
+            .expect("the stream sends its status at once")
+            .unwrap();
+        assert!(n > 0, "{}", String::from_utf8_lossy(&got));
+        got.extend_from_slice(&buf[..n]);
+    }
+    let head = String::from_utf8_lossy(&got);
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    assert!(head.contains("application/octet-stream"), "{head}");
+
+    // Stop ends the stream: the page gets the end and the connection closes.
+    let stop = http(
+        addr,
+        post(
+            ORIGIN,
+            "/v1",
+            &page_body(
+                TOKEN,
+                &format!(r#"{{"v":2,"op":"screenstop","tk":"{token}"}}"#),
+            ),
+        ),
+    )
+    .await;
+    assert!(stop.starts_with("HTTP/1.1 200"), "{stop}");
+    let rest = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let mut rest = Vec::new();
+        s.read_to_end(&mut rest).await.unwrap();
+        rest
+    })
+    .await
+    .expect("the stream ends after stop");
+    assert!(String::from_utf8_lossy(&rest).contains("ended"));
 }
 
 #[tokio::test]

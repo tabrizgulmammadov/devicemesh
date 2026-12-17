@@ -211,9 +211,18 @@ fn remote_desktop_consent_is_ask_unless_config_toml_says_allow() {
     let paths = Paths::new(temp_dir());
     let text = code().encode();
     pair(&paths, input(&text)).unwrap();
-    // Pairing writes no consent line, and a missing line means "ask".
-    let original = std::fs::read_to_string(paths.config()).unwrap();
-    assert!(!original.contains("remote_desktop_consent"));
+    // Pairing writes "allow" (ADR 0031); a file without the line, from an older pairing, asks.
+    let paired = std::fs::read_to_string(paths.config()).unwrap();
+    assert!(
+        paired.contains("remote_desktop_consent = \"allow\""),
+        "{paired}"
+    );
+    let original: String = paired
+        .lines()
+        .filter(|l| !l.starts_with("remote_desktop_consent"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    std::fs::write(paths.config(), &original).unwrap();
     assert_eq!(load(&paths).unwrap().1.remote_desktop_consent, Consent::Ask);
 
     for (line, want) in [
@@ -254,8 +263,17 @@ fn pairing_keeps_the_remote_desktop_lines_written_before_it() {
     assert!(pair(&paths, input(&text)).is_err());
     assert!(!paths.secret().exists());
 
-    // Without a file, remote desktop stays off.
+    // Without a file, pairing turns remote desktop on without a dialog (ADR 0031).
     let paths = Paths::new(temp_dir());
+    pair(&paths, input(&text)).unwrap();
+    let config = load(&paths).unwrap().1;
+    assert!(config.remote_desktop);
+    assert_eq!(config.remote_desktop_consent, Consent::Allow);
+
+    // "devicemesh-remote-desktop off" before pairing keeps it off.
+    let paths = Paths::new(temp_dir());
+    std::fs::create_dir_all(&paths.dir).unwrap();
+    std::fs::write(paths.config(), "remote_desktop = false\n").unwrap();
     pair(&paths, input(&text)).unwrap();
     let config = load(&paths).unwrap().1;
     assert!(!config.remote_desktop);

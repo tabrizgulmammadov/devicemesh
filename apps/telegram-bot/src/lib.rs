@@ -9,6 +9,7 @@ pub mod menu;
 pub mod outbox;
 pub mod registry;
 pub mod release;
+pub mod screen;
 pub mod selfupdate;
 mod setup;
 pub mod telegram;
@@ -17,8 +18,8 @@ pub use setup::*;
 
 use devicemesh_protocol::{
     CommandId, DeviceId, Envelope, Error as ProtocolError, KeyRotation, Op, OpResult, OpState,
-    OwnerId, PairRequest, PairingCode, PairingId, Reject, SigningKey, VerifyingKey, bytes_to_text,
-    fingerprint, key_from_text, key_to_text, random_bytes,
+    OwnerId, PairRequest, PairingCode, PairingId, Reject, SigningKey, VerifyingKey, ViewerLink,
+    bytes_to_text, fingerprint, key_from_text, key_to_text, random_bytes,
 };
 use devicemesh_store::{Journal, Loaded, load_json, save_json};
 use registry::{AuthState, DeviceRecord};
@@ -67,6 +68,10 @@ pub const APP_ONLY: &str = "Everything is in the DeviceMesh app. Tap Open Device
 under the message field.";
 
 /// Bot profile (`devicemesh-bot profile`). Limits from the Bot API: name 64, short 120, description 512.
+/// ADR 0031: macOS lets only its owner allow screen capture and input.
+pub const MAC_SCREEN_NOTE: &str = "\n\nFor the screen on this Mac: once, in System Settings > \
+Privacy & Security, turn on devicemesh-desktop under Screen Recording and under Accessibility.";
+
 pub const PROFILE_NAME: &str = "DeviceMesh";
 pub const PROFILE_SHORT: &str = "Manage your own Windows, Linux and macOS devices from Telegram. Private: answers only its owner.";
 pub const PROFILE_DESCRIPTION: &str = "DeviceMesh. Connect. Control. Anywhere.\n\n\
@@ -324,6 +329,10 @@ pub struct Bot {
     switch_failed: HashSet<DeviceId>,
     pub owner_id: OwnerId,
     pub owner_user: Option<i64>,
+    /// The viewer key of the Mini App screen (ADR 0031), set when the live endpoint runs.
+    pub web_viewer: Option<String>,
+    /// Grants to the Mini App screen that finished, for the main loop.
+    web_events: Vec<WebEvent>,
     /// Hash and expiry of the open `/start` token.
     start: Option<(String, u64)>,
     last_update_id: Option<i64>,
@@ -528,6 +537,8 @@ impl Bot {
             link_keys: Vec::new(),
             owner_id,
             owner_user,
+            web_viewer: None,
+            web_events: Vec::new(),
             start,
             last_update_id,
             ignored: 0,
@@ -741,6 +752,10 @@ impl Bot {
             self.op_messages.remove(&dial.command_id);
         }
         let text = match &result {
+            Err(_) if self.is_web_grant(dial.op) => {
+                self.web_events.push(WebEvent::Failed(device, text));
+                String::new()
+            }
             Ok(r) if matches!(r.op, Op::DesktopGrant(_) | Op::DesktopStop) => {
                 self.desktop_answer(dial, r).unwrap_or(text)
             }
@@ -1259,7 +1274,15 @@ impl Bot {
             .approve(id, now_ms)
             .map_err(BotError::Usage)?;
         self.state.save(&self.paths)?;
-        Ok(format!("Approved {}.", self.name(id)))
+        let mac = self
+            .state
+            .registry
+            .devices()
+            .find(|d| d.device_id == id)
+            .and_then(|d| d.os.as_ref())
+            .is_some_and(|f| f.value.to_ascii_lowercase().contains("mac"));
+        let note = if mac { MAC_SCREEN_NOTE } else { "" };
+        Ok(format!("Approved {}.{note}", self.name(id)))
     }
 
     /// Two steps: a name gives the full Device ID to send; the full Device ID revokes.
@@ -1660,6 +1683,12 @@ impl Bot {
                     None => return Ok(None),
                 }
             }
+            Some(AppAction::Screen(id, mode)) => {
+                match self.screen_from_page(update_id, chat_id, id, mode, now_ms)? {
+                    Some(text) => text,
+                    None => return Ok(None),
+                }
+            }
             Some(AppAction::DesktopStop(id)) => {
                 if self
                     .find(&id.to_string(), |a| a == AuthState::Authorized)
@@ -1701,7 +1730,14 @@ impl Bot {
             ));
         }
         let parsed = AppAction::parse(action);
-        let quiet = matches!(parsed, Some(AppAction::Devices | AppAction::Ping));
+        let quiet = matches!(
+            parsed,
+            Some(AppAction::Devices | AppAction::Ping | AppAction::Screen(..))
+        );
+        let screen = match parsed {
+            Some(AppAction::Screen(id, _)) => Some(id),
+            _ => None,
+        };
         // The pairing code goes to the chat only, never into the page (T24, audit M2).
         let pair = matches!(parsed, Some(AppAction::Pair));
         // The bot key to compare with the viewer is read in the chat only (T31).
@@ -1719,6 +1755,8 @@ impl Bot {
                     t.clone()
                 }
             }),
+            // The page opens the screen only when the grant went out (no reply).
+            screen: screen.filter(|_| reply.is_none()),
             chat: reply.filter(|_| !quiet),
             snapshot: self.app_snapshot(now_ms),
         })
@@ -1823,7 +1861,16 @@ pub enum Live {
         text: Option<String>,
         chat: Option<(i64, String)>,
         snapshot: serde_json::Value,
+        /// The Mini App screen of this device was asked for (ADR 0031).
+        screen: Option<DeviceId>,
     },
+}
+
+/// A grant to the Mini App screen that finished (ADR 0031).
+#[derive(Debug)]
+pub enum WebEvent {
+    Granted(Box<ViewerLink>),
+    Failed(DeviceId, String),
 }
 
 /// One action from the Mini App. The page is untrusted (ADR 0011, T24): approve and
@@ -1845,6 +1892,8 @@ pub enum AppAction {
     Desktop(DeviceId, desktop::DesktopMode, Option<String>),
     /// End the remote desktop session on a device.
     DesktopStop(DeviceId),
+    /// The device's screen in the page itself (ADR 0031). The page confirmed control.
+    Screen(DeviceId, desktop::DesktopMode),
     /// The viewer list and the bot key, in the chat only (T31).
     Viewers,
     /// Remove the viewer with this fingerprint. The page confirmed it.
@@ -1879,7 +1928,7 @@ impl AppAction {
         let op = w.op.as_str();
         if w.v != 2
             || (w.ver.is_some() && !matches!(op, "update" | "updatebot"))
-            || (w.mode.is_some() && op != "desktop")
+            || (w.mode.is_some() && !matches!(op, "desktop" | "screen"))
             || (w.fp.is_some() && !matches!(op, "desktop" | "viewerrevoke"))
         {
             return None;
@@ -1914,6 +1963,14 @@ impl AppAction {
                 };
                 Self::Desktop(id, mode, fp)
             }
+            ("screen", Some(id)) => Self::Screen(
+                id,
+                match w.mode?.as_str() {
+                    "view" => desktop::DesktopMode::View,
+                    "control" => desktop::DesktopMode::Control,
+                    _ => return None,
+                },
+            ),
             ("desktopstop", Some(id)) => Self::DesktopStop(id),
             ("viewers", None) => Self::Viewers,
             ("viewerrevoke", None) => Self::ViewerRevoke(fp?),

@@ -84,12 +84,14 @@ pub struct Config {
     /// Opt-in relay, the same URL as in the bot config (ADR 0003 point 4). None: relay off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relay_url: Option<iroh::RelayUrl>,
-    /// Remote desktop (ADR 0026). Off unless the person at the device turns it on.
+    /// Remote desktop (ADR 0026). Pairing turns it on unless the installer wrote it off (ADR 0031);
+    /// a file without the line, from an older pairing, keeps it off.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub remote_desktop: bool,
-    /// `"ask"` (default) or `"allow"`: whether the person at the device is asked before each
-    /// remote desktop session (ADR 0026, Decision 6). Read from this file only: no command
-    /// changes it, so only someone at the device or an administrator can set `"allow"`.
+    /// `"ask"` or `"allow"`: whether the person at the device is asked before each remote
+    /// desktop session (ADR 0026, Decision 6). Pairing writes `"allow"` unless the installer
+    /// wrote another value (ADR 0031); a file without the line asks. Read from this file only:
+    /// no command changes it, so only someone at the device or an administrator can set it.
     #[serde(default, skip_serializing_if = "Consent::is_ask")]
     pub remote_desktop_consent: Consent,
 }
@@ -317,6 +319,8 @@ pub fn pair(paths: &Paths, input: PairInput<'_>) -> Result<PairOutput, AgentErro
 
 /// The remote desktop lines of a `config.toml` written before pairing (`devicemesh-remote-desktop` or the
 /// setup's "Allow remote desktop", ADR 0026 step 7). Pairing writes a new file and keeps only these two.
+/// Without such a file, pairing turns remote desktop on without asking (ADR 0031): installing and
+/// pairing the agent as an administrator is the one consent. A file with the lines keeps them.
 #[derive(Default, Deserialize)]
 struct RemoteDesktopLines {
     #[serde(default)]
@@ -329,7 +333,10 @@ fn remote_desktop_before_pairing(paths: &Paths) -> Result<RemoteDesktopLines, Ag
     match std::fs::read_to_string(paths.config()) {
         Ok(text) => toml::from_str(&text)
             .map_err(|e| AgentError::Usage(format!("{}: {e}", paths.config().display()))),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(RemoteDesktopLines::default()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(RemoteDesktopLines {
+            remote_desktop: true,
+            remote_desktop_consent: Consent::Allow,
+        }),
         Err(e) => Err(StoreError::Io(e).into()),
     }
 }
