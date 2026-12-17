@@ -1,0 +1,509 @@
+"use strict";
+// ADR 0031: the device's screen inside the Mini App, in live mode only. The bot is the viewer:
+// the `screen` action sends the grant and returns a token, `screenstream` streams the picture
+// as JPEG patches of the changed areas, `screeninput` sends the mouse and keys of control mode.
+// Uses tg, $, API, live, el, icon, haptic, toast and post from app.js.
+
+// Stream messages: a u32 big-endian length, then the kind and its body (apps/telegram-bot/src/screen.rs).
+const M_STATUS = 1;
+const M_SIZE = 2;
+const M_PATCH = 3;
+const S_CONNECTED = 1;
+const S_ENDED = 2;
+// The bot sends at most this many pixels across; more only costs bandwidth on a phone.
+const MAX_STREAM_WIDTH = 2560;
+// Input goes out in batches, one request at most this often.
+const INPUT_EVERY_MS = 30;
+// Browser wheel pixels per wheel notch (the same as DeviceMesh Viewer for touchpads).
+const PIXELS_PER_NOTCH = 50;
+// A touch held this long without moving is a right click.
+const LONG_PRESS_MS = 550;
+
+// KeyboardEvent.code to USB HID usage IDs (keyboard page), the key codes of the desktop protocol.
+const HID = (() => {
+  const m = {
+    Enter: 0x28, NumpadEnter: 0x28, Escape: 0x29, Backspace: 0x2a, Tab: 0x2b, Space: 0x2c,
+    Minus: 0x2d, Equal: 0x2e, BracketLeft: 0x2f, BracketRight: 0x30, Backslash: 0x31,
+    Semicolon: 0x33, Quote: 0x34, Backquote: 0x35, Comma: 0x36, Period: 0x37, Slash: 0x38,
+    CapsLock: 0x39, PrintScreen: 0x46, ScrollLock: 0x47, Pause: 0x48, Insert: 0x49, Home: 0x4a,
+    PageUp: 0x4b, Delete: 0x4c, End: 0x4d, PageDown: 0x4e, ArrowRight: 0x4f, ArrowLeft: 0x50,
+    ArrowDown: 0x51, ArrowUp: 0x52, NumLock: 0x53, NumpadDecimal: 0x37,
+    ControlLeft: 0xe0, ShiftLeft: 0xe1, AltLeft: 0xe2, MetaLeft: 0xe3,
+    ControlRight: 0xe4, ShiftRight: 0xe5, AltRight: 0xe6, MetaRight: 0xe7,
+  };
+  for (let i = 0; i < 26; i++) m["Key" + String.fromCharCode(65 + i)] = 0x04 + i;
+  for (let i = 1; i <= 9; i++) {
+    m["Digit" + i] = 0x1e + i - 1;
+    m["Numpad" + i] = 0x1e + i - 1;
+  }
+  m.Digit0 = 0x27;
+  m.Numpad0 = 0x27;
+  for (let i = 1; i <= 12; i++) m["F" + i] = 0x3a + i - 1;
+  return m;
+})();
+const SHIFT = 0xe1;
+
+// Typed text (the phone keyboard) on a US layout: [usage, shift].
+const CHARS = (() => {
+  const m = { " ": [0x2c, 0], "\n": [0x28, 0] };
+  for (let i = 0; i < 26; i++) {
+    m[String.fromCharCode(97 + i)] = [0x04 + i, 0];
+    m[String.fromCharCode(65 + i)] = [0x04 + i, 1];
+  }
+  "1234567890".split("").forEach((c, i) => (m[c] = [0x1e + i, 0]));
+  "!@#$%^&*()".split("").forEach((c, i) => (m[c] = [0x1e + i, 1]));
+  const pairs = [["-", "_", 0x2d], ["=", "+", 0x2e], ["[", "{", 0x2f], ["]", "}", 0x30], ["\\", "|", 0x31],
+    [";", ":", 0x33], ["'", '"', 0x34], ["`", "~", 0x35], [",", "<", 0x36], [".", ">", 0x37], ["/", "?", 0x38]];
+  for (const [a, b, u] of pairs) {
+    m[a] = [u, 0];
+    m[b] = [u, 1];
+  }
+  return m;
+})();
+
+const scr = {
+  tk: null,
+  dev: null,
+  name: "",
+  os: "",
+  mode: "view",
+  control: false,
+  abort: null,
+  sw: 0,
+  sh: 0,
+  // Patches decode in parallel and are drawn in order.
+  chain: Promise.resolve(),
+  queue: [],
+  sending: false,
+  timer: 0,
+  ended: true,
+  frames: 0,
+  pointers: new Map(),
+  press: null,
+  wheel: 0,
+};
+
+const canvas = () => $("screen-canvas");
+
+function screenStatus(text, kind) {
+  const s = $("screen-status");
+  s.textContent = text;
+  s.className = "screen-status " + (kind || "");
+  s.hidden = !text;
+}
+
+function macHint() {
+  return String(scr.os).toLowerCase() === "macos"
+    ? " On a Mac, turn on devicemesh-desktop under Screen Recording and Accessibility in System Settings > Privacy & Security."
+    : "";
+}
+
+// Open the screen of device `d`. Control asks first, like a restart (app.js act).
+async function openScreen(d, mode) {
+  if (!live || busy) return;
+  busy = true;
+  document.body.classList.add("busy");
+  try {
+    const j = await post("screen", String(d.id), undefined, { mode });
+    if (typeof j.tk !== "string" || !/^[0-9a-f]{64}$/.test(j.tk)) {
+      throw new Error(j.text || "the bot gave no screen session");
+    }
+    closeSheet();
+    scr.tk = j.tk;
+    scr.dev = String(d.id);
+    scr.name = String(d.a);
+    scr.os = String(d.o || "");
+    scr.mode = mode;
+    showScreen();
+    stream();
+    haptic("success");
+  } catch (e) {
+    haptic("error");
+    toast(`Not done: ${e.message || e}`, "error");
+  } finally {
+    busy = false;
+    document.body.classList.remove("busy");
+  }
+}
+
+function showScreen() {
+  $("screen-title").textContent = scr.name;
+  $("screen-mode").textContent = scr.mode === "control" ? "Control" : "View only";
+  $("screen").hidden = false;
+  $("screen-retry").hidden = true;
+  $("screen-keys").hidden = true;
+  document.body.classList.add("locked", "screen-open");
+  nativeButtons(false);
+  if (at("6.1")) tg.BackButton.show();
+  if (at("7.7") && typeof tg.disableVerticalSwipes === "function") tg.disableVerticalSwipes();
+  if (at("6.2") && typeof tg.enableClosingConfirmation === "function") tg.enableClosingConfirmation();
+}
+
+function hideScreen() {
+  $("screen").hidden = true;
+  document.body.classList.remove("locked", "screen-open");
+  nativeButtons(true);
+  if (at("6.1")) tg.BackButton.hide();
+  if (at("7.7") && typeof tg.enableVerticalSwipes === "function") tg.enableVerticalSwipes();
+  if (at("6.2") && typeof tg.disableClosingConfirmation === "function") tg.disableClosingConfirmation();
+}
+
+// End the session: the device's indicator goes away and the grant is spent.
+function stopScreen() {
+  if ($("screen").hidden) return false;
+  const tk = scr.tk;
+  scr.tk = null;
+  scr.ended = true;
+  if (scr.abort) scr.abort.abort();
+  clearTimeout(scr.timer);
+  scr.queue = [];
+  hideScreen();
+  if (tk) {
+    fetch(API + "/v1", {
+      method: "POST",
+      headers: { "Content-Type": "text/plain" },
+      body: JSON.stringify({ init_data: tg.initData, action: JSON.stringify({ v: 2, op: "screenstop", tk }) }),
+      cache: "no-store",
+      credentials: "omit",
+      keepalive: true,
+    }).catch(() => {});
+  }
+  return true;
+}
+
+function streamWidth() {
+  const ratio = window.devicePixelRatio || 1;
+  const across = Math.max(window.innerWidth, window.innerHeight) * ratio;
+  return Math.max(320, Math.min(MAX_STREAM_WIDTH, Math.round(across)));
+}
+
+async function stream() {
+  const tk = scr.tk;
+  scr.ended = false;
+  scr.sw = 0;
+  scr.sh = 0;
+  scr.frames = 0;
+  scr.chain = Promise.resolve();
+  scr.abort = new AbortController();
+  screenStatus("Asking the device…", "wait");
+  const ctx = canvas().getContext("2d", { alpha: false });
+  let reason = "The connection to the bot ended.";
+  try {
+    const r = await fetch(API + "/v1", {
+      method: "POST",
+      headers: { "Content-Type": "text/plain" },
+      body: JSON.stringify({
+        init_data: tg.initData,
+        action: JSON.stringify({ v: 2, op: "screenstream", tk, w: streamWidth() }),
+      }),
+      cache: "no-store",
+      credentials: "omit",
+      signal: scr.abort.signal,
+    });
+    if (!r.ok || !r.body) {
+      let why = `the bot answered ${r.status}`;
+      try {
+        const j = await r.json();
+        if (j && typeof j.error === "string") why = j.error;
+      } catch (_) {
+        // Keep the status line.
+      }
+      throw new Error(why);
+    }
+    const reader = r.body.getReader();
+    let buf = new Uint8Array(0);
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      const joined = new Uint8Array(buf.length + value.length);
+      joined.set(buf);
+      joined.set(value, buf.length);
+      buf = joined;
+      let at0 = 0;
+      while (buf.length - at0 >= 4) {
+        const view = new DataView(buf.buffer, buf.byteOffset + at0);
+        const n = view.getUint32(0);
+        if (buf.length - at0 < 4 + n) break;
+        if (n > 0) message(ctx, buf.subarray(at0 + 4, at0 + 4 + n));
+        at0 += 4 + n;
+      }
+      buf = buf.slice(at0);
+    }
+  } catch (e) {
+    if (e && e.name === "AbortError") return;
+    reason = `The screen stopped: ${e.message || e}.`;
+  }
+  if (scr.tk !== tk) return;
+  if (!scr.ended) {
+    scr.ended = true;
+    screenStatus(reason, "bad");
+  }
+  $("screen-retry").hidden = false;
+}
+
+function message(ctx, m) {
+  const kind = m[0];
+  const view = new DataView(m.buffer, m.byteOffset, m.byteLength);
+  if (kind === M_STATUS) {
+    const code = m[1];
+    const text = new TextDecoder().decode(m.subarray(2));
+    if (code === S_ENDED) {
+      scr.ended = true;
+      screenStatus((text || "The session ended.") + macHint(), "bad");
+      $("screen-retry").hidden = false;
+      haptic("error");
+    } else if (code === S_CONNECTED) {
+      screenStatus(scr.frames ? "" : "Connected. Waiting for the picture…", "wait");
+    } else {
+      screenStatus(text || "Connecting…", "wait");
+    }
+  } else if (kind === M_SIZE && m.length >= 10) {
+    const c = canvas();
+    c.width = view.getUint16(1);
+    c.height = view.getUint16(3);
+    scr.sw = view.getUint16(5);
+    scr.sh = view.getUint16(7);
+    scr.control = m[9] === 1;
+    $("screen-keys").hidden = !scr.control;
+    c.classList.toggle("control", scr.control);
+    ctx.fillStyle = "#000";
+    ctx.fillRect(0, 0, c.width, c.height);
+  } else if (kind === M_PATCH && m.length > 9) {
+    const x = view.getUint16(1);
+    const y = view.getUint16(3);
+    const jpeg = new Blob([m.slice(9)], { type: "image/jpeg" });
+    const image = createImageBitmap(jpeg);
+    scr.chain = scr.chain
+      .then(() => image)
+      .then((bmp) => {
+        ctx.drawImage(bmp, x, y);
+        bmp.close();
+        if (scr.frames++ === 0) screenStatus("");
+      })
+      .catch(() => {});
+  }
+}
+
+// --- Input (control mode) ---
+
+function queueInput(e) {
+  if (!scr.control || scr.ended || !scr.tk) return;
+  const last = scr.queue[scr.queue.length - 1];
+  // Only the newest position of a run of moves matters.
+  if (e[0] === "m" && last && last[0] === "m") scr.queue[scr.queue.length - 1] = e;
+  else scr.queue.push(e);
+  if (!scr.timer) scr.timer = setTimeout(flushInput, INPUT_EVERY_MS);
+}
+
+async function flushInput() {
+  scr.timer = 0;
+  if (scr.sending || !scr.queue.length || !scr.tk) return;
+  const batch = scr.queue.splice(0, 200);
+  scr.sending = true;
+  try {
+    const r = await fetch(API + "/v1", {
+      method: "POST",
+      headers: { "Content-Type": "text/plain" },
+      body: JSON.stringify({ init_data: tg.initData, action: JSON.stringify({ v: 2, op: "screeninput", tk: scr.tk, e: batch }) }),
+      cache: "no-store",
+      credentials: "omit",
+    });
+    if (r.status === 429) toast("Too much input at once; slow down a little.", "error");
+  } catch (_) {
+    // The stream shows when the connection is gone.
+  } finally {
+    scr.sending = false;
+    if (scr.queue.length && !scr.timer) scr.timer = setTimeout(flushInput, INPUT_EVERY_MS);
+  }
+}
+
+// A point on the canvas in screen pixels of the device. The canvas box fills the stage and
+// shows the picture with object-fit: contain, so the picture may have bars on two sides.
+function toScreen(ev) {
+  const c = canvas();
+  const r = c.getBoundingClientRect();
+  if (!scr.sw || !r.width || !r.height || !c.width || !c.height) return null;
+  const scale = Math.min(r.width / c.width, r.height / c.height);
+  const w = c.width * scale;
+  const h = c.height * scale;
+  const left = r.left + (r.width - w) / 2;
+  const top = r.top + (r.height - h) / 2;
+  const x = Math.floor(((ev.clientX - left) / w) * scr.sw);
+  const y = Math.floor(((ev.clientY - top) / h) * scr.sh);
+  return [Math.max(0, Math.min(scr.sw - 1, x)), Math.max(0, Math.min(scr.sh - 1, y))];
+}
+
+const BUTTON = { 0: 0, 1: 1, 2: 2 };
+
+function onPointerDown(ev) {
+  if (!scr.control) return;
+  ev.preventDefault();
+  canvas().setPointerCapture(ev.pointerId);
+  const p = toScreen(ev);
+  if (!p) return;
+  scr.pointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+  if (ev.pointerType !== "touch") {
+    if (!(ev.button in BUTTON)) return;
+    queueInput(["m", p[0], p[1]]);
+    queueInput(["b", BUTTON[ev.button], 1]);
+    return;
+  }
+  if (scr.pointers.size === 2) {
+    // Two fingers scroll: drop the one-finger press.
+    if (scr.press) clearTimeout(scr.press.timer);
+    if (scr.press && scr.press.down) queueInput(["b", 0, 0]);
+    scr.press = null;
+    scr.wheel = 0;
+    return;
+  }
+  if (scr.pointers.size > 2) return;
+  // One finger: the pointer goes there. A quick tap clicks, a drag drags, a long press right-clicks.
+  queueInput(["m", p[0], p[1]]);
+  const press = { x: ev.clientX, y: ev.clientY, down: false, right: false, timer: 0 };
+  press.timer = setTimeout(() => {
+    if (scr.press !== press || press.down) return;
+    press.right = true;
+    queueInput(["b", 2, 1]);
+    queueInput(["b", 2, 0]);
+    haptic("tap");
+  }, LONG_PRESS_MS);
+  scr.press = press;
+}
+
+function onPointerMove(ev) {
+  if (!scr.control) return;
+  const p = toScreen(ev);
+  if (!p) return;
+  const before = scr.pointers.get(ev.pointerId);
+  if (ev.pointerType === "touch") {
+    if (!before) return;
+    ev.preventDefault();
+    if (scr.pointers.size === 2) {
+      scr.wheel += (ev.clientY - before.y) / PIXELS_PER_NOTCH;
+      scr.pointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+      const notches = Math.trunc(scr.wheel);
+      if (notches) {
+        scr.wheel -= notches;
+        // Fingers moving down scroll the content down: the wheel turns away (positive).
+        queueInput(["w", 0, notches]);
+      }
+      return;
+    }
+    scr.pointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+    const press = scr.press;
+    if (press && !press.down && !press.right && Math.hypot(ev.clientX - press.x, ev.clientY - press.y) > 8) {
+      // A drag: press where it started, then move.
+      clearTimeout(press.timer);
+      press.down = true;
+      queueInput(["b", 0, 1]);
+    }
+    if (press && press.right) return;
+  }
+  queueInput(["m", p[0], p[1]]);
+}
+
+function onPointerUp(ev) {
+  if (!scr.control) return;
+  const had = scr.pointers.delete(ev.pointerId);
+  if (ev.pointerType !== "touch") {
+    if (!(ev.button in BUTTON)) return;
+    const p = toScreen(ev);
+    if (p) queueInput(["m", p[0], p[1]]);
+    queueInput(["b", BUTTON[ev.button], 0]);
+    return;
+  }
+  if (!had) return;
+  const press = scr.press;
+  if (!press || scr.pointers.size > 0) return;
+  scr.press = null;
+  clearTimeout(press.timer);
+  if (press.right) return;
+  if (press.down) {
+    queueInput(["b", 0, 0]);
+  } else {
+    queueInput(["b", 0, 1]);
+    queueInput(["b", 0, 0]);
+  }
+}
+
+function onWheel(ev) {
+  if (!scr.control) return;
+  ev.preventDefault();
+  const unit = ev.deltaMode === 1 ? 1 : ev.deltaMode === 2 ? 3 : 1 / PIXELS_PER_NOTCH;
+  const dy = -ev.deltaY * unit;
+  const dx = -ev.deltaX * unit;
+  scr.wheel += dy;
+  const ny = Math.trunc(scr.wheel);
+  const nx = Math.trunc(dx);
+  if (ny || nx) {
+    scr.wheel -= ny;
+    queueInput(["w", Math.max(-100, Math.min(100, nx)), Math.max(-100, Math.min(100, ny))]);
+  }
+}
+
+// A hardware keyboard: physical keys by position. The page keeps them from Telegram.
+function onKey(ev, down) {
+  if ($("screen").hidden || !scr.control) return;
+  if (ev.target === $("screen-type")) return;
+  const code = HID[ev.code];
+  if (code === undefined) return;
+  ev.preventDefault();
+  queueInput(["k", code, down ? 1 : 0]);
+}
+
+// The phone keyboard: typed characters, on a US layout.
+function typeText(text) {
+  for (const ch of text) {
+    const k = CHARS[ch];
+    if (!k) continue;
+    if (k[1]) queueInput(["k", SHIFT, 1]);
+    queueInput(["k", k[0], 1]);
+    queueInput(["k", k[0], 0]);
+    if (k[1]) queueInput(["k", SHIFT, 0]);
+  }
+}
+
+function tapKey(code) {
+  queueInput(["k", code, 1]);
+  queueInput(["k", code, 0]);
+}
+
+(() => {
+  if (!live) return;
+  const c = canvas();
+  c.addEventListener("pointerdown", onPointerDown);
+  c.addEventListener("pointermove", onPointerMove);
+  c.addEventListener("pointerup", onPointerUp);
+  c.addEventListener("pointercancel", onPointerUp);
+  c.addEventListener("contextmenu", (e) => e.preventDefault());
+  c.addEventListener("wheel", onWheel, { passive: false });
+  document.addEventListener("keydown", (e) => onKey(e, true));
+  document.addEventListener("keyup", (e) => onKey(e, false));
+  $("screen-stop").addEventListener("click", stopScreen);
+  $("screen-retry").addEventListener("click", () => {
+    const d = snap && snap.d.find((x) => String(x.id) === scr.dev);
+    if (d) {
+      stopScreen();
+      openScreen(d, scr.mode);
+    }
+  });
+  const type = $("screen-type");
+  $("screen-kbd").addEventListener("click", () => {
+    type.value = "";
+    type.focus();
+  });
+  type.addEventListener("input", () => {
+    typeText(type.value);
+    type.value = "";
+  });
+  type.addEventListener("keydown", (e) => {
+    const special = { Enter: 0x28, Backspace: 0x2a, Tab: 0x2b, Escape: 0x29 };
+    if (e.key in special && type.value === "") {
+      e.preventDefault();
+      tapKey(special[e.key]);
+    }
+  });
+  for (const b of document.querySelectorAll("#screen-keys [data-hid]")) {
+    b.addEventListener("click", () => tapKey(Number(b.dataset.hid)));
+  }
+})();

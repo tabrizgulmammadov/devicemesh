@@ -78,6 +78,9 @@ const WARN = {
     `Open a control session on ${d.a}? The viewer can use its mouse and keyboard. ` +
     "The person at the device may be asked to allow it. The link comes in the chat.",
   desktopstop: (d) => `End the remote desktop session on ${d.a}?`,
+  // ADR 0031: control from this page.
+  screencontrol: (d) =>
+    `Control ${d.a} from here? You use its mouse and keyboard. A notice shows on its screen.`,
 };
 const STATE = { authorized: "Active", pending: "Pending", revoked: "Revoked" };
 const OS = { windows: ["Windows", "i-windows"], linux: ["Linux", "i-linux"], macos: ["macOS", "i-apple"] };
@@ -325,6 +328,18 @@ function renderDesk(d) {
   const show = d.s === "authorized" && screenWord(d) !== "no screen";
   $("sheet-desk").hidden = !show;
   if (!show) return;
+  $("sheet-desk-mac").hidden = String(d.o || "").toLowerCase() !== "macos";
+  $("sheet-desk-live").hidden = !live;
+  // Live (ADR 0031): the screen opens in this page; no viewer app and no link.
+  if (live) {
+    $("sheet-viewer-row").hidden = true;
+    $("sheet-desk-none").hidden = true;
+    $("sheet-desk-ops").replaceChildren(
+      button("View screen", "op", "i-screen", () => openScreen(d, "view")),
+      button("Control", "op", "i-pointer", () => act("screencontrol", d)),
+    );
+    return;
+  }
   const vw = viewers();
   const pick = $("sheet-viewer");
   pick.replaceChildren();
@@ -474,7 +489,10 @@ function send(op, dev, ver, extra) {
 // `desktopcontrol` is the warning for a desktop action in control mode.
 function act(op, d, extra) {
   const wire = op === "desktopcontrol" ? "desktop" : op;
-  const go = () => send(wire, String(d.id), op === "update" ? String(d.u) : undefined, extra);
+  const go =
+    op === "screencontrol"
+      ? () => openScreen(d, "control")
+      : () => send(wire, String(d.id), op === "update" ? String(d.u) : undefined, extra);
   const warn = WARN[op];
   if (!warn) return go();
   if (op !== "approve") haptic("warning");
@@ -536,7 +554,8 @@ if (tg) {
   if (at("6.1")) {
     tg.setHeaderColor("secondary_bg_color");
     tg.setBackgroundColor("secondary_bg_color");
-    tg.BackButton.onClick(closeSheet);
+    // The screen view first (screen.js), then the device sheet.
+    tg.BackButton.onClick(() => stopScreen() || closeSheet());
   }
   if (at("7.10")) tg.setBottomBarColor("secondary_bg_color");
   if (native) {
@@ -570,7 +589,7 @@ $("botupdate-go").addEventListener("click", () => {
 $("scrim").addEventListener("click", closeSheet);
 $("sheet-close").addEventListener("click", closeSheet);
 $("launch-close").addEventListener("click", () => tg.close());
-document.addEventListener("keydown", (e) => e.key === "Escape" && closeSheet());
+document.addEventListener("keydown", (e) => e.key === "Escape" && $("screen").hidden && closeSheet());
 // The relative times ("5 min ago") move on while the page is open.
 setInterval(() => snap && render(), 30000);
 // Live: a fresh list every minute while the page is in view.
