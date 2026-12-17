@@ -220,7 +220,11 @@ pub async fn fetch(
     max: u64,
 ) -> Result<Option<Vec<u8>>, String> {
     let fail = |e: &dyn std::fmt::Display| format!("{url}: {e}");
-    let mut response = client.get(url).send().await.map_err(|e| fail(&with_cause(&e)))?;
+    let mut response = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| fail(&with_cause(&e)))?;
     if response.status() == reqwest::StatusCode::NOT_FOUND {
         return Ok(None);
     }
