@@ -515,6 +515,21 @@ if (live) {
 }
 $("launch-close").hidden = !inTelegram;
 
+// Bot API 8.0: an icon on the Home Screen, offered only on the page that cannot act.
+// checkHomeScreenStatus answers unsupported, unknown, added or missed.
+function homeScreen(status) {
+  $("home-add").hidden = status !== "missed" && status !== "unknown";
+  $("home-added").hidden = status !== "added";
+}
+if (!canAct && at("8.0")) {
+  tg.checkHomeScreenStatus(homeScreen);
+  tg.onEvent("homeScreenAdded", () => {
+    haptic("success");
+    homeScreen("added");
+  });
+  $("home-add").addEventListener("click", () => tg.addToHomeScreen());
+}
+
 if (tg) {
   tg.ready();
   tg.expand();

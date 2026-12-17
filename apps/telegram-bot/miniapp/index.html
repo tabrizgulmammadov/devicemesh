@@ -53,18 +53,22 @@
 
 <main id="main">
   <!-- Shown alone when the page cannot send actions back: it was not opened from the chat keyboard button. -->
-  <section id="launch" class="banner warn" hidden>
-    <svg class="ic" aria-hidden="true"><use href="#i-info"/></svg>
-    <div>
-      <h2>Open DeviceMesh inside the bot chat</h2>
-      <p>Opened from the chat list or the bot profile, this page gets no device list and cannot send actions. Telegram allows that only from the <b>Open DeviceMesh</b> button in the bot chat.</p>
-      <ol>
-        <li>Close this page and open the bot chat.</li>
-        <li>Tap <b>Open DeviceMesh</b> under the message field. If you see the keyboard icon instead, tap it first.</li>
-      </ol>
+  <!-- Opened from the chat list or the bot profile: no list and no actions (see app.js canSend).
+       The page offers a Home Screen icon (Bot API 8.0) and says where the device list is. -->
+  <section id="launch" class="hero" hidden>
+    <img class="hero-icon" src="icon.svg" alt="" width="104" height="104">
+    <h1>Open DeviceMesh in one tap</h1>
+    <p class="hero-lead">Add DeviceMesh to your Home Screen to open it straight from there.</p>
+    <button id="home-add" class="btn primary wide" type="button" hidden>Add to Home Screen</button>
+    <p id="home-added" class="hero-done" role="status" hidden>
+      <svg class="ic" aria-hidden="true"><use href="#i-check"/></svg>DeviceMesh is on your Home Screen.
+    </p>
+    <div class="hero-how">
+      <h2>Your devices are in the bot chat</h2>
+      <p>Opened from here, the page gets no device list and cannot send actions. Open the bot chat and tap <b>Open DeviceMesh</b> under the message field. If you see the keyboard icon, tap it first.</p>
       <p class="sub">No button there? Send any message to the bot, and it answers with the button.</p>
-      <button id="launch-close" class="btn tonal" type="button" hidden>Close this page</button>
     </div>
+    <button id="launch-close" class="btn tonal wide" type="button" hidden>Close this page</button>
   </section>
 
   <!-- ADR 0030: a newer bot release; the bot sends `b` only then. -->

@@ -179,7 +179,7 @@ b { font-weight: 650; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /* A launch that cannot act (the chat list's Open, the bot profile): only the notice and the diagnostics. */
-body.cannot-act #main > :not(#launch):not(#diag), body.cannot-act #bar, body.cannot-act #fresh { display: none !important; }
+body.cannot-act #main > :not(#launch):not(#diag), body.cannot-act #bar, body.cannot-act .top { display: none !important; }
 
 /* Bottom bar */
 .bar {
@@ -269,3 +269,14 @@ body.native-buttons .toast { bottom: calc(var(--bottom) + 16px); }
 .toast.error { border-color: color-mix(in srgb, var(--bad) 55%, transparent); }
 @keyframes toast-in { from { opacity: 0; transform: translateY(8px); } }
 @media (prefers-reduced-motion: reduce) { .toast { animation: none; } }
+
+/* The page opened outside the bot chat: the Home Screen offer and where the devices are. */
+.hero { display: grid; justify-items: center; gap: 14px; padding: 36px 4px 12px; text-align: center; }
+.hero-icon { width: 104px; height: 104px; border-radius: 24px; box-shadow: 0 10px 30px rgb(13 148 136 / .28); }
+.hero h1 { font-size: 28px; line-height: 1.15; max-width: 16ch; }
+.hero-lead { margin: 0; max-width: 32ch; color: var(--hint); font-size: 16px; line-height: 1.45; }
+.hero .wide { width: 100%; max-width: 420px; min-height: 50px; font-size: 16px; }
+.hero-done { display: inline-flex; align-items: center; gap: 8px; margin: 0; color: var(--ok); font-weight: 600; }
+.hero-how { display: grid; gap: 6px; width: 100%; max-width: 420px; margin-top: 10px; padding: 14px 16px; text-align: left;
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); font-size: 14px; line-height: 1.5; }
+.hero-how p { margin: 0; }
