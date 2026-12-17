@@ -19,7 +19,7 @@ pub const GRANT_TTL_MS: u64 = 10 * 60_000;
 pub const TILE_SIZE: u16 = 64;
 
 /// Most frames a second the helper sends.
-pub const MAX_FPS: u32 = 15;
+pub const MAX_FPS: u32 = 30;
 
 /// Largest body on the desktop connection, length prefix not counted.
 pub const MAX_DESKTOP_MESSAGE: usize = 4 * 1024 * 1024;
