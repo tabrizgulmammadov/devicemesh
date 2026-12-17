@@ -220,7 +220,11 @@ pub async fn fetch(
     max: u64,
 ) -> Result<Option<Vec<u8>>, String> {
     let fail = |e: &dyn std::fmt::Display| format!("{url}: {e}");
-    let mut response = client.get(url).send().await.map_err(|e| fail(&e))?;
+    let mut response = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| fail(&with_cause(&e)))?;
     if response.status() == reqwest::StatusCode::NOT_FOUND {
         return Ok(None);
     }
@@ -231,13 +235,29 @@ pub async fn fetch(
         return Err(fail(&"too large"));
     }
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|e| fail(&e))? {
+    while let Some(chunk) = response.chunk().await.map_err(|e| fail(&with_cause(&e)))? {
         if (bytes.len() + chunk.len()) as u64 > max {
             return Err(fail(&"too large"));
         }
         bytes.extend_from_slice(&chunk);
     }
     Ok(Some(bytes))
+}
+
+/// The error and each cause under it. reqwest says only "error sending request" at the top; the
+/// cause (DNS, TLS, timeout, refused) is what the owner needs to fix it.
+fn with_cause(e: &dyn std::error::Error) -> String {
+    let mut text = e.to_string();
+    let mut cause = e.source();
+    while let Some(c) = cause {
+        let part = c.to_string();
+        if !text.contains(&part) {
+            text.push_str(": ");
+            text.push_str(&part);
+        }
+        cause = c.source();
+    }
+    text
 }
 
 /// Leave a checked release in the update folder. The request goes last, so it never names a file
@@ -763,6 +783,26 @@ fn roll_back(old: &Path, program: &Path, version: Version, running: Version, why
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_error_shows_its_causes() {
+        let inner = std::io::Error::new(std::io::ErrorKind::TimedOut, "connection timed out");
+        let outer = std::io::Error::other(Wrap(inner));
+        assert_eq!(with_cause(&outer), "wrapped: connection timed out");
+    }
+
+    #[derive(Debug)]
+    struct Wrap(std::io::Error);
+    impl std::fmt::Display for Wrap {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("wrapped")
+        }
+    }
+    impl std::error::Error for Wrap {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            Some(&self.0)
+        }
+    }
+
     use super::*;
 
     #[test]
