@@ -246,12 +246,14 @@ pub async fn fetch(
 
 /// The error and each cause under it. reqwest says only "error sending request" at the top; the
 /// cause (DNS, TLS, timeout, refused) is what the owner needs to fix it.
-fn with_cause(e: &dyn std::error::Error) -> String {
+pub(crate) fn with_cause(e: &dyn std::error::Error) -> String {
     let mut text = e.to_string();
     let mut cause = e.source();
     while let Some(c) = cause {
         let part = c.to_string();
-        if !text.contains(&part) {
+        // A cause never names the Telegram URL today; this keeps a bot token out of the log if
+        // a library starts doing so.
+        if !text.contains(&part) && !part.contains("api.telegram.org") {
             text.push_str(": ");
             text.push_str(&part);
         }
