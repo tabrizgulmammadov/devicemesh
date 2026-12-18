@@ -624,13 +624,9 @@ impl Scaler {
             rgb.extend_from_slice(self.now.get(a..a + w * 3)?);
         }
         let mut jpeg = Vec::new();
-        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, QUALITY)
-            .encode(
-                &rgb,
-                u32::from(r.w),
-                u32::from(r.h),
-                image::ExtendedColorType::Rgb8,
-            )
+        // ADR 0033: about 3.5 times faster than the `image` encoder at the same size.
+        jpeg_encoder::Encoder::new(&mut jpeg, QUALITY)
+            .encode(&rgb, r.w, r.h, jpeg_encoder::ColorType::Rgb)
             .ok()?;
         if self.sent.len() != self.now.len() {
             self.sent = vec![0; self.now.len()];
