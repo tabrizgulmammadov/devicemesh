@@ -11,8 +11,13 @@ const M_PATCH = 3;
 const M_TARGETS = 4;
 const S_CONNECTED = 1;
 const S_ENDED = 2;
-// The bot sends at most this many pixels across; more only costs bandwidth on a phone.
-const MAX_STREAM_WIDTH = 2560;
+// The bot sends at most this many pixels across. More costs the bot's CPU and the network far
+// more than it adds: the bot scales and encodes every pixel, and a phone shows about this many.
+const MAX_STREAM_WIDTH = 1600;
+// Device pixels per CSS pixel that are worth sending: a 3x phone gets 2x.
+const MAX_STREAM_RATIO = 2;
+// After a click, a screen that sends nothing for this long may not take input (macOS).
+const NO_CHANGE_MS = 2500;
 // Input goes out in batches, one request at most this often.
 const INPUT_EVERY_MS = 30;
 // Browser wheel pixels per wheel notch (the same as DeviceMesh Viewer for touchpads).
@@ -82,6 +87,9 @@ const scr = {
   pointers: new Map(),
   press: null,
   wheel: 0,
+  // When the last click went out, for the macOS input hint; 0 once the hint showed.
+  clicked: 0,
+  hinted: false,
 };
 
 const canvas = () => $("screen-canvas");
@@ -173,7 +181,7 @@ function stopScreen() {
 }
 
 function streamWidth() {
-  const ratio = window.devicePixelRatio || 1;
+  const ratio = Math.min(MAX_STREAM_RATIO, window.devicePixelRatio || 1);
   const across = Math.max(window.innerWidth, window.innerHeight) * ratio;
   return Math.max(320, Math.min(MAX_STREAM_WIDTH, Math.round(across)));
 }
@@ -184,8 +192,11 @@ async function stream() {
   scr.sw = 0;
   scr.sh = 0;
   scr.frames = 0;
+  scr.clicked = 0;
+  scr.hinted = false;
   scr.chain = Promise.resolve();
   scr.abort = new AbortController();
+  hideCursor();
   showMonitors([]);
   screenStatus("Asking the device…", "wait");
   const ctx = canvas().getContext("2d", { alpha: false });
@@ -287,6 +298,7 @@ function message(ctx, m) {
       .then((bmp) => {
         ctx.drawImage(bmp, x, y);
         bmp.close();
+        scr.clicked = 0;
         if (scr.frames++ === 0) screenStatus("");
       })
       .catch(() => {});
@@ -329,6 +341,7 @@ function pickMonitor(value) {
 
 function queueInput(e) {
   if (!scr.control || scr.ended || !scr.tk) return;
+  if (e[0] === "b" && e[2] === 1) noteClick();
   const last = scr.queue[scr.queue.length - 1];
   // Only the newest position of a run of moves matters.
   if (e[0] === "m" && last && last[0] === "m") scr.queue[scr.queue.length - 1] = e;
@@ -376,6 +389,41 @@ function toScreen(ev) {
 
 const BUTTON = { 0: 0, 1: 1, 2: 2 };
 
+// The device's pointer is not in the picture (the macOS capture leaves it out), so the page
+// draws it where it sent the pointer. It stays after a touch ends, to show where a tap went.
+function showCursor(ev) {
+  const cur = $("screen-cursor");
+  const stage = cur.parentElement.getBoundingClientRect();
+  cur.style.transform = `translate(${Math.round(ev.clientX - stage.left)}px, ${Math.round(ev.clientY - stage.top)}px)`;
+  cur.hidden = false;
+}
+
+function hideCursor() {
+  $("screen-cursor").hidden = true;
+}
+
+// A click shows as a short ring on the pointer.
+function pulseCursor() {
+  const cur = $("screen-cursor");
+  cur.classList.remove("click");
+  void cur.offsetWidth;
+  cur.classList.add("click");
+}
+
+// On a Mac without Accessibility the helper drops input without a word. A click that changes
+// nothing on the screen for a while is the sign: say once where to turn it on.
+function noteClick() {
+  pulseCursor();
+  if (scr.hinted || String(scr.os).toLowerCase() !== "macos") return;
+  const at = Date.now();
+  scr.clicked = at;
+  setTimeout(() => {
+    if (scr.clicked !== at || scr.ended || scr.hinted) return;
+    scr.hinted = true;
+    toast("Nothing changed after the click. If clicks do nothing, turn on devicemesh-desktop under Accessibility in System Settings > Privacy & Security on the Mac.", "error");
+  }, NO_CHANGE_MS);
+}
+
 function onPointerDown(ev) {
   if (!scr.control) return;
   ev.preventDefault();
@@ -385,6 +433,7 @@ function onPointerDown(ev) {
   scr.pointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
   if (ev.pointerType !== "touch") {
     if (!(ev.button in BUTTON)) return;
+    showCursor(ev);
     queueInput(["m", p[0], p[1]]);
     queueInput(["b", BUTTON[ev.button], 1]);
     return;
@@ -399,6 +448,7 @@ function onPointerDown(ev) {
   }
   if (scr.pointers.size > 2) return;
   // One finger: the pointer goes there. A quick tap clicks, a drag drags, a long press right-clicks.
+  showCursor(ev);
   queueInput(["m", p[0], p[1]]);
   const press = { x: ev.clientX, y: ev.clientY, down: false, right: false, timer: 0 };
   press.timer = setTimeout(() => {
@@ -440,6 +490,7 @@ function onPointerMove(ev) {
     }
     if (press && press.right) return;
   }
+  showCursor(ev);
   queueInput(["m", p[0], p[1]]);
 }
 
