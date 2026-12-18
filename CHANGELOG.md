@@ -4,6 +4,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+### Fixed
+
+- Mini App screen: the bot now scales only the parts of the screen that changed, not the whole
+  screen on every change (a one-tile change: about 70 ms to 0.1 ms on a 2940 × 1912 screen), and
+  input no longer waits while it scales. The page asks for at most 1600 pixels across at 2× instead
+  of up to 2560 at 3×, about a third of the pixels to scale, encode and send.
+- Mini App screen, control mode: the page draws the pointer where it sent it, since the macOS
+  capture leaves the pointer out, and a click shows as a short ring. On a Mac, a click that changes
+  nothing for a few seconds shows once where to turn on Accessibility.
+
 ## [0.1.10] - 2026-12-18
 
 ### Added

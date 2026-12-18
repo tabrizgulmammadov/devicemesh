@@ -307,6 +307,16 @@ body.screen-open .bar { display: none; }
   touch-action: none; -webkit-user-select: none; user-select: none;
 }
 #screen-canvas.control { cursor: none; }
+/* The device's pointer, drawn by the page; the tip of the arrow is the point. */
+.screen-cursor {
+  position: absolute; left: 0; top: 0; width: 16px; height: 22px; pointer-events: none;
+  fill: #fff; stroke: #000; stroke-width: 1.2; stroke-linejoin: round; overflow: visible;
+  filter: drop-shadow(0 1px 1px rgb(0 0 0 / .5));
+}
+.screen-cursor[hidden] { display: none; }
+.screen-cursor.click { animation: cursor-click .35s ease-out; }
+@keyframes cursor-click { 40% { stroke: #60a5fa; stroke-width: 3; } }
+@media (prefers-reduced-motion: reduce) { .screen-cursor.click { animation: none; } }
 .screen-over {
   position: absolute; inset: 0; pointer-events: none;
   display: grid; place-content: center; justify-items: center; gap: 12px; padding: 24px;
