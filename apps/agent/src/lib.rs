@@ -423,7 +423,19 @@ pub fn write_relay(paths: &Paths, url: Option<&iroh::RelayUrl>) -> Result<bool, 
     }
     config.relay_url = url.cloned();
     let toml = toml::to_string(&config).map_err(|e| AgentError::Usage(e.to_string()))?;
+    #[cfg(unix)]
+    let owner = std::os::unix::fs::MetadataExt::uid(
+        &std::fs::metadata(paths.config()).map_err(StoreError::Io)?,
+    );
+    #[cfg(unix)]
+    let group = std::os::unix::fs::MetadataExt::gid(
+        &std::fs::metadata(paths.config()).map_err(StoreError::Io)?,
+    );
     write_atomic(&paths.config(), toml.as_bytes())?;
+    // `set-relay` runs as root or an administrator; the service account must still read the
+    // new file. On Windows the file takes the folder's ACL; on Unix it gets the old owner back.
+    #[cfg(unix)]
+    std::os::unix::fs::chown(paths.config(), Some(owner), Some(group)).map_err(StoreError::Io)?;
     Ok(true)
 }
 
