@@ -149,7 +149,7 @@ For a bot on a server that has no LAN or VPN with the devices, for example an Or
    sudo iptables -I INPUT 6 -p udp --dport 7842 -j ACCEPT
    sudo netfilter-persistent save
    ```
-2. **Name.** A DNS `A` record, for example `relay.example.org`, to the server's public IPv4. Let's Encrypt needs it.
+2. **Name.** A DNS `A` record, for example `relay.example.org`, to the server's public IPv4. Let's Encrypt needs it. With no domain, `A-B-C-D.nip.io` for the IP `A.B.C.D` resolves to it, and nip.io says Let's Encrypt issues certificates for such names.
 3. **Relay binary.** The same version as the bot's iroh (1.7.0):
    ```bash
    sudo apt install -y build-essential pkg-config
@@ -197,7 +197,7 @@ For a bot on a server that has no LAN or VPN with the devices, for example an Or
    relay_access_listen = "127.0.0.1:8789"
    ```
    Never publish port 8789 with Funnel or the cloud firewall.
-7. **Devices that already exist.** Do this before the move, while the old bot still reaches them: put the two lines in the old bot's config, restart it, then `/status` each device. Each agent 0.1.8 or newer gets the relay and binds again. A device that was off: on it, `sudo devicemesh-agent set-relay https://relay.example.org/` (Windows: as administrator), then restart the agent service.
+7. **Devices that already exist.** Do this before the move, while the old bot still reaches them. The relay's `access.http` check asks the bot on the server, so leave the `[access.http]` part out of `/etc/iroh-relay.toml` until the move. Put only `relay_url` in the old bot's config, restart it, then `/status` each device. Each agent 0.1.8 or newer gets the relay and binds again. A device that was off: on it, `sudo devicemesh-agent set-relay https://relay.example.org/` (Windows: as administrator), then restart the agent service. After the move, add `relay_access_listen` to the bot config and `[access.http]` to the relay config, and restart both.
 8. **New devices.** `/pair` gives a `dm2-` code. `devicemesh-agent pair dm2-...` on the device is the whole setup.
 9. **Check.** From a phone hotspot (no LAN, no VPN): `/status NAME` answers. Expected in `/connect NAME`: the relay path.
 
