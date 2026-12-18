@@ -4,6 +4,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+### Added
+- The Mini App screen switches between the device's monitors: a picker in its top bar when the device has two or more (ADR 0031).
+
 ## [0.1.7] - 2026-12-17
 
 ### Added

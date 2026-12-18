@@ -17,7 +17,7 @@ use devicemesh_protocol::{
     Button, DesktopMode, DeviceId, SigningKey, ToAgent, ViewerLink, generate_signing_key,
     key_to_text,
 };
-use devicemesh_viewer_session::{Ended, Session, Status};
+use devicemesh_viewer_session::{Ended, Session, Status, View, monitor_label, target_label};
 use hyper::body::Bytes;
 use tokio::sync::{mpsc, watch};
 
@@ -38,6 +38,10 @@ pub const MAX_EVENTS: usize = 200;
 const M_STATUS: u8 = 1;
 const M_SIZE: u8 = 2;
 const M_PATCH: u8 = 3;
+/// The monitors the page can switch to, as JSON (see [`targets_json`]).
+const M_TARGETS: u8 = 4;
+/// Longest monitor label sent to the page, in characters.
+const MAX_LABEL: usize = 80;
 
 /// Status codes in a status message.
 const S_CONNECTING: u8 = 0;
@@ -154,7 +158,8 @@ impl WebScreen {
         true
     }
 
-    /// Input from the page, already in screen pixels. Dropped in view mode by the session.
+    /// Input from the page, already in screen pixels. A monitor pick works in both modes; the
+    /// rest only in control mode.
     pub fn input(&self, token: &str, events: &[Event]) -> Result<(), &'static str> {
         if !self.token_ok(token) {
             return Err("this screen session ended; open it again");
@@ -163,16 +168,25 @@ impl WebScreen {
         let Some(s) = inner.session.as_ref() else {
             return Err("the screen is not connected yet");
         };
-        if s.mode() != DesktopMode::Control {
-            return Err("this session is view only");
-        }
+        let control = s.mode() == DesktopMode::Control;
         let (w, h) = s.view(|v| {
             v.screen
                 .as_ref()
                 .map_or((0, 0), |sc| (sc.width(), sc.height()))
         });
+        let mut refused = false;
         for e in events {
             let msg = match *e {
+                Event::Pick(session, monitor) => {
+                    if !s.select(session, monitor) {
+                        return Err("that screen is not on the device now");
+                    }
+                    continue;
+                }
+                _ if !control => {
+                    refused = true;
+                    continue;
+                }
                 Event::Move(x, y) if x < w && y < h => ToAgent::MouseMove { x, y },
                 Event::Move(..) => continue,
                 Event::Button(b, down) => ToAgent::Button { button: b, down },
@@ -180,6 +194,9 @@ impl WebScreen {
                 Event::Key(code, down) => ToAgent::Key { code, down },
             };
             s.send(msg);
+        }
+        if refused {
+            return Err("this session is view only");
         }
         Ok(())
     }
@@ -205,6 +222,8 @@ impl WebScreen {
         let mut out = Scaler::default();
         let mut last_status: Option<(u8, String)> = None;
         let mut last_version = u64::MAX;
+        let mut last_targets = String::new();
+        let mut pending_targets = false;
         let min_gap = Duration::from_millis(1000 / MAX_FPS);
         loop {
             if !self.token_ok(token) {
@@ -225,14 +244,20 @@ impl WebScreen {
                             Status::Connected => (S_CONNECTED, String::new()),
                             Status::Ended(e) => (S_ENDED, ended_text(&e)),
                         };
-                        let frame = s.view(|v| {
-                            (v.screen_version != last_version).then(|| {
+                        let (targets, frame) = s.view(|v| {
+                            let t = targets_json(v);
+                            let f = (v.screen_version != last_version).then(|| {
                                 last_version = v.screen_version;
                                 v.screen
                                     .as_ref()
                                     .map(|sc| out.take(sc.width(), sc.height(), sc.rgba(), width))
-                            })
+                            });
+                            (t, f)
                         });
+                        if targets != last_targets {
+                            last_targets = targets;
+                            pending_targets = true;
+                        }
                         let mode = s.mode();
                         (st, frame.flatten().map(|patches| (patches, mode)))
                     }
@@ -243,6 +268,16 @@ impl WebScreen {
                     break;
                 }
                 last_status = Some(st.clone());
+            }
+            if pending_targets {
+                pending_targets = false;
+                if tx
+                    .send(frame_of(M_TARGETS, last_targets.as_bytes()))
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
             }
             if let Some((patches, mode)) = frame {
                 if patches.resized && tx.send(size(&out, mode)).await.is_err() {
@@ -283,9 +318,43 @@ pub enum Event {
     Button(Button, bool),
     Wheel(i16, i16),
     Key(u16, bool),
+    /// Show this monitor of this session (ADR 0027 `Select`).
+    Pick(u32, u32),
 }
 
-/// `[["m",x,y],["b",0|1|2,1|0],["w",dx,dy],["k",code,1|0]]`. None: anything else.
+/// `[{"s":session,"m":monitor,"l":"label","on":true|false}]`: every monitor of every session
+/// with monitors, the one shown marked `on`. The session's name goes in front of the label when
+/// the device has more than one session to show.
+pub fn targets_json(v: &View) -> String {
+    let with: Vec<_> = v
+        .targets
+        .iter()
+        .filter(|t| !t.monitors.is_empty())
+        .collect();
+    let several = with.len() > 1;
+    let list: Vec<serde_json::Value> = with
+        .iter()
+        .flat_map(|t| {
+            t.monitors.iter().map(move |m| {
+                let mut label = monitor_label(m);
+                if several {
+                    label = format!("{} · {label}", target_label(t));
+                }
+                let label: String = label.chars().take(MAX_LABEL).collect();
+                serde_json::json!({
+                    "s": t.session,
+                    "m": m.id,
+                    "l": label,
+                    "on": v.selected == Some((t.session, m.id)),
+                })
+            })
+        })
+        .collect();
+    serde_json::Value::Array(list).to_string()
+}
+
+/// `[["m",x,y],["b",0|1|2,1|0],["w",dx,dy],["k",code,1|0],["t",session,monitor]]`. None:
+/// anything else.
 pub fn parse_events(v: &serde_json::Value) -> Option<Vec<Event>> {
     let list = v.as_array()?;
     if list.len() > MAX_EVENTS {
@@ -296,7 +365,7 @@ pub fn parse_events(v: &serde_json::Value) -> Option<Vec<Event>> {
             let e = e.as_array()?;
             let n = |i: usize| e.get(i).and_then(serde_json::Value::as_i64);
             let kind = e.first()?.as_str()?;
-            let want = if kind == "b" || kind == "k" || kind == "m" || kind == "w" {
+            let want = if matches!(kind, "b" | "k" | "m" | "w" | "t") {
                 3
             } else {
                 0
@@ -317,6 +386,7 @@ pub fn parse_events(v: &serde_json::Value) -> Option<Vec<Event>> {
                 ),
                 "w" => Event::Wheel(i16::try_from(n(1)?).ok()?, i16::try_from(n(2)?).ok()?),
                 "k" => Event::Key(u16::try_from(n(1)?).ok()?, flag(n(2)?)?),
+                "t" => Event::Pick(u32::try_from(n(1)?).ok()?, u32::try_from(n(2)?).ok()?),
                 _ => return None,
             })
         })
@@ -592,7 +662,8 @@ mod tests {
             ["b", 0, 1],
             ["b", 2, 0],
             ["w", 0, -3],
-            ["k", 4, 1]
+            ["k", 4, 1],
+            ["t", 3, 2]
         ]);
         assert_eq!(
             parse_events(&v).unwrap(),
@@ -602,6 +673,7 @@ mod tests {
                 Event::Button(Button::Right, false),
                 Event::Wheel(0, -3),
                 Event::Key(4, true),
+                Event::Pick(3, 2),
             ]
         );
         for bad in [
