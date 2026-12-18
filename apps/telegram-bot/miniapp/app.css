@@ -330,3 +330,8 @@ body.screen-open .bar { display: none; }
 .screen-type { position: absolute; left: 0; bottom: 0; width: 1px; height: 1px; opacity: 0; border: 0; padding: 0; font-size: 16px; }
 .desk-note { margin: 4px 0 0; font-size: 13px; line-height: 1.5; color: var(--hint); }
 body.screen-open .toast { z-index: 50; bottom: calc(var(--bottom) + 72px); }
+.screen-monitor {
+  max-width: 42vw; min-height: 40px; padding: 0 10px; border: 0; border-radius: 10px;
+  background: rgb(148 163 184 / .2); color: #f8fafc; font: inherit; font-size: 14px;
+}
+.screen-monitor option { color: #0f172a; }

@@ -8,6 +8,7 @@
 const M_STATUS = 1;
 const M_SIZE = 2;
 const M_PATCH = 3;
+const M_TARGETS = 4;
 const S_CONNECTED = 1;
 const S_ENDED = 2;
 // The bot sends at most this many pixels across; more only costs bandwidth on a phone.
@@ -185,6 +186,7 @@ async function stream() {
   scr.frames = 0;
   scr.chain = Promise.resolve();
   scr.abort = new AbortController();
+  showMonitors([]);
   screenStatus("Asking the device…", "wait");
   const ctx = canvas().getContext("2d", { alpha: false });
   let reason = "The connection to the bot ended.";
@@ -268,6 +270,13 @@ function message(ctx, m) {
     c.classList.toggle("control", scr.control);
     ctx.fillStyle = "#000";
     ctx.fillRect(0, 0, c.width, c.height);
+  } else if (kind === M_TARGETS) {
+    try {
+      const list = JSON.parse(new TextDecoder().decode(m.slice(1)));
+      if (Array.isArray(list)) showMonitors(list);
+    } catch (_) {
+      // A broken list leaves the picker as it was.
+    }
   } else if (kind === M_PATCH && m.length > 9) {
     const x = view.getUint16(1);
     const y = view.getUint16(3);
@@ -282,6 +291,38 @@ function message(ctx, m) {
       })
       .catch(() => {});
   }
+}
+
+// --- Monitors: the device's screens the page can switch to ---
+
+function showMonitors(list) {
+  const pick = $("screen-monitor");
+  const ok = list.filter((t) => Number.isInteger(t.s) && Number.isInteger(t.m) && typeof t.l === "string");
+  pick.replaceChildren();
+  ok.forEach((t, i) => {
+    const o = el("option", "", `${i + 1}. ${t.l}`);
+    o.value = `${t.s}:${t.m}`;
+    o.selected = t.on === true;
+    pick.append(o);
+  });
+  // One monitor needs no picker.
+  pick.hidden = ok.length < 2;
+}
+
+// Works in view mode too: choosing a screen is not input to the device.
+function pickMonitor(value) {
+  const [s, m] = value.split(":").map(Number);
+  if (scr.ended || !scr.tk || !Number.isInteger(s) || !Number.isInteger(m)) return;
+  screenStatus("Switching the screen…", "wait");
+  scr.frames = 0;
+  scr.queue.push(["t", s, m]);
+  clearTimeout(scr.timer);
+  scr.timer = 0;
+  flushInput();
+  // The same picture on the new screen sends no patch; do not leave the note up.
+  setTimeout(() => {
+    if (!scr.ended && scr.frames === 0) screenStatus("");
+  }, 3000);
 }
 
 // --- Input (control mode) ---
@@ -444,7 +485,7 @@ function onWheel(ev) {
 // A hardware keyboard: physical keys by position. The page keeps them from Telegram.
 function onKey(ev, down) {
   if ($("screen").hidden || !scr.control) return;
-  if (ev.target === $("screen-type")) return;
+  if (ev.target === $("screen-type") || ev.target === $("screen-monitor")) return;
   const code = HID[ev.code];
   if (code === undefined) return;
   ev.preventDefault();
@@ -480,6 +521,7 @@ function tapKey(code) {
   document.addEventListener("keydown", (e) => onKey(e, true));
   document.addEventListener("keyup", (e) => onKey(e, false));
   $("screen-stop").addEventListener("click", stopScreen);
+  $("screen-monitor").addEventListener("change", (e) => pickMonitor(e.target.value));
   $("screen-retry").addEventListener("click", () => {
     const d = snap && snap.d.find((x) => String(x.id) === scr.dev);
     if (d) {

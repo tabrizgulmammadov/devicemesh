@@ -871,19 +871,38 @@ async fn the_mini_app_screen_gets_the_picture_from_the_agent_without_a_chat_mess
     }
     // The device's 1280 × 720 screen, scaled to the page's 640, then the first picture.
     let mut size = None;
+    let mut targets = None;
     read_stream(&mut rx, |kind, body| {
         if kind == 2 {
             size = Some(body.to_vec());
         }
-        kind == 3
+        if kind == 4 {
+            targets = Some(body.to_vec());
+        }
+        kind == 3 && targets.is_some()
     })
     .await;
+    // The monitors the page can switch to, the one shown marked.
+    let targets: serde_json::Value = serde_json::from_slice(&targets.unwrap()).unwrap();
+    let shown = targets
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["on"] == true)
+        .expect("one monitor is shown");
+    assert!(!shown["l"].as_str().unwrap().is_empty());
+    let (s, m) = (
+        u32::try_from(shown["s"].as_u64().unwrap()).unwrap(),
+        u32::try_from(shown["m"].as_u64().unwrap()).unwrap(),
+    );
     let size = size.expect("the size comes before the picture");
     assert_eq!(&size[..8], &[2, 128, 1, 104, 5, 0, 2, 208]);
     assert_eq!(size[8], 1, "control mode");
     // Input reaches the session; stop ends it.
     use devicemesh_bot::screen::Event;
     assert_eq!(web.input(&token, &[Event::Move(10, 10)]), Ok(()));
+    assert_eq!(web.input(&token, &[Event::Pick(s, m)]), Ok(()));
+    assert!(web.input(&token, &[Event::Pick(999, 999)]).is_err());
     assert!(web.stop(&token));
     read_stream(&mut rx, |kind, body| kind == 1 && body[0] == 2).await;
     assert!(web.input(&token, &[Event::Move(10, 10)]).is_err());
