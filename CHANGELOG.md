@@ -4,19 +4,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
-### Added
-
-- Mini App: "Pair a device" first asks for the new device's system (Windows, macOS, Linux) and shows its steps, with the real commands and a Copy button. Only "Get a pairing code" asks the bot for a code; the code stays in the chat.
-- Mini App: the device sheet shows the commands that turn remote desktop on, on without a question, or off, for the device's system.
-- A README next to the installed programs: `C:\Program Files\DeviceMesh\README.txt`, `/usr/local/share/doc/devicemesh-agent/README.txt` (macOS) and `/usr/share/doc/devicemesh-agent/README` (Linux).
-
-### Fixed
-
-- The pairing code message gave a bare `devicemesh-pair`, which stops with a usage error on macOS and Linux. It now gives `sudo devicemesh-pair --alias NAME --mail ADDRESS --smtp HOST:PORT` with the bot's mailbox.
-
 ## [0.1.7] - 2026-12-18
 
 ### Added
+- Mini App: "Pair a device" first asks for the new device's system (Windows, macOS, Linux) and shows its steps, with the real commands and a Copy button. Only "Get a pairing code" asks the bot for a code; the code stays in the chat.
+- Mini App: the device sheet shows the commands that turn remote desktop on, on without a question, or off, for the device's system.
+- A README next to the installed programs: `C:\Program Files\DeviceMesh\README.txt`, `/usr/local/share/doc/devicemesh-agent/README.txt` (macOS) and `/usr/share/doc/devicemesh-agent/README` (Linux).
 - The Mini App screen switches between the device's monitors: a picker in its top bar when the device has two or more (ADR 0031).
 - The device's screen in the Mini App (ADR 0031): in live mode, View screen and Control open the screen inside the page, with touch, mouse and keyboard. No viewer app and no link.
 - Pairing a new device turns remote desktop on with consent `allow`, so the screen is ready after install. Turn it off with `devicemesh-remote-desktop off` before pairing, or untick "Allow remote desktop" in the Windows installer.
@@ -26,6 +19,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 - The desktop helper sends up to 30 frames a second (was 15).
 
 ### Fixed
+- The pairing code message gave a bare `devicemesh-pair`, which stops with a usage error on macOS and Linux. It now gives `sudo devicemesh-pair --alias NAME --mail ADDRESS --smtp HOST:PORT` with the bot's mailbox.
 - The Windows setup no longer turns remote desktop on when the agent updates itself: on a paired device the "Allow remote desktop" box starts unticked, so the device keeps its own setting.
 - `devicemesh-remote-desktop` on macOS and Linux no longer prints "getcwd: cannot access parent directories" lines when it is run from a home folder.
 
