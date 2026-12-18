@@ -15,10 +15,10 @@ categories = ["command-line-utilities", "network-programming"]
 aes-gcm = { version = "0.10.3", default-features = false, features = ["aes", "alloc"] }
 argon2 = { version = "0.6.0", default-features = false, features = ["alloc"] }
 async-imap = { version = "0.12.0", default-features = false, features = ["runtime-tokio"] }
-devicemesh-protocol = { version = "0.1.11", path = "../../crates/protocol" }
-devicemesh-release = { version = "0.1.11", path = "../../crates/release", features = ["serde"] }
-devicemesh-store = { version = "0.1.11", path = "../../crates/store" }
-devicemesh-viewer-session = { version = "0.1.11", path = "../../crates/viewer-session" }
+devicemesh-protocol = { version = "0.1.12", path = "../../crates/protocol" }
+devicemesh-release = { version = "0.1.12", path = "../../crates/release", features = ["serde"] }
+devicemesh-store = { version = "0.1.12", path = "../../crates/store" }
+devicemesh-viewer-session = { version = "0.1.12", path = "../../crates/viewer-session" }
 jpeg-encoder = { version = "0.7.1", default-features = false, features = ["std"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "json"] }
 rustls-platform-verifier = "0.7.1"
@@ -43,7 +43,7 @@ windows-services = "0.101.0"
 
 [dev-dependencies]
 base64 = "0.23.1"
-devicemesh-agent = { version = "0.1.11", path = "../agent" }
+devicemesh-agent = { version = "0.1.12", path = "../agent" }
 iroh-relay = { version = "1.6.0", default-features = false, features = ["server"] }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "io-util"] }
 
