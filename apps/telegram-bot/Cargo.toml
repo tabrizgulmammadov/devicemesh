@@ -19,7 +19,7 @@ devicemesh-protocol = { version = "0.1.11", path = "../../crates/protocol" }
 devicemesh-release = { version = "0.1.11", path = "../../crates/release", features = ["serde"] }
 devicemesh-store = { version = "0.1.11", path = "../../crates/store" }
 devicemesh-viewer-session = { version = "0.1.11", path = "../../crates/viewer-session" }
-image = { version = "0.25.10", default-features = false, features = ["jpeg"] }
+jpeg-encoder = { version = "0.7.1", default-features = false, features = ["std"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "json"] }
 rustls-platform-verifier = "0.7.1"
 rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std"] }

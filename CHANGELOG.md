@@ -4,6 +4,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+### Changed
+
+- Mini App screen: the bot encodes the JPEG patches with `jpeg-encoder` in place of `image`, about
+  3.5 times faster at the same size (ADR 0033). A whole-screen change, such as scrolling, costs the
+  bot about a third of the CPU time.
+
 ## [0.1.11] - 2026-12-18
 
 ### Fixed
