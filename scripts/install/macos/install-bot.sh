@@ -26,6 +26,23 @@ sudoers=/etc/sudoers.d/devicemesh-bot
 
 fail() { echo "$*" >&2; exit 1; }
 
+# launchctl bootout returns before launchd has removed the job, and a bootstrap right after it
+# fails with "Bootstrap failed: 5: Input/output error". Wait until the job is gone, then retry.
+load_daemon() {
+    launchctl bootout "system/$1" 2>/dev/null || true
+    n=0
+    while launchctl print "system/$1" >/dev/null 2>&1 && [ $n -lt 20 ]; do
+        sleep 0.5
+        n=$((n + 1))
+    done
+    n=0
+    until launchctl bootstrap system "$2"; do
+        n=$((n + 1))
+        [ $n -lt 5 ] || return 1
+        sleep 1
+    done
+}
+
 # Read one line without echo, so the secret is not on screen or in the shell history.
 read_secret() {
     printf "%s: " "$1"
@@ -120,8 +137,7 @@ find "$data" -user root \( -type d -o -type f -links 1 \) -exec chown -h $user:$
 # for the result file; its log stays there too, because the bot owns its own log folder.
 install -d -o root -g wheel -m 0755 "$update_dir"
 install -m 0644 -o root -g wheel "$here/devicemesh.bot.update.plist" "$update_plist"
-launchctl bootout system/$update_label 2>/dev/null || true
-launchctl bootstrap system "$update_plist"
+load_daemon $update_label "$update_plist" || fail "launchd did not load $update_plist."
 # The only privileged path of the bot. visudo checks the file before it goes live.
 tmp=$(mktemp)
 echo "$user ALL=(root) NOPASSWD: /bin/launchctl kickstart system/$update_label" >"$tmp"
@@ -130,7 +146,7 @@ install -m 0440 -o root -g wheel "$tmp" "$sudoers"
 rm -f "$tmp"
 
 install -m 0644 -o root -g wheel "$here/devicemesh.bot.plist" "$plist"
-launchctl bootstrap system "$plist"
+load_daemon $label "$plist" || fail "launchd did not load $plist."
 echo "devicemesh-bot started."
 if [ -n "$link" ]; then
     echo "Open this link in Telegram within 10 minutes. It works once:"

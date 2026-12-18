@@ -5,11 +5,27 @@ set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 plist=/Library/LaunchDaemons/devicemesh.agent.plist
 
+# launchctl bootout returns before launchd has removed the job, and a bootstrap right after it
+# fails with "Bootstrap failed: 5: Input/output error". Wait until the job is gone, then retry.
+load_daemon() {
+    launchctl bootout "system/$1" 2>/dev/null || true
+    n=0
+    while launchctl print "system/$1" >/dev/null 2>&1 && [ $n -lt 20 ]; do
+        sleep 0.5
+        n=$((n + 1))
+    done
+    n=0
+    until launchctl bootstrap system "$2"; do
+        n=$((n + 1))
+        [ $n -lt 5 ] || return 1
+        sleep 1
+    done
+}
+
 sh "$here/setup.sh"
 if [ -f $plist ]; then
     install -m 0644 -o root -g wheel /usr/local/share/devicemesh/devicemesh.agent.plist $plist
-    launchctl bootout system/devicemesh.agent 2>/dev/null || true
-    launchctl bootstrap system $plist
+    load_daemon devicemesh.agent $plist
 fi
 
 # Desktop helper (ADR 0027): a new LaunchAgent loads at the next sign-in. Load it now for the user at the
