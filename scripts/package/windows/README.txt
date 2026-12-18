@@ -1,0 +1,47 @@
+DeviceMesh Agent for Windows
+============================
+
+This folder holds the DeviceMesh agent and its helpers. Your Telegram bot
+manages this computer through them. The bot sends no commands until you
+approve the computer in the bot's Mini App.
+
+Files in this folder
+--------------------
+devicemesh-agent.exe            The agent. It runs as the DeviceMeshAgent service.
+devicemesh-desktop.exe          The screen helper for remote desktop. The agent starts it.
+devicemesh-view.exe             DeviceMesh Viewer (Start menu). Not needed for the Mini App screen.
+devicemesh-pair.ps1             Pairs this computer with your bot.
+devicemesh-remote-desktop.ps1   Turns remote desktop on or off.
+install-agent.ps1               Sets up the service. The setup runs it for you.
+
+Run the commands below in PowerShell as administrator.
+
+Pair this computer
+------------------
+1. In the bot's Mini App, tap "Pair a device", pick Windows, then tap
+   "Get a pairing code". The code comes in the chat.
+2. Run:
+   powershell -ExecutionPolicy Bypass -File "C:\Program Files\DeviceMesh\devicemesh-pair.ps1"
+3. Paste the code. Give a name, the bot's mailbox, its SMTP server
+   (for example smtp.gmail.com:465) and the mailbox app password.
+4. In the Mini App, compare the fingerprint and tap Approve.
+
+Remote desktop
+--------------
+Pairing turns remote desktop on, and nobody is asked at the screen.
+On, no question:
+   powershell -ExecutionPolicy Bypass -File "C:\Program Files\DeviceMesh\devicemesh-remote-desktop.ps1" on -Consent allow
+On, the person at the screen is asked each time:
+   powershell -ExecutionPolicy Bypass -File "C:\Program Files\DeviceMesh\devicemesh-remote-desktop.ps1" on -Consent ask
+Off:
+   powershell -ExecutionPolicy Bypass -File "C:\Program Files\DeviceMesh\devicemesh-remote-desktop.ps1" off
+
+A silent setup takes /REMOTEDESKTOP=1 (on) or /REMOTEDESKTOP=0 (off).
+Without it, an update keeps the setting of a paired computer.
+
+Updates and removal
+-------------------
+The bot offers "Update to X.Y.Z" in the Mini App when a new release is out.
+To remove the agent: Settings > Apps > DeviceMesh Agent > Uninstall.
+
+More: https://github.com/tabrizgulmammadov/devicemesh

@@ -25,7 +25,7 @@ The page is a static user interface of the owner's own `devicemesh-bot`. It show
 |------|---------|
 | `index.html` | Page and Content Security Policy |
 | `app.css` | Styles, with Telegram theme colors |
-| `app.js` | Reads the snapshot, sends actions, live mode |
+| `app.js` | Reads the snapshot, sends actions, live mode, and the per-system pair steps and commands |
 | `screen.js` | The device's screen in live mode (ADR 0031): stream, canvas, touch, mouse and keys |
 | `icon.svg` | Logo and favicon |
 | `.nojekyll` | Serves the files as they are on GitHub Pages |

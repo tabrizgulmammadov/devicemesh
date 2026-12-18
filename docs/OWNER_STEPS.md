@@ -68,7 +68,7 @@ On each OS:
 
 1. Download the package for the OS from [devicemesh-releases](https://github.com/tabrizgulmammadov/devicemesh-releases/releases/latest) with its `.minisig2` file, and check it as its README says.
 2. Install it: `.exe` on Windows, `.deb` or `.rpm` on Linux, `.pkg` on macOS. (From source instead: `cargo build --release -p devicemesh-agent`, then the script in [README.md](../README.md), Install.)
-3. In Telegram, send `/pair` (or tap Pair a device in the Mini App). On the device, run `devicemesh-pair` and type the code. The mailbox is the bot's mailbox, with that account's app password, not your own address.
+3. In the Mini App, tap Pair a device, pick the system and follow its steps (or send `/pair`). On macOS and Linux run `sudo devicemesh-pair --alias NAME --mail ADDRESS --smtp HOST:PORT`; on Windows the setup asks at the end. Paste the code. The mailbox is the bot's mailbox, with that account's app password, not your own address.
 4. In Telegram, compare the fingerprint with the one the device printed, then approve.
 5. Check: `/devices` shows the device as `authorized`.
 

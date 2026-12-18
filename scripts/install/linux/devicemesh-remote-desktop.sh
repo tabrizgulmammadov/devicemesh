@@ -81,5 +81,5 @@ if [ -d /run/systemd/system ] && systemctl is-active --quiet devicemesh-agent.se
     echo "devicemesh-agent restarted."
 fi
 if [ "$state" = on ]; then
-    echo "A session that is open now gets the desktop helper at its next sign-in (X11 sessions only)."
+    echo "A session that is open now gets the desktop helper at its next sign-in: sign out and in again."
 fi

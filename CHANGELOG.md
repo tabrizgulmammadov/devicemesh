@@ -4,6 +4,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+### Added
+
+- Mini App: "Pair a device" first asks for the new device's system (Windows, macOS, Linux) and shows its steps, with the real commands and a Copy button. Only "Get a pairing code" asks the bot for a code; the code stays in the chat.
+- Mini App: the device sheet shows the commands that turn remote desktop on, on without a question, or off, for the device's system.
+- A README next to the installed programs: `C:\Program Files\DeviceMesh\README.txt`, `/usr/local/share/doc/devicemesh-agent/README.txt` (macOS) and `/usr/share/doc/devicemesh-agent/README` (Linux).
+
+### Fixed
+
+- The pairing code message gave a bare `devicemesh-pair`, which stops with a usage error on macOS and Linux. It now gives `sudo devicemesh-pair --alias NAME --mail ADDRESS --smtp HOST:PORT` with the bot's mailbox.
+
 ## [0.1.7] - 2026-12-18
 
 ### Added
