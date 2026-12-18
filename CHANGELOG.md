@@ -4,6 +4,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+### Added
+
+- `devicemesh-agent set-mail-password` saves a new mailbox app password on a paired device, after a sign-in check, without pairing again (docs/EMAIL_INTEGRATION.md, New mailbox app password).
+
 ## [0.1.9] - 2026-12-18
 
 ### Fixed
