@@ -63,6 +63,7 @@ fn paired_in(dir: std::path::PathBuf) -> (SigningKey, OwnerId, Paths) {
         owner_id,
         controller_key: controller.verifying_key(),
         expires_at: now_ms() + 600_000,
+        relay_url: None,
     };
     let paths = Paths::new(dir);
     // These tests expect remote desktop off; pairing with no file turns it on (ADR 0031).
@@ -694,6 +695,7 @@ async fn agent_that_stops_after_the_command() -> (Setup, tokio::task::JoinHandle
         unacked: Vec::new(),
         // An agent before the display report.
         display: None,
+        relay_url: None,
     };
     let hello = Envelope::seal(Kind::Hello, &hello, &device).unwrap();
     let task = tokio::spawn(async move {
@@ -972,7 +974,7 @@ async fn rotate_key_answers_with_a_proof_mails_it_and_the_agent_moves_to_the_new
         .find(SocketAddr::is_ipv4)
         .unwrap()
         .port();
-    tokio::spawn(serve_keys(agent.clone(), endpoint, None, |_| {}));
+    tokio::spawn(serve_keys(agent.clone(), endpoint, |_| {}));
     let mut target = Target {
         device_id: secret.device_id,
         key: old,
@@ -1180,4 +1182,74 @@ fn clone_target(t: &Target) -> Target {
         addrs: t.addrs.clone(),
         relay: t.relay.clone(),
     }
+}
+
+/// ADR 0032: `set_relay` writes the relay, the agent binds again on the same port, and the next
+/// `Hello` names the relay. The same relay again changes nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn set_relay_writes_the_relay_and_the_next_hello_names_it() {
+    let (controller, owner_id, paths) = paired();
+    let (secret, config) = load(&paths).unwrap();
+    let agent = Arc::new(Agent::open(&paths, &secret, &config).unwrap());
+    let endpoint = agent_bind(&agent.key().unwrap(), 0, None).await.unwrap();
+    let port = endpoint
+        .bound_sockets()
+        .into_iter()
+        .find(SocketAddr::is_ipv4)
+        .unwrap()
+        .port();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(serve_keys(
+        agent.clone(),
+        endpoint,
+        move |e: &iroh::Endpoint| {
+            let _ = tx.send(e.bound_sockets());
+        },
+    ));
+    let target = Target {
+        device_id: secret.device_id,
+        key: agent.key().unwrap().verifying_key(),
+        addrs: vec![SocketAddr::from((Ipv4Addr::LOCALHOST, port))],
+        relay: None,
+    };
+    let ep = dial::bind(&controller, None).await.unwrap();
+    let relay = RelayText::new("https://relay.example.com/").unwrap();
+    let dial_op = |op| {
+        dial::run(
+            &ep,
+            &controller,
+            owner_id,
+            &target,
+            op,
+            CommandId::new(),
+            &[],
+            now_ms,
+        )
+    };
+    let answer = dial_op(Op::SetRelay(Some(relay))).await.unwrap();
+    assert_eq!(
+        answer.result.state,
+        OpState::Completed {
+            output: Some("relay https://relay.example.com/".into())
+        }
+    );
+    assert_eq!(answer.relay_url, None, "the Hello came before the change");
+    assert_eq!(
+        load(&paths).unwrap().1.relay_url.map(|u| u.to_string()),
+        Some("https://relay.example.com/".into())
+    );
+    let sockets = tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv())
+        .await
+        .expect("the agent did not bind again")
+        .unwrap();
+    assert!(sockets.iter().any(|s| s.port() == port), "{sockets:?}");
+    let answer = dial_op(Op::Uptime).await.unwrap();
+    assert_eq!(answer.relay_url, Some(relay));
+    // The same relay again: done, and no new bind.
+    dial_op(Op::SetRelay(Some(relay))).await.unwrap();
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(500), rx.recv())
+            .await
+            .is_err()
+    );
 }

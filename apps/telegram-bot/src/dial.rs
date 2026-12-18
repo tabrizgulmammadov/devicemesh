@@ -53,6 +53,8 @@ pub struct Answer {
     pub agent_version: String,
     /// From `Hello`: the device's display report. None from an agent before it.
     pub display: Option<DisplayInfo>,
+    /// From `Hello`: the relay the device uses. None: none, or an agent before it (ADR 0032).
+    pub relay_url: Option<devicemesh_protocol::RelayText>,
     /// The path iroh had selected when the result came, and its round-trip time.
     pub path: Path,
     pub rtt_ms: u64,
@@ -268,6 +270,7 @@ pub async fn run(
             seq: hello.seq,
             agent_version: hello.agent_version,
             display: hello.display,
+            relay_url: hello.relay_url,
             path,
             rtt_ms,
         })

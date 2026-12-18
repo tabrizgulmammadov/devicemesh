@@ -49,7 +49,7 @@ if (-not (Test-Path (Join-Path $AgentDir "secret"))) {
     Write-Host ""
     Write-Host "Pairing (first run only):"
     Write-Host "  1. In Telegram, send /pair NOW. A code from before this bot start does not work."
-    $code = Read-Host "  2. Paste the dm1-... code here"
+    $code = Read-Host "  2. Paste the dm1-... or dm2-... code here"
     $secure = Read-Host "  3. Mailbox app password" -AsSecureString
     $env:DEVICEMESH_MAIL_PASSWORD = [Net.NetworkCredential]::new("", $secure).Password
     try {

@@ -70,6 +70,8 @@ Every path uses the same authentication: the bot dials the device `EndpointId`, 
 - The agent accepts at most 8 connections at one time and closes any peer that is not the controller key.
 - Tested: loopback on Windows only. LAN, IPv6, port mapping and NAT cases: not checked.
 
+- Relay on the bot host (2026-12-18, ADR 0032): the bot's `https://` `relay_url` goes into the pairing code (`dm2-`) and, by the signed `set_relay` command, to devices paired before. The agent reports its relay in `Hello`. The relay serves only the endpoints the bot's loopback check (`relay_access_listen`) allows. Tested on Linux with a local relay over plain HTTP (`apps/telegram-bot/tests/relay_access.rs`); a public TLS relay: not checked.
+
 ## Sleep and resume
 
 On resume, the agent runs discovery again. If the addresses changed, it sends `IP_CHANGED`. A resume is not a boot. A Windows Fast Startup power-on is also a resume for the agent (ADR 0007).

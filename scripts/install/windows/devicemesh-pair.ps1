@@ -35,7 +35,7 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "install-agent.ps1 -NoPair failed ($LASTEXITCODE)." }
     }
     if (-not (Test-Path (Join-Path $DataDir "secret"))) {
-        Write-Host "Pair this device. In Telegram, send /pair to your bot and copy the dm1-... code."
+        Write-Host "Pair this device. In Telegram, send /pair to your bot and copy the dm1-... or dm2-... code."
         Write-Host "Mailbox: the address that the bot reads (mail_address in its config.toml), with its app password."
         if (-not $Alias) { $Alias = Read-Host "Device name (alias)" }
         if (-not $Mail) { $Mail = Read-Host "Owner mailbox address" }

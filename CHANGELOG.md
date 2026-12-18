@@ -4,6 +4,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+### Added
+- A relay on the bot host (ADR 0032), so a bot on a cloud server reaches devices at home with no Tailscale on them. With an `https://` `relay_url`, `/pair` gives a `dm2-` code that carries it; the agent takes it at pairing.
+- `set_relay`: the bot moves a paired device (agent 0.1.8 or newer) to its relay after the device's next answer. On the device, `devicemesh-agent set-relay URL|off` does the same by hand.
+- `relay_access_listen` in the bot config: the relay's access check. Only the bot, its viewers and approved devices may use the relay.
+
 ## [0.1.7] - 2026-12-18
 
 ### Added

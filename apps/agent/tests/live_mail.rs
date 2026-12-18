@@ -32,6 +32,7 @@ fn pair_request_reaches_the_real_smtp_server() {
         owner_id: OwnerId::new(),
         controller_key: generate_signing_key().unwrap().verifying_key(),
         expires_at: now + 600_000,
+        relay_url: None,
     };
     let out = pair(
         &paths,

@@ -1,5 +1,5 @@
 use crate::envelope::{Envelope, Kind};
-use crate::{DeviceId, Error, OwnerId, PairRequest, PairingId, b64};
+use crate::{DeviceId, Error, OwnerId, PairRequest, PairingId, RelayText, b64};
 use ed25519_dalek::VerifyingKey;
 use hmac::{KeyInit, Mac};
 
@@ -13,6 +13,8 @@ pub struct PairingCode {
     pub owner_id: OwnerId,
     pub controller_key: VerifyingKey,
     pub expires_at: u64,
+    /// The bot's relay (ADR 0032). With one the code is `dm2-`, without one `dm1-` as before.
+    pub relay_url: Option<RelayText>,
 }
 
 /// Hides the secret, so a debug print or a log line cannot leak it (audit N1).
@@ -24,11 +26,14 @@ impl std::fmt::Debug for PairingCode {
             .field("owner_id", &self.owner_id)
             .field("controller_key", &self.controller_key)
             .field("expires_at", &self.expires_at)
+            .field("relay_url", &self.relay_url)
             .finish()
     }
 }
 
 const CODE_PREFIX: &str = "dm1-";
+/// `dm1-` fields, then one length byte and the relay URL (ADR 0032).
+const CODE_PREFIX_RELAY: &str = "dm2-";
 const CODE_LEN: usize = 16 + 32 + 16 + 32 + 8;
 
 impl PairingCode {
@@ -39,15 +44,36 @@ impl PairingCode {
         raw.extend_from_slice(self.owner_id.as_bytes());
         raw.extend_from_slice(self.controller_key.as_bytes());
         raw.extend_from_slice(&self.expires_at.to_be_bytes());
-        format!("{CODE_PREFIX}{}", b64::encode(&raw))
+        match &self.relay_url {
+            None => format!("{CODE_PREFIX}{}", b64::encode(&raw)),
+            Some(relay) => {
+                let url = relay.as_str().as_bytes();
+                raw.push(url.len() as u8);
+                raw.extend_from_slice(url);
+                format!("{CODE_PREFIX_RELAY}{}", b64::encode(&raw))
+            }
+        }
     }
 
     pub fn decode(text: &str) -> Result<Self, Error> {
-        let body = text
-            .trim()
-            .strip_prefix(CODE_PREFIX)
-            .ok_or_else(|| Error::Malformed("not a pairing code".into()))?;
-        let raw: [u8; CODE_LEN] = b64::decode_array(body)?;
+        let text = text.trim();
+        let not_code = || Error::Malformed("not a pairing code".into());
+        let (raw, relay_url) = if let Some(body) = text.strip_prefix(CODE_PREFIX) {
+            (b64::decode_array::<CODE_LEN>(body)?, None)
+        } else if let Some(body) = text.strip_prefix(CODE_PREFIX_RELAY) {
+            let all = b64::decode(body)?;
+            let (fixed, tail) = all.split_at_checked(CODE_LEN).ok_or_else(not_code)?;
+            let (&len, url) = tail.split_first().ok_or_else(not_code)?;
+            if url.len() != len as usize {
+                return Err(not_code());
+            }
+            let url = std::str::from_utf8(url).map_err(|_| not_code())?;
+            let mut raw = [0u8; CODE_LEN];
+            raw.copy_from_slice(fixed);
+            (raw, Some(RelayText::new(url)?))
+        } else {
+            return Err(not_code());
+        };
         let uuid = |at: usize| {
             let mut b = [0u8; 16];
             b.copy_from_slice(&raw[at..at + 16]);
@@ -66,6 +92,7 @@ impl PairingCode {
             controller_key: VerifyingKey::from_bytes(&key)
                 .map_err(|_| Error::Malformed("bad controller key".into()))?,
             expires_at: u64::from_be_bytes(exp),
+            relay_url,
         })
     }
 

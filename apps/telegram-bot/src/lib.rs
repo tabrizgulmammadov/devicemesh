@@ -8,6 +8,7 @@ pub mod mail;
 pub mod menu;
 pub mod outbox;
 pub mod registry;
+pub mod relay_access;
 pub mod release;
 pub mod screen;
 pub mod selfupdate;
@@ -18,8 +19,8 @@ pub use setup::*;
 
 use devicemesh_protocol::{
     CommandId, DeviceId, Envelope, Error as ProtocolError, KeyRotation, Op, OpResult, OpState,
-    OwnerId, PairRequest, PairingCode, PairingId, Reject, SigningKey, VerifyingKey, ViewerLink,
-    bytes_to_text, fingerprint, key_from_text, key_to_text, random_bytes,
+    OwnerId, PairRequest, PairingCode, PairingId, Reject, RelayText, SigningKey, VerifyingKey,
+    ViewerLink, bytes_to_text, fingerprint, key_from_text, key_to_text, random_bytes,
 };
 use devicemesh_store::{Journal, Loaded, load_json, save_json};
 use registry::{AuthState, DeviceRecord};
@@ -30,6 +31,9 @@ use telegram::Update;
 
 /// The `/start` link works once and for this long (ADR 0004).
 pub const START_TOKEN_TTL_MS: u64 = 10 * 60 * 1000;
+
+/// The first agent version that knows `set_relay` (ADR 0032).
+pub const RELAY_AGENT_VERSION: &str = "0.1.8";
 
 /// A pairing code works once and for this long (ADR 0004).
 pub const PAIRING_TTL_MS: u64 = 10 * 60 * 1000;
@@ -384,6 +388,8 @@ pub struct Bot {
     redraws: Vec<menu::MenuView>,
     /// The owner's opt-in relay from the config. Set: each reply names the path, direct or relay.
     pub relay: Option<iroh::RelayUrl>,
+    /// Devices that got `set_relay` since the bot started, so each gets it once (ADR 0032).
+    relay_pushed: HashSet<DeviceId>,
     /// The mailbox that the bot reads, from the config. The pairing code message names it,
     /// because a device that sends to another mailbox is never seen.
     pub mailbox: Option<String>,
@@ -565,6 +571,7 @@ impl Bot {
             taps: Vec::new(),
             redraws: Vec::new(),
             relay: None,
+            relay_pushed: HashSet::new(),
             mailbox: None,
             mail_checked_at: None,
             app: false,
@@ -741,10 +748,15 @@ impl Bot {
                     }
                     lines.extend(self.late_result(device, r, now_ms)?);
                 }
+                self.push_relay(dial, &a, now_ms)?;
                 let said = probe.unwrap_or_else(|| describe(&name, &a.result));
                 (Ok(a.result), lines, said)
             }
         };
+        // A push that did not arrive goes again at the next contact.
+        if matches!(dial.op, Op::SetRelay(_)) && result.is_err() {
+            self.relay_pushed.remove(&device);
+        }
         if let Ok(r) = &result
             && r.state.is_final()
         {
@@ -1170,6 +1182,8 @@ impl Bot {
             // A new device gets the new key at once while a change is open (ADR 0019).
             controller_key: self.new_controller.unwrap_or(self.controller_key),
             expires_at: now_ms + PAIRING_TTL_MS,
+            // With a relay the code is dm2- and the device starts on it (ADR 0032).
+            relay_url: self.relay_text(),
         };
         let encoded = code.encode();
         let mail = self.mailbox.as_deref().unwrap_or("ADDRESS");
@@ -1472,6 +1486,72 @@ impl Bot {
             menu: None,
         });
         Ok(())
+    }
+
+    /// The relay in the form a pairing code and `set_relay` carry. None: no relay, or one that
+    /// is not https, such as a local test relay (ADR 0032).
+    fn relay_text(&self) -> Option<RelayText> {
+        self.relay
+            .as_ref()
+            .and_then(|u| RelayText::new(u.as_str()).ok())
+    }
+
+    /// A device that reported another relay than the bot's gets the bot's, in a quiet dial, once
+    /// per bot start. Only agents that know `set_relay`: an older one closes the connection.
+    fn push_relay(&mut self, dial: &Dial, a: &dial::Answer, now_ms: u64) -> Result<(), BotError> {
+        let device = dial.target.device_id;
+        let Some(want) = self.relay_text() else {
+            return Ok(());
+        };
+        let knows = devicemesh_release::Version::parse(&a.agent_version)
+            .zip(devicemesh_release::Version::parse(RELAY_AGENT_VERSION))
+            .is_some_and(|(running, first)| running >= first);
+        if matches!(dial.op, Op::SetRelay(_))
+            || a.relay_url == Some(want)
+            || !knows
+            || !self.relay_pushed.insert(device)
+        {
+            return Ok(());
+        }
+        let update_id = self.last_update_id.unwrap_or(0);
+        self.queue_dial(
+            update_id,
+            dial.chat_id,
+            Op::SetRelay(Some(want)),
+            device,
+            now_ms,
+            false,
+        )?;
+        if let Some(d) = self.dials.last_mut() {
+            d.version_check = true;
+        }
+        Ok(())
+    }
+
+    /// The endpoint keys the relay on the bot host serves (ADR 0032): the controller keys, the
+    /// viewer keys the owner added, the Mini App screen viewer and the authorized devices.
+    pub fn relay_keys(&self) -> HashSet<[u8; 32]> {
+        let mut keys = HashSet::from([self.controller_key.to_bytes()]);
+        keys.extend(self.new_controller.map(|k| k.to_bytes()));
+        let texts = self
+            .state
+            .viewers
+            .iter()
+            .map(|v| v.key.as_str())
+            .chain(self.web_viewer.as_deref())
+            .chain(
+                self.state
+                    .registry
+                    .devices()
+                    .filter(|d| d.auth == AuthState::Authorized)
+                    .map(|d| d.public_key.as_str()),
+            );
+        keys.extend(
+            texts
+                .filter_map(|t| key_from_text(t).ok())
+                .map(|k| k.to_bytes()),
+        );
+        keys
     }
 
     /// The controller keys: the current one, and the new one while a change is open (ADR 0019).
@@ -2198,6 +2278,7 @@ fn op_name(op: Op) -> &'static str {
         Op::Update(_) => "update",
         Op::DesktopGrant(_) => "desktop",
         Op::DesktopStop => "desktop stop",
+        Op::SetRelay(_) => "setrelay",
     }
 }
 

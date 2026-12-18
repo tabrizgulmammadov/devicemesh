@@ -1,6 +1,6 @@
 # 0032. A relay on the bot host, given to each device at pairing
 
-- Status: Proposed
+- Status: Accepted (owner, 2026-12-18: "Qəbul et, başla")
 - Date: 2026-12-18
 - Amends: ADR 0003 (Decision 4: the relay URL comes from the bot, not from each agent config), ADR 0004 (the pairing code)
 - Related: ADR 0021 (Tailscale Funnel), ADR 0022 (bot move), threats T19, T36
@@ -51,6 +51,14 @@ Facts, read 2026-12-18:
 3. Bot: `relay_access_listen` and its answer; `dm2-` when `relay_url` is set; the push after a connect.
 4. Docs: NETWORKING.md, TELEGRAM_INTEGRATION.md, OWNER_STEPS.md (an Oracle server with bot, relay and Funnel), THREAT_MODEL.md T36, TESTING.md.
 5. A Linux test: a local `iroh-relay` with `access.http` against the bot, an allowed device connects, a revoked one is refused.
+
+## Built (2026-12-18)
+
+- `RelayText` (`crates/protocol/src/relay.rs`): `https://`, printable ASCII, a host, at most 200 bytes; checked again when it is read. `dm2-` in `crates/protocol/src/pairing.rs`; a code without a relay stays `dm1-`, so an older agent reads it.
+- `Hello` names the agent's relay (`relay_url`, absent from older agents).
+- Agent: `pair` takes the relay of a `dm2-` code unless the config already had a `relay_url` line; `set_relay` writes `config.toml` and binds the endpoint again on the same port; `devicemesh-agent set-relay URL|off` writes the line, then the owner restarts the service.
+- Bot: `/pair` gives `dm2-` when `relay_url` is an `https://` URL. After each answer from a device on another relay, with agent 0.1.8 or newer, the bot sends `set_relay` in a quiet dial, once per bot start; a failed one goes again at the next contact. `relay_access_listen` serves `POST /relay-access` (`apps/telegram-bot/src/relay_access.rs`); the main loop renews the key set each turn.
+- Tests: `crates/protocol/tests/protocol.rs` (dm1/dm2, `set_relay` JSON, http refused), `apps/agent/tests/pair.rs` (dm2 writes the relay, `write_relay`, a line before pairing wins), `apps/telegram-bot/tests/connection.rs` (`set_relay` through a real agent: config, new bind on the same port, the next `Hello`), `tests/pairing.rs` (dm2 code, key set, one quiet push, none for 0.1.7, revoke), `tests/relay_access.rs` (a local relay asks the check as `access.http` does: the approved device gets the relay, another device does not and is `unreachable`).
 
 ## Not checked
 

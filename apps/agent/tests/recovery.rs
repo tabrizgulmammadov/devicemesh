@@ -22,6 +22,7 @@ fn paired(tag: &str) -> (Paths, SigningKey) {
         owner_id: OwnerId::new(),
         controller_key: controller.verifying_key(),
         expires_at: now_ms() + 600_000,
+        relay_url: None,
     };
     pair(
         &paths,

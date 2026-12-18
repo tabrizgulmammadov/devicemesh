@@ -32,6 +32,7 @@ async fn with_no_known_address_the_command_goes_over_the_relay_and_the_reply_say
         owner_id,
         controller_key: controller.verifying_key(),
         expires_at: now_ms() + 600_000,
+        relay_url: None,
     };
     let dir = std::env::temp_dir().join(format!("dm-relay-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

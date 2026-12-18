@@ -28,6 +28,7 @@ async fn start(enabled: bool) -> Setup {
         owner_id,
         controller_key: controller.verifying_key(),
         expires_at: now_ms() + 600_000,
+        relay_url: None,
     };
     let dir = std::env::temp_dir().join(format!(
         "dm-desktop-{}-{}",

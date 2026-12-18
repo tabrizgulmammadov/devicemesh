@@ -15,6 +15,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         owner_id: OwnerId::new(),
         controller_key: generate_signing_key()?.verifying_key(),
         expires_at: now_ms() + 600_000,
+        relay_url: None,
     };
     let out = pair(
         &Paths::new(dir),

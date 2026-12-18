@@ -119,6 +119,7 @@ fn answer(result: OpResult) -> Result<dial::Answer, dial::DialError> {
         seq: 0,
         agent_version: String::new(),
         display: None,
+        relay_url: None,
         path: dial::Path::Unknown,
         rtt_ms: 0,
     })

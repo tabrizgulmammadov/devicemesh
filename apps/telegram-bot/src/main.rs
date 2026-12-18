@@ -4,6 +4,7 @@ use devicemesh_bot::live;
 use devicemesh_bot::mail::{self, MailOutcome};
 use devicemesh_bot::outbox::{self, Outbox};
 use devicemesh_bot::registry::Outcome;
+use devicemesh_bot::relay_access;
 use devicemesh_bot::screen::WebScreen;
 use devicemesh_bot::selfupdate;
 use devicemesh_bot::telegram::{self, Telegram};
@@ -681,6 +682,15 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
             "Live Mini App endpoint on http://{addr}; Tailscale Funnel publishes it."
         );
     }
+    let relay_allowed = relay_access::Allowed::default();
+    if let Some(addr) = config.relay_access_listen {
+        let listener = relay_access::bind(addr)
+            .await
+            .map_err(|e| format!("relay access endpoint on {addr}: {e}"))?;
+        relay_allowed.set(bot.relay_keys());
+        tokio::spawn(relay_access::serve(listener, relay_allowed.clone()));
+        devicemesh_store::log_line!("Relay access check on http://{addr}{}.", relay_access::PATH);
+    }
     if let Some(owner) = bot.owner_user {
         set_menu(&tg, &config, owner).await;
     }
@@ -702,6 +712,10 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
     loop {
         if let Ok(l) = latest.lock() {
             bot.latest_release = *l;
+        }
+        // A device paired or revoked in the last turn changes what the relay serves.
+        if config.relay_access_listen.is_some() {
+            relay_allowed.set(bot.relay_keys());
         }
         self_update_step(
             &tg,
