@@ -35,4 +35,4 @@ Use the `adr` skill to add a record. Only the owner changes a status to `Accepte
 | [0029](0029-release-from-main.md) | Release from main, with the bot programs and the bot's own update | Accepted |
 | [0030](0030-mini-app-only-chat.md) | The chat shows only the Mini App | Accepted |
 | [0031](0031-screen-in-the-mini-app.md) | The device's screen in the Mini App | Accepted |
-| [0032](0032-relay-on-the-bot-host.md) | A relay on the bot host, given to each device at pairing | Proposed |
+| [0032](0032-relay-on-the-bot-host.md) | A relay on the bot host, given to each device at pairing | Accepted |

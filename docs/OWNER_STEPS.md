@@ -139,6 +139,70 @@ Windows: service `DeviceMeshAgent`. Linux: unit `devicemesh-agent`, data `/var/l
 
 After section 7 works: on a second computer, `devicemesh-bot restore --from FILE` with the backup from 3.5. Stop the bot on the first computer for good, start it on the second, then `/status` each device. Expected: each answers with no new pairing. Never run two bots with the same token.
 
+### 10.1 Bot on a cloud server with a relay (ADR 0032, not checked on a real server)
+
+For a bot on a server that has no LAN or VPN with the devices, for example an Oracle Cloud Always Free instance (Ubuntu 24.04, aarch64). The devices need only the agent and the pairing code.
+
+1. **Ports.** In the cloud firewall (Oracle: Security List of the subnet) allow in TCP 80, TCP 443 and UDP 7842. On the server:
+   ```bash
+   sudo iptables -I INPUT 6 -p tcp -m multiport --dports 80,443 -j ACCEPT
+   sudo iptables -I INPUT 6 -p udp --dport 7842 -j ACCEPT
+   sudo netfilter-persistent save
+   ```
+2. **Name.** A DNS `A` record, for example `relay.example.org`, to the server's public IPv4. Let's Encrypt needs it.
+3. **Relay binary.** The same version as the bot's iroh (1.7.0):
+   ```bash
+   sudo apt install -y build-essential pkg-config
+   curl https://sh.rustup.rs -sSf | sh -s -- -y && . "$HOME/.cargo/env"
+   cargo install iroh-relay --version 1.7.0 --features server --locked
+   sudo install -m 0755 ~/.cargo/bin/iroh-relay /usr/local/bin/iroh-relay
+   ```
+4. **Relay config** `/etc/iroh-relay.toml` (replace the host name and the mail):
+   ```toml
+   enable_relay = true
+   enable_quic_addr_discovery = true
+
+   [tls]
+   hostname = "relay.example.org"
+   cert_mode = "LetsEncrypt"
+   contact = "you@example.org"
+   cert_dir = "/var/lib/iroh-relay/certs"
+
+   [access.http]
+   url = "http://127.0.0.1:8789/relay-access"
+   ```
+5. **Relay service** `/etc/systemd/system/iroh-relay.service`:
+   ```ini
+   [Unit]
+   Description=iroh relay for DeviceMesh
+   After=network-online.target devicemesh-bot.service
+   Wants=network-online.target
+
+   [Service]
+   ExecStart=/usr/local/bin/iroh-relay --config-path /etc/iroh-relay.toml
+   DynamicUser=yes
+   StateDirectory=iroh-relay
+   AmbientCapabilities=CAP_NET_BIND_SERVICE
+   CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+   NoNewPrivileges=yes
+   Restart=on-failure
+
+   [Install]
+   WantedBy=multi-user.target
+   ```
+   Then `sudo systemctl daemon-reload && sudo systemctl enable --now iroh-relay`. Check: `curl -sI https://relay.example.org/` answers over HTTPS.
+6. **Bot.** Install the bot as in section 3 (`install-bot.sh`), or move it as in section 10 with `restore`. Add two lines to `/var/lib/devicemesh-bot/config.toml`, then `sudo systemctl restart devicemesh-bot`:
+   ```toml
+   relay_url = "https://relay.example.org/"
+   relay_access_listen = "127.0.0.1:8789"
+   ```
+   Never publish port 8789 with Funnel or the cloud firewall.
+7. **Devices that already exist.** Do this before the move, while the old bot still reaches them: put the two lines in the old bot's config, restart it, then `/status` each device. Each agent 0.1.8 or newer gets the relay and binds again. A device that was off: on it, `sudo devicemesh-agent set-relay https://relay.example.org/` (Windows: as administrator), then restart the agent service.
+8. **New devices.** `/pair` gives a `dm2-` code. `devicemesh-agent pair dm2-...` on the device is the whole setup.
+9. **Check.** From a phone hotspot (no LAN, no VPN): `/status NAME` answers. Expected in `/connect NAME`: the relay path.
+
+Oracle can take back an Always Free instance that stays under 20 % CPU, network and memory for 7 days. A bot and a relay alone use little, so watch for a mail from Oracle about an idle instance. (Not checked: whether a Pay As You Go upgrade stops this; read Oracle's Always Free page first.)
+
 ## 11. Later
 
 1. **External security review** (ROADMAP Phase 5). Choose a reviewer. Give them [THREAT_MODEL.md](THREAT_MODEL.md), [SECURITY.md](SECURITY.md) and read access to the source.

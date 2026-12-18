@@ -10,6 +10,7 @@ mod envelope;
 mod ids;
 mod msg;
 mod pairing;
+mod relay;
 mod rotate;
 mod rules;
 mod sealed;
@@ -32,6 +33,7 @@ pub use msg::{
     RECOVERED_AGENT_CRASH, RECOVERED_NETWORK_OUTAGE, Reject, SECURITY_STATE_RESET,
 };
 pub use pairing::{PairingCode, pair_mac};
+pub use relay::{MAX_RELAY_URL, RelayText};
 pub use rotate::{ControllerKeyChange, KeyRotation};
 pub use rules::{CLOCK_SKEW_MS, MAX_COMMAND_TTL_MS, check_command, next_seq};
 pub use sealed::{SEALED_BEGIN, SEALED_END};

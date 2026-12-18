@@ -12,6 +12,8 @@ use devicemesh_release::Version;
 pub const MAX_DEVICE_BUTTONS: usize = 30;
 
 /// A step that runs only after a second tap on its Yes button.
+// `Op` holds a relay URL inline (ADR 0032); a few hundred bytes on the stack is fine here.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Act {
     Power(Op),

@@ -74,6 +74,10 @@ pub struct Config {
     /// Opt-in relay, the same URL as in each agent config (ADR 0003 point 4). None: relay off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relay_url: Option<iroh::RelayUrl>,
+    /// The relay on this host asks this loopback address which endpoints it may serve
+    /// (ADR 0032), for example `127.0.0.1:8789`. None: no check runs here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay_access_listen: Option<std::net::SocketAddr>,
     /// The bot updates itself when a newer release is out (ADR 0024, bot self-update). On by
     /// default; `false` leaves only `/updatebot` and the menu button.
     #[serde(default = "yes")]
@@ -253,6 +257,7 @@ pub fn init(paths: &Paths, input: InitInput<'_>) -> Result<InitOutput, BotError>
         api_listen: None,
         api_url: None,
         relay_url: None,
+        relay_access_listen: None,
         auto_update: true,
     };
     let toml = toml::to_string(&config).map_err(|e| BotError::Usage(e.to_string()))?;
@@ -421,8 +426,15 @@ pub fn load(paths: &Paths) -> Result<(Secret, Config), BotError> {
     Ok((secret, config))
 }
 
-/// The live Mini App settings go together (ADR 0021).
+/// The live Mini App settings go together (ADR 0021). The relay check listens on loopback
+/// only (ADR 0032).
 fn check_live(config: &Config) -> Result<(), String> {
+    if config
+        .relay_access_listen
+        .is_some_and(|a| !a.ip().is_loopback())
+    {
+        return Err("relay_access_listen must be a loopback address such as 127.0.0.1:8789".into());
+    }
     match (&config.api_listen, &config.api_url) {
         (None, None) => Ok(()),
         (Some(_), None) | (None, Some(_)) => Err("set api_listen and api_url together".into()),

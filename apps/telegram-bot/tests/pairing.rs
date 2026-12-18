@@ -72,7 +72,9 @@ impl Next {
 }
 
 fn code_in(reply: &str) -> PairingCode {
-    let word = reply.split_whitespace().find(|w| w.starts_with("dm1-"));
+    let word = reply
+        .split_whitespace()
+        .find(|w| w.starts_with("dm1-") || w.starts_with("dm2-"));
     PairingCode::decode(word.unwrap()).unwrap()
 }
 
@@ -722,6 +724,7 @@ fn device_command_is_journaled_then_dialed_with_the_registry_address() {
                 seq: 0,
                 agent_version: String::new(),
                 display: None,
+                relay_url: None,
                 path: dial::Path::Unknown,
                 rtt_ms: 0,
             }),
@@ -837,6 +840,7 @@ fn answer(d: &Dial, state: OpState, agent_version: &str) -> Result<dial::Answer,
         seq: 0,
         agent_version: agent_version.into(),
         display: None,
+        relay_url: None,
         path: dial::Path::Unknown,
         rtt_ms: 0,
     })
@@ -1020,6 +1024,7 @@ fn restart_result_comes_late_once_and_only_from_that_device() {
                 seq: 0,
                 agent_version: String::new(),
                 display: None,
+                relay_url: None,
                 path: dial::Path::Unknown,
                 rtt_ms: 0,
             }),
@@ -1084,6 +1089,7 @@ fn a_result_from_hello_is_shown_once_and_acked_on_the_next_dial() {
             seq: 0,
             agent_version: String::new(),
             display: None,
+            relay_url: None,
             path: dial::Path::Unknown,
             rtt_ms: 0,
         }),
@@ -1106,6 +1112,7 @@ fn a_result_from_hello_is_shown_once_and_acked_on_the_next_dial() {
         seq: 0,
         agent_version: String::new(),
         display: None,
+        relay_url: None,
         path: dial::Path::Unknown,
         rtt_ms: 0,
     };
@@ -1220,6 +1227,7 @@ fn a_full_journal_rotates_and_keeps_every_decision_and_open_command() {
             seq: 0,
             agent_version: String::new(),
             display: None,
+            relay_url: None,
             path: dial::Path::Unknown,
             rtt_ms: 0,
         }),
@@ -1328,6 +1336,7 @@ fn rejected_command_names_the_reason_in_plain_words() {
             seq: 0,
             agent_version: String::new(),
             display: None,
+            relay_url: None,
             path: dial::Path::Unknown,
             rtt_ms: 0,
         };
@@ -1389,6 +1398,7 @@ fn a_dial_applies_the_hello_version_only_when_its_seq_is_newer() {
             seq,
             agent_version: sent.into(),
             display: None,
+            relay_url: None,
             path: dial::Path::Unknown,
             rtt_ms: 0,
         };
@@ -1413,6 +1423,7 @@ fn a_late_result_edits_the_restart_message_also_after_a_bot_restart() {
                 seq: 0,
                 agent_version: String::new(),
                 display: None,
+                relay_url: None,
                 path: dial::Path::Unknown,
                 rtt_ms: 0,
             }),
@@ -1469,6 +1480,7 @@ fn a_restart_that_fails_at_once_needs_no_edit() {
             seq: 0,
             agent_version: String::new(),
             display: None,
+            relay_url: None,
             path: dial::Path::Unknown,
             rtt_ms: 0,
         }),
@@ -1502,6 +1514,7 @@ fn with_a_relay_set_each_reply_names_the_path_and_the_dial_carries_the_relay() {
         seq: 0,
         agent_version: String::new(),
         display: None,
+        relay_url: None,
         path,
         rtt_ms: 3,
     };
@@ -1539,6 +1552,7 @@ fn connect_dials_a_read_only_command_and_the_reply_shows_the_path_and_the_round_
         seq: 0,
         agent_version: String::new(),
         display: None,
+        relay_url: None,
         path,
         rtt_ms: 12,
     };
@@ -1614,4 +1628,77 @@ fn mini_app_update_dials_the_device_with_that_version() {
         (d.target.device_id, d.op),
         (id, Op::Update(Version::parse("0.1.4").unwrap()))
     );
+}
+
+/// ADR 0032: with a relay the code is dm2- and names it; the relay serves the controller and
+/// the approved devices only; a device on another relay gets `set_relay` once, quietly, and an
+/// agent older than `set_relay` gets nothing.
+#[test]
+fn a_bot_with_a_relay_gives_it_at_pairing_and_moves_devices_to_it() {
+    let (_, mut bot) = setup();
+    bot.relay = Some("https://relay.example.com/".parse().unwrap());
+    let mut n = Next(1);
+    let code = code_in(&n.say(&mut bot, "/pair"));
+    assert_eq!(
+        code.relay_url.map(|u| u.as_str().to_owned()),
+        Some("https://relay.example.com/".into())
+    );
+    let (env, a, key) = request(&code, "OFFICE-PC");
+    bot.accept_pair(&env, NOW + 1).unwrap().unwrap();
+    assert!(
+        !bot.relay_keys().contains(&key.verifying_key().to_bytes()),
+        "pending"
+    );
+    n.say(&mut bot, &format!("/approve {a}"));
+    assert!(bot.relay_keys().contains(&key.verifying_key().to_bytes()));
+    assert!(
+        bot.relay_keys()
+            .contains(&bot.controller_keys().0.to_bytes())
+    );
+
+    let up = OpState::Completed {
+        output: Some("up".into()),
+    };
+    // An agent before set_relay: nothing more.
+    let d = n.dial(&mut bot, "/uptime office-pc");
+    bot.finish_dial(&d, answer(&d, up.clone(), "0.1.7"), NOW)
+        .unwrap();
+    assert!(bot.take_dials().is_empty());
+    // A new agent on no relay: one quiet set_relay.
+    let d = n.dial(&mut bot, "/uptime office-pc");
+    bot.finish_dial(&d, answer(&d, up.clone(), RELAY_AGENT_VERSION), NOW)
+        .unwrap();
+    let push = bot.take_dials();
+    assert_eq!(push.len(), 1);
+    let relay = RelayText::new("https://relay.example.com/").unwrap();
+    assert_eq!(push[0].op, Op::SetRelay(Some(relay)));
+    assert!(push[0].version_check, "quiet");
+    let done = OpState::Completed {
+        output: Some("relay".into()),
+    };
+    assert_eq!(
+        bot.finish_dial(&push[0], answer(&push[0], done, RELAY_AGENT_VERSION), NOW)
+            .unwrap(),
+        ""
+    );
+    // Once per bot start.
+    let d = n.dial(&mut bot, "/uptime office-pc");
+    bot.finish_dial(&d, answer(&d, up.clone(), RELAY_AGENT_VERSION), NOW)
+        .unwrap();
+    assert!(bot.take_dials().is_empty());
+
+    // A revoked device leaves the relay.
+    n.say(&mut bot, &format!("/revoke {a}"));
+    assert_eq!(auth(&bot, a), Some(AuthState::Revoked));
+    assert!(!bot.relay_keys().contains(&key.verifying_key().to_bytes()));
+}
+
+/// Without a relay, or with a plain http one, the code stays dm1-.
+#[test]
+fn a_bot_without_an_https_relay_gives_a_dm1_code() {
+    let (_, mut bot) = setup();
+    let mut n = Next(1);
+    assert!(n.say(&mut bot, "/pair").contains("dm1-"));
+    bot.relay = Some("http://127.0.0.1:3340/".parse().unwrap());
+    assert!(n.say(&mut bot, "/pair").contains("dm1-"));
 }

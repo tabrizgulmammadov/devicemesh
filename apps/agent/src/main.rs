@@ -11,6 +11,7 @@ const USAGE: &str = "\
 usage:
   devicemesh-agent [--config DIR] pair [CODE] --alias NAME --mail ADDRESS --smtp HOST:PORT
   devicemesh-agent [--config DIR] id
+  devicemesh-agent [--config DIR] set-relay URL|off   (then restart the agent service)
   devicemesh-agent [--config DIR] send
   devicemesh-agent [--config DIR] run
   devicemesh-agent [--config DIR] service   (Windows: started by the service manager only)
@@ -42,7 +43,6 @@ async fn run_agent(
         watch_addresses(&a, e, &w);
         w.notify_one();
     };
-    let relay = config.relay_url.clone();
     // An unsent event stays in the outbox for the next try, start or `send`.
     match smtp_transport(
         &config.smtp_server,
@@ -60,7 +60,7 @@ async fn run_agent(
         Err(e) => devicemesh_store::log_line!("Mail not sent: {e}"),
     }
     tokio::select! {
-        served = serve_keys(agent.clone(), endpoint, relay, bound) => served?,
+        served = serve_keys(agent.clone(), endpoint, bound) => served?,
         () = stop => {}
     }
     agent.stopped()?;
@@ -309,6 +309,24 @@ fn run(mut args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         }
         #[cfg(windows)]
         Some("update-helper") => run_update_service(&paths, args.get(1).ok_or(USAGE)?.into()),
+        Some("set-relay") => {
+            let arg = args.get(1).ok_or(USAGE)?;
+            let url = match arg.as_str() {
+                "off" => None,
+                text => {
+                    let checked = devicemesh_protocol::RelayText::new(text)
+                        .map_err(|e| format!("{text}: {e}"))?;
+                    Some(checked.as_str().parse::<iroh::RelayUrl>()?)
+                }
+            };
+            load(&paths)?;
+            if devicemesh_agent::write_relay(&paths, url.as_ref())? {
+                println!("Relay set. Restart the agent service to use it.");
+            } else {
+                println!("The config already holds this relay.");
+            }
+            Ok(())
+        }
         Some("id") => {
             let (secret, config) = load(&paths)?;
             println!("Device ID:   {}", secret.device_id);

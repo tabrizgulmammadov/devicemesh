@@ -31,6 +31,7 @@ fn code() -> PairingCode {
         owner_id: OwnerId::new(),
         controller_key: code_key().verifying_key(),
         expires_at: NOW + 600_000,
+        relay_url: None,
     }
 }
 
@@ -278,4 +279,46 @@ fn pairing_keeps_the_remote_desktop_lines_written_before_it() {
     let config = load(&paths).unwrap().1;
     assert!(!config.remote_desktop);
     assert_eq!(config.remote_desktop_consent, Consent::Ask);
+}
+
+/// ADR 0032: a dm2- code writes its relay to `config.toml`; `write_relay` changes it once.
+#[test]
+fn a_dm2_code_writes_the_relay_and_write_relay_changes_it() {
+    let paths = Paths::new(temp_dir());
+    let mut code = code();
+    code.relay_url = Some(RelayText::new("https://relay.example.com/").unwrap());
+    pair(&paths, input(&code.encode())).unwrap();
+    let (_, config) = load(&paths).unwrap();
+    assert_eq!(
+        config.relay_url.as_ref().map(|u| u.as_str()),
+        Some("https://relay.example.com/")
+    );
+    let other: iroh::RelayUrl = "https://other.example.com/".parse().unwrap();
+    assert!(write_relay(&paths, Some(&other)).unwrap());
+    assert!(!write_relay(&paths, Some(&other)).unwrap());
+    assert_eq!(load(&paths).unwrap().1.relay_url, Some(other));
+    assert!(write_relay(&paths, None).unwrap());
+    let (_, config) = load(&paths).unwrap();
+    assert_eq!(config.relay_url, None);
+    assert_eq!(config.alias, "OFFICE-PC", "the other lines stay");
+}
+
+/// A relay line written before pairing wins over the code's.
+#[test]
+fn a_relay_line_written_before_pairing_wins() {
+    let paths = Paths::new(temp_dir());
+    std::fs::create_dir_all(&paths.dir).unwrap();
+    std::fs::write(
+        paths.config(),
+        "relay_url = \"https://mine.example.com/\"\n",
+    )
+    .unwrap();
+    let mut code = code();
+    code.relay_url = Some(RelayText::new("https://relay.example.com/").unwrap());
+    pair(&paths, input(&code.encode())).unwrap();
+    let relay = load(&paths).unwrap().1.relay_url;
+    assert_eq!(
+        relay.as_ref().map(|u| u.as_str()),
+        Some("https://mine.example.com/")
+    );
 }

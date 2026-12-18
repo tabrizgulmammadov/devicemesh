@@ -49,7 +49,7 @@ if [ ! -e "$data/secret" ]; then
     if [ -z "$alias" ] || [ -z "$mail" ] || [ -z "$smtp" ]; then
         fail "usage: sudo devicemesh-pair --alias NAME --mail ADDRESS --smtp HOST:PORT"
     fi
-    echo "Pair this device. In Telegram, send /pair to your bot and copy the dm1-... code."
+    echo "Pair this device. In Telegram, send /pair to your bot and copy the dm1-... or dm2-... code."
     echo "Mailbox: the address that the bot reads (mail_address in its config.toml), with its app password."
     printf "Pairing code: "
     read -r code

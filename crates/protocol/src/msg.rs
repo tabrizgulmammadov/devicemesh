@@ -145,6 +145,9 @@ pub enum Op {
     DesktopGrant(crate::DesktopGrant),
     /// End the running desktop session and drop unused grants (ADR 0026).
     DesktopStop,
+    /// Set (`Some`) or clear (`None`) the device's relay URL (ADR 0032). An older agent fails to
+    /// parse it and closes the connection.
+    SetRelay(Option<crate::RelayText>),
 }
 
 impl Op {
@@ -239,6 +242,9 @@ pub struct Hello {
     /// older than this field; an older bot ignores it, because JSON bodies allow unknown fields.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display: Option<crate::DisplayInfo>,
+    /// The relay the agent uses now (ADR 0032). None: no relay, or an agent older than this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay_url: Option<crate::RelayText>,
 }
 
 impl FromDevice for Hello {

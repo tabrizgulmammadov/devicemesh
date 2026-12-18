@@ -233,7 +233,7 @@ pub struct PairOutput {
 pub fn pair(paths: &Paths, input: PairInput<'_>) -> Result<PairOutput, AgentError> {
     let code = PairingCode::decode(input.code).map_err(|_| {
         AgentError::Usage(
-            "not a valid pairing code; copy the full dm1-... code from Telegram".into(),
+            "not a valid pairing code; copy the full dm1-... or dm2-... code from Telegram".into(),
         )
     })?;
     if input.now_ms > code.expires_at {
@@ -277,7 +277,15 @@ pub fn pair(paths: &Paths, input: PairInput<'_>) -> Result<PairOutput, AgentErro
         send_budget_per_day: 20,
         listen_port: default_port(),
         stun_servers: default_stun(),
-        relay_url: None,
+        // A dm2- code carries the bot's relay (ADR 0032); a line written before pairing wins.
+        relay_url: match preset.relay_url {
+            Some(url) => Some(url),
+            None => code
+                .relay_url
+                .map(|u| u.as_str().parse())
+                .transpose()
+                .map_err(|e| AgentError::Usage(format!("pairing code relay: {e}")))?,
+        },
         remote_desktop: preset.remote_desktop,
         remote_desktop_consent: preset.remote_desktop_consent,
     };
@@ -327,6 +335,9 @@ struct RemoteDesktopLines {
     remote_desktop: bool,
     #[serde(default)]
     remote_desktop_consent: Consent,
+    /// A relay line written before pairing (`set-relay`) wins over the code's (ADR 0032).
+    #[serde(default)]
+    relay_url: Option<iroh::RelayUrl>,
 }
 
 fn remote_desktop_before_pairing(paths: &Paths) -> Result<RemoteDesktopLines, AgentError> {
@@ -336,6 +347,7 @@ fn remote_desktop_before_pairing(paths: &Paths) -> Result<RemoteDesktopLines, Ag
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(RemoteDesktopLines {
             remote_desktop: true,
             remote_desktop_consent: Consent::Allow,
+            relay_url: None,
         }),
         Err(e) => Err(StoreError::Io(e).into()),
     }
@@ -402,6 +414,19 @@ pub(crate) fn load_secret(paths: &Paths) -> Result<Secret, AgentError> {
 }
 
 /// Read the identity and config. Used by every command after `pair`.
+/// Write the relay line of `config.toml` (ADR 0032). `Ok(false)`: it already held this relay.
+pub fn write_relay(paths: &Paths, url: Option<&iroh::RelayUrl>) -> Result<bool, AgentError> {
+    let text = std::fs::read_to_string(paths.config()).map_err(StoreError::Io)?;
+    let mut config: Config = toml::from_str(&text).map_err(|e| AgentError::Usage(e.to_string()))?;
+    if config.relay_url.as_ref() == url {
+        return Ok(false);
+    }
+    config.relay_url = url.cloned();
+    let toml = toml::to_string(&config).map_err(|e| AgentError::Usage(e.to_string()))?;
+    write_atomic(&paths.config(), toml.as_bytes())?;
+    Ok(true)
+}
+
 pub fn load(paths: &Paths) -> Result<(Secret, Config), AgentError> {
     let secret = load_secret(paths)?;
     let text = std::fs::read_to_string(paths.config()).map_err(StoreError::Io)?;

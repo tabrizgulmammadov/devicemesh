@@ -148,6 +148,7 @@ impl Lab {
             owner_id,
             controller_key: controller.verifying_key(),
             expires_at: now_ms() + 600_000,
+            relay_url: None,
         };
         let agent_dir = dir.join("agent");
         let paths = Paths::new(&agent_dir);

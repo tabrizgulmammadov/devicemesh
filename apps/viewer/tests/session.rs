@@ -130,6 +130,7 @@ async fn start_sessions(sessions: Vec<(Target, Vec<ToViewer>)>) -> Device {
         owner_id,
         controller_key: controller.verifying_key(),
         expires_at: now_ms() + 600_000,
+        relay_url: None,
     };
     let dir =
         std::env::temp_dir().join(format!("dm-view-{}-{}", std::process::id(), Uuid::new_v4()));

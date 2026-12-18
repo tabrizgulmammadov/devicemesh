@@ -167,6 +167,24 @@ Setup on the bot host (the owner's steps; they need a Tailscale account):
 
 To turn live mode off: remove `api_listen` and `api_url`, restart the bot (the menu button goes back to Telegram's default; with no `miniapp_url` either, to the command list), then run `tailscale funnel reset`.
 
+## Relay on the bot host (ADR 0032, optional)
+
+For a bot that does not share a LAN or VPN with its devices, for example on a cloud server. The devices need only the agent and the pairing code.
+
+```mermaid
+flowchart LR
+    A[devicemesh-agent<br>at home] -- "outgoing, HTTPS / QUIC" --> R[iroh-relay<br>on the bot host]
+    B[devicemesh-bot] -- "iroh" --> R
+    R -- "POST /relay-access<br>X-Iroh-Endpoint-Id" --> B
+```
+
+- `relay_url` in the bot `config.toml`, an `https://` URL: `/pair` gives a `dm2-` code that carries it, and `devicemesh-agent pair` writes it to the agent config. A plain `http://` relay (tests) gives a `dm1-` code, as before.
+- A paired device on another relay or none gets `set_relay` with the bot's relay after its next answer, once per bot start, if its agent is 0.1.8 or newer. The agent writes it and binds again. No message in the chat.
+- A device that was off: on it, `sudo devicemesh-agent set-relay URL` (Windows: as administrator), then restart the agent service. `set-relay off` removes the line.
+- `relay_access_listen = "127.0.0.1:8789"` in the bot config turns on the check that the relay asks (`access.http`). It answers `true` only for the controller keys, the viewer keys, the Mini App screen viewer and authorized devices. Loopback only; never publish it with Funnel.
+
+The server steps are in [OWNER_STEPS.md](OWNER_STEPS.md), section 10.1.
+
 ## Name resolution
 
 ```mermaid

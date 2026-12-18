@@ -220,6 +220,7 @@ fn pairing() -> (PairingCode, SigningKey) {
         owner_id: OwnerId::new(),
         controller_key: controller.verifying_key(),
         expires_at: NOW + 600_000,
+        relay_url: None,
     };
     (code, controller)
 }
@@ -621,6 +622,7 @@ fn hello(device: DeviceId, display: Option<DisplayInfo>) -> Hello {
         session_nonce: "nonce".into(),
         unacked: Vec::new(),
         display,
+        relay_url: None,
     }
 }
 
@@ -687,4 +689,39 @@ fn hello_display_round_trips_and_older_sides_still_read_each_other() {
     );
     let parsed: Hello = serde_json::from_str(&json).unwrap();
     assert_eq!(parsed.display, None);
+}
+
+/// ADR 0032: without a relay the code stays dm1-, so an older agent reads it; with one it is
+/// dm2- and carries the relay. A cut or changed code fails.
+#[test]
+fn a_code_with_a_relay_is_dm2_and_keeps_the_relay() {
+    let (mut code, _) = pairing();
+    assert!(code.encode().starts_with("dm1-"));
+    code.relay_url = Some(RelayText::new("https://relay.example.com/").unwrap());
+    let text = code.encode();
+    assert!(text.starts_with("dm2-"), "{text}");
+    let back = PairingCode::decode(&text).unwrap();
+    assert!(back == code);
+    assert_eq!(
+        back.relay_url.unwrap().as_str(),
+        "https://relay.example.com/"
+    );
+    assert!(PairingCode::decode(&text[..text.len() - 4]).is_err());
+    assert!(PairingCode::decode(&text.replacen("dm2-", "dm1-", 1)).is_err());
+    assert!(PairingCode::decode(&format!(" {text}\n")).is_ok());
+}
+
+/// `set_relay` carries a checked URL; a plain http one does not parse.
+#[test]
+fn set_relay_round_trips_and_refuses_http() {
+    let op = Op::SetRelay(Some(RelayText::new("https://relay.example.com").unwrap()));
+    let json = serde_json::to_string(&op).unwrap();
+    assert_eq!(serde_json::from_str::<Op>(&json).unwrap(), op);
+    let off = serde_json::to_string(&Op::SetRelay(None)).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Op>(&off).unwrap(),
+        Op::SetRelay(None)
+    );
+    let http = json.replace("https://", "http://");
+    assert!(serde_json::from_str::<Op>(&http).is_err());
 }

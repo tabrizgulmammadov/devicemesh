@@ -120,7 +120,8 @@ pub struct Agent {
     /// Time the OS gets before the agent reports `not_executed`.
     pub power_window_ms: u64,
     inner: Mutex<Inner>,
-    /// A key rotation sent its result: [`serve_keys`] binds the endpoint again (ADR 0019).
+    /// A key rotation or a relay change sent its result: [`serve_keys`] binds the endpoint again
+    /// (ADR 0019, ADR 0032).
     rotated: Notify,
     /// An update download runs: a second one would rewrite the files the first one checked.
     updating: AtomicBool,
@@ -131,6 +132,8 @@ pub struct Agent {
 }
 
 struct Inner {
+    /// The relay the endpoint uses. `set_relay` replaces it, then [`serve_keys`] binds again (ADR 0032).
+    relay: Option<RelayUrl>,
     /// The pinned controller key. A `ControllerKey` message replaces it (ADR 0019).
     controller: VerifyingKey,
     /// The device key. A rotation replaces it after the result went out.
@@ -233,6 +236,7 @@ impl Agent {
                 recovered: Vec::new(),
                 outage_ms: None,
                 state_reset,
+                relay: config.relay_url.clone(),
             }),
         };
         // A power operation still `executing` was cut by a boot or by an agent restart (ADR 0006, step 6).
@@ -365,6 +369,23 @@ impl Agent {
             self.rotated.notify_one();
         }
         Ok(())
+    }
+
+    /// The relay the endpoint binds with.
+    pub fn relay(&self) -> Result<Option<RelayUrl>, AgentError> {
+        Ok(self.lock()?.relay.clone())
+    }
+
+    /// `set_relay` (ADR 0032): write the relay to `config.toml`. `Ok(true)`: it changed, and the
+    /// endpoint binds again once the result went out.
+    fn set_relay(&self, url: Option<devicemesh_protocol::RelayText>) -> Result<bool, AgentError> {
+        let url = url
+            .map(|u| u.as_str().parse::<RelayUrl>())
+            .transpose()
+            .map_err(|e| AgentError::Usage(format!("not a relay URL: {e}")))?;
+        let changed = crate::write_relay(&self.paths, url.as_ref())?;
+        self.lock()?.relay = url;
+        Ok(changed)
     }
 
     fn lock(&self) -> Result<std::sync::MutexGuard<'_, Inner>, AgentError> {
@@ -636,6 +657,10 @@ impl Agent {
                     list
                 },
                 display: Some(display),
+                relay_url: inner
+                    .relay
+                    .as_ref()
+                    .and_then(|u| devicemesh_protocol::RelayText::new(u.as_str()).ok()),
             };
             (hello, inner.key.clone())
         };
@@ -679,6 +704,8 @@ impl Agent {
             match after {
                 // The new key is on disk: switch even if the answer was lost; the email carries it.
                 After::Switch => self.switch_key()?,
+                // The relay is on disk: bind with it even if the answer was lost.
+                After::Rebind => self.rotated.notify_one(),
                 After::Power if sent.is_ok() => self.start_power(result),
                 After::Power | After::Nothing => {}
             }
@@ -836,6 +863,7 @@ impl Agent {
                 return Ok((result, after));
             }
         }
+        let mut after = After::Nothing;
         let state = match cmd.op {
             Op::Status => ops::status(&self.alias, endpoint, &crate::display::info(&self.desktop)),
             Op::Uptime => ops::uptime(),
@@ -852,6 +880,21 @@ impl Agent {
             Op::Update(version) => self.update(version).await,
             Op::DesktopGrant(grant) => desktop_state(self.desktop.grant(grant, cmd.issued_at)),
             Op::DesktopStop => desktop_state(self.desktop.stop()),
+            Op::SetRelay(url) => match self.set_relay(url) {
+                Ok(changed) => {
+                    if changed {
+                        after = After::Rebind;
+                    }
+                    OpState::Completed {
+                        output: Some(
+                            url.map_or_else(|| "relay off".to_owned(), |u| format!("relay {u}")),
+                        ),
+                    }
+                }
+                Err(e) => OpState::Failed {
+                    reason: e.to_string(),
+                },
+            },
             // Answered above; never runs here.
             Op::Restart | Op::Shutdown | Op::RotateKey => OpState::Failed {
                 reason: "operation outside its own path".into(),
@@ -863,7 +906,7 @@ impl Agent {
             result: Box::new(result.clone()),
         })?;
         inner.known.insert(cmd.command_id, Some(result.clone()));
-        Ok((result, After::Nothing))
+        Ok((result, after))
     }
 
     /// Download and check the release, then start the helper (ADR 0024).
@@ -910,6 +953,8 @@ enum After {
     Power,
     /// A key rotation: switch to the new key, then [`serve_keys`] binds again.
     Switch,
+    /// A relay change: [`serve_keys`] binds again with the new relay (ADR 0032).
+    Rebind,
 }
 
 /// Rotate `ops.jsonl` at 1 MiB (ADR 0008). Not while a power operation waits for the OS:
@@ -1002,12 +1047,12 @@ async fn rebind(
     bind(key, 0, relay).await
 }
 
-/// [`serve`], and after each key rotation close the endpoint and bind a new one with the new key
+/// [`serve`], and after each key rotation or relay change close the endpoint and bind a new one with
+/// the agent's key and relay
 /// on the same port (ADR 0019). `bound` gets each new endpoint. Ends when an endpoint closes otherwise.
 pub async fn serve_keys(
     agent: Arc<Agent>,
     mut endpoint: Endpoint,
-    relay: Option<RelayUrl>,
     bound: impl Fn(&Endpoint),
 ) -> Result<(), AgentError> {
     loop {
@@ -1024,9 +1069,9 @@ pub async fn serve_keys(
         let old = endpoint;
         old.close().await;
         drop(old);
-        endpoint = rebind(&agent.key()?, port, relay.as_ref()).await?;
+        endpoint = rebind(&agent.key()?, port, agent.relay()?.as_ref()).await?;
         devicemesh_store::log_line!(
-            "New device key: listening on {:?}",
+            "Bound again (new key or relay): listening on {:?}",
             endpoint.bound_sockets()
         );
         bound(&endpoint);
@@ -1052,6 +1097,7 @@ mod tests {
             owner_id: OwnerId::new(),
             controller_key: controller.verifying_key(),
             expires_at: crate::now_ms() + 60_000,
+            relay_url: None,
         };
         let input = crate::PairInput {
             code: &code.encode(),

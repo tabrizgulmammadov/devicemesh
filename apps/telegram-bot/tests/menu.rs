@@ -550,6 +550,7 @@ fn answer_with(d: &Dial, seq: u64, info: Option<DisplayInfo>) -> dial::Answer {
         seq,
         agent_version: "0.1.0".into(),
         display: info,
+        relay_url: None,
         path: dial::Path::Unknown,
         rtt_ms: 0,
     }
