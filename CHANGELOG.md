@@ -4,6 +4,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+## [0.1.8] - 2026-12-18
+
 ### Added
 - A relay on the bot host (ADR 0032), so a bot on a cloud server reaches devices at home with no Tailscale on them. With an `https://` `relay_url`, `/pair` gives a `dm2-` code that carries it; the agent takes it at pairing.
 - `set_relay`: the bot moves a paired device (agent 0.1.8 or newer) to its relay after the device's next answer. On the device, `devicemesh-agent set-relay URL|off` does the same by hand.
@@ -163,7 +165,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 - The source repository is public since 2026-12-14. Docs no longer call it private; CI billing is no longer an owner step; `devicemesh-releases` stays the update source (ADR 0024, Update).
 - Telegram Mini App redesign: filter tiles, device cards with the OS and last seen time, a details sheet, Telegram bottom buttons, and a note when the page was not opened from the chat button.
 
-[Unreleased]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.7...HEAD
+[Unreleased]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.8...HEAD
+[0.1.8]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.7...v0.1.8
 [0.1.7]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.4...v0.1.5
