@@ -165,6 +165,24 @@ The bot never reads "the newest mail in the mailbox" to get a device IP. It read
 - Gmail account limit: 500 emails per day ([Google](https://support.google.com/mail/answer/22839)).
 - No heartbeat emails.
 
+## New mailbox app password
+
+After a new app password, the bot and every agent need it. The bot: run its setup again with the new
+password. An agent keeps its identity; `set-mail-password` checks the sign-in with the new password,
+saves it in the secret file and keeps the file's owner. Run it as root or an administrator, then restart
+the agent service. The password comes from `DEVICEMESH_MAIL_PASSWORD`, read with a hidden prompt, so it is
+not in the shell history or the process list.
+
+- macOS:
+  ```
+  sudo sh -c 'printf "Mailbox app password: "; stty -echo; read -r p; stty echo; echo; DEVICEMESH_MAIL_PASSWORD=$p devicemesh-agent --config "/Library/Application Support/DeviceMesh/agent" set-mail-password' && sudo launchctl kickstart -k system/devicemesh.agent
+  ```
+- Linux: the same with `--config /var/lib/devicemesh`, then `sudo systemctl restart devicemesh-agent`.
+- Windows, in PowerShell as administrator:
+  ```
+  $s = Read-Host "Mailbox app password" -AsSecureString; $env:DEVICEMESH_MAIL_PASSWORD = [Net.NetworkCredential]::new("", $s).Password; & "$env:ProgramFiles\DeviceMesh\devicemesh-agent.exe" --config "$env:ProgramData\DeviceMesh\agent" set-mail-password; Remove-Item Env:DEVICEMESH_MAIL_PASSWORD; Restart-Service DeviceMeshAgent
+  ```
+
 ## Provider support
 
 | Provider | Status | Reason | Source |

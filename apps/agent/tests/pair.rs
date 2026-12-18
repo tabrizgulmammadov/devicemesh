@@ -322,3 +322,25 @@ fn a_relay_line_written_before_pairing_wins() {
         Some("https://mine.example.com/")
     );
 }
+
+/// `set-mail-password` replaces only the mail password; the identity stays the same.
+#[test]
+fn write_mail_password_keeps_the_identity() {
+    let paths = Paths::new(temp_dir());
+    pair(&paths, input(&code().encode())).unwrap();
+    let (before, _) = load(&paths).unwrap();
+    assert!(write_mail_password(&paths, "new app password").unwrap());
+    assert!(!write_mail_password(&paths, "new app password").unwrap());
+    let (after, _) = load(&paths).unwrap();
+    assert_eq!(after.mail_password, "new app password");
+    assert_eq!(after.device_id, before.device_id);
+    assert_eq!(
+        after.signing_key().unwrap().to_bytes(),
+        before.signing_key().unwrap().to_bytes()
+    );
+    assert!(write_mail_password(&paths, "").is_err());
+    assert!(
+        !paths.dir.join("secret.bak").exists(),
+        "no copy of the old password stays"
+    );
+}

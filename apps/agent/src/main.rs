@@ -12,12 +12,14 @@ usage:
   devicemesh-agent [--config DIR] pair [CODE] --alias NAME --mail ADDRESS --smtp HOST:PORT
   devicemesh-agent [--config DIR] id
   devicemesh-agent [--config DIR] set-relay URL|off   (then restart the agent service)
+  devicemesh-agent [--config DIR] set-mail-password   (then restart the agent service)
   devicemesh-agent [--config DIR] send
   devicemesh-agent [--config DIR] run
   devicemesh-agent [--config DIR] service   (Windows: started by the service manager only)
   devicemesh-agent [--config DIR] update-helper WORK   (started by the OS as root or SYSTEM only)
 
-The mail app password is read from the environment variable DEVICEMESH_MAIL_PASSWORD.
+pair and set-mail-password read the mail app password from the environment variable
+DEVICEMESH_MAIL_PASSWORD.
 Without CODE, pair reads the code from DEVICEMESH_PAIR_CODE, which keeps it out of the process list.";
 
 /// The agent: listen for the controller and report the endpoint addresses by email, until `stop` ends.
@@ -324,6 +326,25 @@ fn run(mut args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                 println!("Relay set. Restart the agent service to use it.");
             } else {
                 println!("The config already holds this relay.");
+            }
+            Ok(())
+        }
+        Some("set-mail-password") => {
+            let password = std::env::var("DEVICEMESH_MAIL_PASSWORD")
+                .map_err(|_| "set DEVICEMESH_MAIL_PASSWORD to the new mailbox app password")?;
+            let (_, config) = load(&paths)?;
+            smtp_transport(&config.smtp_server, &config.mail_address, &password)?
+                .test_connection()
+                .map_err(|e| {
+                    format!(
+                        "mail sign-in for {} failed: {e}. Check the app password; nothing was saved",
+                        config.mail_address
+                    )
+                })?;
+            if devicemesh_agent::write_mail_password(&paths, &password)? {
+                println!("Mail password saved. Restart the agent service to use it.");
+            } else {
+                println!("The device already holds this mail password.");
             }
             Ok(())
         }

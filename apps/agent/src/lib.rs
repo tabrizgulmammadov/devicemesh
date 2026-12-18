@@ -423,20 +423,50 @@ pub fn write_relay(paths: &Paths, url: Option<&iroh::RelayUrl>) -> Result<bool, 
     }
     config.relay_url = url.cloned();
     let toml = toml::to_string(&config).map_err(|e| AgentError::Usage(e.to_string()))?;
-    #[cfg(unix)]
-    let owner = std::os::unix::fs::MetadataExt::uid(
-        &std::fs::metadata(paths.config()).map_err(StoreError::Io)?,
-    );
-    #[cfg(unix)]
-    let group = std::os::unix::fs::MetadataExt::gid(
-        &std::fs::metadata(paths.config()).map_err(StoreError::Io)?,
-    );
-    write_atomic(&paths.config(), toml.as_bytes())?;
-    // `set-relay` runs as root or an administrator; the service account must still read the
-    // new file. On Windows the file takes the folder's ACL; on Unix it gets the old owner back.
-    #[cfg(unix)]
-    std::os::unix::fs::chown(paths.config(), Some(owner), Some(group)).map_err(StoreError::Io)?;
+    keep_owner(&paths.config(), || {
+        write_atomic(&paths.config(), toml.as_bytes())
+    })?;
     Ok(true)
+}
+
+/// Replace the mailbox app password in the secret file. `Ok(false)`: it already held it.
+pub fn write_mail_password(paths: &Paths, password: &str) -> Result<bool, AgentError> {
+    if password.is_empty() {
+        return Err(AgentError::Usage("the mail password is empty".into()));
+    }
+    let secret = load_secret(paths)?;
+    if secret.mail_password == password {
+        return Ok(false);
+    }
+    let secret = Secret {
+        mail_password: password.to_owned(),
+        ..secret
+    };
+    keep_owner(&paths.secret(), || {
+        save_secret_json(&paths.secret(), &secret)
+    })?;
+    Ok(true)
+}
+
+/// Run `write`, which replaces `path`, and give the new file the old one's owner.
+/// `set-relay` and `set-mail-password` run as root or an administrator; the service account must
+/// still read the new file. On Windows the file takes the folder's ACL; on Unix it gets the old
+/// owner back.
+fn keep_owner(
+    path: &std::path::Path,
+    write: impl FnOnce() -> Result<(), StoreError>,
+) -> Result<(), AgentError> {
+    #[cfg(unix)]
+    let meta = std::fs::metadata(path).map_err(StoreError::Io)?;
+    write()?;
+    #[cfg(unix)]
+    std::os::unix::fs::chown(
+        path,
+        Some(std::os::unix::fs::MetadataExt::uid(&meta)),
+        Some(std::os::unix::fs::MetadataExt::gid(&meta)),
+    )
+    .map_err(StoreError::Io)?;
+    Ok(())
 }
 
 pub fn load(paths: &Paths) -> Result<(Secret, Config), AgentError> {
