@@ -180,7 +180,7 @@ flowchart LR
 
 - `relay_url` in the bot `config.toml`, an `https://` URL: `/pair` gives a `dm2-` code that carries it, and `devicemesh-agent pair` writes it to the agent config. A plain `http://` relay (tests) gives a `dm1-` code, as before.
 - A paired device on another relay or none gets `set_relay` with the bot's relay after its next answer, once per bot start, if its agent is 0.1.8 or newer. The agent writes it and binds again. No message in the chat.
-- A device that was off: on it, `sudo devicemesh-agent set-relay URL` (Windows: as administrator), then restart the agent service. `set-relay off` removes the line.
+- A device that was off or that the bot cannot reach yet, on the device (agent 0.1.8 or newer). macOS: `sudo devicemesh-agent --config "/Library/Application Support/DeviceMesh/agent" set-relay URL`, then `sudo launchctl kickstart -k system/devicemesh.agent`. Linux: `sudo devicemesh-agent --config /var/lib/devicemesh set-relay URL`, then `sudo systemctl restart devicemesh-agent`. Windows, as administrator: `& "$env:ProgramFiles\DeviceMesh\devicemesh-agent.exe" --config "$env:ProgramData\DeviceMesh\agent" set-relay URL`, then `Restart-Service DeviceMeshAgent`. `set-relay off` removes the line. Without `--config` the command writes to the home folder, not to the agent service.
 - `relay_access_listen = "127.0.0.1:8789"` in the bot config turns on the check that the relay asks (`access.http`). It answers `true` only for the controller keys, the viewer keys, the Mini App screen viewer and authorized devices. Loopback only; never publish it with Funnel.
 
 The server steps are in [OWNER_STEPS.md](OWNER_STEPS.md), section 10.1.

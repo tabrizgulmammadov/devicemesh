@@ -4,6 +4,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+### Fixed
+- `devicemesh-agent set-relay` run as root kept the new `config.toml` as root's, so the agent service could not read it. It now keeps the file's owner. The docs give the `--config` folder of the agent service for each system.
+
 ## [0.1.8] - 2026-12-18
 
 ### Added
