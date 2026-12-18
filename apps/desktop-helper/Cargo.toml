@@ -12,7 +12,7 @@ keywords = ["remote-desktop", "devices", "self-hosted"]
 categories = ["command-line-utilities"]
 
 [dependencies]
-devicemesh-protocol = { version = "0.1.9", path = "../../crates/protocol" }
+devicemesh-protocol = { version = "0.1.10", path = "../../crates/protocol" }
 # Consent dialog and indicator windows (ADR 0026, Decision 6), the same eframe as the viewer, so no
 # new crate. glow and winit load OpenGL and X11 at run time: no system package at build time. No
 # default fonts (OFL and Ubuntu font licenses): text uses the OS fonts. No `wayland`: the Linux
@@ -53,7 +53,7 @@ enigo = { version = "0.6.1", default-features = false }
 # back to WARP, which draws on the CPU. Only the dx12 backend is built.
 eframe = { version = "0.38.0", default-features = false, features = ["wgpu_no_default_features"] }
 wgpu = { version = "30.0.2", default-features = false, features = ["dx12"] }
-devicemesh-winsession = { version = "0.1.9", path = "../../crates/winsession" }
+devicemesh-winsession = { version = "0.1.10", path = "../../crates/winsession" }
 
 [features]
 # The Wayland program `devicemesh-desktop-wayland` (Linux only; ADR 0028).
