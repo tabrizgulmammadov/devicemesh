@@ -765,11 +765,13 @@ jobs:
             throw "$File exit code $($p.ExitCode)"
           }
 
-          Invoke-Setup $setup @("/S")
+          # "Allow remote desktop" unticked on a device that is not paired: config.toml says off, so pairing
+          # keeps it off (ADR 0031).
+          Invoke-Setup $setup @("/S", "/REMOTEDESKTOP=0")
           $svc = Get-CimInstance Win32_Service -Filter "Name='DeviceMeshAgent'"
           if ($svc.StartName -ne "NT SERVICE\DeviceMeshAgent") { throw "Service account is $($svc.StartName)." }
-          # Remote desktop is off by default: no config.toml before pairing.
-          if (Test-Path $cfg) { throw "The setup wrote config.toml." }
+          Test-Config "remote_desktop = false`n"
+          Remove-Item $cfg
           # Registered, not started: manual start until devicemesh-pair.ps1 (ADR 0017).
           if ($svc.StartMode -ne "Manual" -or $svc.State -ne "Stopped") { throw "Service is $($svc.StartMode), $($svc.State)." }
           if (-not (sc.exe qprivs DeviceMeshAgent | Select-String "SeShutdownPrivilege")) { throw "No SeShutdownPrivilege." }
@@ -812,14 +814,14 @@ jobs:
           Test-Account "NT SERVICE\DeviceMeshAgent" $false
           Remove-Item $cfg
 
-          # Install again (upgrade path) with "Allow remote desktop" before pairing: config.toml gets only the
-          # line, which pairing keeps. A later setup without the option leaves it on. Then uninstall: the
-          # identity folder stays.
-          Invoke-Setup $setup @("/S", "/REMOTEDESKTOP=1")
-          Test-Config "remote_desktop = true`n"
-          Test-Account "LocalSystem" $true
+          # Install again (upgrade path) with the default, "Allow remote desktop" ticked (ADR 0031): on, with
+          # consent allow, which pairing keeps. A later setup with the option leaves it so. Then uninstall:
+          # the identity folder stays.
           Invoke-Setup $setup @("/S")
-          Test-Config "remote_desktop = true`n"
+          Test-Config "remote_desktop = true`nremote_desktop_consent = `"allow`"`n"
+          Test-Account "LocalSystem" $true
+          Invoke-Setup $setup @("/S", "/REMOTEDESKTOP=1")
+          Test-Config "remote_desktop = true`nremote_desktop_consent = `"allow`"`n"
           Test-Account "LocalSystem" $true
           Invoke-Setup "$dir\uninstall.exe" @("/S", "_?=$dir")
           if (Get-Service -Name DeviceMeshAgent -ErrorAction SilentlyContinue) { throw "Service still exists." }

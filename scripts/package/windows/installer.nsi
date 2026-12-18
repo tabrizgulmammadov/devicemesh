@@ -6,6 +6,7 @@
 ; remote_desktop = true is in its config.toml. The viewer gets a Start menu entry and the devicemesh-view:// links.
 ; The option "Allow remote desktop", ticked by default (ADR 0031), runs devicemesh-remote-desktop.ps1 on -Consent allow;
 ; unticked on a device that is not paired yet, it runs "off", so pairing keeps it off. /REMOTEDESKTOP=0 unticks it in silent mode.
+; On a paired device the box starts unticked, so an update (/S) keeps the device's own setting.
 ; The install steps are in install-agent.ps1 (ADR 0016). Pairing is the last page; silent mode (/S) skips it.
 Unicode true
 ; LZMA is CPL-1.0; zlib keeps it out of the setup file (ADR 0017).
@@ -155,13 +156,21 @@ Function .onInit
     SetRegView 64
     ; The Start menu entry is for every user.
     SetShellVarContext all
-    ; Silent mode has no components page: /REMOTEDESKTOP=0 unticks the option.
+    ; A paired device keeps its own setting: the agent's update runs this setup with /S, and an update
+    ; must never turn remote desktop on (ADR 0031). The box starts unticked there.
+    ${If} ${FileExists} "$APPDATA\DeviceMesh\agent\secret"
+        SectionSetFlags ${SecRemoteDesktop} 0
+    ${EndIf}
+    ; Silent mode has no components page: /REMOTEDESKTOP=0 unticks the option, /REMOTEDESKTOP=1 ticks it.
     ${GetParameters} $R0
     ClearErrors
     ${GetOptions} $R0 "/REMOTEDESKTOP=" $R1
     ${IfNot} ${Errors}
-    ${AndIf} $R1 == "0"
-        SectionSetFlags ${SecRemoteDesktop} 0
+        ${If} $R1 == "0"
+            SectionSetFlags ${SecRemoteDesktop} 0
+        ${ElseIf} $R1 == "1"
+            SectionSetFlags ${SecRemoteDesktop} ${SF_SELECTED}
+        ${EndIf}
     ${EndIf}
 FunctionEnd
 
