@@ -4,6 +4,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+## [0.1.7] - 2026-12-17
+
 ### Added
 - The device's screen in the Mini App (ADR 0031): in live mode, View screen and Control open the screen inside the page, with touch, mouse and keyboard. No viewer app and no link.
 - Pairing a new device turns remote desktop on with consent `allow`, so the screen is ready after install. Turn it off with `devicemesh-remote-desktop off` before pairing, or untick "Allow remote desktop" in the Windows installer.
@@ -150,7 +152,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 - The source repository is public since 2026-12-14. Docs no longer call it private; CI billing is no longer an owner step; `devicemesh-releases` stays the update source (ADR 0024, Update).
 - Telegram Mini App redesign: filter tiles, device cards with the OS and last seen time, a details sheet, Telegram bottom buttons, and a note when the page was not opened from the chat button.
 
-[Unreleased]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.6...HEAD
+[Unreleased]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.7...HEAD
+[0.1.7]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.3...v0.1.4
