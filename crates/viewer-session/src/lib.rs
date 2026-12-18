@@ -16,6 +16,7 @@ use devicemesh_protocol::{
 };
 use iroh::endpoint::presets;
 use iroh::{Endpoint, EndpointAddr, PublicKey, RelayMap, RelayMode, RelayUrl, SecretKey};
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -259,6 +260,38 @@ impl Ended {
     }
 }
 
+/// A changed part of the screen, in screen pixels: `[x, y, w, h]`.
+pub type Area = [u16; 4];
+
+/// Damage entries kept, a few full screens of tiles: a reader further behind redraws all.
+const MAX_DAMAGE: usize = 8192;
+
+/// The tiles of the last frames, so a reader redraws only what changed since it last looked.
+#[derive(Clone, Debug, Default)]
+pub struct Damage {
+    /// `(screen_version, area)`, oldest first.
+    areas: VecDeque<(u64, Area)>,
+    /// A reader at an older version than this must redraw the whole screen.
+    from: u64,
+}
+
+impl Damage {
+    /// A new screen: everything before `version` is gone.
+    fn reset(&mut self, version: u64) {
+        self.areas.clear();
+        self.from = version;
+    }
+
+    fn add(&mut self, version: u64, area: Area) {
+        if self.areas.len() == MAX_DAMAGE
+            && let Some((old, _)) = self.areas.pop_front()
+        {
+            self.from = self.from.max(old);
+        }
+        self.areas.push_back((version, area));
+    }
+}
+
 /// What the window reads.
 #[derive(Clone, Debug)]
 pub struct View {
@@ -269,6 +302,7 @@ pub struct View {
     pub frame: Option<u32>,
     /// Goes up each time the screen changes, so the window uploads its texture only then.
     pub screen_version: u64,
+    damage: Damage,
     /// The latest sessions and monitors from the agent; empty until the first `Targets`.
     pub targets: Vec<Target>,
     /// The session and monitor shown: the last pick, or the agent's default.
@@ -279,6 +313,21 @@ pub struct View {
 }
 
 impl View {
+    /// What changed since the reader saw `version`. `None`: redraw the whole screen.
+    pub fn changed_since(&self, version: u64) -> Option<Vec<Area>> {
+        if version < self.damage.from || version > self.screen_version {
+            return None;
+        }
+        Some(
+            self.damage
+                .areas
+                .iter()
+                .filter(|(v, _)| *v > version)
+                .map(|(_, a)| *a)
+                .collect(),
+        )
+    }
+
     fn pick(&mut self, session: u32, monitor: u32) {
         if self.switching_from.is_none() {
             self.switching_from = Some(self.selected);
@@ -346,6 +395,7 @@ impl Session {
                 screen: None,
                 frame: None,
                 screen_version: 0,
+                damage: Damage::default(),
                 targets: Vec::new(),
                 selected: None,
                 switching_from: None,
@@ -565,6 +615,7 @@ fn apply(shared: &Shared, msg: ToViewer) -> Result<(), Ended> {
             shared.update(|v| {
                 v.screen = Some(screen);
                 v.screen_version += 1;
+                v.damage.reset(v.screen_version);
                 v.switching_from = None;
             });
         }
@@ -578,10 +629,11 @@ fn apply(shared: &Shared, msg: ToViewer) -> Result<(), Ended> {
             shared.update(|v| {
                 // Tiles before the first `Screen` have nowhere to go.
                 if let Some(screen) = &mut v.screen {
+                    v.screen_version += 1;
                     for t in &tiles {
                         screen.put(t);
+                        v.damage.add(v.screen_version, [t.x, t.y, t.w, t.h]);
                     }
-                    v.screen_version += 1;
                 }
                 v.frame = Some(number);
             });
@@ -774,6 +826,7 @@ mod tests {
             screen: None,
             frame: None,
             screen_version: 0,
+            damage: Damage::default(),
             targets: Vec::new(),
             selected: None,
             switching_from: None,
@@ -793,6 +846,39 @@ mod tests {
         // The picked session is gone: back to the default.
         v.set_targets(t[1..].to_vec());
         assert_eq!(v.selected, Some((7, 1)));
+    }
+
+    #[test]
+    fn a_reader_gets_the_tiles_since_its_version_or_redraws_all() {
+        let mut v = View {
+            status: Status::Connected,
+            screen: None,
+            frame: None,
+            screen_version: 1,
+            damage: Damage::default(),
+            targets: Vec::new(),
+            selected: None,
+            switching_from: None,
+        };
+        v.damage.reset(1);
+        v.screen_version = 2;
+        v.damage.add(2, [0, 0, 64, 64]);
+        v.damage.add(2, [64, 0, 64, 64]);
+        v.screen_version = 3;
+        v.damage.add(3, [0, 64, 64, 64]);
+        assert_eq!(v.changed_since(1).map(|a| a.len()), Some(3));
+        assert_eq!(v.changed_since(2), Some(vec![[0, 64, 64, 64]]));
+        assert_eq!(v.changed_since(3), Some(vec![]));
+        // Before the screen began, or from the future: all.
+        assert_eq!(v.changed_since(0), None);
+        assert_eq!(v.changed_since(4), None);
+        // Too far behind: the log dropped what it needs.
+        for n in 0..MAX_DAMAGE {
+            v.damage.add(4 + n as u64, [0, 0, 1, 1]);
+        }
+        v.screen_version = 4 + MAX_DAMAGE as u64;
+        assert_eq!(v.changed_since(1), None);
+        assert!(v.changed_since(v.screen_version - 1).is_some());
     }
 
     #[test]
