@@ -17,7 +17,7 @@ use devicemesh_protocol::{
     Button, DesktopMode, DeviceId, SigningKey, ToAgent, ViewerLink, generate_signing_key,
     key_to_text,
 };
-use devicemesh_viewer_session::{Ended, Session, Status, View, monitor_label, target_label};
+use devicemesh_viewer_session::{Area, Ended, Session, Status, View, monitor_label, target_label};
 use hyper::body::Bytes;
 use tokio::sync::{mpsc, watch};
 
@@ -60,7 +60,9 @@ pub struct WebScreen {
 struct Inner {
     token: Option<String>,
     device: Option<DeviceId>,
-    session: Option<Session>,
+    /// Shared with the stream, which scales the picture without holding [`WebScreen::inner`],
+    /// so input never waits for it.
+    session: Option<Arc<Session>>,
     /// A sentence for the page when no session runs: why it failed.
     note: Option<String>,
 }
@@ -116,7 +118,12 @@ impl WebScreen {
             return;
         }
         let tx = self.changed.clone();
-        inner.session = Some(Session::start(&self.rt, &self.key, link, move || bump(&tx)));
+        inner.session = Some(Arc::new(Session::start(
+            &self.rt,
+            &self.key,
+            link,
+            move || bump(&tx),
+        )));
         drop(inner);
         bump(&self.changed);
     }
@@ -164,8 +171,8 @@ impl WebScreen {
         if !self.token_ok(token) {
             return Err("this screen session ended; open it again");
         }
-        let inner = self.inner();
-        let Some(s) = inner.session.as_ref() else {
+        let session = self.inner().session.clone();
+        let Some(s) = session else {
             return Err("the screen is not connected yet");
         };
         let control = s.mode() == DesktopMode::Control;
@@ -221,7 +228,7 @@ impl WebScreen {
         let mut changed = self.changed.subscribe();
         let mut out = Scaler::default();
         let mut last_status: Option<(u8, String)> = None;
-        let mut last_version = u64::MAX;
+        let mut last_version: Option<u64> = None;
         let mut last_targets = String::new();
         let mut pending_targets = false;
         let min_gap = Duration::from_millis(1000 / MAX_FPS);
@@ -230,37 +237,43 @@ impl WebScreen {
                 let _ = tx.send(status(S_ENDED, "The screen session ended.")).await;
                 return;
             }
-            // What to send now, taken under the lock; JPEG work happens after it.
-            let (st, frame) = {
+            // Only the session is taken under the lock; scaling and JPEG happen after it.
+            let (note, session) = {
                 let inner = self.inner();
-                match (&inner.session, &inner.note) {
-                    (None, Some(note)) => ((S_ENDED, note.clone()), None),
-                    (None, None) => ((S_CONNECTING, "Asking the device.".into()), None),
-                    (Some(s), _) => {
-                        let st = match s.status() {
-                            Status::Connecting => {
-                                (S_CONNECTING, "Connecting to the device.".into())
-                            }
-                            Status::Connected => (S_CONNECTED, String::new()),
-                            Status::Ended(e) => (S_ENDED, ended_text(&e)),
-                        };
-                        let (targets, frame) = s.view(|v| {
-                            let t = targets_json(v);
-                            let f = (v.screen_version != last_version).then(|| {
-                                last_version = v.screen_version;
-                                v.screen
-                                    .as_ref()
-                                    .map(|sc| out.take(sc.width(), sc.height(), sc.rgba(), width))
-                            });
-                            (t, f)
+                (inner.note.clone(), inner.session.clone())
+            };
+            let (st, frame) = match (session, note) {
+                (None, Some(note)) => ((S_ENDED, note), None),
+                (None, None) => ((S_CONNECTING, "Asking the device.".into()), None),
+                (Some(s), _) => {
+                    let st = match s.status() {
+                        Status::Connecting => (S_CONNECTING, "Connecting to the device.".into()),
+                        Status::Connected => (S_CONNECTED, String::new()),
+                        Status::Ended(e) => (S_ENDED, ended_text(&e)),
+                    };
+                    let (targets, frame) = s.view(|v| {
+                        let t = targets_json(v);
+                        let f = (last_version != Some(v.screen_version)).then(|| {
+                            let damage = last_version.and_then(|seen| v.changed_since(seen));
+                            last_version = Some(v.screen_version);
+                            v.screen.as_ref().map(|sc| {
+                                out.take(
+                                    sc.width(),
+                                    sc.height(),
+                                    sc.rgba(),
+                                    width,
+                                    damage.as_deref(),
+                                )
+                            })
                         });
-                        if targets != last_targets {
-                            last_targets = targets;
-                            pending_targets = true;
-                        }
-                        let mode = s.mode();
-                        (st, frame.flatten().map(|patches| (patches, mode)))
+                        (t, f)
+                    });
+                    if targets != last_targets {
+                        last_targets = targets;
+                        pending_targets = true;
                     }
+                    let mode = s.mode();
+                    (st, frame.flatten().map(|patches| (patches, mode)))
                 }
             };
             if last_status.as_ref() != Some(&st) {
@@ -459,7 +472,15 @@ pub struct Scaler {
 
 impl Scaler {
     /// Scale `rgba` (`sw × sh`) to at most `width` wide and list the changed rectangles.
-    pub fn take(&mut self, sw: u16, sh: u16, rgba: &[u8], width: u16) -> Patches {
+    /// `damage` is what changed on the screen since the last call; `None` rescales all of it.
+    pub fn take(
+        &mut self,
+        sw: u16,
+        sh: u16,
+        rgba: &[u8],
+        width: u16,
+        damage: Option<&[Area]>,
+    ) -> Patches {
         let (sw_, sh_) = (usize::from(sw), usize::from(sh));
         let dw = sw.min(width).max(1);
         let dh = u16::try_from((sh_ * usize::from(dw)).div_ceil(sw_.max(1)))
@@ -483,17 +504,58 @@ impl Scaler {
                 rects: Vec::new(),
             };
         }
-        // Area average over the source pixels under each target pixel (box filter): text stays
-        // readable when a large screen shrinks to a phone.
-        for y in 0..dh_ {
-            let y0 = y * sh_ / dh_;
-            let y1 = ((y + 1) * sh_ / dh_).max(y0 + 1).min(sh_);
-            for x in 0..dw_ {
-                let x0 = x * sw_ / dw_;
-                let x1 = ((x + 1) * sw_ / dw_).max(x0 + 1).min(sw_);
+        let (cols, rows) = (dw_.div_ceil(BLOCK), dh_.div_ceil(BLOCK));
+        let mut dirty = vec![false; cols * rows];
+        match damage.filter(|_| !resized && self.sent.len() == self.now.len()) {
+            None => dirty.fill(true),
+            Some(areas) => {
+                for a in areas {
+                    let (x0, y0) = (usize::from(a[0]), usize::from(a[1]));
+                    let (x1, y1) = (
+                        (x0 + usize::from(a[2])).min(sw_),
+                        (y0 + usize::from(a[3])).min(sh_),
+                    );
+                    if x0 >= x1 || y0 >= y1 {
+                        continue;
+                    }
+                    // The target pixels whose source box touches the area.
+                    let (tx0, ty0) = (x0 * dw_ / sw_, y0 * dh_ / sh_);
+                    let tx1 = (x1 * dw_).div_ceil(sw_).min(dw_);
+                    let ty1 = (y1 * dh_).div_ceil(sh_).min(dh_);
+                    for by in ty0 / BLOCK..ty1.div_ceil(BLOCK) {
+                        for bx in tx0 / BLOCK..tx1.div_ceil(BLOCK) {
+                            dirty[by * cols + bx] = true;
+                        }
+                    }
+                }
+            }
+        }
+        for by in 0..rows {
+            for bx in 0..cols {
+                if dirty[by * cols + bx] {
+                    let (x0, y0) = (bx * BLOCK, by * BLOCK);
+                    self.scale(rgba, x0..(x0 + BLOCK).min(dw_), y0..(y0 + BLOCK).min(dh_));
+                }
+            }
+        }
+        let rects = self.changed(&dirty);
+        Patches { resized, rects }
+    }
+
+    /// Area average over the source pixels under each target pixel (box filter): text stays
+    /// readable when a large screen shrinks to a phone.
+    fn scale(&mut self, rgba: &[u8], xs: std::ops::Range<usize>, ys: std::ops::Range<usize>) {
+        let (sw, sh) = (usize::from(self.sw), usize::from(self.sh));
+        let (dw, dh) = (usize::from(self.dw), usize::from(self.dh));
+        for y in ys {
+            let y0 = y * sh / dh;
+            let y1 = ((y + 1) * sh / dh).max(y0 + 1).min(sh);
+            for x in xs.clone() {
+                let x0 = x * sw / dw;
+                let x1 = ((x + 1) * sw / dw).max(x0 + 1).min(sw);
                 let (mut r, mut g, mut b) = (0u32, 0u32, 0u32);
                 for sy in y0..y1 {
-                    let row = &rgba[(sy * sw_ + x0) * 4..(sy * sw_ + x1) * 4];
+                    let row = &rgba[(sy * sw + x0) * 4..(sy * sw + x1) * 4];
                     for p in row.as_chunks::<4>().0 {
                         r += u32::from(p[0]);
                         g += u32::from(p[1]);
@@ -501,27 +563,27 @@ impl Scaler {
                     }
                 }
                 let n = u32::try_from((y1 - y0) * (x1 - x0)).unwrap_or(1).max(1);
-                let o = (y * dw_ + x) * 3;
+                let o = (y * dw + x) * 3;
                 self.now[o] = u8::try_from(r / n).unwrap_or(255);
                 self.now[o + 1] = u8::try_from(g / n).unwrap_or(255);
                 self.now[o + 2] = u8::try_from(b / n).unwrap_or(255);
             }
         }
-        let rects = self.changed();
-        Patches { resized, rects }
     }
 
-    /// Runs of changed blocks on each row of blocks. Everything when the page has nothing.
-    fn changed(&self) -> Vec<Rect> {
+    /// Runs of changed blocks on each row of blocks, among the `dirty` ones. Everything when the
+    /// page has nothing.
+    fn changed(&self, dirty: &[bool]) -> Vec<Rect> {
         let (dw, dh) = (usize::from(self.dw), usize::from(self.dh));
         let fresh = self.sent.len() != self.now.len();
+        let cols = dw.div_ceil(BLOCK);
         let mut rects = Vec::new();
         for by in (0..dh).step_by(BLOCK) {
             let h = BLOCK.min(dh - by);
             let mut run: Option<usize> = None;
             // One step past the last block closes a run that reaches the right edge.
             for bx in (0..=dw.div_ceil(BLOCK)).map(|i| i * BLOCK) {
-                let dirty = bx < dw && {
+                let dirty = bx < dw && dirty[(by / BLOCK) * cols + bx / BLOCK] && {
                     let w = BLOCK.min(dw - bx);
                     fresh
                         || (by..by + h).any(|y| {
@@ -598,7 +660,7 @@ mod tests {
     #[test]
     fn a_new_screen_is_sent_whole_and_a_still_one_not_again() {
         let mut s = Scaler::default();
-        let p = s.take(200, 100, &solid(200, 100, 9), 100);
+        let p = s.take(200, 100, &solid(200, 100, 9), 100, None);
         assert!(p.resized);
         assert_eq!((s.dw, s.dh), (100, 50));
         // Two rows of blocks, each one run over the whole width.
@@ -622,7 +684,7 @@ mod tests {
         for r in p.rects {
             assert!(s.patch(r).is_some());
         }
-        let p = s.take(200, 100, &solid(200, 100, 9), 100);
+        let p = s.take(200, 100, &solid(200, 100, 9), 100, None);
         assert!(!p.resized);
         assert!(p.rects.is_empty());
     }
@@ -631,14 +693,14 @@ mod tests {
     fn only_the_changed_block_is_sent() {
         let mut s = Scaler::default();
         let mut px = solid(128, 64, 0);
-        for r in s.take(128, 64, &px, 128).rects {
+        for r in s.take(128, 64, &px, 128, None).rects {
             s.patch(r).unwrap();
         }
         // One pixel in the block at (64, 32).
         let o = (40 * 128 + 70) * 4;
         px[o..o + 3].copy_from_slice(&[255, 255, 255]);
         assert_eq!(
-            s.take(128, 64, &px, 128).rects,
+            s.take(128, 64, &px, 128, None).rects,
             vec![Rect {
                 x: 64,
                 y: 32,
@@ -649,9 +711,43 @@ mod tests {
     }
 
     #[test]
+    fn only_the_damaged_part_is_rescaled_and_it_matches_a_full_rescale() {
+        let (sw, sh) = (300u16, 200u16);
+        let mut px: Vec<u8> = (0..usize::from(sw) * usize::from(sh) * 4)
+            .map(|i| u8::try_from(i * 7 % 251).unwrap())
+            .collect();
+        let mut s = Scaler::default();
+        for r in s.take(sw, sh, &px, 110, None).rects {
+            s.patch(r).unwrap();
+        }
+        // A tile at (130, 70), 64 × 64, changes.
+        for y in 70..134 {
+            for x in 130..194 {
+                let o = (y * usize::from(sw) + x) * 4;
+                px[o..o + 3].copy_from_slice(&[255, 0, 0]);
+            }
+        }
+        let p = s.take(sw, sh, &px, 110, Some(&[[130, 70, 64, 64]]));
+        assert!(!p.resized);
+        assert!(!p.rects.is_empty());
+        // Every changed part lies around the tile: 130..194 / 300 * 110 is about 47..72.
+        for r in &p.rects {
+            assert!(r.x < 72 + 1 && r.x + r.w > 47, "{r:?}");
+        }
+        let mut full = Scaler::default();
+        full.take(sw, sh, &px, 110, None);
+        assert!(s.now == full.now);
+        // Nothing changed: nothing to scale or send.
+        for r in p.rects {
+            s.patch(r).unwrap();
+        }
+        assert!(s.take(sw, sh, &px, 110, Some(&[])).rects.is_empty());
+    }
+
+    #[test]
     fn a_small_screen_is_not_enlarged() {
         let mut s = Scaler::default();
-        s.take(300, 200, &solid(300, 200, 1), 2000);
+        s.take(300, 200, &solid(300, 200, 1), 2000, None);
         assert_eq!((s.dw, s.dh), (300, 200));
     }
 
