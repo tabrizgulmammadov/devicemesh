@@ -110,3 +110,5 @@ Report security problems to `devicemesh.app@gmail.com`, not in public issues. Se
 ## License
 
 Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT), at your option.
+
+The bot's screen JPEG encoder (the `jpeg-encoder` crate) is based in part on the work of the Independent JPEG Group (ADR 0033).

@@ -44,6 +44,12 @@ allow = ["CDLA-Permissive-2.0"]
 crate = "target-lexicon"
 allow = ["Apache-2.0 WITH LLVM-exception"]
 
+# ADR 0033: the bot's JPEG encoder; its DCT is ported from IJG code. The acknowledgment is in
+# README.md.
+[[licenses.exceptions]]
+crate = "jpeg-encoder"
+allow = ["IJG"]
+
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
