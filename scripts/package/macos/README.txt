@@ -1,0 +1,49 @@
+DeviceMesh Agent for macOS
+==========================
+
+The package installs the DeviceMesh agent and its helpers. Your Telegram bot
+manages this Mac through them. The bot sends no commands until you approve
+the Mac in the bot's Mini App.
+
+Files
+-----
+/usr/local/bin/devicemesh-agent            The agent. It runs as the LaunchDaemon devicemesh.agent.
+/usr/local/bin/devicemesh-desktop          The screen helper for remote desktop (LaunchAgent devicemesh.desktop).
+/usr/local/bin/devicemesh-view             DeviceMesh Viewer. Not needed for the Mini App screen.
+/usr/local/bin/devicemesh-pair             Pairs this Mac with your bot.
+/usr/local/bin/devicemesh-remote-desktop   Turns remote desktop on or off.
+/usr/local/bin/devicemesh-uninstall        Removes the agent.
+
+Run the commands below in Terminal.
+
+Pair this Mac
+-------------
+1. In the bot's Mini App, tap "Pair a device", pick macOS, then tap
+   "Get a pairing code". The code comes in the chat.
+2. Run:
+   sudo devicemesh-pair --alias NAME --mail ADDRESS --smtp HOST:PORT
+   NAME is a name for this Mac. ADDRESS is the bot's mailbox. HOST:PORT is
+   its SMTP server, for example smtp.gmail.com:465.
+3. Paste the code and the mailbox app password when it asks.
+4. In the Mini App, compare the fingerprint and tap Approve.
+
+Screen access (once)
+--------------------
+In System Settings > Privacy & Security, turn on devicemesh-desktop under
+Screen Recording and under Accessibility. If it is missing, add
+/usr/local/bin/devicemesh-desktop with +. Without this, the screen stays black
+and input does nothing.
+
+Remote desktop
+--------------
+Pairing turns remote desktop on, and nobody is asked at the screen.
+On, no question:       sudo devicemesh-remote-desktop on --consent allow
+On, ask each time:     sudo devicemesh-remote-desktop on --consent ask
+Off:                   sudo devicemesh-remote-desktop off
+
+Updates and removal
+-------------------
+The bot offers "Update to X.Y.Z" in the Mini App when a new release is out.
+To remove the agent: sudo devicemesh-uninstall
+
+More: https://github.com/tabrizgulmammadov/devicemesh

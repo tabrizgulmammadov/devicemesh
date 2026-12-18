@@ -15,7 +15,7 @@
 
 DeviceMesh lets you manage your own Windows, Linux and macOS devices from a Telegram chat. There is no central server. You run every part yourself.
 
-> Status: Phase 1 (minimal working system) is in progress. The agent and the bot work in tests and in a first live pairing. There is no release yet. See [docs/ROADMAP.md](docs/ROADMAP.md).
+> Status: Phase 1 (minimal working system) is in progress. The agent and the bot work in tests and in live pairing. Signed releases are in [devicemesh-releases](https://github.com/tabrizgulmammadov/devicemesh-releases/releases/latest). See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## How it works
 
@@ -49,11 +49,11 @@ flowchart LR
 | Restart and shutdown with a confirm step | Code and tests done; no real reboot test yet |
 | Telegram Mini App with buttons | Live on GitHub Pages |
 | Install as a service on Windows, Linux, macOS | Scripts done; Linux tested in WSL |
-| Installer packages (`.exe`, `.deb`, `.rpm`, `.pkg`) | Planned ([ADR 0017](docs/adr/0017-agent-release-packages-per-os.md)) |
+| Installer packages (`.exe`, `.deb`, `.rpm`, `.pkg`) | Released ([ADR 0017](docs/adr/0017-agent-release-packages-per-os.md)) |
 
 ## Install
 
-There is no release yet. Until the installer packages exist ([ADR 0017](docs/adr/0017-agent-release-packages-per-os.md)), build from source and use the install script of your OS. See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
+Download the package for your system from [devicemesh-releases](https://github.com/tabrizgulmammadov/devicemesh-releases/releases/latest) ([ADR 0017](docs/adr/0017-agent-release-packages-per-os.md)). In the bot's Mini App, "Pair a device" shows the steps and commands for Windows, macOS and Linux. From source, use the install script of your OS; see [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
 | OS | Script |
 |----|--------|
@@ -63,15 +63,15 @@ There is no release yet. Until the installer packages exist ([ADR 0017](docs/adr
 
 ### Remote desktop files
 
-The packages also install the desktop helper `devicemesh-desktop` and the viewer `devicemesh-view` ([ADR 0026](docs/adr/0026-remote-desktop.md)). Remote desktop is off until you turn it on at the device, as an administrator:
+The packages also install the desktop helper `devicemesh-desktop` and the viewer `devicemesh-view` ([ADR 0026](docs/adr/0026-remote-desktop.md)). Pairing turns remote desktop on, with no question at the screen ([ADR 0031](docs/adr/0031-screen-in-the-mini-app.md)). To change it, run as an administrator on the device:
 
 | OS | Turn on (`off` turns it off) |
 |----|------------------------------|
-| Windows | Tick "Allow remote desktop" in the setup (silent: `/S /REMOTEDESKTOP=1`), or in an elevated PowerShell: `powershell -ExecutionPolicy Bypass -File "C:\Program Files\DeviceMesh\devicemesh-remote-desktop.ps1" on` |
-| Linux | `sudo devicemesh-remote-desktop on` |
-| macOS | `sudo devicemesh-remote-desktop on` |
+| Windows | Tick "Allow remote desktop" in the setup (silent: `/S /REMOTEDESKTOP=1`), or in an elevated PowerShell: `powershell -ExecutionPolicy Bypass -File "C:\Program Files\DeviceMesh\devicemesh-remote-desktop.ps1" on -Consent allow` |
+| Linux | `sudo devicemesh-remote-desktop on --consent allow` |
+| macOS | `sudo devicemesh-remote-desktop on --consent allow` |
 
-The command sets `remote_desktop` in the agent's `config.toml` and keeps the other lines and the file's access, then restarts a running agent. On Windows it also switches the service to LocalSystem with only the privileges the helper needs, and back to `NT SERVICE\DeviceMeshAgent` with `off` ([ADR 0027](docs/adr/0027-desktop-helper-pipe.md)). It works before or after pairing; pairing keeps the setting. The person at the screen is asked before each session (`remote_desktop_consent = "ask"`). For your own unattended computers, `--consent allow` (Windows: `-Consent allow`) skips that question, and `--consent ask` brings it back. The setup's option only turns remote desktop on; an upgrade without it leaves the setting as it is. From the source scripts: `scripts/install/<os>/devicemesh-remote-desktop.sh` (Windows `.ps1`).
+The command sets `remote_desktop` in the agent's `config.toml` and keeps the other lines and the file's access, then restarts a running agent. On Windows it also switches the service to LocalSystem with only the privileges the helper needs, and back to `NT SERVICE\DeviceMeshAgent` with `off` ([ADR 0027](docs/adr/0027-desktop-helper-pipe.md)). It works before or after pairing; pairing keeps the setting. Without `--consent`, the person at the screen is asked before each session (`remote_desktop_consent = "ask"`). `--consent allow` (Windows: `-Consent allow`) skips that question, and `--consent ask` brings it back. The Mini App shows these commands for each device, and each package installs a README with them. The setup's option only turns remote desktop on; a silent update of a paired device without `/REMOTEDESKTOP=` leaves the setting as it is. From the source scripts: `scripts/install/<os>/devicemesh-remote-desktop.sh` (Windows `.ps1`).
 
 | OS | Helper starts | Viewer and `devicemesh-view://` links |
 |----|---------------|----------------------------------------|

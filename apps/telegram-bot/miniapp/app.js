@@ -171,7 +171,8 @@ function renderPairing() {
     const read = typeof snap.m === "number" ? ` Mailbox last read at ${clock(snap.m)}; it is read about every 2 minutes.` : "";
     $("pairing-text").textContent =
       `It works until ${clock(until)} (${left} min left). Copy it from the chat with the Copy code button, ` +
-      `then run devicemesh-pair on the device.${read} The device shows here as pending when its mail arrives.`;
+      `then run the pair command for the device's system (tap Pair a device for the steps).${read} ` +
+      `The device shows here as pending when its mail arrives.`;
   }
 }
 
@@ -329,6 +330,7 @@ function renderDesk(d) {
   $("sheet-desk").hidden = !show;
   if (!show) return;
   $("sheet-desk-mac").hidden = String(d.o || "").toLowerCase() !== "macos";
+  renderCommands(d);
   $("sheet-desk-live").hidden = !live;
   // Live (ADR 0031): the screen opens in this page; no viewer app and no link.
   if (live) {
@@ -355,6 +357,182 @@ function renderDesk(d) {
     button("Control", "op", "i-pointer", () => act("desktopcontrol", d, { mode: "control", fp: fp() })),
     button("End session", "op", "i-stop", () => act("desktopstop", d)),
   );
+}
+
+// Help per system: the real commands from scripts/install/<os>/ (their usage lines).
+const RELEASES = "https://github.com/tabrizgulmammadov/devicemesh-releases/releases/latest";
+const WIN_DIR = "C:\\Program Files\\DeviceMesh\\";
+const WIN_PS = "powershell -ExecutionPolicy Bypass -File ";
+const PAIR_UNIX = "sudo devicemesh-pair --alias NAME --mail ADDRESS --smtp HOST:PORT";
+const PAIR_NOTE =
+  "Replace NAME with a name for the device, ADDRESS with the bot's mailbox and HOST:PORT with its SMTP server, " +
+  "for example smtp.gmail.com:465. It asks for the code and the mailbox app password.";
+const MAC_SCREEN =
+  "Once on this Mac: in System Settings > Privacy & Security, turn on devicemesh-desktop under Screen Recording " +
+  "and under Accessibility. If it is missing, add /usr/local/bin/devicemesh-desktop with +. Without this, the screen stays black.";
+const LINUX_SIGNIN = "After turning it on, sign out and in again, so the screen helper starts.";
+const APPROVE_STEP = "Back here, the device shows as pending. Compare its fingerprint with the one the device showed, then tap Approve.";
+
+// [label, command] for remote desktop on, ask and off.
+function deskCommands(os) {
+  if (os === "windows") {
+    const rd = `${WIN_PS}"${WIN_DIR}devicemesh-remote-desktop.ps1" `;
+    return [
+      ["On, no question", rd + "on -Consent allow"],
+      ["On, ask each time", rd + "on -Consent ask"],
+      ["Off", rd + "off"],
+    ];
+  }
+  return [
+    ["On, no question", "sudo devicemesh-remote-desktop on --consent allow"],
+    ["On, ask each time", "sudo devicemesh-remote-desktop on --consent ask"],
+    ["Off", "sudo devicemesh-remote-desktop off"],
+  ];
+}
+
+// The steps of "Pair a device" for one system: [text, commands, note, link].
+function pairSteps(os) {
+  const download = (files) => [`Download the agent: ${files}. Take the newest version.`, [], "", RELEASES];
+  if (os === "windows") {
+    return [
+      download("devicemesh-agent-VERSION-setup.exe"),
+      ["Run the setup as an administrator. Keep Allow remote desktop ticked.", [], ""],
+      [
+        "Tap Get a pairing code below. On the last setup page, tick the box and click Finish. A window asks for the code: paste it from the chat.",
+        [["To pair later, in PowerShell as administrator:", `${WIN_PS}"${WIN_DIR}devicemesh-pair.ps1"`]],
+        "",
+      ],
+      [APPROVE_STEP, [], ""],
+    ];
+  }
+  if (os === "macos") {
+    return [
+      download("devicemesh-agent-VERSION-macos-arm64.pkg for Apple silicon (M1 and newer), or -macos-x86_64.pkg for Intel"),
+      [
+        "Open the .pkg file and install it. If macOS says it cannot check the file, open System Settings > Privacy & Security and click Open Anyway.",
+        [],
+        "",
+      ],
+      ["Tap Get a pairing code below. Then run this in Terminal:", [["", PAIR_UNIX]], PAIR_NOTE],
+      ["Allow screen access. " + MAC_SCREEN, [], ""],
+      ["Pairing turns remote desktop on. If it is off, run:", [["", "sudo devicemesh-remote-desktop on --consent allow"]], ""],
+      [APPROVE_STEP, [], ""],
+    ];
+  }
+  return [
+    download("devicemesh-agent_VERSION_amd64.deb or _arm64.deb for Ubuntu and Debian; devicemesh-agent-VERSION-1.x86_64.rpm or -1.aarch64.rpm for Fedora and RHEL"),
+    [
+      "Install it from the folder you downloaded it to:",
+      [["Ubuntu, Debian:", "sudo apt install ./devicemesh-agent_*.deb"], ["Fedora, RHEL:", "sudo dnf install ./devicemesh-agent-*.rpm"]],
+      "",
+    ],
+    ["Tap Get a pairing code below. Then run:", [["", PAIR_UNIX]], PAIR_NOTE],
+    ["Pairing turns remote desktop on. If it is off, run:", [["", "sudo devicemesh-remote-desktop on --consent allow"]], LINUX_SIGNIN],
+    [APPROVE_STEP, [], ""],
+  ];
+}
+
+// A command in one line, with a Copy button. The text stays selectable as a fallback.
+function command(label, text) {
+  const box = el("div", "cmd");
+  if (label) box.append(el("span", "cmd-label", label));
+  const row = el("div", "cmd-row");
+  const code = el("code", "mono", text);
+  const copy = button("Copy", "btn tonal cmd-copy", "i-copy", () => copyText(text));
+  copy.setAttribute("aria-label", `Copy: ${text}`);
+  row.append(code, copy);
+  box.append(row);
+  return box;
+}
+
+function copyText(text) {
+  const done = () => {
+    haptic("success");
+    toast("Copied.", "ok");
+  };
+  if (navigator.clipboard && window.isSecureContext) {
+    navigator.clipboard.writeText(text).then(done, () => toast("Copy did not work. Select the text and copy it.", "error"));
+  } else {
+    toast("Copy is not available here. Select the text and copy it.", "error");
+  }
+}
+
+function renderCommands(d) {
+  const os = String(d.o || "").toLowerCase();
+  const known = os === "windows" || os === "macos" || os === "linux";
+  $("sheet-cmds").hidden = !known;
+  if (!known) return;
+  $("sheet-cmds-lead").textContent =
+    os === "windows" ? "In PowerShell as administrator, on the device:" : "In a terminal on the device:";
+  $("sheet-cmds-list").replaceChildren(...deskCommands(os).map(([l, c]) => command(l, c)));
+  // The Mac note already stands above, in #sheet-desk-mac.
+  const note = os === "linux" ? LINUX_SIGNIN : "";
+  $("sheet-cmds-note").textContent = note;
+  $("sheet-cmds-note").hidden = !note;
+}
+
+const GUIDE_KEY = "devicemesh.pair-os";
+function guideOs() {
+  try {
+    return localStorage.getItem(GUIDE_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+function pickOs(os) {
+  try {
+    localStorage.setItem(GUIDE_KEY, os);
+  } catch {
+    /* private mode: the choice is not kept */
+  }
+  for (const t of document.querySelectorAll(".os-tile")) {
+    const on = t.dataset.os === os;
+    t.setAttribute("aria-checked", String(on));
+    t.tabIndex = on || !os ? 0 : -1;
+  }
+  const known = !!os;
+  $("guide-none").hidden = known;
+  $("guide-steps").hidden = !known;
+  $("guide-go").hidden = !known;
+  if (!known) return;
+  const steps = $("guide-steps");
+  steps.replaceChildren();
+  for (const [text, cmds, note, link] of pairSteps(os)) {
+    const li = el("li");
+    li.append(el("p", "", text));
+    if (link) li.append(button("Open releases", "btn tonal", "i-download", () => openLink(link)));
+    for (const [label, c] of cmds) li.append(command(label, c));
+    if (note) li.append(el("p", "sub", note));
+    steps.append(li);
+  }
+}
+
+function openLink(url) {
+  if (tg && at("6.1")) tg.openLink(url);
+  else window.open(url, "_blank", "noopener");
+}
+
+function openGuide() {
+  haptic("tap");
+  closeSheet();
+  pickOs(guideOs());
+  $("scrim").hidden = false;
+  $("guide").hidden = false;
+  document.body.classList.add("locked");
+  nativeButtons(false);
+  if (at("6.1")) tg.BackButton.show();
+  $("guide-close").focus();
+}
+
+function closeGuide() {
+  if ($("guide").hidden) return false;
+  $("scrim").hidden = true;
+  $("guide").hidden = true;
+  document.body.classList.remove("locked");
+  nativeButtons(true);
+  if (at("6.1")) tg.BackButton.hide();
+  return true;
 }
 
 function closeSheet() {
@@ -555,13 +733,13 @@ if (tg) {
     tg.setHeaderColor("secondary_bg_color");
     tg.setBackgroundColor("secondary_bg_color");
     // The screen view first (screen.js), then the device sheet.
-    tg.BackButton.onClick(() => stopScreen() || closeSheet());
+    tg.BackButton.onClick(() => stopScreen() || closeGuide() || closeSheet());
   }
   if (at("7.10")) tg.setBottomBarColor("secondary_bg_color");
   if (native) {
     document.body.classList.add("native-buttons");
     $("bar").hidden = true;
-    tg.MainButton.onClick(() => send("pair"));
+    tg.MainButton.onClick(openGuide);
     tg.SecondaryButton.onClick(() => send("devices"));
     nativeButtons(true);
   }
@@ -575,7 +753,29 @@ for (const b of document.querySelectorAll(".stat")) {
   });
 }
 $("refresh").addEventListener("click", () => send("devices"));
-$("pair").addEventListener("click", () => send("pair"));
+$("pair").addEventListener("click", openGuide);
+$("empty-how").addEventListener("click", openGuide);
+$("guide-close").addEventListener("click", closeGuide);
+$("guide-pair").addEventListener("click", () => {
+  closeGuide();
+  send("pair");
+});
+for (const t of document.querySelectorAll(".os-tile")) {
+  t.addEventListener("click", () => {
+    haptic("tap");
+    pickOs(t.dataset.os);
+  });
+  // Arrow keys move the choice, as in a radio group.
+  t.addEventListener("keydown", (e) => {
+    const tiles = [...document.querySelectorAll(".os-tile")];
+    const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
+    if (!step) return;
+    e.preventDefault();
+    const next = tiles[(tiles.indexOf(t) + step + tiles.length) % tiles.length];
+    pickOs(next.dataset.os);
+    next.focus();
+  });
+}
 $("ping").addEventListener("click", () => send("ping"));
 $("viewers-show").addEventListener("click", () => send("viewers"));
 $("botupdate-go").addEventListener("click", () => {
@@ -586,10 +786,10 @@ $("botupdate-go").addEventListener("click", () => {
   if (at("6.2")) tg.showConfirm(text, (ok) => ok && go());
   else if (window.confirm(text)) go();
 });
-$("scrim").addEventListener("click", closeSheet);
+$("scrim").addEventListener("click", () => closeGuide() || closeSheet());
 $("sheet-close").addEventListener("click", closeSheet);
 $("launch-close").addEventListener("click", () => tg.close());
-document.addEventListener("keydown", (e) => e.key === "Escape" && $("screen").hidden && closeSheet());
+document.addEventListener("keydown", (e) => e.key === "Escape" && $("screen").hidden && (closeGuide() || closeSheet()));
 // The relative times ("5 min ago") move on while the page is open.
 setInterval(() => snap && render(), 30000);
 // Live: a fresh list every minute while the page is in view.

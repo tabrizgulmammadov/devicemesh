@@ -38,6 +38,7 @@
   <symbol id="i-pointer" viewBox="0 0 24 24"><path d="M5 3l14 7-6 2-2 6z"/></symbol>
   <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></symbol>
   <symbol id="i-keyboard" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h8"/></symbol>
   <symbol id="i-device" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></symbol>
 </svg>
 
@@ -102,7 +103,8 @@
   <section id="empty" class="empty" hidden>
     <svg class="ic big" aria-hidden="true"><use href="#i-device"/></svg>
     <h2 id="empty-title">No devices yet</h2>
-    <p id="empty-text">Install DeviceMesh Agent on a computer, then tap <b>Pair a device</b> to get a code for it.</p>
+    <p id="empty-text">Install DeviceMesh Agent on a computer, then pair it with this bot.</p>
+    <button id="empty-how" class="btn tonal" type="button"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg>How to add a device</button>
   </section>
 
   <!-- ADR 0030: the remote desktop viewers that the owner added in the chat. -->
@@ -144,11 +146,11 @@
   <dl id="sheet-facts" class="facts"></dl>
   <div id="sheet-ops" class="ops"></div>
   <div id="sheet-desk" class="desk" hidden>
-    <h3>Remote desktop</h3>
+    <h3>Remote desktop on this device</h3>
     <label id="sheet-viewer-row" class="vpick" hidden>Viewer <select id="sheet-viewer"></select></label>
     <div id="sheet-desk-ops" class="ops"></div>
     <p id="sheet-desk-live" class="sub" hidden>The screen opens here. A notice shows on the device while you watch or control it.</p>
-    <p id="sheet-desk-mac" class="desk-note" hidden><b>Mac:</b> once, in System Settings &gt; Privacy &amp; Security, turn on <b>devicemesh-desktop</b> under Screen Recording and under Accessibility. Without them the screen stays black and input does nothing.</p>
+    <p id="sheet-desk-mac" class="desk-note" hidden><b>Mac:</b> once, in System Settings &gt; Privacy &amp; Security, turn on <b>devicemesh-desktop</b> under Screen Recording and under Accessibility. If it is missing, add <b>/usr/local/bin/devicemesh-desktop</b> with +. Without them the screen stays black and input does nothing.</p>
     <div id="sheet-desk-none" class="desk-none" hidden>
       <p><b>No viewer yet.</b> View screen and Control show here once you add the computer you connect from.</p>
       <ol>
@@ -158,10 +160,39 @@
       </ol>
       <p class="sub">This device also needs remote desktop turned on (agent 0.1.4 or newer).</p>
     </div>
+    <details id="sheet-cmds" class="cmds">
+      <summary>Turn on or off on the device</summary>
+      <p id="sheet-cmds-lead" class="sub"></p>
+      <div id="sheet-cmds-list"></div>
+      <p id="sheet-cmds-note" class="desk-note" hidden></p>
+    </details>
   </div>
   <div id="sheet-danger" class="danger-zone"></div>
   <p class="hint hint-send">The answer comes as a message in the chat. The page closes after each action.</p>
   <p class="hint hint-live">The answer shows here and in the chat.</p>
+</section>
+
+<!-- Pair a device: the steps for the new device's system. The code itself stays in the chat (T24). -->
+<section id="guide" class="sheet" role="dialog" aria-modal="true" aria-labelledby="guide-title" hidden>
+  <div class="grip" aria-hidden="true"></div>
+  <div class="sheet-head">
+    <div class="grow">
+      <h2 id="guide-title">Pair a device</h2>
+      <p class="sub">Which system is the new device on?</p>
+    </div>
+    <button id="guide-close" class="icon-btn" type="button" aria-label="Close"><svg class="ic" aria-hidden="true"><use href="#i-close"/></svg></button>
+  </div>
+  <div class="os-pick" role="radiogroup" aria-label="System of the new device">
+    <button class="os-tile" type="button" role="radio" aria-checked="false" data-os="windows"><svg class="ic" aria-hidden="true"><use href="#i-windows"/></svg>Windows</button>
+    <button class="os-tile" type="button" role="radio" aria-checked="false" data-os="macos"><svg class="ic" aria-hidden="true"><use href="#i-apple"/></svg>macOS</button>
+    <button class="os-tile" type="button" role="radio" aria-checked="false" data-os="linux"><svg class="ic" aria-hidden="true"><use href="#i-linux"/></svg>Linux</button>
+  </div>
+  <p id="guide-none" class="sub">Pick a system to see its steps.</p>
+  <ol id="guide-steps" class="steps" hidden></ol>
+  <div id="guide-go" class="guide-go" hidden>
+    <button id="guide-pair" class="btn primary" type="button"><svg class="ic" aria-hidden="true"><use href="#i-key"/></svg>Get a pairing code</button>
+    <p class="sub">The code comes in the chat. It works once, for 10 minutes. Get it after the install.</p>
+  </div>
 </section>
 
 <!-- ADR 0031: the device's screen, in live mode. -->

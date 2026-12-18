@@ -93,6 +93,7 @@ Section "DeviceMesh agent" SecAgent
     File "${ROOT}\scripts\install\windows\devicemesh-remote-desktop.ps1"
     File "${ROOT}\target\pkg\LICENSE.txt"
     File "${ROOT}\target\pkg\THIRD_PARTY_LICENSES.txt"
+    File "${ROOT}\scripts\package\windows\README.txt"
     WriteUninstaller "$INSTDIR\uninstall.exe"
 
     nsExec::ExecToLog '${PS} -File "$INSTDIR\install-agent.ps1" -NoPair'
@@ -193,6 +194,7 @@ Section "Uninstall"
     Delete "$INSTDIR\devicemesh-remote-desktop.ps1"
     Delete "$INSTDIR\LICENSE.txt"
     Delete "$INSTDIR\THIRD_PARTY_LICENSES.txt"
+    Delete "$INSTDIR\README.txt"
     Delete "$INSTDIR\uninstall.exe"
     RMDir "$INSTDIR"
     DeleteRegKey HKLM "${KEY}"

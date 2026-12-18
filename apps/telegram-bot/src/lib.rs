@@ -1172,6 +1172,7 @@ impl Bot {
             expires_at: now_ms + PAIRING_TTL_MS,
         };
         let encoded = code.encode();
+        let mail = self.mailbox.as_deref().unwrap_or("ADDRESS");
         let mailbox = self
             .mailbox
             .as_deref()
@@ -1179,7 +1180,9 @@ impl Bot {
         let text = format!(
             "Pairing code for one new device. It works once, for 10 minutes:\n\n{encoded}\n\n\
              Tap Copy code. On the new device, as an administrator:\n\
-             1. Run devicemesh-pair (Windows: devicemesh-pair.ps1) and paste the code.\n\
+             1. Windows: tick the box on the last setup page, or run devicemesh-pair.ps1.\n\
+             macOS, Linux: sudo devicemesh-pair --alias NAME --mail {mail} --smtp HOST:PORT\n\
+             Paste the code when it asks.\n\
              2. Mailbox: {mailbox}, with its app password.\n\
              3. The script shows each step and says when the device mail went out.\n\n\
              I read the mailbox about every 2 minutes. Then I send the device fingerprint: \

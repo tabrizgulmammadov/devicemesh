@@ -220,6 +220,7 @@ jobs:
           test "$(sudo stat -c %a:%U /var/lib/devicemesh)" = 700:_devicemesh
           systemctl cat devicemesh-agent.service | grep -q '^User=_devicemesh$'
           test -f /usr/share/doc/devicemesh-agent/THIRD_PARTY_LICENSES.txt
+          test -f /usr/share/doc/devicemesh-agent/README
           # Registered, not started: the service starts after devicemesh-pair (ADR 0017).
           test "$(systemctl is-enabled devicemesh-agent.service || true)" = disabled
           # bash set -e ignores a command that starts with !, so each negative check uses if.
@@ -395,6 +396,7 @@ jobs:
             test -f /usr/lib/systemd/system/devicemesh-agent.service
             test -f /usr/share/polkit-1/rules.d/50-devicemesh-agent.rules
             test -f /usr/share/doc/devicemesh-agent/THIRD_PARTY_LICENSES.txt
+            test -f /usr/share/doc/devicemesh-agent/README
             test -x /usr/bin/devicemesh-desktop
             test -x /usr/bin/devicemesh-view
             test -x /usr/libexec/devicemesh/desktop-autostart
@@ -518,7 +520,7 @@ jobs:
           install -m 0755 scripts/install/macos/devicemesh-remote-desktop.sh "$root/usr/local/bin/devicemesh-remote-desktop"
           install -m 0755 scripts/install/macos/uninstall.sh "$root/usr/local/bin/devicemesh-uninstall"
           install -m 0644 scripts/install/macos/devicemesh.agent.plist "$root/usr/local/share/devicemesh/"
-          install -m 0644 LICENSE-MIT LICENSE-APACHE target/pkg/THIRD_PARTY_LICENSES.txt \
+          install -m 0644 LICENSE-MIT LICENSE-APACHE target/pkg/THIRD_PARTY_LICENSES.txt scripts/package/macos/README.txt \
             "$root/usr/local/share/doc/devicemesh-agent/"
           install -m 0755 scripts/package/macos/postinstall scripts/install/macos/setup.sh "$scripts/"
           # Install the app where it is, not over another copy with the same bundle ID elsewhere.
@@ -570,6 +572,7 @@ jobs:
           sudo visudo -cf /etc/sudoers.d/devicemesh
           test -f /usr/local/share/devicemesh/devicemesh.agent.plist
           test -f /usr/local/share/doc/devicemesh-agent/THIRD_PARTY_LICENSES.txt
+          test -f /usr/local/share/doc/devicemesh-agent/README.txt
           # Remote desktop files (ADR 0026 step 7): the helper is not running, because there is no helper socket.
           out=$(/usr/local/bin/devicemesh-desktop --version)
           grep -qx "devicemesh-desktop $VERSION" <<<"$out"
@@ -781,6 +784,7 @@ jobs:
           if (-not (icacls.exe $data | Select-String "DeviceMeshAgent:\(OI\)\(CI\)\(M\)")) { throw "Data folder ACL is wrong." }
           if (-not (Test-Path $key)) { throw "No uninstall entry." }
           if (-not (Test-Path "$dir\THIRD_PARTY_LICENSES.txt")) { throw "No license notice." }
+          if (-not (Test-Path "$dir\README.txt")) { throw "No README." }
           # Remote desktop files (ADR 0026 step 7). Remote desktop is off, so the service keeps the virtual
           # account (checked above) and no helper runs.
           if (-not (Test-Path "$dir\devicemesh-view.exe")) { throw "No viewer." }
