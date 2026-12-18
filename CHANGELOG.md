@@ -5,6 +5,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 ## [Unreleased]
 
 ### Fixed
+- macOS: an upgrade of the agent package stopped the agent and left it stopped, with "Bootstrap failed: 5: Input/output error" from the package script. `launchctl bootout` returns before launchd has removed the job; the package script, `devicemesh-pair` and `install-bot.sh` now wait until the job is gone and retry the bootstrap.
 - `devicemesh-agent set-relay` run as root kept the new `config.toml` as root's, so the agent service could not read it. It now keeps the file's owner. The docs give the `--config` folder of the agent service for each system.
 
 ## [0.1.8] - 2026-12-18

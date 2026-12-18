@@ -10,6 +10,23 @@ template=${DEVICEMESH_PLIST:-/usr/local/share/devicemesh/devicemesh.agent.plist}
 user=_devicemesh
 label=devicemesh.agent
 data="/Library/Application Support/DeviceMesh/agent"
+
+# launchctl bootout returns before launchd has removed the job, and a bootstrap right after it
+# fails with "Bootstrap failed: 5: Input/output error". Wait until the job is gone, then retry.
+load_daemon() {
+    launchctl bootout "system/$1" 2>/dev/null || true
+    n=0
+    while launchctl print "system/$1" >/dev/null 2>&1 && [ $n -lt 20 ]; do
+        sleep 0.5
+        n=$((n + 1))
+    done
+    n=0
+    until launchctl bootstrap system "$2"; do
+        n=$((n + 1))
+        [ $n -lt 5 ] || return 1
+        sleep 1
+    done
+}
 plist=/Library/LaunchDaemons/$label.plist
 
 fail() { echo "$*" >&2; exit 1; }
@@ -74,12 +91,11 @@ fi
 chown -R $user:$user "$data"
 
 # A plist in /Library/LaunchDaemons starts at every boot, so it goes there only after pairing.
-launchctl bootout system/$label 2>/dev/null || true
 install -m 0644 -o root -g wheel "$template" "$plist"
 log=/Library/Logs/DeviceMesh/agent.log
 seen=$(wc -l < "$log" 2>/dev/null || echo 0)
 echo "[2/3] Starting devicemesh-agent..."
-launchctl bootstrap system "$plist"
+load_daemon $label "$plist" || fail "launchd did not load $plist."
 sleep 5
 launchctl print system/$label >/dev/null 2>&1 || fail "devicemesh-agent did not start. See $log"
 echo "      devicemesh-agent is running."
