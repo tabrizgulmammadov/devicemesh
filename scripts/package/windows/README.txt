@@ -36,7 +36,9 @@ On, the person at the screen is asked each time:
 Off:
    powershell -ExecutionPolicy Bypass -File "C:\Program Files\DeviceMesh\devicemesh-remote-desktop.ps1" off
 
-A silent setup takes /REMOTEDESKTOP=1 (on) or /REMOTEDESKTOP=0 (off).
+The setup asks with two options: "Allow remote desktop" and "No question at the screen".
+A silent setup takes /REMOTEDESKTOP=1 (on) or /REMOTEDESKTOP=0 (off),
+and /CONSENT=ask (each session allowed at the screen) or /CONSENT=allow (no question).
 Without it, an update keeps the setting of a paired computer.
 
 Updates and removal

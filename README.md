@@ -63,7 +63,7 @@ Download the package for your system from [devicemesh-releases](https://github.c
 
 ### Remote desktop files
 
-The packages also install the desktop helper `devicemesh-desktop` and the viewer `devicemesh-view` ([ADR 0026](docs/adr/0026-remote-desktop.md)). Pairing turns remote desktop on, with no question at the screen ([ADR 0031](docs/adr/0031-screen-in-the-mini-app.md)). To change it, run as an administrator on the device:
+The packages also install the desktop helper `devicemesh-desktop` and the viewer `devicemesh-view` ([ADR 0026](docs/adr/0026-remote-desktop.md)). Setup asks how remote desktop should work: on with no question at the screen (the default, so the owner reaches a computer with nobody at it), on with the person at the screen allowing each session, or off ([ADR 0031](docs/adr/0031-screen-in-the-mini-app.md)). On Windows these are the setup's two options "Allow remote desktop" and "No question at the screen" (silent: `/REMOTEDESKTOP=0|1`, `/CONSENT=ask|allow`). On macOS and Linux `devicemesh-pair` asks, also when it runs again on a paired device, so running `sudo devicemesh-pair` again changes it; `--remote-desktop allow|ask|off` answers without the question. To change it later with a command, run as an administrator on the device:
 
 | OS | Turn on (`off` turns it off) |
 |----|------------------------------|
