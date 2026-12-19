@@ -30,6 +30,8 @@ Checked on 2026-12-19:
 
 ## Consequences
 
+- Since audit O7 (2026-12-19) the bot checks each frame before it keeps or forwards it: Annex B, defined NAL types, SPS and PPS before the IDR slice of a key frame, a slice in every frame, and smaller limits for the web viewer (`Limits::WEB`: a 6K screen, 2 MiB a frame, 8 MiB kept). A frame that fails ends the session.
+
 - The bot's CPU no longer grows with the size of a change, and the network carries video instead of whole JPEGs.
 - The device does the scaling and the encoding, in hardware where the OS has it.
 - A second picture path to keep: tiles and JPEG stay for the native viewer and Linux.

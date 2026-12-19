@@ -8,6 +8,10 @@ use devicemesh_protocol::{
     DeviceId, Envelope, PairingCode, PairingId, fingerprint, key_from_text, random_bytes,
 };
 
+/// The reply when an approve finds no pending device with that Device ID.
+pub(crate) const NO_PENDING: &str =
+    "No pending device has this Device ID. Send /devices to see them.";
+
 impl Bot {
     /// The reply with the newest pairing code went out as this message.
     pub fn code_sent(&mut self, chat: i64, message_id: i64) {
@@ -138,10 +142,24 @@ impl Bot {
             .map(|d| d.device_id)
     }
 
-    pub(crate) fn approve(&mut self, arg: &str, now_ms: u64) -> Result<String, BotError> {
-        let Some(id) = self.find(arg, |a| a == AuthState::Pending) else {
-            return Ok("No pending device has this Device ID. Send /devices to see them.".into());
-        };
+    /// `/approve ID`: the text must be the full Device ID of a pending device.
+    pub(crate) fn approve_command(&mut self, arg: &str, now_ms: u64) -> Result<String, BotError> {
+        let id = self.find(arg, |a| a == AuthState::Pending);
+        match id.map(|id| self.approve(id, now_ms)).transpose()? {
+            Some(Some(reply)) => Ok(reply),
+            _ => Ok(NO_PENDING.into()),
+        }
+    }
+
+    /// Approve a pending device. `None`: the device is not pending (or not known), nothing changed.
+    pub(crate) fn approve(
+        &mut self,
+        id: DeviceId,
+        now_ms: u64,
+    ) -> Result<Option<String>, BotError> {
+        if self.auth(id) != Some(AuthState::Pending) {
+            return Ok(None);
+        }
         self.journal.append(&Record::DeviceApproved {
             device_id: id,
             at: now_ms,
@@ -151,31 +169,16 @@ impl Bot {
             .approve(id, now_ms)
             .map_err(BotError::Usage)?;
         self.state.save(&self.paths)?;
-        let mac = self
-            .state
-            .registry
-            .devices()
-            .find(|d| d.device_id == id)
-            .and_then(|d| d.os.as_ref())
-            .is_some_and(|f| f.value.to_ascii_lowercase().contains("mac"));
-        let note = if mac { MAC_SCREEN_NOTE } else { "" };
-        Ok(format!("Approved {}.{note}", self.name(id)))
+        let note = if self.on_mac(id) { MAC_SCREEN_NOTE } else { "" };
+        Ok(Some(format!("Approved {}.{note}", self.name(id))))
     }
 
-    /// Two steps: a name gives the full Device ID to send; the full Device ID revokes.
-    pub(crate) fn revoke(&mut self, arg: &str, now_ms: u64) -> Result<String, BotError> {
-        if let Some(id) = self.find(arg, |a| a != AuthState::Revoked) {
-            self.journal.append(&Record::DeviceRevoked {
-                device_id: id,
-                at: now_ms,
-            })?;
-            self.state.registry.revoke(id).map_err(BotError::Usage)?;
-            self.state.save(&self.paths)?;
-            return Ok(format!(
-                "Revoked {}. Its events are now rejected. If the device is lost, \
-                 also change the mailbox app password.",
-                self.name(id)
-            ));
+    /// `/revoke`, two steps: a name gives the full Device ID to send; the full Device ID revokes.
+    pub(crate) fn revoke_command(&mut self, arg: &str, now_ms: u64) -> Result<String, BotError> {
+        if let Some(id) = self.find(arg, |a| a != AuthState::Revoked)
+            && let Some(reply) = self.revoke(id, now_ms)?
+        {
+            return Ok(reply);
         }
         let found = self.state.registry.resolve(arg);
         if found.is_empty() {
@@ -186,5 +189,23 @@ impl Bot {
             text.push_str(&format!("\n/revoke {id}   {}", self.name(id)));
         }
         Ok(text)
+    }
+
+    /// Revoke a device. `None`: the device is revoked already (or not known), nothing changed.
+    pub(crate) fn revoke(&mut self, id: DeviceId, now_ms: u64) -> Result<Option<String>, BotError> {
+        if self.auth(id).is_none_or(|a| a == AuthState::Revoked) {
+            return Ok(None);
+        }
+        self.journal.append(&Record::DeviceRevoked {
+            device_id: id,
+            at: now_ms,
+        })?;
+        self.state.registry.revoke(id).map_err(BotError::Usage)?;
+        self.state.save(&self.paths)?;
+        Ok(Some(format!(
+            "Revoked {}. Its events are now rejected. If the device is lost, \
+             also change the mailbox app password.",
+            self.name(id)
+        )))
     }
 }

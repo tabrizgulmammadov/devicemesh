@@ -154,12 +154,6 @@ function screenStatus(text, kind) {
   }
 }
 
-function macHint() {
-  return String(scr.os).toLowerCase() === "macos"
-    ? " On a Mac, turn on devicemesh-desktop under Screen Recording and Accessibility in System Settings > Privacy & Security."
-    : "";
-}
-
 // Open the screen of device `d`. Control asks first, like a restart (app.js act).
 async function openScreen(d, mode) {
   if (!live || busy) return;
@@ -235,7 +229,7 @@ function stopScreen() {
     fetch(API + "/v1", {
       method: "POST",
       headers: { "Content-Type": "text/plain" },
-      body: JSON.stringify({ init_data: tg.initData, action: JSON.stringify({ v: 2, op: "screenstop", tk }) }),
+      body: JSON.stringify({ init_data: tg.initData, key: PAGE_KEY, action: JSON.stringify({ v: 2, op: "screenstop", tk }) }),
       cache: "no-store",
       credentials: "omit",
       keepalive: true,
@@ -277,6 +271,7 @@ async function stream() {
       headers: { "Content-Type": "text/plain" },
       body: JSON.stringify({
         init_data: tg.initData,
+        key: PAGE_KEY,
         action: JSON.stringify(
           wantsVideo()
             ? { v: 2, op: "screenstream", tk, w: streamWidth(), vc: 1 }
@@ -342,7 +337,8 @@ function message(ctx, m) {
     const text = new TextDecoder().decode(m.subarray(2));
     if (code === S_ENDED) {
       scr.ended = true;
-      screenStatus((text || "The session ended.") + macHint(), "bad");
+      // The bot adds the Mac permission hint when the end can come from a missing permission.
+      screenStatus(text || "The session ended.", "bad");
       $("screen-retry").hidden = false;
       haptic("error");
     } else if (code === S_NOTICE) {
@@ -538,7 +534,7 @@ async function flushInput() {
     const r = await fetch(API + "/v1", {
       method: "POST",
       headers: { "Content-Type": "text/plain" },
-      body: JSON.stringify({ init_data: tg.initData, action: JSON.stringify({ v: 2, op: "screeninput", tk: scr.tk, e: batch }) }),
+      body: JSON.stringify({ init_data: tg.initData, key: PAGE_KEY, action: JSON.stringify({ v: 2, op: "screeninput", tk: scr.tk, e: batch }) }),
       cache: "no-store",
       credentials: "omit",
     });

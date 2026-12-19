@@ -141,8 +141,10 @@ fn mail_without_a_valid_envelope_is_rejected() {
     }
 }
 
+/// Audit N4: a plain body, even one that the device signed, is refused; every released agent
+/// seals its mail to the controller key (ADR 0023).
 #[test]
-fn plain_mail_from_an_agent_before_sealing_is_still_read() {
+fn plain_mail_is_refused_even_when_signed() {
     let (mut reg, id, key) = registry();
     let raw = format!(
         "X-DeviceMesh-Device-ID: {id}\r\n\r\n{}",
@@ -151,7 +153,7 @@ fn plain_mail_from_an_agent_before_sealing_is_still_read() {
     .into_bytes();
     assert!(matches!(
         apply(&mut reg, &raw, &[&controller()]),
-        MailOutcome::Event(Outcome::Applied { .. })
+        MailOutcome::Rejected(_)
     ));
 }
 

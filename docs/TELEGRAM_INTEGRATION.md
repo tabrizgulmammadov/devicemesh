@@ -142,12 +142,14 @@ Off by default. With live mode on, the page opens from the chat menu button, the
 
 ```mermaid
 flowchart LR
-    P[Mini App page<br>static host] -- "HTTPS POST /v1<br>initData + action" --> F[Tailscale Funnel<br>NAME.TAILNET.ts.net]
+    P[Mini App page<br>served by the bot, /app/] -- "HTTPS POST /v1<br>initData + page key + action" --> F[Tailscale Funnel<br>NAME.TAILNET.ts.net]
     F -- "HTTP, 127.0.0.1" --> B[devicemesh-bot<br>api_listen]
     B -- "signed command, iroh" --> A[devicemesh-agent]
 ```
 
-The bot checks each request: the `Origin` must be the `miniapp_url` origin, the `initData` signature must match the bot token, `auth_date` must be at most 1 hour old, and the Telegram user must be the bound owner. Other requests get 401, 403, 404, 413 or 429 and change nothing.
+In live mode the bot serves the page itself, from the files built into the program, at `https://NAME.TAILNET.ts.net/app/` (ADR 0035), with a Content Security Policy header that allows calls to that origin only. The chat menu button opens that address with `?api=` and a page key `k=`. The page at `miniapp_url` (GitHub Pages) stays the page that the chat list's Open button shows; it cannot act in live mode.
+
+The bot checks each request: the `Origin` must be the bot's own origin (`api_url`), the request must carry the page key, the `initData` signature must match the bot token, `auth_date` must be at most 1 hour old (the page cannot get a new `initData` while it stays open; the page key closes the replay of a captured one, T28), and the Telegram user must be the bound owner. Other requests get 401, 403, 404, 413 or 429 and change nothing. Page data sent with a keyboard button does nothing in live mode.
 
 Setup on the bot host (the owner's steps; they need a Tailscale account):
 
@@ -164,7 +166,7 @@ Setup on the bot host (the owner's steps; they need a Tailscale account):
    api_url = "https://home-pc.tail1234.ts.net"
    ```
    `api_listen` must be a loopback address with the same port as step 3. `api_url` is the address from step 3 with no path and no `/` at the end.
-5. Restart `devicemesh-bot run` or the service. The log shows "Live Mini App endpoint on http://127.0.0.1:8787". The bot sets the chat menu button to DeviceMesh, and its replies take the Open DeviceMesh keyboard button off the screen: that button opens the page without initData, so it could only use sendData, with Telegram's "Data from ..." note. Optional: in BotFather, set the bot's Main Mini App to the same address with `?api=` (the address the menu button opens), so the bot profile shows "Launch app".
+5. Restart `devicemesh-bot run` or the service. The log shows "Live Mini App endpoint on http://127.0.0.1:8787". The bot sets the chat menu button to DeviceMesh, and its replies take the Open DeviceMesh keyboard button off the screen: that button opens the page without initData, so it could only use sendData, with Telegram's "Data from ..." note. Leave BotFather's Main Mini App at the GitHub Pages address: the menu button's address holds the page key, and BotFather's address opens for any Telegram user.
 6. In Telegram, open the bot chat and tap the menu button. Open "Diagnostics": "live link" shows the address.
 
 To turn live mode off: remove `api_listen` and `api_url`, restart the bot (the menu button goes back to Telegram's default; with no `miniapp_url` either, to the command list), then run `tailscale funnel reset`.

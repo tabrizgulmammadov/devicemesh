@@ -2,6 +2,7 @@
 //! action works by taps without the Mini App, a public endpoint or a typed Device ID.
 //! A button press is a `callback_query`; its data is untrusted and parsed strictly.
 
+use crate::pairing::NO_PENDING;
 use crate::registry::{AuthState, DeviceRecord};
 use crate::telegram::CallbackQuery;
 use crate::text::{alias, op_name, shown};
@@ -195,6 +196,35 @@ fn state_line(d: &DeviceRecord, now_ms: u64) -> String {
         AuthState::Revoked => "revoked".into(),
     }
 }
+
+/// The notice for a button this bot no longer offers.
+const OLDER_MENU: &str = "This button is from an older menu.";
+
+/// What one press gives: a new chat message, a short notice on the press, and the menu's new
+/// page. Each is optional.
+#[derive(Default)]
+struct Press {
+    reply: Option<String>,
+    notice: Option<String>,
+    view: Option<(String, Keys)>,
+}
+
+impl Press {
+    fn page(view: (String, Keys)) -> Self {
+        Self {
+            view: Some(view),
+            ..Self::default()
+        }
+    }
+
+    fn with_notice(mut self, notice: impl Into<String>) -> Self {
+        self.notice = Some(notice.into());
+        self
+    }
+}
+
+/// The reply when a confirmed step no longer fits the device's state.
+const NOT_NOW: &str = "This step does not fit the device now.";
 
 fn allowed(act: Act, auth: AuthState) -> bool {
     match act {
@@ -424,117 +454,142 @@ impl Bot {
             return Ok(self.ignore());
         }
         let chat = msg.chat.id;
-        let mut notice = None;
-        let mut reply = None;
-        let tap = q.data.as_deref().and_then(Tap::parse);
-        let view = match tap {
-            None => {
-                notice = Some("This button is from an older menu.".into());
-                Some(self.menu_home(now_ms))
-            }
-            Some(Tap::Home) => Some(self.menu_home(now_ms)),
-            Some(Tap::BotUpdate(v)) => {
-                if self.bot_update_offer() == Some(v) {
-                    self.self_update = Some(v);
-                    notice = Some(format!(
-                        "Updating the bot to {v}. It restarts and tells you here."
-                    ));
-                } else {
-                    notice = Some("This button is from an older menu.".into());
-                }
-                Some(self.menu_home(now_ms))
-            }
-            Some(Tap::Pair) => {
-                reply = Some(self.open_pairing(now_ms)?);
-                notice = Some("The pairing code is in a new message.".into());
-                None
-            }
-            Some(Tap::Device(id)) => Some(self.menu_device(id, None, now_ms)),
-            Some(Tap::Refresh(id)) => {
-                if self.auth(id) == Some(AuthState::Authorized) {
-                    self.queue_dial(update_id, chat, Op::Status, id, now_ms, false)?;
-                    if let Some(d) = self.dials.last_mut() {
-                        d.menu = Some((chat, msg.message_id));
-                    }
-                    let name = self.name(id);
-                    notice = Some(format!("Asking {name}. This page updates when it answers."));
-                    Some(self.menu_device(id, Some(format!("Asking {name}…")), now_ms))
-                } else {
-                    Some(self.menu_device(id, None, now_ms))
-                }
-            }
-            Some(
-                t @ (Tap::Desktop(_)
-                | Tap::DesktopYes(..)
-                | Tap::DesktopNo
-                | Tap::ViewerYes(_)
-                | Tap::ViewerNo),
-            ) => {
-                let (r, n, v) = self.desktop_tap(update_id, chat, t, now_ms)?;
-                reply = r;
-                notice = n;
-                v
-            }
-            Some(Tap::Read(op, probe, id)) => {
-                if self.auth(id) == Some(AuthState::Authorized) {
-                    self.queue_dial(update_id, chat, op, id, now_ms, probe)?;
-                    notice = Some(format!(
-                        "Asking {}. The answer comes as a new message.",
-                        self.name(id)
-                    ));
-                    None
-                } else {
-                    Some(self.menu_device(
-                        id,
-                        Some("Only an approved device gets commands.".into()),
-                        now_ms,
-                    ))
-                }
-            }
-            Some(Tap::Ask(act, id)) => match self.auth(id) {
-                Some(a) if allowed(act, a) => {
-                    self.tap_confirm = Some((act, id, now_ms + CONFIRM_TTL_MS));
-                    Some(self.menu_confirm(act, id))
-                }
-                _ => Some(self.menu_device(
-                    id,
-                    Some("This step does not fit the device now.".into()),
-                    now_ms,
-                )),
-            },
-            Some(Tap::Yes(act, id)) => {
-                // Only the last question, for this device and step, and only in time (T1, T12).
-                let asked = self.tap_confirm.take();
-                let fresh = asked.is_some_and(|(a, d, exp)| a == act && d == id && now_ms <= exp);
-                let head = match self.auth(id) {
-                    Some(a) if fresh && allowed(act, a) => match act {
-                        Act::Power(op) => {
-                            self.queue_dial(update_id, chat, op, id, now_ms, false)?;
-                            format!(
-                                "Sent to {}. The result comes as a new message.",
-                                self.name(id)
-                            )
-                        }
-                        Act::Approve => self.approve(&id.to_string(), now_ms)?,
-                        Act::Revoke => self.revoke(&id.to_string(), now_ms)?,
-                    },
-                    _ if fresh => "This step does not fit the device now.".into(),
-                    _ => "This question expired or was replaced. Tap the step again.".into(),
-                };
-                Some(self.menu_device(id, Some(head), now_ms))
-            }
+        let press = match q.data.as_deref().and_then(Tap::parse) {
+            None => Press::page(self.menu_home(now_ms)).with_notice(OLDER_MENU),
+            Some(tap) => self.press(update_id, (chat, msg.message_id), tap, now_ms)?,
         };
         self.taps.push(TapAnswer {
             callback_id: q.id.clone(),
-            notice,
-            view: view.map(|(text, keys)| MenuView {
+            notice: press.notice,
+            view: press.view.map(|(text, keys)| MenuView {
                 chat_id: chat,
                 message_id: msg.message_id,
                 text,
                 keys,
             }),
         });
-        Ok(reply.map(|t| (chat, t)))
+        Ok(press.reply.map(|t| (chat, t)))
+    }
+
+    /// What one known button does. `menu`: the chat and the message of the menu pressed.
+    fn press(
+        &mut self,
+        update_id: i64,
+        menu: (i64, i64),
+        tap: Tap,
+        now_ms: u64,
+    ) -> Result<Press, BotError> {
+        let chat = menu.0;
+        Ok(match tap {
+            Tap::Home => Press::page(self.menu_home(now_ms)),
+            Tap::BotUpdate(v) => {
+                let notice = if self.bot_update_offer() == Some(v) {
+                    self.self_update = Some(v);
+                    format!("Updating the bot to {v}. It restarts and tells you here.")
+                } else {
+                    OLDER_MENU.into()
+                };
+                // After the choice: the home page shows the update that runs now.
+                Press::page(self.menu_home(now_ms)).with_notice(notice)
+            }
+            Tap::Pair => Press {
+                reply: Some(self.open_pairing(now_ms)?),
+                notice: Some("The pairing code is in a new message.".into()),
+                view: None,
+            },
+            Tap::Device(id) => Press::page(self.menu_device(id, None, now_ms)),
+            Tap::Refresh(id) => self.press_refresh(update_id, menu, id, now_ms)?,
+            t @ (Tap::Desktop(_)
+            | Tap::DesktopYes(..)
+            | Tap::DesktopNo
+            | Tap::ViewerYes(_)
+            | Tap::ViewerNo) => {
+                let (reply, notice, view) = self.desktop_tap(update_id, chat, t, now_ms)?;
+                Press {
+                    reply,
+                    notice,
+                    view,
+                }
+            }
+            Tap::Read(op, probe, id) => {
+                if self.auth(id) == Some(AuthState::Authorized) {
+                    self.queue_dial(update_id, chat, op, id, now_ms, probe)?;
+                    Press::default().with_notice(format!(
+                        "Asking {}. The answer comes as a new message.",
+                        self.name(id)
+                    ))
+                } else {
+                    Press::page(self.menu_device(
+                        id,
+                        Some("Only an approved device gets commands.".into()),
+                        now_ms,
+                    ))
+                }
+            }
+            Tap::Ask(act, id) => Press::page(match self.auth(id) {
+                Some(a) if allowed(act, a) => {
+                    self.tap_confirm = Some((act, id, now_ms + CONFIRM_TTL_MS));
+                    self.menu_confirm(act, id)
+                }
+                _ => self.menu_device(id, Some(NOT_NOW.into()), now_ms),
+            }),
+            Tap::Yes(act, id) => {
+                let head = self.confirmed(update_id, chat, act, id, now_ms)?;
+                Press::page(self.menu_device(id, Some(head), now_ms))
+            }
+        })
+    }
+
+    /// Refresh: ask an approved device for its status; the page updates when it answers.
+    fn press_refresh(
+        &mut self,
+        update_id: i64,
+        (chat, message_id): (i64, i64),
+        id: DeviceId,
+        now_ms: u64,
+    ) -> Result<Press, BotError> {
+        if self.auth(id) != Some(AuthState::Authorized) {
+            return Ok(Press::page(self.menu_device(id, None, now_ms)));
+        }
+        self.queue_dial(update_id, chat, Op::Status, id, now_ms, false)?;
+        if let Some(d) = self.dials.last_mut() {
+            d.menu = Some((chat, message_id));
+        }
+        let name = self.name(id);
+        let page = self.menu_device(id, Some(format!("Asking {name}…")), now_ms);
+        Ok(Press::page(page)
+            .with_notice(format!("Asking {name}. This page updates when it answers.")))
+    }
+
+    /// The owner pressed Yes: run the step only for the last question, for this device and step,
+    /// in time, and while it still fits the device (T1, T12). Returns the device page's head line.
+    fn confirmed(
+        &mut self,
+        update_id: i64,
+        chat: i64,
+        act: Act,
+        id: DeviceId,
+        now_ms: u64,
+    ) -> Result<String, BotError> {
+        let asked = self.tap_confirm.take();
+        let fresh = asked.is_some_and(|(a, d, exp)| a == act && d == id && now_ms <= exp);
+        Ok(match self.auth(id) {
+            Some(a) if fresh && allowed(act, a) => match act {
+                Act::Power(op) => {
+                    self.queue_dial(update_id, chat, op, id, now_ms, false)?;
+                    format!(
+                        "Sent to {}. The result comes as a new message.",
+                        self.name(id)
+                    )
+                }
+                Act::Approve => self
+                    .approve(id, now_ms)?
+                    .unwrap_or_else(|| NO_PENDING.into()),
+                Act::Revoke => self.revoke(id, now_ms)?.unwrap_or_else(|| NOT_NOW.into()),
+            },
+            _ if fresh => NOT_NOW.into(),
+            _ => "This question expired or was replaced. Tap the step again.".into(),
+        })
     }
 
     /// Menu edits and press answers for the caller to send.

@@ -12,6 +12,7 @@ use aes_gcm::{Aes256Gcm, Nonce};
 use curve25519_dalek::montgomery::MontgomeryPoint;
 use ed25519_dalek::{SigningKey, VerifyingKey};
 use hmac::{KeyInit, Mac};
+use zeroize::{Zeroize, Zeroizing};
 
 type HmacSha256 = hmac::Hmac<sha2::Sha256>;
 
@@ -33,10 +34,10 @@ fn key(shared: &MontgomeryPoint, header: &[u8]) -> Result<Aes256Gcm, Error> {
     }
     let mut mac =
         <HmacSha256 as KeyInit>::new_from_slice(b"devicemesh sealed v1").map_err(|_| Error::Rng)?;
-    mac.update(&shared.to_bytes());
+    mac.update(Zeroizing::new(shared.to_bytes()).as_slice());
     mac.update(header);
-    let k = mac.finalize().into_bytes();
-    Aes256Gcm::new_from_slice(&k).map_err(|_| Error::Rng)
+    let k = Zeroizing::new(<[u8; 32]>::from(mac.finalize().into_bytes()));
+    Aes256Gcm::new_from_slice(k.as_slice()).map_err(|_| Error::Rng)
 }
 
 fn armor(bytes: &[u8]) -> String {
@@ -54,14 +55,16 @@ fn armor(bytes: &[u8]) -> String {
 impl Envelope {
     /// Mail body form, encrypted to `controller` (docs/EMAIL_INTEGRATION.md).
     pub fn to_sealed_armor(&self, controller: &VerifyingKey) -> Result<String, Error> {
-        let eph = random_bytes::<32>()?;
-        let eph_pub = MontgomeryPoint::mul_base_clamped(eph);
+        let eph = Zeroizing::new(random_bytes::<32>()?);
+        let eph_pub = MontgomeryPoint::mul_base_clamped(*eph);
         let mut header = Vec::with_capacity(HEADER);
         header.push(VERSION);
         header.extend_from_slice(controller.as_bytes());
         header.extend_from_slice(&eph_pub.to_bytes());
-        let shared = controller.to_montgomery().mul_clamped(eph);
-        let sealed = key(&shared, &header)?
+        let mut shared = controller.to_montgomery().mul_clamped(*eph);
+        let cipher = key(&shared, &header);
+        shared.0.zeroize();
+        let sealed = cipher?
             .encrypt(
                 &Nonce::default(),
                 Payload {
@@ -74,12 +77,13 @@ impl Envelope {
         Ok(armor(&header))
     }
 
-    /// Read a mail body: a sealed envelope, opened with whichever of `controllers` it names,
-    /// or a plain armored envelope from an agent older than ADR 0023.
+    /// Read a mail body: a sealed envelope, opened with whichever of `controllers` it names.
+    /// A plain armored envelope is refused: every released agent (0.1.0 on) seals its mail
+    /// (ADR 0023), so a plain body is not from one (audit N4).
     /// The caller still verifies the envelope's signature.
     pub fn from_mail(text: &str, controllers: &[&SigningKey]) -> Result<Self, Error> {
         let Some(begin) = text.find(SEALED_BEGIN) else {
-            return Self::from_armor(text);
+            return Err(Error::Malformed("the mail body is not sealed".into()));
         };
         let start = begin + SEALED_BEGIN.len();
         let len = text[start..]
@@ -109,8 +113,11 @@ impl Envelope {
             .ok_or(Error::Sealed)?;
         let mut eph_bytes = [0u8; 32];
         eph_bytes.copy_from_slice(eph);
-        let shared = MontgomeryPoint(eph_bytes).mul_clamped(controller.to_scalar_bytes());
-        let body = key(&shared, header)?
+        let scalar = Zeroizing::new(controller.to_scalar_bytes());
+        let mut shared = MontgomeryPoint(eph_bytes).mul_clamped(*scalar);
+        let cipher = key(&shared, header);
+        shared.0.zeroize();
+        let body = cipher?
             .decrypt(
                 &Nonce::default(),
                 Payload {

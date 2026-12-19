@@ -45,7 +45,13 @@ jobs:
       publish: ${{ steps.version.outputs.publish }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch, 2026-12-14
+      # The Rust version of rust-toolchain.toml, the one source for local builds and CI.
+      - id: rust
+        shell: bash
+        run: sed -n 's/^channel = "\(.*\)"$/toolchain=\1/p' rust-toolchain.toml >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch, 2026-12-14; the version comes from rust-toolchain.toml
+        with:
+          toolchain: ${{ steps.rust.outputs.toolchain }}
       - id: version
         run: |
           version=$(cargo metadata --no-deps --format-version 1 --locked |
@@ -139,7 +145,13 @@ jobs:
       BOT: devicemesh-bot-${{ needs.prepare.outputs.version }}-linux-${{ matrix.bot_arch }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch, 2026-12-14
+      # The Rust version of rust-toolchain.toml, the one source for local builds and CI.
+      - id: rust
+        shell: bash
+        run: sed -n 's/^channel = "\(.*\)"$/toolchain=\1/p' rust-toolchain.toml >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch, 2026-12-14; the version comes from rust-toolchain.toml
+        with:
+          toolchain: ${{ steps.rust.outputs.toolchain }}
       - run: >-
           cargo build --release --locked -p devicemesh-agent -p devicemesh-desktop -p devicemesh-view
           -p devicemesh-bot
@@ -478,8 +490,13 @@ jobs:
       BOT: devicemesh-bot-${{ needs.prepare.outputs.version }}-macos-${{ matrix.arch }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch, 2026-12-14
+      # The Rust version of rust-toolchain.toml, the one source for local builds and CI.
+      - id: rust
+        shell: bash
+        run: sed -n 's/^channel = "\(.*\)"$/toolchain=\1/p' rust-toolchain.toml >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch, 2026-12-14; the version comes from rust-toolchain.toml
         with:
+          toolchain: ${{ steps.rust.outputs.toolchain }}
           targets: ${{ matrix.target }}
       - run: >-
           cargo build --release --locked -p devicemesh-agent -p devicemesh-desktop -p devicemesh-view
@@ -700,7 +717,13 @@ jobs:
         shell: pwsh
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch, 2026-12-14
+      # The Rust version of rust-toolchain.toml, the one source for local builds and CI.
+      - id: rust
+        shell: bash
+        run: sed -n 's/^channel = "\(.*\)"$/toolchain=\1/p' rust-toolchain.toml >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch, 2026-12-14; the version comes from rust-toolchain.toml
+        with:
+          toolchain: ${{ steps.rust.outputs.toolchain }}
       - run: >-
           cargo build --release --locked -p devicemesh-agent -p devicemesh-desktop -p devicemesh-view
           -p devicemesh-bot

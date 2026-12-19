@@ -1,6 +1,7 @@
 //! Actions from the Mini App, by `sendData` or the live endpoint (ADR 0011, ADR 0021), and the
 //! snapshot the page shows.
 
+use crate::pairing::NO_PENDING;
 use crate::registry::AuthState;
 use crate::text::{alias, op_name, shown};
 use crate::{Bot, BotError, desktop, live};
@@ -147,15 +148,12 @@ impl Bot {
             ),
             Some(AppAction::Pair) => self.open_pairing(now_ms)?,
             // The owner confirmed in the page; the bot checks the state again (ADR 0018).
-            Some(AppAction::Approve(id)) => self.approve(&id.to_string(), now_ms)?,
-            Some(AppAction::Revoke(id)) => {
-                if self.auth(id).is_some_and(|a| a != AuthState::Revoked) {
-                    self.revoke(&id.to_string(), now_ms)?
-                } else {
-                    "No device to revoke has this Device ID. Tap Open DeviceMesh to see them."
-                        .into()
-                }
-            }
+            Some(AppAction::Approve(id)) => self
+                .approve(id, now_ms)?
+                .unwrap_or_else(|| NO_PENDING.into()),
+            Some(AppAction::Revoke(id)) => self.revoke(id, now_ms)?.unwrap_or_else(|| {
+                "No device to revoke has this Device ID. Tap Open DeviceMesh to see them.".into()
+            }),
             Some(AppAction::Run(op, id)) => {
                 let cmd = format!("/{}", op_name(op));
                 let reply = self.command(update_id, chat_id, op, &cmd, &id.to_string(), now_ms)?;

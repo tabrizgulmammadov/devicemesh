@@ -3,7 +3,9 @@
 use crate::registry::{AuthState, DeviceRecord};
 use crate::telegram::Update;
 use crate::text::{UPDATE_USAGE, alias, shown, update_arg};
-use crate::{APP_ONLY, Bot, BotError, CONFIRM_TTL_MS, Dial, HELP, Keys, Record, dial, hash_token};
+use crate::{
+    APP_ONLY, Bot, BotError, CONFIRM_TTL_MS, Dial, HELP, Keys, LIVE_ONLY, Record, dial, hash_token,
+};
 use devicemesh_protocol::{CommandId, DeviceId, Op, key_from_text};
 
 impl Bot {
@@ -49,6 +51,11 @@ impl Bot {
         if let Some(app) = &msg.web_app_data {
             if self.owner_user != Some(from.id) {
                 return Ok(self.ignore());
+            }
+            // Live mode: only the bot's own page acts, through the endpoint (ADR 0035). A
+            // keyboard button left from before opens another copy of the page, which must not.
+            if self.live_page.is_some() {
+                return Ok(Some((msg.chat.id, LIVE_ONLY.into())));
             }
             return self.app_action(update.update_id, msg.chat.id, &app.data, now_ms);
         }
@@ -117,8 +124,8 @@ impl Bot {
         }
         let reply = match cmd {
             "/pair" => self.open_pairing(now_ms)?,
-            "/approve" => self.approve(arg.trim(), now_ms)?,
-            "/revoke" => self.revoke(arg.trim(), now_ms)?,
+            "/approve" => self.approve_command(arg.trim(), now_ms)?,
+            "/revoke" => self.revoke_command(arg.trim(), now_ms)?,
             "/devices" => self.device_list(),
             "/updatebot" => match self.ask_self_update() {
                 Some(text) => text,

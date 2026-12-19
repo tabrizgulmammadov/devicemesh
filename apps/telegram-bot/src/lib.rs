@@ -83,6 +83,10 @@ Text commands also work:\n\
 pub const APP_ONLY: &str = "Everything is in the DeviceMesh app. Tap Open DeviceMesh \
 under the message field.";
 
+/// The answer to page data sent with a keyboard button while live mode is on (ADR 0035).
+pub const LIVE_ONLY: &str = "Nothing was done. Open DeviceMesh from the menu button next to \
+the message field: only that page can act while the live link is on.";
+
 /// Bot profile (`devicemesh-bot profile`). Limits from the Bot API: name 64, short 120, description 512.
 /// ADR 0031: macOS lets only its owner allow screen capture and input.
 pub const MAC_SCREEN_NOTE: &str = "\n\nFor the screen on this Mac: once, in System Settings > \
@@ -267,6 +271,9 @@ pub struct Bot {
     pub mail_checked_at: Option<u64>,
     /// A Mini App page is set (`miniapp_url`): the chat shows only its button (ADR 0030).
     pub app: bool,
+    /// Live mode (ADR 0021): the address of the page that the bot serves itself, with its key
+    /// (ADR 0035). The chat menu button opens it. Holds the page key: never log it.
+    pub live_page: Option<String>,
     /// The controller signing keys, to sign viewer links (threat T31). In memory only: the caller
     /// sets them from the secret file with [`Bot::set_link_keys`].
     link_keys: Vec<SigningKey>,
@@ -325,6 +332,7 @@ impl Bot {
             mailbox: None,
             mail_checked_at: None,
             app: false,
+            live_page: None,
         };
         bot.rotate_if_full()?;
         Ok(bot)
@@ -349,6 +357,15 @@ impl Bot {
     /// The device's authorization, or None for a device the registry does not know.
     pub(crate) fn auth(&self, id: DeviceId) -> Option<AuthState> {
         self.state.registry.get(id).map(|d| d.auth)
+    }
+
+    /// The device reports macOS (its `Hello` or pairing OS field).
+    pub fn on_mac(&self, id: DeviceId) -> bool {
+        self.state
+            .registry
+            .get(id)
+            .and_then(|d| d.os.as_ref())
+            .is_some_and(|f| f.value.to_ascii_lowercase().contains("mac"))
     }
 
     pub fn name(&self, id: DeviceId) -> String {
