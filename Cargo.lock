@@ -1300,6 +1300,7 @@ dependencies = [
  "devicemesh-macvideo",
  "devicemesh-protocol",
  "devicemesh-winsession",
+ "devicemesh-winvideo",
  "eframe",
  "enigo",
  "pipewire",
@@ -1394,6 +1395,13 @@ dependencies = [
  "devicemesh-protocol",
  "tokio",
  "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "devicemesh-winvideo"
+version = "0.1.16"
+dependencies = [
+ "windows 0.62.2",
 ]
 
 [[package]]

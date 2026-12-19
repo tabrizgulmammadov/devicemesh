@@ -58,6 +58,8 @@ enigo = { version = "0.6.1", default-features = false }
 eframe = { version = "0.38.0", default-features = false, features = ["wgpu_no_default_features"] }
 wgpu = { version = "30.0.2", default-features = false, features = ["dx12"] }
 devicemesh-winsession = { version = "0.1.16", path = "../../crates/winsession" }
+# H.264 with Media Foundation (ADR 0034): the crate is the helper's Windows video FFI.
+devicemesh-winvideo = { version = "0.1.16", path = "../../crates/winvideo" }
 
 [features]
 # The Wayland program `devicemesh-desktop-wayland` (Linux only; ADR 0028).

@@ -4,6 +4,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+### Added
+
+- Windows: the desktop helper encodes the Mini App screen as H.264 with the Media Foundation
+  encoder (ADR 0034), like macOS since 0.1.16. The new crate `devicemesh-winvideo` is the helper's
+  Windows video FFI. Windows without Media Foundation (the N editions) keeps tiles.
+
 ## [0.1.16] - 2026-12-19
 
 ### Added
