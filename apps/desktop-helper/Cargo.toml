@@ -12,8 +12,8 @@ keywords = ["remote-desktop", "devices", "self-hosted"]
 categories = ["command-line-utilities"]
 
 [dependencies]
-devicemesh-framing = { version = "0.1.17", path = "../../crates/framing" }
-devicemesh-protocol = { version = "0.1.17", path = "../../crates/protocol" }
+devicemesh-framing = { version = "0.1.18", path = "../../crates/framing" }
+devicemesh-protocol = { version = "0.1.18", path = "../../crates/protocol" }
 # Consent dialog and indicator windows (ADR 0026, Decision 6), the same eframe as the viewer, so no
 # new crate. glow and winit load OpenGL and X11 at run time: no system package at build time. No
 # default fonts (OFL and Ubuntu font licenses): text uses the OS fonts. No `wayland`: the Linux
@@ -49,7 +49,7 @@ openh264 = { version = "0.9.10", default-features = false, features = ["libloadi
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # H.264 with VideoToolbox (ADR 0034): the crate is the helper's macOS video FFI.
-devicemesh-macvideo = { version = "0.1.17", path = "../../crates/macvideo" }
+devicemesh-macvideo = { version = "0.1.18", path = "../../crates/macvideo" }
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 xcap = "0.10.1"
@@ -63,9 +63,9 @@ enigo = { version = "0.6.1", default-features = false }
 # back to WARP, which draws on the CPU. Only the dx12 backend is built.
 eframe = { version = "0.38.0", default-features = false, features = ["wgpu_no_default_features"] }
 wgpu = { version = "30.0.2", default-features = false, features = ["dx12"] }
-devicemesh-winsession = { version = "0.1.17", path = "../../crates/winsession" }
+devicemesh-winsession = { version = "0.1.18", path = "../../crates/winsession" }
 # H.264 with Media Foundation (ADR 0034): the crate is the helper's Windows video FFI.
-devicemesh-winvideo = { version = "0.1.17", path = "../../crates/winvideo" }
+devicemesh-winvideo = { version = "0.1.18", path = "../../crates/winvideo" }
 
 [features]
 # The Wayland program `devicemesh-desktop-wayland` (Linux only; ADR 0028).
@@ -84,7 +84,7 @@ required-features = ["wayland"]
 tokio = { version = "1.54.1", features = ["test-util"] }
 # The bot's check of every H.264 frame (audit O7), run on the frames of Cisco's OpenH264 in
 # tests/openh264.rs. A workspace crate; never in the helper's binary.
-devicemesh-viewer-session = { version = "0.1.17", path = "../../crates/viewer-session" }
+devicemesh-viewer-session = { version = "0.1.18", path = "../../crates/viewer-session" }
 
 [lints]
 workspace = true

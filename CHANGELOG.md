@@ -4,6 +4,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+## [0.1.18] - 2026-12-19
+
 ### Added
 
 - Linux: H.264 video for the Mini App screen in both desktop helpers (X11 and Wayland), with the
@@ -42,6 +44,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
   chip says View only or Control, Telegram's header and bottom bar turn dark with it, and a note
   explains the wait when the device asks the person at it. The launch page opened from the chat
   list says where the devices are and offers Close and go to the chat.
+
+- Linux bot service: `devicemesh-bot.service` adds more systemd sandboxing (no devices, no kernel
+  or clock changes, only the address families and system calls a network service needs; systemd's
+  exposure score goes from 6.1 to 2.0). A running bot gets it when `install-bot.sh` runs again; the
+  bot's self-update changes only the program, not the unit. The bot-service workflow now checks that
+  the bot account can still start its update helper through polkit from inside this sandbox, and
+  nothing else.
 
 ### Fixed
 
@@ -155,15 +164,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
   page had `initData` signed with the bot token and only the session token stood in the way; such
   requests also used up the owner's per-minute limit. The endpoint now refuses other accounts with
   403 before it counts or serves a request.
-
-### Changed
-
-- Linux bot service: `devicemesh-bot.service` adds more systemd sandboxing (no devices, no kernel
-  or clock changes, only the address families and system calls a network service needs; systemd's
-  exposure score goes from 6.1 to 2.0). A running bot gets it when `install-bot.sh` runs again; the
-  bot's self-update changes only the program, not the unit. The bot-service workflow now checks that
-  the bot account can still start its update helper through polkit from inside this sandbox, and
-  nothing else.
 
 ## [0.1.17] - 2026-12-19
 
@@ -425,7 +425,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 - The source repository is public since 2026-12-14. Docs no longer call it private; CI billing is no longer an owner step; `devicemesh-releases` stays the update source (ADR 0024, Update).
 - Telegram Mini App redesign: filter tiles, device cards with the OS and last seen time, a details sheet, Telegram bottom buttons, and a note when the page was not opened from the chat button.
 
-[Unreleased]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.17...HEAD
+[Unreleased]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.18...HEAD
+[0.1.18]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.17...v0.1.18
 [0.1.17]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.16...v0.1.17
 [0.1.16]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.15...v0.1.16
 [0.1.15]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.14...v0.1.15
