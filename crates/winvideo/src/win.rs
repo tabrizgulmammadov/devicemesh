@@ -148,6 +148,7 @@ pub struct Encoder {
     /// `MFStartup` succeeded, so `Drop` calls `MFShutdown`.
     started: bool,
     com: bool,
+    warnings: Vec<String>,
 }
 
 impl Encoder {
@@ -182,6 +183,7 @@ impl Encoder {
             out_size: 0,
             started: false,
             com,
+            warnings: Vec::new(),
         };
         // SAFETY: Media Foundation started for this encoder, shut down in `Drop`.
         unsafe { (mf.startup)(MF_VERSION, MFSTARTUP_LITE) }
@@ -196,8 +198,25 @@ impl Encoder {
         let size = (u64::from(width) << 32) | u64::from(height);
         let rate = (u64::from(fps) << 32) | 1;
         // SAFETY: the media types are new objects of this thread; the GUIDs and values are the
-        // documented attributes of the H.264 encoder (output type first, then input).
+        // documented attributes of the H.264 encoder (settings, then the output type, then the
+        // input type).
         unsafe {
+            // Low latency and the key frame interval, before the media types as the encoder
+            // wants. An encoder without them still works, so a refusal is only noted.
+            match transform.cast::<ICodecAPI>() {
+                Ok(codec) => {
+                    if let Err(e) = codec.SetValue(&CODECAPI_AVLowLatencyMode, &variant(VT_BOOL, 1))
+                    {
+                        me.warnings.push(format!("low latency: {e}"));
+                    }
+                    if let Err(e) = codec.SetValue(&CODECAPI_AVEncMPVGOPSize, &variant(VT_UI4, gop))
+                    {
+                        me.warnings.push(format!("key frame interval: {e}"));
+                    }
+                    me.codec = Some(codec);
+                }
+                Err(e) => me.warnings.push(format!("no codec settings: {e}")),
+            }
             let out: IMFMediaType = create(|p| (mf.media_type)(p))?;
             out.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
                 .map_err(text)?;
@@ -235,13 +254,6 @@ impl Encoder {
                 .SetInputType(0, &input, 0)
                 .map_err(|e| format!("input type: {e}"))?;
 
-            // Low latency and the key frame interval are wishes: an encoder without them still
-            // works, so their errors are ignored.
-            if let Ok(codec) = transform.cast::<ICodecAPI>() {
-                let _ = codec.SetValue(&CODECAPI_AVLowLatencyMode, &variant(VT_BOOL, 1));
-                let _ = codec.SetValue(&CODECAPI_AVEncMPVGOPSize, &variant(VT_UI4, gop));
-                me.codec = Some(codec);
-            }
             me.read_output_type()?;
             transform
                 .ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)
@@ -251,6 +263,11 @@ impl Encoder {
                 .map_err(text)?;
         }
         Ok(me)
+    }
+
+    /// Settings the encoder refused; it works without them.
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
     }
 
     /// The sequence header and the output buffer needs of the current output type.

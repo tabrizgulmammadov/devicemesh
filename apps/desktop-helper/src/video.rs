@@ -273,6 +273,9 @@ pub mod win {
                 FPS,
                 FPS * KEY_EVERY.as_secs() as u32,
             )?;
+            for w in e.warnings() {
+                crate::log(&format!("H.264 encoder: {w}"));
+            }
             Ok(Box::new(Mf(e)))
         }
     }

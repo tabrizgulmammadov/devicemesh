@@ -20,11 +20,15 @@ fn a_key_frame_has_its_parameter_sets_and_later_frames_are_not_keys() {
             [v, v / 2, 255 - v, 255]
         })
         .collect();
-    let first = e.encode(&gradient, true).unwrap();
-    assert!(
-        !first.is_empty(),
-        "low latency: the frame comes back at once"
-    );
+    eprintln!("refused settings: {:?}", e.warnings());
+    let mut first = e.encode(&gradient, true).unwrap();
+    let mut waited = 0;
+    while first.is_empty() && waited < 30 {
+        waited += 1;
+        first = e.encode(&gradient, false).unwrap();
+    }
+    eprintln!("frames held before the first output: {waited}");
+    assert_eq!(waited, 0, "low latency: the frame comes back at once");
     let (key, data) = &first[0];
     assert!(key);
     let types = nal_types(data);
