@@ -14,8 +14,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use devicemesh_protocol::{
-    Button, DesktopMode, DeviceId, SigningKey, ToAgent, ViewerLink, generate_signing_key,
-    key_to_text,
+    Button, DesktopMode, DeviceId, EndReason, SigningKey, ToAgent, ViewerLink,
+    generate_signing_key, key_to_text,
 };
 use devicemesh_viewer_session::{
     Area, Ended, Limits, Session, Status, VideoFrame, View, monitor_label, target_label,
@@ -58,6 +58,11 @@ const S_NOTICE: u8 = 3;
 /// The page's notice when the device drops input (ADR 0034).
 pub const INPUT_BLOCKED_TEXT: &str = "The device does not take the clicks and keys: its system does not let devicemesh-desktop control it. On a Mac, turn on devicemesh-desktop in System Settings > Privacy & Security > Accessibility; it works within a second, without opening the screen again.";
 
+/// Added to the text of an ended session on a Mac when the end can come from a missing
+/// permission: without Screen Recording the helper cannot capture, and the session ends with
+/// `HelperGone`. Not for an end the person chose, such as Deny or Stop.
+pub const MAC_PERMISSION_HINT: &str = " On a Mac, turn on devicemesh-desktop under Screen Recording and Accessibility in System Settings > Privacy & Security.";
+
 pub struct WebScreen {
     key: SigningKey,
     rt: tokio::runtime::Handle,
@@ -79,6 +84,8 @@ struct Inner {
     knows_video: bool,
     /// The page's video width, 0 for JPEG patches (ADR 0034).
     video_width: u16,
+    /// The device is a Mac: an end for a capture reason gets [`MAC_PERMISSION_HINT`].
+    mac: bool,
 }
 
 /// The first agent version that knows `ToAgent::Video` (ADR 0034). The bot asks an older one
@@ -109,8 +116,8 @@ impl WebScreen {
     }
 
     /// The owner asked for the screen of `device`; the grant is on its way. Ends a running
-    /// session and gives the page a new token.
-    pub fn begin(&self, device: DeviceId) -> Result<String, devicemesh_protocol::Error> {
+    /// session and gives the page a new token. `mac`: the device reports macOS.
+    pub fn begin(&self, device: DeviceId, mac: bool) -> Result<String, devicemesh_protocol::Error> {
         let mut seed = [0u8; 32];
         getrandom::fill(&mut seed).map_err(|_| devicemesh_protocol::Error::Rng)?;
         let token: String = seed.iter().map(|b| format!("{b:02x}")).collect();
@@ -121,6 +128,7 @@ impl WebScreen {
         *inner = Inner {
             token: Some(token.clone()),
             device: Some(device),
+            mac,
             ..Inner::default()
         };
         drop(inner);
@@ -290,11 +298,11 @@ impl WebScreen {
                 return;
             }
             // Only the session is taken under the lock; scaling and JPEG happen after it.
-            let (note, session) = {
+            let (note, session, mac) = {
                 let inner = self.inner();
-                (inner.note.clone(), inner.session.clone())
+                (inner.note.clone(), inner.session.clone(), inner.mac)
             };
-            match feed.step(note, session.as_deref()).await {
+            match feed.step(note, session.as_deref(), mac).await {
                 // The page keeps the last picture and offers to open the screen again.
                 Ok(Step::Ended) | Err(Gone) => break,
                 Ok(Step::Goes) => {}
@@ -382,17 +390,18 @@ impl Feed {
     }
 
     /// Send what changed since the last step, in this order: video, the input notice, the
-    /// status, the monitors, the JPEG patches.
+    /// status, the monitors, the JPEG patches. `mac`: the device is a Mac.
     async fn step(
         &mut self,
         note: Option<String>,
         session: Option<&Session>,
+        mac: bool,
     ) -> Result<Step, Gone> {
         let (st, patches, targets_changed) = match (session, note) {
             (None, Some(note)) => ((S_ENDED, note), None, false),
             (None, None) => ((S_CONNECTING, "Asking the device.".into()), None, false),
             (Some(s), _) => {
-                let st = session_status(s);
+                let st = session_status(s, mac);
                 let look = self.look(s);
                 if let Some(new) = look.video {
                     self.send_video(s, new).await?;
@@ -527,11 +536,11 @@ impl Feed {
 }
 
 /// The status line for the page while a session object exists.
-fn session_status(s: &Session) -> (u8, String) {
+fn session_status(s: &Session, mac: bool) -> (u8, String) {
     match s.status() {
         Status::Connecting => (S_CONNECTING, "Connecting to the device.".into()),
         Status::Connected => (S_CONNECTED, String::new()),
-        Status::Ended(e) => (S_ENDED, ended_text(&e)),
+        Status::Ended(e) => (S_ENDED, ended_text(&e, mac)),
     }
 }
 
@@ -625,8 +634,15 @@ fn flag(n: i64) -> Option<bool> {
     }
 }
 
-fn ended_text(e: &Ended) -> String {
-    e.message()
+/// Why the session ended, for the page. On a Mac, an end that a missing Screen Recording or
+/// Accessibility permission can cause gets [`MAC_PERMISSION_HINT`]; an end the person chose
+/// (Deny, Stop, no answer) or a network end does not.
+fn ended_text(e: &Ended, mac: bool) -> String {
+    let mut text = e.message();
+    if mac && matches!(e, Ended::Device(EndReason::HelperGone)) {
+        text.push_str(MAC_PERMISSION_HINT);
+    }
+    text
 }
 
 fn frame_of(kind: u8, body: &[u8]) -> Bytes {
@@ -877,6 +893,26 @@ mod tests {
 
     fn solid(w: u16, h: u16, c: u8) -> Vec<u8> {
         vec![c; usize::from(w) * usize::from(h) * 4]
+    }
+
+    #[test]
+    fn the_mac_hint_comes_only_with_an_end_a_permission_can_cause() {
+        let gone = Ended::Device(EndReason::HelperGone);
+        assert!(ended_text(&gone, true).ends_with(MAC_PERMISSION_HINT));
+        assert_eq!(ended_text(&gone, false), gone.message());
+        for chosen in [
+            Ended::Device(EndReason::DeniedAtDevice),
+            Ended::Device(EndReason::StoppedAtDevice),
+            Ended::Device(EndReason::NotAnswered),
+            Ended::Device(EndReason::StoppedByOwner),
+            Ended::Device(EndReason::Idle),
+            Ended::Device(EndReason::Denied),
+            Ended::Closed,
+            Ended::Disconnected,
+            Ended::Failed("x".into()),
+        ] {
+            assert_eq!(ended_text(&chosen, true), chosen.message(), "{chosen:?}");
+        }
     }
 
     #[test]

@@ -359,6 +359,15 @@ impl Bot {
         self.state.registry.get(id).map(|d| d.auth)
     }
 
+    /// The device reports macOS (its `Hello` or pairing OS field).
+    pub fn on_mac(&self, id: DeviceId) -> bool {
+        self.state
+            .registry
+            .get(id)
+            .and_then(|d| d.os.as_ref())
+            .is_some_and(|f| f.value.to_ascii_lowercase().contains("mac"))
+    }
+
     pub fn name(&self, id: DeviceId) -> String {
         self.state
             .registry

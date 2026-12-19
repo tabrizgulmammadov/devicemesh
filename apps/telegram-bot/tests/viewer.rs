@@ -856,7 +856,7 @@ async fn the_mini_app_screen_gets_the_picture_from_the_agent_without_a_chat_mess
     assert!(t.bot.take_dials().is_empty());
 
     t.bot.web_viewer = Some(web.viewer_key());
-    let token = web.begin(id).unwrap();
+    let token = web.begin(id, false).unwrap();
     let mut rx = web.stream(&token, 640, false).unwrap();
     read_stream(&mut rx, |kind, body| kind == 1 && body[0] == 0).await;
     assert_eq!(t.page(&action), None);
@@ -977,7 +977,7 @@ async fn the_mini_app_screen_gets_h264_from_a_device_that_encodes() {
     let (id, _seen) = real_agent_seen(&mut t, true, true).await;
     let web = devicemesh_bot::screen::WebScreen::new(tokio::runtime::Handle::current()).unwrap();
     t.bot.web_viewer = Some(web.viewer_key());
-    let token = web.begin(id).unwrap();
+    let token = web.begin(id, false).unwrap();
     let mut rx = web.stream(&token, 640, true).unwrap();
     t.page(&format!(
         r#"{{"v":2,"op":"screen","dev":"{id}","mode":"view"}}"#
@@ -1038,7 +1038,7 @@ async fn a_mini_app_screen_on_a_device_with_remote_desktop_off_gives_the_reason(
     let id = real_agent(&mut t, false).await;
     let web = devicemesh_bot::screen::WebScreen::new(tokio::runtime::Handle::current()).unwrap();
     t.bot.web_viewer = Some(web.viewer_key());
-    let token = web.begin(id).unwrap();
+    let token = web.begin(id, false).unwrap();
     let mut rx = web.stream(&token, 640, false).unwrap();
     t.page(&format!(
         r#"{{"v":2,"op":"screen","dev":"{id}","mode":"view"}}"#

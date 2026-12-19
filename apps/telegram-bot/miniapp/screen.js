@@ -154,12 +154,6 @@ function screenStatus(text, kind) {
   }
 }
 
-function macHint() {
-  return String(scr.os).toLowerCase() === "macos"
-    ? " On a Mac, turn on devicemesh-desktop under Screen Recording and Accessibility in System Settings > Privacy & Security."
-    : "";
-}
-
 // Open the screen of device `d`. Control asks first, like a restart (app.js act).
 async function openScreen(d, mode) {
   if (!live || busy) return;
@@ -343,7 +337,8 @@ function message(ctx, m) {
     const text = new TextDecoder().decode(m.subarray(2));
     if (code === S_ENDED) {
       scr.ended = true;
-      screenStatus((text || "The session ended.") + macHint(), "bad");
+      // The bot adds the Mac permission hint when the end can come from a missing permission.
+      screenStatus(text || "The session ended.", "bad");
       $("screen-retry").hidden = false;
       haptic("error");
     } else if (code === S_NOTICE) {
