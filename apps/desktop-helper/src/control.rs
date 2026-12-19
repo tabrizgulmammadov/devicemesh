@@ -10,13 +10,13 @@
 use crate::capture::Capturer;
 use crate::consent::Ui;
 use crate::desktop::{Desktop, Fixed};
-use crate::framing::{Bodies, write_body};
 use crate::input::InputSink;
 use crate::keys::Key;
 use crate::log;
 use crate::stream::run_stream;
 use crate::upgrade::{Program, StreamGuard, Streams};
 use crate::video::VideoMaker;
+use devicemesh_framing::{Bodies, Limit, write_body};
 use devicemesh_protocol::{
     Button, EndReason, FromHelper, MAX_MONITORS, MAX_NAME, Monitor, SessionKind, ToHelper, ToViewer,
 };
@@ -252,7 +252,7 @@ pub async fn control(
     streams: &Streams,
 ) -> Result<(), String> {
     let (r, mut w) = tokio::io::split(io);
-    let mut bodies = Bodies::new(r);
+    let mut bodies = Bodies::new(r, Limit::PIPE);
     send(&mut w, hello).await?;
     if backend.encodes_video() {
         send(&mut w, &FromHelper::Features { video: true }).await?;
@@ -297,7 +297,7 @@ pub async fn control(
 
 async fn send(w: &mut (impl AsyncWrite + Unpin), msg: &FromHelper) -> Result<(), String> {
     let body = msg.encode().map_err(|e| format!("encode: {e}"))?;
-    write_body(w, &body)
+    write_body(w, &body, Limit::PIPE)
         .await
         .map_err(|e| format!("control: {e}"))
 }
@@ -345,7 +345,7 @@ async fn stream(
     let body = FromHelper::Stream { nonce }
         .encode()
         .map_err(|e| format!("encode: {e}"))?;
-    write_body(&mut io, &body)
+    write_body(&mut io, &body, Limit::FIRST)
         .await
         .map_err(|e| format!("stream: {e}"))?;
     // Without it the thread stays on its first desktop (Windows `Default`): the secure desktop
@@ -360,7 +360,7 @@ async fn stream(
         Err(e) => {
             // The agent ends the session at once instead of waiting.
             if let Ok(end) = ToViewer::End(EndReason::HelperGone).encode() {
-                let _ = write_body(&mut io, &end).await;
+                let _ = write_body(&mut io, &end, Limit::PIPE).await;
             }
             return Err(format!("screen: {e}"));
         }
@@ -526,7 +526,7 @@ mod tests {
             let agent = async {
                 let (control, _) = listener.accept().await.unwrap();
                 let (r, mut w) = tokio::io::split(control);
-                let mut bodies = Bodies::new(r);
+                let mut bodies = Bodies::new(r, Limit::PIPE);
                 assert_eq!(
                     FromHelper::decode(&next(&mut bodies).await).unwrap(),
                     FromHelper::Hello {
@@ -543,24 +543,32 @@ mod tests {
                 let ids: Vec<_> = monitors.iter().map(|m| (m.id, m.x, m.primary)).collect();
                 assert_eq!(ids, vec![(1, 0, true), (2, 100, false)]);
 
-                write_body(&mut w, &ToHelper::Open { nonce: 0xABCD }.encode())
-                    .await
-                    .unwrap();
+                write_body(
+                    &mut w,
+                    &ToHelper::Open { nonce: 0xABCD }.encode(),
+                    Limit::PIPE,
+                )
+                .await
+                .unwrap();
                 let (stream, _) = listener.accept().await.unwrap();
                 let (sr, mut sw) = tokio::io::split(stream);
-                let mut stream_bodies = Bodies::new(sr);
+                let mut stream_bodies = Bodies::new(sr, Limit::PIPE);
                 assert_eq!(
                     FromHelper::decode(&next(&mut stream_bodies).await).unwrap(),
                     FromHelper::Stream { nonce: 0xABCD }
                 );
                 let consent = ToHelper::Consent(Consent::Ask);
-                write_body(&mut sw, &consent.encode()).await.unwrap();
+                write_body(&mut sw, &consent.encode(), Limit::PIPE)
+                    .await
+                    .unwrap();
                 let start = ToHelper::Start {
                     session_id: Uuid::new_v4(),
                     mode: DesktopMode::View,
                     monitor: 2,
                 };
-                write_body(&mut sw, &start.encode()).await.unwrap();
+                write_body(&mut sw, &start.encode(), Limit::PIPE)
+                    .await
+                    .unwrap();
                 assert_eq!(
                     ToViewer::decode(&next(&mut stream_bodies).await).unwrap(),
                     ToViewer::Screen {
@@ -617,7 +625,7 @@ mod tests {
             let agent = async {
                 for _ in 0..2 {
                     let (control, _) = listener.accept().await.unwrap();
-                    let mut bodies = Bodies::new(control);
+                    let mut bodies = Bodies::new(control, Limit::PIPE);
                     assert!(matches!(
                         FromHelper::decode(&next(&mut bodies).await).unwrap(),
                         FromHelper::Hello { .. }
@@ -666,12 +674,12 @@ mod tests {
 
                     let (control, _) = listener.accept().await.unwrap();
                     let (r, mut w) = tokio::io::split(control);
-                    let mut bodies = Bodies::new(r);
+                    let mut bodies = Bodies::new(r, Limit::PIPE);
                     assert!(matches!(
                         FromHelper::decode(&next(&mut bodies).await).unwrap(),
                         FromHelper::Hello { .. }
                     ));
-                    write_body(&mut w, &ToHelper::Open { nonce: 7 }.encode())
+                    write_body(&mut w, &ToHelper::Open { nonce: 7 }.encode(), Limit::PIPE)
                         .await
                         .unwrap();
                     // The stream connection: the helper waits for the consent setting.

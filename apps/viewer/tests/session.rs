@@ -2,11 +2,12 @@
 //! desktop helper, a grant sent by the bot dialer, and the viewer dialing with its own key.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use devicemesh_agent::desktop::{Desktop, HelperFuture, HelperIo, Helpers, read_body, write_body};
+use devicemesh_agent::desktop::{Desktop, HelperFuture, HelperIo, Helpers};
 use devicemesh_agent::net::bind as agent_bind;
 use devicemesh_agent::node::{Agent, serve};
 use devicemesh_agent::{PairInput, Paths, load, now_ms, pair};
 use devicemesh_bot::dial::{self, Target as DialTarget};
+use devicemesh_framing::{Limit, read_body, write_body};
 use devicemesh_protocol::Target;
 use devicemesh_protocol::*;
 use devicemesh_view::session::{Ended, Session, Status, parse_link};
@@ -50,19 +51,19 @@ impl Helpers for Scripted {
         Box::pin(async move {
             let (ours, mut theirs) = tokio::io::duplex(1 << 20);
             tokio::spawn(async move {
-                let consent = read_body(&mut theirs).await.unwrap().unwrap();
+                let consent = read_body(&mut theirs, Limit::PIPE).await.unwrap().unwrap();
                 assert!(matches!(
                     ToHelper::decode(&consent),
                     Ok(ToHelper::Consent(_))
                 ));
-                let start = read_body(&mut theirs).await.unwrap().unwrap();
+                let start = read_body(&mut theirs, Limit::PIPE).await.unwrap().unwrap();
                 let _ = starts.send((session, ToHelper::decode(&start).unwrap()));
                 for msg in script.iter() {
-                    write_body(&mut theirs, &msg.encode().unwrap())
+                    write_body(&mut theirs, &msg.encode().unwrap(), Limit::PIPE)
                         .await
                         .unwrap();
                 }
-                while let Ok(Some(body)) = read_body(&mut theirs).await {
+                while let Ok(Some(body)) = read_body(&mut theirs, Limit::PIPE).await {
                     let _ = got.send(body);
                 }
             });

@@ -63,6 +63,7 @@ Release build of `devicemesh-agent.exe` with lettre: 7.1 MB on Windows GNU (not 
 
 CRC32 for journal lines is own code in `crates/store` (about 15 lines), so no crate.
 `crates/store` is a workspace library for atomic files and the journal (ADR 0008). Both applications use it.
+`crates/framing` is a workspace library for the length-prefixed bodies of the desktop connection and the helper pipe (ADR 0026, ADR 0027), with one size limit per kind of stream. The agent, the desktop helper and `crates/viewer-session` use it; it needs only `tokio` `io-util`, which all three had already.
 Data read on 2026-12-04 from `https://crates.io/api/v1/crates/<name>` unless a row says otherwise.
 Before you add a crate, check it again. Versions change.
 

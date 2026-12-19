@@ -13,16 +13,17 @@
 //! own setting is `allow`. With `ask` the agent never opens a stream to the sign-in screen, where
 //! nobody can answer (ADR 0027, Decision 8): the viewer gets `End(SignInNotAllowed)`.
 
+use devicemesh_framing::{Bodies, Limit, read_body, write_body};
 use devicemesh_protocol::{
-    Consent, DesktopGrant, DisplayKind, DisplaySession, EndReason, MAX_DESKTOP_MESSAGE,
-    MAX_TARGETS, SessionKind, Target, ToAgent, ToHelper, ToViewer, Uuid, ViewerKey,
+    Consent, DesktopGrant, DisplayKind, DisplaySession, EndReason, MAX_TARGETS, SessionKind,
+    Target, ToAgent, ToHelper, ToViewer, Uuid, ViewerKey,
 };
 use std::future::Future;
 use std::ops::ControlFlow;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadHalf, WriteHalf};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadHalf, WriteHalf};
 use tokio::sync::watch;
 
 /// A session ends after this long without input from the viewer (ADR 0026, Decision 5).
@@ -110,87 +111,6 @@ fn has_target(targets: &[Target], session: u32, monitor: u32) -> bool {
     targets
         .iter()
         .any(|t| t.session == session && t.monitors.iter().any(|m| m.id == monitor))
-}
-
-/// Largest first body of a connection that is not checked yet: a viewer's `Hello` (17 bytes) or
-/// a helper's `Hello` or `Stream` (two names of at most `MAX_NAME` bytes). Anyone may open such a
-/// connection, so its first body must not make the agent hold [`MAX_DESKTOP_MESSAGE`] bytes.
-pub const MAX_FIRST_BODY: usize = 4096;
-
-/// Read one length-prefixed body. `None` at a clean end of the stream.
-pub async fn read_body(r: &mut (impl AsyncRead + Unpin)) -> std::io::Result<Option<Vec<u8>>> {
-    read_body_max(r, MAX_DESKTOP_MESSAGE).await
-}
-
-/// [`read_body`] with a smaller limit, for the first body of an unchecked connection.
-pub async fn read_body_max(
-    r: &mut (impl AsyncRead + Unpin),
-    max: usize,
-) -> std::io::Result<Option<Vec<u8>>> {
-    let mut len = [0u8; 4];
-    match r.read_exact(&mut len).await {
-        Ok(_) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
-        Err(e) => return Err(e),
-    }
-    let len = u32::from_be_bytes(len) as usize;
-    if len > max.min(MAX_DESKTOP_MESSAGE) {
-        return Err(std::io::Error::other("desktop message too large"));
-    }
-    let mut body = vec![0; len];
-    r.read_exact(&mut body).await?;
-    Ok(Some(body))
-}
-
-/// Reads length-prefixed bodies like [`read_body`], but keeps bytes read so
-/// far in its own buffer. So it is safe in `tokio::select!`: a cancelled read
-/// loses nothing.
-struct Bodies<R> {
-    r: R,
-    buf: Vec<u8>,
-}
-
-impl<R: AsyncRead + Unpin> Bodies<R> {
-    fn new(r: R) -> Self {
-        Self { r, buf: Vec::new() }
-    }
-
-    async fn next(&mut self) -> std::io::Result<Option<Vec<u8>>> {
-        loop {
-            let mut want = 4;
-            if let Some(len) = self.buf.get(..4) {
-                let len = u32::from_be_bytes([len[0], len[1], len[2], len[3]]) as usize;
-                if len > MAX_DESKTOP_MESSAGE {
-                    return Err(std::io::Error::other("desktop message too large"));
-                }
-                want = 4 + len;
-                if self.buf.len() >= want {
-                    let body = self.buf[4..want].to_vec();
-                    self.buf.drain(..want);
-                    return Ok(Some(body));
-                }
-            }
-            self.buf.reserve(want - self.buf.len());
-            if self.r.read_buf(&mut self.buf).await? == 0 {
-                return if self.buf.is_empty() {
-                    Ok(None)
-                } else {
-                    Err(std::io::ErrorKind::UnexpectedEof.into())
-                };
-            }
-        }
-    }
-}
-
-pub async fn write_body(w: &mut (impl AsyncWrite + Unpin), body: &[u8]) -> std::io::Result<()> {
-    // The same limit as the reader, so a body the other side would refuse is never sent.
-    if body.len() > MAX_DESKTOP_MESSAGE {
-        return Err(std::io::Error::other("desktop message too large"));
-    }
-    let len = body.len() as u32;
-    w.write_all(&len.to_be_bytes()).await?;
-    w.write_all(body).await?;
-    w.flush().await
 }
 
 struct Pending {
@@ -309,7 +229,7 @@ impl Desktop {
     {
         // Any key may connect: the grant is checked only after the `Hello`.
         let hello =
-            tokio::time::timeout(HELLO_WAIT, read_body_max(&mut from_viewer, MAX_FIRST_BODY)).await;
+            tokio::time::timeout(HELLO_WAIT, read_body(&mut from_viewer, Limit::FIRST)).await;
         let session_id = match hello {
             Ok(Ok(Some(body))) => match ToAgent::decode(&body) {
                 Ok(ToAgent::Hello { session_id }) => session_id,
@@ -377,7 +297,7 @@ impl Desktop {
             stream,
             wants: None,
         };
-        let mut from_viewer = Bodies::new(from_viewer);
+        let mut from_viewer = Bodies::new(from_viewer, Limit::DESKTOP);
         let mut stop = self.stop.subscribe();
         stop.mark_unchanged();
         let idle = tokio::time::sleep(IDLE);
@@ -501,9 +421,13 @@ impl Relay<'_> {
         };
         if let Some(width) = self.wants
             && self.helpers.video(next.session)
-            && write_body(&mut next.to_helper, &ToAgent::Video { width }.encode())
-                .await
-                .is_err()
+            && write_body(
+                &mut next.to_helper,
+                &ToAgent::Video { width }.encode(),
+                Limit::PIPE,
+            )
+            .await
+            .is_err()
         {
             return ControlFlow::Break(Outcome::end(EndReason::HelperGone));
         }
@@ -535,7 +459,7 @@ impl Relay<'_> {
             }
             Err(_) => return ControlFlow::Break(Outcome::end(EndReason::HelperGone)),
         }
-        if write_body(to_viewer, &body).await.is_err() {
+        if write_body(to_viewer, &body, Limit::DESKTOP).await.is_err() {
             return ControlFlow::Break(Outcome::default());
         }
         ControlFlow::Continue(())
@@ -543,7 +467,10 @@ impl Relay<'_> {
 
     /// Pass one body to the streamed helper. A failed write: the helper is gone.
     async fn send_to_helper(&mut self, body: &[u8]) -> ControlFlow<Outcome> {
-        if write_body(&mut self.stream.to_helper, body).await.is_err() {
+        if write_body(&mut self.stream.to_helper, body, Limit::PIPE)
+            .await
+            .is_err()
+        {
             return ControlFlow::Break(Outcome::end(EndReason::HelperGone));
         }
         ControlFlow::Continue(())
@@ -589,18 +516,24 @@ impl Stream {
     ) -> Option<Self> {
         let io = helpers.open(session).await?;
         let (from_helper, mut to_helper) = tokio::io::split(io);
-        write_body(&mut to_helper, &ToHelper::Consent(consent).encode())
-            .await
-            .ok()?;
+        write_body(
+            &mut to_helper,
+            &ToHelper::Consent(consent).encode(),
+            Limit::PIPE,
+        )
+        .await
+        .ok()?;
         let start = ToHelper::Start {
             session_id: grant.session_id,
             mode: grant.mode,
             monitor,
         };
-        write_body(&mut to_helper, &start.encode()).await.ok()?;
+        write_body(&mut to_helper, &start.encode(), Limit::PIPE)
+            .await
+            .ok()?;
         Some(Self {
             session,
-            from_helper: Bodies::new(from_helper),
+            from_helper: Bodies::new(from_helper, Limit::PIPE),
             to_helper,
         })
     }
@@ -613,13 +546,13 @@ async fn send_targets(
     let body = ToViewer::Targets(targets.to_vec())
         .encode()
         .map_err(|e| std::io::Error::other(e.to_string()))?;
-    write_body(to_viewer, &body).await
+    write_body(to_viewer, &body, Limit::DESKTOP).await
 }
 
 /// Tell the viewer why the session ends. The viewer may be gone already.
 async fn end(to_viewer: &mut (impl AsyncWrite + Unpin), reason: EndReason) {
     if let Ok(body) = ToViewer::End(reason).encode() {
-        let _ = write_body(to_viewer, &body).await;
+        let _ = write_body(to_viewer, &body, Limit::DESKTOP).await;
     }
 }
 
@@ -722,7 +655,7 @@ mod tests {
     use super::*;
     use devicemesh_protocol::{Button, DesktopMode, GRANT_TTL_MS, Monitor};
     use std::collections::HashSet;
-    use tokio::io::{DuplexStream, duplex};
+    use tokio::io::{AsyncReadExt, DuplexStream, duplex};
     use tokio::sync::mpsc;
 
     const NOW: u64 = 1_800_000_000_000;
@@ -862,11 +795,13 @@ mod tests {
 
     impl Viewer {
         async fn send(&mut self, m: ToAgent) {
-            write_body(&mut self.to_agent, &m.encode()).await.unwrap();
+            write_body(&mut self.to_agent, &m.encode(), Limit::DESKTOP)
+                .await
+                .unwrap();
         }
 
         async fn next(&mut self) -> Option<ToViewer> {
-            read_body(&mut self.from_agent)
+            read_body(&mut self.from_agent, Limit::DESKTOP)
                 .await
                 .unwrap()
                 .map(|b| ToViewer::decode(&b).unwrap())
@@ -903,11 +838,11 @@ mod tests {
     /// got, in this order, and the stream.
     async fn next_stream_consent(rx: &mut Opened) -> (u32, Consent, ToHelper, DuplexStream) {
         let (session, mut h) = rx.recv().await.unwrap();
-        let first = read_body(&mut h).await.unwrap().unwrap();
+        let first = read_body(&mut h, Limit::PIPE).await.unwrap().unwrap();
         let ToHelper::Consent(consent) = ToHelper::decode(&first).unwrap() else {
             panic!("the first body is not the consent setting");
         };
-        let start = read_body(&mut h).await.unwrap().unwrap();
+        let start = read_body(&mut h, Limit::PIPE).await.unwrap().unwrap();
         (session, consent, ToHelper::decode(&start).unwrap(), h)
     }
 
@@ -924,7 +859,7 @@ mod tests {
 
     async fn screen(h: &mut DuplexStream, width: u16) {
         let body = ToViewer::Screen { width, height: 600 }.encode().unwrap();
-        write_body(h, &body).await.unwrap();
+        write_body(h, &body, Limit::PIPE).await.unwrap();
     }
 
     #[test]
@@ -1048,7 +983,7 @@ mod tests {
                 if asks {
                     v.send(want).await;
                     if encodes {
-                        let body = read_body(&mut h).await.unwrap().unwrap();
+                        let body = read_body(&mut h, Limit::PIPE).await.unwrap().unwrap();
                         assert_eq!(ToAgent::decode(&body).unwrap(), want);
                     } else {
                         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -1065,7 +1000,9 @@ mod tests {
                     height: 600,
                 };
                 for m in [ToViewer::InputBlocked, video.clone(), marker.clone()] {
-                    write_body(&mut h, &m.encode().unwrap()).await.unwrap();
+                    write_body(&mut h, &m.encode().unwrap(), Limit::PIPE)
+                        .await
+                        .unwrap();
                 }
                 let mut got = Vec::new();
                 while got.last() != Some(&marker) {
@@ -1080,7 +1017,7 @@ mod tests {
                 drop(v);
                 task.await.unwrap().unwrap();
                 assert!(
-                    read_body(&mut h).await.unwrap().is_none(),
+                    read_body(&mut h, Limit::PIPE).await.unwrap().is_none(),
                     "nothing more reaches the helper"
                 );
             }
@@ -1103,7 +1040,7 @@ mod tests {
             v.send(click).await;
             drop(v);
             task.await.unwrap().unwrap();
-            let got = read_body(&mut h).await.unwrap();
+            let got = read_body(&mut h, Limit::PIPE).await.unwrap();
             assert_eq!(got.is_some(), passes, "{mode:?}");
             if let Some(body) = got {
                 assert_eq!(ToAgent::decode(&body).unwrap(), click);
@@ -1124,7 +1061,7 @@ mod tests {
             monitor: CONSOLE_OTHER,
         })
         .await;
-        let body = read_body(&mut h).await.unwrap().unwrap();
+        let body = read_body(&mut h, Limit::PIPE).await.unwrap().unwrap();
         assert_eq!(
             ToHelper::decode(&body).unwrap(),
             ToHelper::Monitor { id: CONSOLE_OTHER }
@@ -1167,7 +1104,7 @@ mod tests {
             }
         );
         // The old stream ends: the helper reads the end of it.
-        assert_eq!(read_body(&mut old).await.unwrap(), None);
+        assert_eq!(read_body(&mut old, Limit::PIPE).await.unwrap(), None);
         // The old helper's screen no longer reaches the viewer; the new one does.
         let _ = write_body(
             &mut old,
@@ -1177,6 +1114,7 @@ mod tests {
             }
             .encode()
             .unwrap(),
+            Limit::PIPE,
         )
         .await;
         screen(&mut new, 640).await;
@@ -1193,7 +1131,7 @@ mod tests {
             down: true,
         };
         v.send(key).await;
-        let body = read_body(&mut new).await.unwrap().unwrap();
+        let body = read_body(&mut new, Limit::PIPE).await.unwrap().unwrap();
         assert_eq!(ToAgent::decode(&body).unwrap(), key);
         drop(v);
         task.await.unwrap().unwrap();
@@ -1224,12 +1162,12 @@ mod tests {
         })
         .await;
         // The first helper got only the monitor switch, then its stream closed.
-        let body = read_body(&mut h).await.unwrap().unwrap();
+        let body = read_body(&mut h, Limit::PIPE).await.unwrap().unwrap();
         assert_eq!(
             ToHelper::decode(&body).unwrap(),
             ToHelper::Monitor { id: CONSOLE_OTHER }
         );
-        assert_eq!(read_body(&mut h).await.unwrap(), None);
+        assert_eq!(read_body(&mut h, Limit::PIPE).await.unwrap(), None);
         let (session, start, mut new) = next_stream(&mut rx).await;
         assert_eq!(session, OTHER);
         assert_eq!(
@@ -1247,7 +1185,7 @@ mod tests {
         .await;
         drop(v);
         task.await.unwrap().unwrap();
-        assert_eq!(read_body(&mut new).await.unwrap(), None);
+        assert_eq!(read_body(&mut new, Limit::PIPE).await.unwrap(), None);
     }
 
     #[tokio::test]
@@ -1276,7 +1214,7 @@ mod tests {
             down: true,
         };
         v.send(key).await;
-        let body = read_body(&mut h).await.unwrap().unwrap();
+        let body = read_body(&mut h, Limit::PIPE).await.unwrap().unwrap();
         assert_eq!(ToAgent::decode(&body).unwrap(), key);
         drop(v);
         task.await.unwrap().unwrap();
@@ -1308,7 +1246,7 @@ mod tests {
         v.targets().await;
         let mut h = helper_start(&mut rx).await;
         let fake = ToViewer::Targets(Vec::new()).encode().unwrap();
-        write_body(&mut h, &fake).await.unwrap();
+        write_body(&mut h, &fake, Limit::PIPE).await.unwrap();
         screen(&mut h, 800).await;
         assert_eq!(
             v.next().await,
@@ -1362,7 +1300,7 @@ mod tests {
         v.targets().await;
         let mut h = helper_start(&mut rx).await;
         let stop = ToViewer::End(EndReason::StoppedAtDevice).encode().unwrap();
-        write_body(&mut h, &stop).await.unwrap();
+        write_body(&mut h, &stop, Limit::PIPE).await.unwrap();
         assert_eq!(
             v.next().await,
             Some(ToViewer::End(EndReason::StoppedAtDevice))
@@ -1414,50 +1352,18 @@ mod tests {
         d.grant(grant(DesktopMode::Control, 1), NOW).unwrap();
         let (mut v, task) = connect(&d, VIEWER, 1).await;
         let _h = helper_start(&mut rx).await;
-        write_body(&mut v.to_agent, &[0xff]).await.unwrap();
+        write_body(&mut v.to_agent, &[0xff], Limit::DESKTOP)
+            .await
+            .unwrap();
         assert!(task.await.unwrap().is_err());
 
         d.grant(grant(DesktopMode::View, 2), NOW).unwrap();
         let (mut v, task) = connect(&d, VIEWER, 2).await;
         v.targets().await;
         let mut h = helper_start(&mut rx).await;
-        write_body(&mut h, &[0x02, 0]).await.unwrap();
+        write_body(&mut h, &[0x02, 0], Limit::PIPE).await.unwrap();
         assert_eq!(v.next().await, Some(ToViewer::End(EndReason::HelperGone)));
         task.await.unwrap().unwrap();
-    }
-
-    #[tokio::test]
-    async fn a_body_over_the_limit_is_not_written() {
-        let (mut a, mut b) = duplex(64);
-        let big = vec![0u8; MAX_DESKTOP_MESSAGE + 1];
-        assert!(write_body(&mut a, &big).await.is_err());
-        // Nothing went out, so the reader sees a clean end.
-        drop(a);
-        assert_eq!(read_body(&mut b).await.unwrap(), None);
-    }
-
-    #[tokio::test]
-    async fn a_length_over_the_limit_is_refused_before_reading() {
-        let (mut a, mut b) = duplex(64);
-        a.write_all(&(MAX_DESKTOP_MESSAGE as u32 + 1).to_be_bytes())
-            .await
-            .unwrap();
-        assert!(read_body(&mut b).await.is_err());
-    }
-
-    #[tokio::test]
-    async fn a_first_body_over_its_small_limit_is_refused_before_reading() {
-        let (mut a, mut b) = duplex(64);
-        a.write_all(&(MAX_FIRST_BODY as u32 + 1).to_be_bytes())
-            .await
-            .unwrap();
-        assert!(read_body_max(&mut b, MAX_FIRST_BODY).await.is_err());
-        let (mut a, mut b) = duplex(64);
-        write_body(&mut a, &[7; 17]).await.unwrap();
-        assert_eq!(
-            read_body_max(&mut b, MAX_FIRST_BODY).await.unwrap(),
-            Some(vec![7; 17])
-        );
     }
 
     #[tokio::test]
@@ -1467,7 +1373,7 @@ mod tests {
         let (from_viewer, to_viewer) = tokio::io::split(agent_end);
         let (mut v_read, mut v_write) = tokio::io::split(viewer_end);
         v_write
-            .write_all(&(MAX_FIRST_BODY as u32 + 1).to_be_bytes())
+            .write_all(&(Limit::FIRST.max() as u32 + 1).to_be_bytes())
             .await
             .unwrap();
         // Refused at the length, not after waiting HELLO_WAIT for 4 KiB that never come.
@@ -1514,14 +1420,21 @@ mod tests {
         let mut to_agent = v.to_agent;
         let mover = tokio::spawn(async move {
             for x in 0..300 {
-                write_body(&mut to_agent, &ToAgent::MouseMove { x, y: 0 }.encode())
-                    .await
-                    .unwrap();
+                write_body(
+                    &mut to_agent,
+                    &ToAgent::MouseMove { x, y: 0 }.encode(),
+                    Limit::DESKTOP,
+                )
+                .await
+                .unwrap();
                 tokio::task::yield_now().await;
             }
             to_agent
         });
-        let got = read_body(&mut v.from_agent).await.unwrap().unwrap();
+        let got = read_body(&mut v.from_agent, Limit::DESKTOP)
+            .await
+            .unwrap()
+            .unwrap();
         let same = ToViewer::decode(&got).unwrap() == frame;
         assert!(same, "the frame reached the viewer broken");
         let _h = helper.await.unwrap();
