@@ -4,6 +4,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+### Security
+
+- Live Mini App endpoint: screen requests (`screenstream`, `screeninput`, `screenstop`) now need
+  `initData` of the bound owner, as threat T35 says. Before, any Telegram account that opened the
+  page had `initData` signed with the bot token and only the session token stood in the way; such
+  requests also used up the owner's per-minute limit. The endpoint now refuses other accounts with
+  403 before it counts or serves a request.
+
 ## [0.1.17] - 2026-12-19
 
 ### Added

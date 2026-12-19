@@ -250,6 +250,7 @@ async fn endpoint_with_screen() -> (
         listener,
         ORIGIN.into(),
         TOKEN.into(),
+        std::sync::Arc::new(live::Owner::new(Some(OWNER))),
         tx,
         screen.clone(),
     ));
@@ -265,11 +266,16 @@ async fn endpoint_with_screen() -> (
 
 /// A page request body with initData that Telegram signed just now.
 fn page_body(token: &str, action: &str) -> String {
+    page_body_of(OWNER, token, action)
+}
+
+/// The same for another Telegram account that opened the page.
+fn page_body_of(id: i64, token: &str, action: &str) -> String {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs();
-    let data = signed(token, &fields(&user(OWNER), now));
+    let data = signed(token, &fields(&user(id), now));
     serde_json::json!({ "init_data": data, "action": action }).to_string()
 }
 
@@ -411,6 +417,43 @@ async fn the_screen_streams_only_with_the_token_of_the_owner_request() {
     .await
     .expect("the stream ends after stop");
     assert!(String::from_utf8_lossy(&rest).contains("ended"));
+}
+
+#[tokio::test]
+async fn another_account_gets_no_screen_and_does_not_use_up_the_limit() {
+    let (addr, screen) = endpoint_with_screen().await;
+    let token = screen.begin(devicemesh_protocol::DeviceId::new()).unwrap();
+    // Any account that opens the Mini App has initData signed with the bot token, and a
+    // screen request does not go through the main loop: the endpoint checks the owner itself.
+    for op in [
+        format!(r#"{{"v":2,"op":"screenstream","tk":"{token}","w":1280}}"#),
+        format!(r#"{{"v":2,"op":"screeninput","tk":"{token}","e":[["m",1,1]]}}"#),
+        format!(r#"{{"v":2,"op":"screenstop","tk":"{token}"}}"#),
+        "x".to_string(),
+    ] {
+        let r = http(addr, post(ORIGIN, "/v1", &page_body_of(222, TOKEN, &op))).await;
+        assert!(r.starts_with("HTTP/1.1 403"), "{op}: {r}");
+    }
+    for _ in 0..live::RATE_PER_MINUTE + 5 {
+        let r = http(addr, post(ORIGIN, "/v1", &page_body_of(222, TOKEN, "x"))).await;
+        assert!(r.starts_with("HTTP/1.1 403"), "{r}");
+    }
+    let ok = http(addr, post(ORIGIN, "/v1", &page_body(TOKEN, "x"))).await;
+    assert!(ok.starts_with("HTTP/1.1 200"), "{ok}");
+    // The stop above was refused: the owner's session still runs.
+    let input = http(
+        addr,
+        post(
+            ORIGIN,
+            "/v1",
+            &page_body(
+                TOKEN,
+                &format!(r#"{{"v":2,"op":"screeninput","tk":"{token}","e":[["m",1,1]]}}"#),
+            ),
+        ),
+    )
+    .await;
+    assert!(input.contains("not connected yet"), "{input}");
 }
 
 #[tokio::test]
