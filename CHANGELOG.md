@@ -20,6 +20,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
   `/healthz` fails twice, warns about old backups and a full disk, and can ping an outside heartbeat
   URL. The bot unit gets memory limits for a 1 GB server (`MemoryHigh=256M`, `MemoryMax=384M`,
   `OOMScoreAdjust=-300`). Run `install-bot.sh` once more to get them.
+- Releases: a CycloneDX SBOM per program (`devicemesh-agent-X.Y.Z.cdx.json`,
+  `devicemesh-desktop-…`, `devicemesh-view-…`, `devicemesh-bot-…`), signed and published with the
+  packages, listing the Rust crates of each program for every OS.
 
 ### Changed
 
