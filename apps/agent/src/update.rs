@@ -265,6 +265,20 @@ pub fn wait_confirmed(inbox: &Path, version: Version, wait: Duration, every: Dur
     }
 }
 
+/// The macOS program in the folder that only root may change (security audit O2), or the path from
+/// before it, for an install that has not moved yet. Never a link: the swap replaces the file itself.
+fn mac_program(name: &str) -> PathBuf {
+    let new = Path::new(MAC_BIN_DIR).join(name);
+    if new.is_file() {
+        new
+    } else {
+        Path::new("/usr/local/bin").join(name)
+    }
+}
+
+/// See [`mac_program`].
+const MAC_BIN_DIR: &str = "/Library/Application Support/DeviceMesh/bin";
+
 /// The installed agent program: fixed paths from the packages. On Windows the helper runs from
 /// its own copy next to it (scripts/install/windows/install-agent.ps1).
 fn agent_program() -> Result<PathBuf, String> {
@@ -274,7 +288,7 @@ fn agent_program() -> Result<PathBuf, String> {
         return Ok(dir.join("devicemesh-agent.exe"));
     }
     if cfg!(target_os = "macos") {
-        return Ok("/usr/local/bin/devicemesh-agent".into());
+        return Ok(mac_program("devicemesh-agent"));
     }
     Ok("/usr/bin/devicemesh-agent".into())
 }

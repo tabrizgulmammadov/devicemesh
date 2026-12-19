@@ -1,8 +1,11 @@
 #!/bin/sh
 # Pair this device with the owner's bot, then start the agent service (ADR 0016, ADR 0017).
 #   sudo devicemesh-pair --alias NAME --mail ADDRESS --smtp HOST:PORT [--remote-desktop allow|ask|off]
+#                        [--openh264 on|off]
 # Asks for the /pair code and the mailbox app password, so neither is in the shell history.
 # Asks how remote desktop should work (or takes --remote-desktop), also when run again on a paired device.
+# With remote desktop on, asks whether to download Cisco's OpenH264 for H.264 video (or takes --openh264;
+# ADR 0036).
 # If the device is already paired, it only starts the service; the arguments are not needed.
 set -eu
 
@@ -51,6 +54,38 @@ choose_remote_desktop() {
     fi
 }
 
+# H.264 video for the Mini App screen (ADR 0036): Cisco's OpenH264, downloaded from Cisco only when the
+# person says yes here or passes --openh264 on. Asked only while remote desktop is on; without a terminal
+# and without --openh264, nothing changes. A failed download does not stop the pairing.
+oh_cmd=${DEVICEMESH_OPENH264:-/usr/bin/devicemesh-openh264}
+choose_openh264() {
+    [ -x "$oh_cmd" ] || return 0
+    now=off
+    case $("$oh_cmd" status) in on:*) now=on ;; esac
+    want=$openh264
+    if [ -z "$want" ]; then
+        [ -t 0 ] || return 0
+        runuser -u $user -- cat "$data/config.toml" 2>/dev/null |
+            grep -Eq '^[[:space:]]*remote_desktop[[:space:]]*=[[:space:]]*true' || return 0
+        echo "H.264 video makes the Mini App screen faster. It downloads the"
+        echo "OpenH264 Video Codec provided by Cisco Systems, Inc. (about 1 MB) from Cisco; without it the"
+        echo "screen uses pictures. Change it later: sudo devicemesh-openh264 on|off"
+        printf "Download and use OpenH264? [Y/n]: "
+        read -r pick
+        [ -n "$pick" ] || pick=y
+        case $pick in
+            y | Y | yes | Yes) want=on ;;
+            n | N | no | No) want=off ;;
+            *) echo "      OpenH264 kept as it is." && return 0 ;;
+        esac
+    fi
+    if [ "$want" = on ] && [ $now = off ]; then
+        "$oh_cmd" on || echo "      OpenH264 was not installed; the screen uses pictures. Try again: sudo devicemesh-openh264 on"
+    elif [ "$want" = off ] && [ -e /usr/lib/devicemesh/libopenh264.so.8 ]; then
+        "$oh_cmd" off
+    fi
+}
+
 # Waits up to 90 seconds for the agent's first mail result in the lines that "$@" prints.
 wait_mail() {
     result="" i=0
@@ -71,7 +106,7 @@ wait_mail() {
 }
 
 [ "$(id -u)" -eq 0 ] || fail "Run as root (sudo)."
-alias="" mail="" smtp="" remote_desktop=""
+alias="" mail="" smtp="" remote_desktop="" openh264=""
 while [ $# -gt 0 ]; do
     [ $# -ge 2 ] || fail "missing value for $1"
     case $1 in
@@ -79,17 +114,19 @@ while [ $# -gt 0 ]; do
         --mail) mail=$2 ;;
         --smtp) smtp=$2 ;;
         --remote-desktop) remote_desktop=$2 ;;
+        --openh264) openh264=$2 ;;
         *) fail "unknown argument $1" ;;
     esac
     shift 2
 done
 case $remote_desktop in "" | allow | ask | off) ;; *) fail "--remote-desktop takes allow, ask or off" ;; esac
+case $openh264 in "" | on | off) ;; *) fail "--openh264 takes on or off" ;; esac
 [ -x "$bin" ] || fail "No agent at $bin."
 id -u $user >/dev/null 2>&1 || fail "The user $user does not exist. Install the agent package first."
 
 if [ ! -e "$data/secret" ]; then
     if [ -z "$alias" ] || [ -z "$mail" ] || [ -z "$smtp" ]; then
-        fail "usage: sudo devicemesh-pair --alias NAME --mail ADDRESS --smtp HOST:PORT [--remote-desktop allow|ask|off]"
+        fail "usage: sudo devicemesh-pair --alias NAME --mail ADDRESS --smtp HOST:PORT [--remote-desktop allow|ask|off] [--openh264 on|off]"
     fi
     echo "Pair this device. In Telegram, send /pair to your bot and copy the dm1-... or dm2-... code."
     echo "Mailbox: the address that the bot reads (mail_address in its config.toml), with its app password."
@@ -114,6 +151,7 @@ fi
 # (T27; macOS has no protected_hardlinks). -h changes a symbolic link itself, never its target.
 find "$data" -user root \( -type d -o -type f -links 1 \) -exec chown -h $user:$user {} +
 choose_remote_desktop
+choose_openh264
 
 echo "[2/3] Starting devicemesh-agent..."
 since=$(date +%s)

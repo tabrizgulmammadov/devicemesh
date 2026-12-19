@@ -233,7 +233,13 @@ fn run(mut args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     match args.first().map(String::as_str) {
         Some("pair") => pair_cmd(&paths, args),
         Some("send") => send_cmd(&paths),
-        Some("run") => runtime()?.block_on(run_agent(paths, stop_signal())),
+        Some("run") => {
+            // macOS: the LaunchDaemon names the log file, so the agent caps it (ADR 0016).
+            if let Err(e) = devicemesh_store::log::to_file_from_env() {
+                devicemesh_store::log_line!("log file not opened: {e}");
+            }
+            runtime()?.block_on(run_agent(paths, stop_signal()))
+        }
         #[cfg(windows)]
         Some("service") => run_service(&paths),
         #[cfg(not(windows))]
