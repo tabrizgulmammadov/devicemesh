@@ -19,9 +19,26 @@ use crate::input::InputSink;
 use crate::keys::{Key, Side};
 use devicemesh_protocol::{Button, Monitor};
 use enigo::{Axis, Coordinate, Direction, Enigo, Keyboard, Mouse, Settings};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 /// Failed captures tried again before one fails.
 const RETRIES: u32 = 3;
+/// Without input (macOS before Accessibility is on), input is tried again at most this often, so
+/// turning it on takes effect in the running session.
+const INPUT_RETRY: Duration = Duration::from_secs(1);
+/// macOS: the system's Accessibility question opens once per helper run.
+static ASKED: AtomicBool = AtomicBool::new(false);
+
+fn new_enigo(prompt: bool) -> Result<Enigo, String> {
+    let settings = Settings {
+        // macOS: the system's question also lists devicemesh-desktop under Accessibility, so the
+        // person only turns it on and need not find the program with +.
+        open_prompt_to_get_permissions: prompt,
+        ..Settings::default()
+    };
+    Enigo::new(&settings).map_err(|e| format!("input: {e}"))
+}
 
 /// The `xcap` and `enigo` backend.
 pub struct Native;
@@ -32,13 +49,19 @@ impl Backend for Native {
     }
 
     fn input(&self) -> Result<Box<dyn InputSink>, String> {
-        let settings = Settings {
-            // The person grants Accessibility in System Settings; no prompt from the helper.
-            open_prompt_to_get_permissions: false,
-            ..Settings::default()
-        };
-        let enigo = Enigo::new(&settings).map_err(|e| format!("input: {e}"))?;
-        Ok(Box::new(EnigoInput(enigo)))
+        // macOS: only the first try of a helper run opens the system's question.
+        let prompt = cfg!(target_os = "macos") && !ASKED.swap(true, Ordering::Relaxed);
+        match new_enigo(prompt) {
+            Ok(enigo) => Ok(Box::new(EnigoInput::with(Ok(enigo)))),
+            // macOS without Accessibility: the stream runs, and input works once it is on.
+            Err(e) if cfg!(target_os = "macos") => {
+                crate::log(&format!(
+                    "{e}; turn on devicemesh-desktop under Accessibility"
+                ));
+                Ok(Box::new(EnigoInput::with(Err(e))))
+            }
+            Err(e) => Err(e),
+        }
     }
 
     #[cfg(windows)]
@@ -123,7 +146,31 @@ impl Capturer for XcapScreen {
     }
 }
 
-struct EnigoInput(Enigo);
+/// Input through `enigo`, or the reason there is none yet, tried again now and then.
+struct EnigoInput {
+    enigo: Result<Enigo, String>,
+    tried: Instant,
+}
+
+impl EnigoInput {
+    fn with(enigo: Result<Enigo, String>) -> Self {
+        Self {
+            enigo,
+            tried: Instant::now(),
+        }
+    }
+
+    fn get(&mut self) -> Result<&mut Enigo, String> {
+        if self.enigo.is_err() && self.tried.elapsed() >= INPUT_RETRY {
+            self.tried = Instant::now();
+            self.enigo = new_enigo(false);
+            if self.enigo.is_ok() {
+                crate::log("input is allowed now");
+            }
+        }
+        self.enigo.as_mut().map_err(|e| e.clone())
+    }
+}
 
 /// The `enigo` key of a key on this OS, `None` where this OS has none.
 pub fn enigo_key(key: Key) -> Option<enigo::Key> {
@@ -227,7 +274,7 @@ fn direction(down: bool) -> Direction {
 
 impl InputSink for EnigoInput {
     fn mouse_move(&mut self, x: i32, y: i32) -> Result<(), String> {
-        self.0
+        self.get()?
             .move_mouse(x, y, Coordinate::Abs)
             .map_err(|e| e.to_string())
     }
@@ -238,7 +285,7 @@ impl InputSink for EnigoInput {
             Button::Right => enigo::Button::Right,
             Button::Middle => enigo::Button::Middle,
         };
-        self.0
+        self.get()?
             .button(button, direction(down))
             .map_err(|e| e.to_string())
     }
@@ -246,12 +293,12 @@ impl InputSink for EnigoInput {
     fn wheel(&mut self, dx: i32, dy: i32) -> Result<(), String> {
         // enigo: positive scrolls down and right; the protocol: positive dy is up, dx is left.
         if dy != 0 {
-            self.0
+            self.get()?
                 .scroll(-dy, Axis::Vertical)
                 .map_err(|e| e.to_string())?;
         }
         if dx != 0 {
-            self.0
+            self.get()?
                 .scroll(-dx, Axis::Horizontal)
                 .map_err(|e| e.to_string())?;
         }
@@ -262,7 +309,9 @@ impl InputSink for EnigoInput {
         let Some(k) = enigo_key(key) else {
             return Err(format!("no key for {key:?} on this OS"));
         };
-        self.0.key(k, direction(down)).map_err(|e| e.to_string())
+        self.get()?
+            .key(k, direction(down))
+            .map_err(|e| e.to_string())
     }
 }
 

@@ -24,6 +24,13 @@ const INPUT_EVERY_MS = 30;
 const PIXELS_PER_NOTCH = 50;
 // A touch held this long without moving is a right click.
 const LONG_PRESS_MS = 550;
+// The picture zooms from fit (1) to this many times, in both modes.
+const ZOOM_MAX = 4;
+// One zoom button press multiplies or divides by this.
+const ZOOM_STEP = 1.5;
+// In control mode with the mouse, a zoomed picture moves when the pointer is this close to an edge.
+const EDGE_PX = 48;
+const EDGE_STEP_PX = 16;
 
 // KeyboardEvent.code to USB HID usage IDs (keyboard page), the key codes of the desktop protocol.
 const HID = (() => {
@@ -90,6 +97,14 @@ const scr = {
   // When the last click went out, for the macOS input hint; 0 once the hint showed.
   clicked: 0,
   hinted: false,
+  // Zoom and pan of the picture in the stage, in CSS pixels; zoom 1 fits the stage.
+  zoom: 1,
+  panX: 0,
+  panY: 0,
+  // Two fingers: their distance and middle at the last move.
+  pinch: null,
+  // View mode: where the drag that pans was at the last move.
+  drag: null,
 };
 
 const canvas = () => $("screen-canvas");
@@ -194,6 +209,10 @@ async function stream() {
   scr.frames = 0;
   scr.clicked = 0;
   scr.hinted = false;
+  scr.zoom = 1;
+  scr.pinch = null;
+  scr.drag = null;
+  applyZoom();
   scr.chain = Promise.resolve();
   scr.abort = new AbortController();
   hideCursor();
@@ -389,8 +408,104 @@ function toScreen(ev) {
 
 const BUTTON = { 0: 0, 1: 1, 2: 2 };
 
-// The device's pointer is not in the picture (the macOS capture leaves it out), so the page
-// draws it where it sent the pointer. It stays after a touch ends, to show where a tap went.
+// --- Zoom (both modes) ---
+
+function stage() {
+  return canvas().parentElement;
+}
+
+// Keeps the zoomed picture over the whole stage and draws it there.
+function applyZoom() {
+  const st = stage().getBoundingClientRect();
+  const z = scr.zoom;
+  scr.panX = Math.min(0, Math.max(st.width - st.width * z, scr.panX));
+  scr.panY = Math.min(0, Math.max(st.height - st.height * z, scr.panY));
+  if (z === 1) {
+    scr.panX = 0;
+    scr.panY = 0;
+  }
+  canvas().style.transform = z === 1 ? "" : `translate(${scr.panX}px, ${scr.panY}px) scale(${z})`;
+  const label = $("screen-zoom");
+  if (label) {
+    label.textContent = `${Math.round(z * 100)}%`;
+    $("screen-zoom-out").disabled = z <= 1;
+    $("screen-zoom-in").disabled = z >= ZOOM_MAX;
+  }
+}
+
+// Zoom to `z`, keeping the picture point under (cx, cy), in client pixels, where it is.
+function zoomAt(z, cx, cy) {
+  let next = Math.max(1, Math.min(ZOOM_MAX, z));
+  if (next < 1.05) next = 1;
+  const st = stage().getBoundingClientRect();
+  const x = cx - st.left;
+  const y = cy - st.top;
+  scr.panX = x - ((x - scr.panX) * next) / scr.zoom;
+  scr.panY = y - ((y - scr.panY) * next) / scr.zoom;
+  scr.zoom = next;
+  applyZoom();
+}
+
+function zoomStep(times) {
+  const st = stage().getBoundingClientRect();
+  zoomAt(scr.zoom * times, st.left + st.width / 2, st.top + st.height / 2);
+}
+
+function panBy(dx, dy) {
+  if (scr.zoom === 1) return;
+  scr.panX += dx;
+  scr.panY += dy;
+  applyZoom();
+}
+
+// Two fingers: their distance and middle.
+function pinchOf() {
+  const [a, b] = [...scr.pointers.values()];
+  if (!a || !b) return null;
+  return { d: Math.hypot(a.x - b.x, a.y - b.y), x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+}
+
+// Two fingers, both modes: apart or together zooms; moving together pans a zoomed picture, and
+// in control mode scrolls the device when the picture is not zoomed.
+function onPinchMove(ev) {
+  ev.preventDefault();
+  const now = pinchOf();
+  const was = scr.pinch;
+  scr.pinch = now;
+  if (!now || !was || !was.d) return;
+  const ratio = now.d / was.d;
+  if (Math.abs(ratio - 1) > 0.01) zoomAt(scr.zoom * ratio, now.x, now.y);
+  const dx = now.x - was.x;
+  const dy = now.y - was.y;
+  if (scr.zoom > 1) {
+    panBy(dx, dy);
+  } else if (scr.control) {
+    scr.wheel += dy / PIXELS_PER_NOTCH;
+    const notches = Math.trunc(scr.wheel);
+    if (notches) {
+      scr.wheel -= notches;
+      // Fingers moving down scroll the content down: the wheel turns away (positive).
+      queueInput(["w", 0, notches]);
+    }
+  }
+}
+
+// Control mode with the mouse: near an edge, a zoomed picture moves to show more on that side.
+function edgePan(ev) {
+  if (scr.zoom === 1) return;
+  const st = stage().getBoundingClientRect();
+  let dx = 0;
+  let dy = 0;
+  if (ev.clientX - st.left < EDGE_PX) dx = EDGE_STEP_PX;
+  else if (st.right - ev.clientX < EDGE_PX) dx = -EDGE_STEP_PX;
+  if (ev.clientY - st.top < EDGE_PX) dy = EDGE_STEP_PX;
+  else if (st.bottom - ev.clientY < EDGE_PX) dy = -EDGE_STEP_PX;
+  if (dx || dy) panBy(dx, dy);
+}
+
+// With a touch screen the device's pointer is not in the picture (the macOS capture leaves it
+// out) and no pointer shows on the phone, so the page draws it where it sent the pointer. It
+// stays after a touch ends, to show where a tap went. A mouse keeps its own pointer.
 function showCursor(ev) {
   const cur = $("screen-cursor");
   const stage = cur.parentElement.getBoundingClientRect();
@@ -425,21 +540,28 @@ function noteClick() {
 }
 
 function onPointerDown(ev) {
-  if (!scr.control) return;
   ev.preventDefault();
   canvas().setPointerCapture(ev.pointerId);
+  scr.pointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+  if (ev.pointerType === "touch" && scr.pointers.size === 2) {
+    scr.pinch = pinchOf();
+    scr.drag = null;
+  }
+  if (!scr.control) {
+    // View mode: one finger or the mouse moves a zoomed picture.
+    if (scr.pointers.size === 1) scr.drag = { x: ev.clientX, y: ev.clientY };
+    return;
+  }
   const p = toScreen(ev);
   if (!p) return;
-  scr.pointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
   if (ev.pointerType !== "touch") {
     if (!(ev.button in BUTTON)) return;
-    showCursor(ev);
     queueInput(["m", p[0], p[1]]);
     queueInput(["b", BUTTON[ev.button], 1]);
     return;
   }
   if (scr.pointers.size === 2) {
-    // Two fingers scroll: drop the one-finger press.
+    // Two fingers zoom or scroll: drop the one-finger press.
     if (scr.press) clearTimeout(scr.press.timer);
     if (scr.press && scr.press.down) queueInput(["b", 0, 0]);
     scr.press = null;
@@ -462,25 +584,27 @@ function onPointerDown(ev) {
 }
 
 function onPointerMove(ev) {
-  if (!scr.control) return;
+  const before = scr.pointers.get(ev.pointerId);
+  if (before) scr.pointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+  if (before && ev.pointerType === "touch" && scr.pointers.size === 2) {
+    onPinchMove(ev);
+    return;
+  }
+  if (!scr.control) {
+    if (before && scr.drag) {
+      ev.preventDefault();
+      panBy(ev.clientX - scr.drag.x, ev.clientY - scr.drag.y);
+      scr.drag = { x: ev.clientX, y: ev.clientY };
+    }
+    return;
+  }
+  if (ev.pointerType !== "touch") edgePan(ev);
   const p = toScreen(ev);
   if (!p) return;
-  const before = scr.pointers.get(ev.pointerId);
   if (ev.pointerType === "touch") {
     if (!before) return;
     ev.preventDefault();
-    if (scr.pointers.size === 2) {
-      scr.wheel += (ev.clientY - before.y) / PIXELS_PER_NOTCH;
-      scr.pointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
-      const notches = Math.trunc(scr.wheel);
-      if (notches) {
-        scr.wheel -= notches;
-        // Fingers moving down scroll the content down: the wheel turns away (positive).
-        queueInput(["w", 0, notches]);
-      }
-      return;
-    }
-    scr.pointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+    if (scr.pointers.size > 1) return;
     const press = scr.press;
     if (press && !press.down && !press.right && Math.hypot(ev.clientX - press.x, ev.clientY - press.y) > 8) {
       // A drag: press where it started, then move.
@@ -489,14 +613,18 @@ function onPointerMove(ev) {
       queueInput(["b", 0, 1]);
     }
     if (press && press.right) return;
+    showCursor(ev);
   }
-  showCursor(ev);
   queueInput(["m", p[0], p[1]]);
 }
 
 function onPointerUp(ev) {
-  if (!scr.control) return;
   const had = scr.pointers.delete(ev.pointerId);
+  if (scr.pointers.size < 2) scr.pinch = null;
+  if (!scr.control) {
+    if (scr.pointers.size === 0) scr.drag = null;
+    return;
+  }
   if (ev.pointerType !== "touch") {
     if (!(ev.button in BUTTON)) return;
     const p = toScreen(ev);
@@ -519,8 +647,16 @@ function onPointerUp(ev) {
 }
 
 function onWheel(ev) {
-  if (!scr.control) return;
   ev.preventDefault();
+  // Ctrl and the wheel, or a touchpad pinch (the browser sends it so), zoom in both modes.
+  if (ev.ctrlKey) {
+    zoomAt(scr.zoom * Math.exp(-ev.deltaY / 300), ev.clientX, ev.clientY);
+    return;
+  }
+  if (!scr.control) {
+    panBy(-ev.deltaX, -ev.deltaY);
+    return;
+  }
   const unit = ev.deltaMode === 1 ? 1 : ev.deltaMode === 2 ? 3 : 1 / PIXELS_PER_NOTCH;
   const dy = -ev.deltaY * unit;
   const dx = -ev.deltaX * unit;
@@ -572,6 +708,10 @@ function tapKey(code) {
   document.addEventListener("keydown", (e) => onKey(e, true));
   document.addEventListener("keyup", (e) => onKey(e, false));
   $("screen-stop").addEventListener("click", stopScreen);
+  $("screen-zoom-in").addEventListener("click", () => zoomStep(ZOOM_STEP));
+  $("screen-zoom-out").addEventListener("click", () => zoomStep(1 / ZOOM_STEP));
+  $("screen-zoom").addEventListener("click", () => zoomStep(0));
+  window.addEventListener("resize", applyZoom);
   $("screen-monitor").addEventListener("change", (e) => pickMonitor(e.target.value));
   $("screen-retry").addEventListener("click", () => {
     const d = snap && snap.d.find((x) => String(x.id) === scr.dev);

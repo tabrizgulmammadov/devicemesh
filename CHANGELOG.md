@@ -4,6 +4,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+### Added
+
+- Mini App screen: zoom in view and control mode, up to 4 times: the −, % and + buttons (the %
+  button fits the screen again), two fingers apart or together, or Ctrl and the wheel (a touchpad
+  pinch). A zoomed picture moves with one finger or the mouse in view mode, with two fingers in
+  control mode, and with the mouse near an edge in control mode.
+
+### Fixed
+
+- Mini App screen, control mode with a mouse: the page no longer hides the computer's own pointer.
+- macOS: the helper opens the system's Accessibility question once per run, which also lists
+  devicemesh-desktop under Accessibility, and input starts working within a second of turning it
+  on, in the running session. Before, clicks were dropped without a word until a new session.
+
 ## [0.1.13] - 2026-12-19
 
 ### Added
