@@ -323,7 +323,7 @@ impl Bot {
         print: Option<&str>,
         now_ms: u64,
     ) -> Result<Option<String>, BotError> {
-        if self.state.registry.get(id).map(|d| d.auth) != Some(AuthState::Authorized) {
+        if self.auth(id) != Some(AuthState::Authorized) {
             return Ok(Some("Only an approved device gets commands.".into()));
         }
         let viewer = match self.pick_viewer(id, mode, print) {
@@ -344,7 +344,7 @@ impl Bot {
         mode: DesktopMode,
         now_ms: u64,
     ) -> Result<Option<String>, BotError> {
-        if self.state.registry.get(id).map(|d| d.auth) != Some(AuthState::Authorized) {
+        if self.auth(id) != Some(AuthState::Authorized) {
             return Ok(Some("Only an approved device gets commands.".into()));
         }
         let Some(key) = self.web_viewer.clone() else {
@@ -455,8 +455,7 @@ impl Bot {
                     .and_then(|(_, key, _)| {
                         self.state.viewers.iter().find(|v| v.key == key).cloned()
                     });
-                let approved =
-                    self.state.registry.get(id).map(|d| d.auth) == Some(AuthState::Authorized);
+                let approved = self.auth(id) == Some(AuthState::Authorized);
                 let text = match viewer {
                     Some(v) if approved => {
                         self.queue_grant(update_id, chat, id, &v, DesktopMode::Control, now_ms)?;
@@ -473,7 +472,7 @@ impl Bot {
                 (None, None, done(text))
             }
             Tap::Desktop(id) => {
-                if self.state.registry.get(id).map(|d| d.auth) != Some(AuthState::Authorized) {
+                if self.auth(id) != Some(AuthState::Authorized) {
                     let view = self.menu_device(
                         id,
                         Some("Only an approved device gets commands.".into()),

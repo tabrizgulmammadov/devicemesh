@@ -1,6 +1,7 @@
 //! The relay on the bot host: the keys it serves and the relay each device uses (ADR 0032).
 
 use crate::registry::AuthState;
+use crate::updates::version_at_least;
 use crate::{Bot, BotError, Dial, RELAY_AGENT_VERSION, dial};
 use devicemesh_protocol::{Op, RelayText, key_from_text};
 use std::collections::HashSet;
@@ -26,9 +27,7 @@ impl Bot {
         let Some(want) = self.relay_text() else {
             return Ok(());
         };
-        let knows = devicemesh_release::Version::parse(&a.agent_version)
-            .zip(devicemesh_release::Version::parse(RELAY_AGENT_VERSION))
-            .is_some_and(|(running, first)| running >= first);
+        let knows = version_at_least(&a.agent_version, RELAY_AGENT_VERSION);
         if matches!(dial.op, Op::SetRelay(_))
             || a.relay_url == Some(want)
             || !knows
@@ -36,19 +35,7 @@ impl Bot {
         {
             return Ok(());
         }
-        let update_id = self.last_update_id.unwrap_or(0);
-        self.queue_dial(
-            update_id,
-            dial.chat_id,
-            Op::SetRelay(Some(want)),
-            device,
-            now_ms,
-            false,
-        )?;
-        if let Some(d) = self.dials.last_mut() {
-            d.version_check = true;
-        }
-        Ok(())
+        self.queue_quiet_dial(dial.chat_id, Op::SetRelay(Some(want)), device, now_ms)
     }
 
     /// The endpoint keys the relay on the bot host serves (ADR 0032): the controller keys, the

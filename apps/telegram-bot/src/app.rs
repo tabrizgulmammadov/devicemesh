@@ -112,27 +112,22 @@ impl AppAction {
             ("rotatekey", Some(id)) => Self::Run(Op::RotateKey, id),
             ("update", Some(id)) => Self::Run(Op::Update(w.ver?), id),
             ("updatebot", None) => Self::BotUpdate(w.ver?),
-            ("desktop", Some(id)) => {
-                let mode = match w.mode?.as_str() {
-                    "view" => desktop::DesktopMode::View,
-                    "control" => desktop::DesktopMode::Control,
-                    _ => return None,
-                };
-                Self::Desktop(id, mode, fp)
-            }
-            ("screen", Some(id)) => Self::Screen(
-                id,
-                match w.mode?.as_str() {
-                    "view" => desktop::DesktopMode::View,
-                    "control" => desktop::DesktopMode::Control,
-                    _ => return None,
-                },
-            ),
+            ("desktop", Some(id)) => Self::Desktop(id, page_mode(&w.mode?)?, fp),
+            ("screen", Some(id)) => Self::Screen(id, page_mode(&w.mode?)?),
             ("desktopstop", Some(id)) => Self::DesktopStop(id),
             ("viewers", None) => Self::Viewers,
             ("viewerrevoke", None) => Self::ViewerRevoke(fp?),
             _ => return None,
         })
+    }
+}
+
+/// The page's `"mode"`: `view` or `control`.
+fn page_mode(mode: &str) -> Option<desktop::DesktopMode> {
+    match mode {
+        "view" => Some(desktop::DesktopMode::View),
+        "control" => Some(desktop::DesktopMode::Control),
+        _ => None,
     }
 }
 
@@ -154,10 +149,7 @@ impl Bot {
             // The owner confirmed in the page; the bot checks the state again (ADR 0018).
             Some(AppAction::Approve(id)) => self.approve(&id.to_string(), now_ms)?,
             Some(AppAction::Revoke(id)) => {
-                if self
-                    .find(&id.to_string(), |a| a != AuthState::Revoked)
-                    .is_some()
-                {
+                if self.auth(id).is_some_and(|a| a != AuthState::Revoked) {
                     self.revoke(&id.to_string(), now_ms)?
                 } else {
                     "No device to revoke has this Device ID. Tap Open DeviceMesh to see them."
@@ -201,10 +193,7 @@ impl Bot {
                 }
             }
             Some(AppAction::DesktopStop(id)) => {
-                if self
-                    .find(&id.to_string(), |a| a == AuthState::Authorized)
-                    .is_none()
-                {
+                if self.auth(id) != Some(AuthState::Authorized) {
                     "Only an approved device gets commands.".into()
                 } else {
                     self.queue_dial(update_id, chat_id, Op::DesktopStop, id, now_ms, false)?;
