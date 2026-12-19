@@ -109,27 +109,7 @@ impl Bot {
                 let probe = dial
                     .probe
                     .then(|| ("ok", describe_path(&name, a.path, a.rtt_ms)));
-                self.state
-                    .registry
-                    .accept_hello(device, a.seq, &a.agent_version);
-                if let Some(info) = &a.display
-                    && self
-                        .state
-                        .registry
-                        .accept_display(device, a.seq, info.clone(), now_ms)
-                {
-                    // A cache like the rest of the registry, saved so "seen" survives a restart.
-                    self.state.save(&self.paths)?;
-                }
-                let mut lines = Vec::new();
-                lines.extend(self.update_arrived(device, &a.agent_version));
-                for r in &a.unacked {
-                    let ack = self.to_ack.entry(device).or_default();
-                    if !ack.contains(&r.command_id) {
-                        ack.push(r.command_id);
-                    }
-                    lines.extend(self.late_result(device, r, now_ms)?);
-                }
+                let lines = self.accept_hello(device, &a, now_ms)?;
                 self.push_relay(dial, &a, now_ms)?;
                 let said = probe.unwrap_or_else(|| describe(&name, &a.result));
                 (Ok(a.result), lines, said)
@@ -145,25 +125,7 @@ impl Bot {
             self.open_power.remove(&dial.command_id);
             self.op_messages.remove(&dial.command_id);
         }
-        let text = match &result {
-            Err(_) if self.is_web_grant(dial.op) => {
-                self.web_events.push(WebEvent::Failed(device, text));
-                String::new()
-            }
-            Ok(r) if matches!(r.op, Op::DesktopGrant(_) | Op::DesktopStop) => {
-                self.desktop_answer(dial, r).unwrap_or(text)
-            }
-            Ok(r) if r.op == Op::RotateKey => match &r.state {
-                OpState::KeyRotated { rotation } => self
-                    .key_rotated(device, rotation, r.seq, now_ms)?
-                    .unwrap_or(text),
-                _ => {
-                    self.rotations.remove(&dial.command_id);
-                    text
-                }
-            },
-            _ => text,
-        };
+        let text = self.reply_for_op(dial, &result, text, now_ms)?;
         let started = match &result {
             Ok(r) => matches!(r.state, OpState::Completed { .. }),
             Err(_) => no_result,
@@ -181,19 +143,7 @@ impl Bot {
             return Ok(lines.join("\n\n"));
         }
         if let (Op::Update(version), true) = (dial.op, started) {
-            self.updates.insert(
-                device,
-                PendingUpdate {
-                    version,
-                    chat_id: dial.chat_id,
-                    next_check: now_ms + UPDATE_CHECK_MS,
-                    give_up: now_ms + UPDATE_WAIT_MS,
-                    checking: false,
-                },
-            );
-            lines.push(format!(
-                "I check the version of {name} every few minutes and tell you when it runs {version}."
-            ));
+            lines.push(self.watch_update(dial, &name, version, now_ms));
         }
         self.last.insert(
             device,
@@ -218,6 +168,94 @@ impl Bot {
             lines.insert(1, path.to_owned());
         }
         Ok(lines.join("\n\n"))
+    }
+
+    /// What the device's `Hello` in an answer says: its version and display for the registry, a
+    /// finished update, and results it kept, which the next dial acknowledges. Returns the notes.
+    fn accept_hello(
+        &mut self,
+        device: DeviceId,
+        a: &dial::Answer,
+        now_ms: u64,
+    ) -> Result<Vec<String>, BotError> {
+        self.state
+            .registry
+            .accept_hello(device, a.seq, &a.agent_version);
+        if let Some(info) = &a.display
+            && self
+                .state
+                .registry
+                .accept_display(device, a.seq, info.clone(), now_ms)
+        {
+            // A cache like the rest of the registry, saved so "seen" survives a restart.
+            self.state.save(&self.paths)?;
+        }
+        let mut lines = Vec::new();
+        lines.extend(self.update_arrived(device, &a.agent_version));
+        for r in &a.unacked {
+            let ack = self.to_ack.entry(device).or_default();
+            if !ack.contains(&r.command_id) {
+                ack.push(r.command_id);
+            }
+            lines.extend(self.late_result(device, r, now_ms)?);
+        }
+        Ok(lines)
+    }
+
+    /// The reply for operations whose result does more than a text: a failed Mini App screen
+    /// grant goes to the page (empty reply), a desktop answer carries the viewer link, and a key
+    /// rotation changes the device key. Other results keep `text`.
+    fn reply_for_op(
+        &mut self,
+        dial: &Dial,
+        result: &Result<OpResult, String>,
+        text: String,
+        now_ms: u64,
+    ) -> Result<String, BotError> {
+        let device = dial.target.device_id;
+        Ok(match result {
+            Err(_) if self.is_web_grant(dial.op) => {
+                self.web_events.push(WebEvent::Failed(device, text));
+                String::new()
+            }
+            Ok(r) if matches!(r.op, Op::DesktopGrant(_) | Op::DesktopStop) => {
+                self.desktop_answer(dial, r).unwrap_or(text)
+            }
+            Ok(r) if r.op == Op::RotateKey => match &r.state {
+                OpState::KeyRotated { rotation } => self
+                    .key_rotated(device, rotation, r.seq, now_ms)?
+                    .unwrap_or(text),
+                _ => {
+                    self.rotations.remove(&dial.command_id);
+                    text
+                }
+            },
+            _ => text,
+        })
+    }
+
+    /// An update started: check the device's version until it runs `version` (ADR 0024).
+    /// Returns the note for the owner.
+    fn watch_update(
+        &mut self,
+        dial: &Dial,
+        name: &str,
+        version: devicemesh_release::Version,
+        now_ms: u64,
+    ) -> String {
+        self.updates.insert(
+            dial.target.device_id,
+            PendingUpdate {
+                version,
+                chat_id: dial.chat_id,
+                next_check: now_ms + UPDATE_CHECK_MS,
+                give_up: now_ms + UPDATE_WAIT_MS,
+                checking: false,
+            },
+        );
+        format!(
+            "I check the version of {name} every few minutes and tell you when it runs {version}."
+        )
     }
 
     /// Menu messages that a finished dial redraws, for the caller to edit.
