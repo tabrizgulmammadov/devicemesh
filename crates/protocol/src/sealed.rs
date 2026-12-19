@@ -74,12 +74,13 @@ impl Envelope {
         Ok(armor(&header))
     }
 
-    /// Read a mail body: a sealed envelope, opened with whichever of `controllers` it names,
-    /// or a plain armored envelope from an agent older than ADR 0023.
+    /// Read a mail body: a sealed envelope, opened with whichever of `controllers` it names.
+    /// A plain armored envelope is refused: every released agent (0.1.0 on) seals its mail
+    /// (ADR 0023), so a plain body is not from one (audit N4).
     /// The caller still verifies the envelope's signature.
     pub fn from_mail(text: &str, controllers: &[&SigningKey]) -> Result<Self, Error> {
         let Some(begin) = text.find(SEALED_BEGIN) else {
-            return Self::from_armor(text);
+            return Err(Error::Malformed("the mail body is not sealed".into()));
         };
         let start = begin + SEALED_BEGIN.len();
         let len = text[start..]

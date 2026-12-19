@@ -25,6 +25,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ### Security
 
+- Mail: the bot no longer reads event mail whose body is not sealed to the controller key. Every
+  released agent seals its mail (ADR 0023), so the plain form was only a way to put unencrypted
+  bodies in the mailbox (audit N4).
+
 - Live Mini App (ADR 0035): the bot now serves the Mini App page itself, from files built into
   the signed program, at `https://NAME.TAILNET.ts.net/app/`, and the chat menu button opens that
   page. Before, the page that opens screen sessions came from GitHub Pages, so whoever could

@@ -592,11 +592,11 @@ fn a_changed_sealed_body_is_refused_and_plain_mail_still_reads() {
         Envelope::from_mail(&changed, &[&controller]),
         Err(Error::Sealed)
     );
-    assert_eq!(
-        Envelope::from_mail(&env.to_armor(), &[&controller]).unwrap(),
-        env,
-        "an agent older than ADR 0023"
-    );
+    // A plain body is refused: every released agent seals (audit N4).
+    assert!(matches!(
+        Envelope::from_mail(&env.to_armor(), &[&controller]),
+        Err(Error::Malformed(_))
+    ));
     assert_ne!(
         env.to_sealed_armor(&controller.verifying_key()).unwrap(),
         text,

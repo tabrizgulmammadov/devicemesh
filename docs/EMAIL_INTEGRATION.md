@@ -65,7 +65,7 @@ AQ3x...
 -----END DEVICEMESH SEALED-----
 ```
 
-The decoded bytes are `0x01`, the controller Ed25519 public key (32 bytes), an ephemeral X25519 key (32 bytes), then the AES-256-GCM ciphertext and tag of the envelope JSON. ADR 0023 has the key derivation. The bot also reads the older plain form, the envelope JSON as base64url between `-----BEGIN DEVICEMESH ENVELOPE-----` and `-----END DEVICEMESH ENVELOPE-----`.
+The decoded bytes are `0x01`, the controller Ed25519 public key (32 bytes), an ephemeral X25519 key (32 bytes), then the AES-256-GCM ciphertext and tag of the envelope JSON. ADR 0023 has the key derivation. The bot refuses the older plain form (the envelope JSON as base64url between `-----BEGIN DEVICEMESH ENVELOPE-----` and `-----END DEVICEMESH ENVELOPE-----`): every released agent seals its mail (audit N4, 2026-12-19).
 
 Headers and the subject are hints for search and for the owner's view. The bot trusts only the verified envelope. If the `X-DeviceMesh-Device-ID` header names another device than a verified event, the event still counts (only that device's key signed it, about itself), and the bot sends the owner a security note. The header is compared only after verification, so forged mail cannot make the bot send notes.
 
