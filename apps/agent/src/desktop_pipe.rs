@@ -24,10 +24,53 @@ pub const MAX_HANDSHAKES: usize = 32;
 /// Runs a program with arguments and returns its standard output. Tests give a fake.
 pub type Run = Arc<dyn Fn(&str, &[&str]) -> Result<String, String> + Send + Sync>;
 
-/// Run an OS command (like `shutdown.exe` in ADR 0015). Fails when it does not exit with 0.
+/// Where each OS command that the agent runs here may be, in order (audit O5): never a `PATH`
+/// lookup. `loginctl` is `/usr/bin` on merged-`/usr` systems (Debian 12, Ubuntu, Fedora, Arch,
+/// openSUSE) and `/bin` on older Debian; NixOS has it under `/run/current-system/sw/bin`.
+/// macOS has `stat`, `id` and `who` in `/usr/bin`.
+pub fn program_candidates(name: &str) -> &'static [&'static str] {
+    match name {
+        "loginctl" => &[
+            "/usr/bin/loginctl",
+            "/bin/loginctl",
+            "/run/current-system/sw/bin/loginctl",
+        ],
+        "stat" => &["/usr/bin/stat"],
+        "id" => &["/usr/bin/id"],
+        "who" => &["/usr/bin/who"],
+        _ => &[],
+    }
+}
+
+/// The first candidate of `name` that `trusted` accepts. `None`: the command is not run.
+pub fn pick_program(name: &str, trusted: impl Fn(&str) -> bool) -> Option<&'static str> {
+    program_candidates(name)
+        .iter()
+        .copied()
+        .find(|p| trusted(p))
+}
+
+/// A regular file owned by root that only root may change.
+#[cfg(unix)]
+fn root_owned_program(path: &str) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.uid() == 0 && m.mode() & 0o022 == 0)
+}
+
+#[cfg(not(unix))]
+fn root_owned_program(_path: &str) -> bool {
+    false
+}
+
+/// Run an OS command (like `shutdown.exe` in ADR 0015) by its absolute path from
+/// [`program_candidates`]. Fails when it is not found there or does not exit with 0.
 pub fn run_command(program: &str, args: &[&str]) -> Result<String, String> {
-    let out = std::process::Command::new(program)
+    let path = pick_program(program, root_owned_program)
+        .ok_or_else(|| format!("{program}: not found in {:?}", program_candidates(program)))?;
+    let out = std::process::Command::new(path)
         .args(args)
+        .env_clear()
+        .env("LC_ALL", "C")
         .output()
         .map_err(|e| format!("{program}: {e}"))?;
     if !out.status.success() {
@@ -940,6 +983,53 @@ mod server {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// Audit O5: commands come from fixed absolute paths, never from `PATH`.
+    #[test]
+    fn commands_run_from_fixed_absolute_paths_only() {
+        for name in ["loginctl", "stat", "id", "who"] {
+            let all = program_candidates(name);
+            assert!(!all.is_empty(), "{name}");
+            assert!(all.iter().all(|p| p.starts_with('/') && p.ends_with(name)));
+        }
+        assert!(program_candidates("sh").is_empty());
+        assert_eq!(pick_program("sh", |_| true), None);
+        // The first trusted candidate wins; none trusted: nothing runs.
+        assert_eq!(
+            pick_program("loginctl", |_| true),
+            Some("/usr/bin/loginctl")
+        );
+        assert_eq!(
+            pick_program("loginctl", |p| p == "/bin/loginctl"),
+            Some("/bin/loginctl")
+        );
+        assert_eq!(pick_program("loginctl", |_| false), None);
+        assert!(run_command("definitely-not-a-devicemesh-tool", &[]).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_must_be_roots_and_not_writable_by_others() {
+        // On every Unix test host `/usr/bin/id` or `/bin/sh` is root's and 0755.
+        assert!(root_owned_program("/bin/sh") || root_owned_program("/usr/bin/id"));
+        assert!(!root_owned_program("/nonexistent/loginctl"));
+        assert!(!root_owned_program("/tmp"));
+        let dir = std::env::temp_dir().join(format!("dm-o5-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mine = dir.join("loginctl");
+        std::fs::write(&mine, "#!/bin/sh\n").unwrap();
+        let owned_by_root = {
+            use std::os::unix::fs::MetadataExt;
+            std::fs::metadata(&mine).unwrap().uid() == 0
+        };
+        if owned_by_root {
+            // Root in CI: a group-writable file is still refused.
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&mine, std::fs::Permissions::from_mode(0o775)).unwrap();
+        }
+        assert!(!root_owned_program(mine.to_str().unwrap()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// `loginctl list-sessions --no-legend` of systemd 256 (with STATE, IDLE columns).
     const LIST_256: &str = "      2 1000 tabriz seat0 tty2 active no  -
