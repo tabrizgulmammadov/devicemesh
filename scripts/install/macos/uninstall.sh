@@ -15,7 +15,7 @@ rm -rf /var/run/devicemesh
 console=$(stat -f %u /dev/console 2>/dev/null || echo 0)
 [ "$console" = 0 ] || launchctl bootout "gui/$console/devicemesh.desktop" 2>/dev/null || true
 # -f: the process name is cut to 16 characters, so match the program path.
-pkill -f '^/usr/local/bin/devicemesh-desktop( |$)' 2>/dev/null || true
+pkill -f '^(/usr/local/bin|/Library/Application Support/DeviceMesh/bin)/devicemesh-desktop( |$)' 2>/dev/null || true
 rm -rf "/Library/Application Support/DeviceMesh/update"
 rm -f /Library/LaunchDaemons/$label.plist /Library/LaunchDaemons/devicemesh.update.plist \
     /Library/LaunchDaemons/devicemesh.rundir.plist /etc/sudoers.d/devicemesh \
@@ -25,8 +25,10 @@ rm -f /Library/LaunchDaemons/$label.plist /Library/LaunchDaemons/devicemesh.upda
 rm -rf /usr/local/share/devicemesh /usr/local/share/doc/devicemesh-agent "/Applications/DeviceMesh Viewer.app"
 # The root-only folder (security audit O2): the agent's files; the bot's program stays if it is there.
 bindir="/Library/Application Support/DeviceMesh/bin"
-rm -f "$bindir/devicemesh-agent" "$bindir/devicemesh-pair" "$bindir/devicemesh-remote-desktop" \
+rm -f "$bindir/devicemesh-agent" "$bindir/devicemesh-desktop" "$bindir/devicemesh-pair" "$bindir/devicemesh-remote-desktop" \
     "$bindir/devicemesh-uninstall" "$bindir/devicemesh.agent.plist"
 rmdir "$bindir" 2>/dev/null || true
+# The key that signs the desktop helper on this Mac (ADR 0037).
+rm -rf "/Library/Application Support/DeviceMesh/signing"
 pkgutil --forget io.github.tabrizgulmammadov.devicemesh.agent >/dev/null 2>&1 || true
 echo "devicemesh-agent removed. The device identity stays in $data; revoke the device in Telegram before you delete it."

@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ### Fixed
 
+- macOS: the desktop helper keeps its Screen Recording and Accessibility permissions across updates.
+  The installer signs it with a key made on the Mac, the same each time, and the helper moved to
+  `/Library/Application Support/DeviceMesh/bin` (ADR 0037). Turn the two permissions on once more
+  after this update.
 - Mini App screen: H.264 goes to the browser's decoder with its avcC description and
   length-prefixed frames, which Safari needs. A decoder that shows no picture within 4 seconds
   gives way to JPEG. On a Mac, no picture after 10 seconds shows the Screen Recording hint.

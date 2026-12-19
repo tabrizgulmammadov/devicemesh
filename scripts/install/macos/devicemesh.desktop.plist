@@ -12,7 +12,7 @@
     <string>devicemesh.desktop</string>
     <key>ProgramArguments</key>
     <array>
-        <string>/usr/local/bin/devicemesh-desktop</string>
+        <string>/Library/Application Support/DeviceMesh/bin/devicemesh-desktop</string>
     </array>
     <key>LimitLoadToSessionType</key>
     <array>

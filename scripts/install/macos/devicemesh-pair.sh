@@ -156,7 +156,7 @@ wait_mail tail -n +$((seen + 1)) "$log"
 # capture and input, so open the page where they do it.
 if sudo -u $user cat "$data/config.toml" 2>/dev/null | grep -Eq '^[[:space:]]*remote_desktop[[:space:]]*=[[:space:]]*true'; then
     echo "Remote desktop: in System Settings > Privacy & Security, turn on devicemesh-desktop under"
-    echo "Screen Recording and under Accessibility (add /usr/local/bin/devicemesh-desktop with + if it is missing)."
+    echo "Screen Recording and under Accessibility (add /Library/Application Support/DeviceMesh/bin/devicemesh-desktop with + if it is missing)."
     if [ -n "${SUDO_USER:-}" ]; then
         sudo -u "$SUDO_USER" open "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture" 2>/dev/null || true
     fi

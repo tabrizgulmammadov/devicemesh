@@ -42,13 +42,18 @@ take() { # FROM NAME
     fi
     [ -f "$bindir/$2" ] || fail "$bindir/$2 is missing."
 }
-for name in devicemesh-agent devicemesh-pair devicemesh-remote-desktop devicemesh-uninstall; do
+for name in devicemesh-agent devicemesh-desktop devicemesh-pair devicemesh-remote-desktop devicemesh-uninstall; do
     take "/usr/local/bin/$name" $name
     ln -sfh "$bindir/$name" "/usr/local/bin/$name"
 done
 take /usr/local/share/devicemesh/devicemesh.agent.plist devicemesh.agent.plist
 chmod 0644 "$bindir/devicemesh.agent.plist"
 ln -sfh "$bindir/devicemesh.agent.plist" /usr/local/share/devicemesh/devicemesh.agent.plist
+
+# The desktop helper keeps its Screen Recording and Accessibility permissions across updates only with the
+# same signature each time (ADR 0037). Without it the helper still runs, signed ad hoc as before.
+sh "$here/sign-helper.sh" "$bindir/devicemesh-desktop" ||
+    echo "Could not sign devicemesh-desktop with this Mac's key; turn its permissions on again after each update." >&2
 
 if [ -f $plist ]; then
     install -m 0644 -o root -g wheel "$bindir/devicemesh.agent.plist" $plist
