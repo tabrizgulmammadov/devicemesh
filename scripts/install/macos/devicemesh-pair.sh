@@ -130,7 +130,10 @@ if [ ! -e "$data/secret" ]; then
         --alias "$alias" --mail "$mail" --smtp "$smtp" || fail "Pairing failed. Run devicemesh-pair again with a new code."
     password=""
 fi
-chown -R $user:$user "$data"
+# Files written by root (pair) go to the service user on every run. Only root-owned folders and
+# single-link files: a hard link that the agent account made to a system file stays as it is
+# (T27; macOS has no protected_hardlinks). -h changes a symbolic link itself, never its target.
+find "$data" -user root \( -type d -o -type f -links 1 \) -exec chown -h $user:$user {} +
 choose_remote_desktop
 
 # A plist in /Library/LaunchDaemons starts at every boot, so it goes there only after pairing.
