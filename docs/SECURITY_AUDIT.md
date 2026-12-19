@@ -362,3 +362,20 @@ Other points:
 - The input is the helper's own capture, scaled; the output goes to the agent like the tiles. Nothing from the network reaches this crate.
 - Checked: `cargo clippy -p devicemesh-winvideo -p devicemesh-desktop --target x86_64-pc-windows-gnu -D warnings` on Linux; the conversion and scan tests on Linux; `tests/encode.rs` on the `windows-latest` CI runner, which skips with a message where the runner has no Media Foundation.
 - Not checked: a real PC, hardware encoders (not used: the software encoder is synchronous and present on every Windows with Media Foundation), and the frames in Telegram.
+
+## Review: OpenH264 on Linux (2026-12-19)
+
+H.264 in the Linux desktop helpers (ADR 0035) with Cisco's OpenH264 binary, loaded at run time through the `openh264` and `openh264-sys2` crates 0.9.10 (`libloading` feature only). No new `unsafe` in DeviceMesh: the helper keeps `unsafe_code = "forbid"`, and the FFI is the crates' own. A new download: `devicemesh-openh264` fetches the binary from Cisco as root.
+
+| Point | Review |
+|-------|--------|
+| Which file is loaded | Only `/usr/lib/devicemesh/libopenh264.so.8`, an absolute path, so `dlopen` searches nothing (no `LD_LIBRARY_PATH`, no `RPATH`, no working folder). The helper runs as the signed-in user; before loading it refuses a link, and a file or any folder above it that is not root's or that group or others can write. The crate then reads the file, compares its SHA-256 with its list of Cisco binaries and loads it only on a match. The check and the load read the file twice; only root can change it between them. |
+| What the library can do | It runs in the helper's process with the user's rights, like any library. Its trust rests on Cisco's build and the pinned hash, not on a signature: Cisco publishes signed MD5 files, not SHA-256. The hash values in `devicemesh-openh264.sh` are those of `openh264-sys2` 0.9.10 (`src/blobs/hashes-2.6.0.txt`); CI downloads from Cisco and fails on a mismatch. |
+| The crates' `unsafe` | `libloading::Library::new` and symbol lookups (bindgen output); `EncoderRawAPI` calls the encoder's vtable, checked for null entries; `EncodeFrame` gets the three I420 planes from `YUVSlices`, which asserts their lengths against the size and strides (the helper's own conversion makes them exactly that size, and a short BGRA frame is an error before that); `Layer::nal_unit` trusts OpenH264's NAL lengths inside its own buffer, copied out at once by `to_vec`. `Encoder` is marked `Send`; the helper uses each encoder on the stream thread only. |
+| Input and output | The input is the helper's own capture, scaled; the output goes to the agent like the tiles. Nothing from the network reaches the encoder. |
+| The download | Root, only on the person's yes (`devicemesh-pair`, `devicemesh-openh264 on`) and on package updates where the file is already there (`refresh`). HTTPS only (`curl --proto =https --tlsv1.2`), the unpacked file is compared with the pinned SHA-256 for this CPU before it is renamed into place, so a wrong or cut file is never loaded and never replaces a good one. The temporary file is made with `mktemp` in the root-owned target folder; mode 0644, `root:root`. `off` and package removal delete it. |
+
+Other points:
+
+- Checked: `cargo clippy` with and without the `wayland` feature, Windows and macOS cross clippy, `cargo deny check`; the owner check, the colour conversion and the Annex B scan as unit tests; `apps/desktop-helper/tests/openh264.rs` with Cisco's binary on the Linux CI runner; `scripts/install/linux/test-devicemesh-openh264.sh` (wrong hash, not bzip2, right file); a real `devicemesh-openh264 on` and removal in the release workflow's package test on amd64 and arm64. Locally the same encoder settings were run against OpenH264 built from source (the crate's `source` feature, outside the repository): IDR with SPS and PPS, profile 66, Annex B, no frame delay, an IDR on request.
+- Not checked: a real Linux desktop with the frames in Telegram.

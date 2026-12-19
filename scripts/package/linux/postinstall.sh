@@ -20,4 +20,9 @@ fi
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then
     gtk-update-icon-cache -q -t /usr/share/icons/hicolor || true
 fi
+# H.264 on Linux (ADR 0035): only where the person turned OpenH264 on, an older file is replaced by the
+# version this package pins. A failed download leaves the old one and does not fail the install.
+if [ -e /usr/lib/devicemesh/libopenh264.so.8 ]; then
+    /usr/bin/devicemesh-openh264 refresh || true
+fi
 [ -e $data/secret ] || echo "Next step: sudo devicemesh-pair --alias NAME --mail ADDRESS --smtp HOST:PORT"

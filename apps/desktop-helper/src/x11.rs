@@ -45,6 +45,17 @@ impl Backend for X11 {
     fn input(&self) -> Result<Box<dyn InputSink>, String> {
         Ok(Box::new(X11Input::connect(None)?))
     }
+
+    /// H.264 with Cisco's OpenH264, when it is installed (ADR 0035).
+    #[cfg(target_os = "linux")]
+    fn video(&self) -> Option<Box<dyn crate::video::VideoMaker>> {
+        crate::video::native()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn encodes_video(&self) -> bool {
+        crate::video::linux::available()
+    }
 }
 
 struct Display {

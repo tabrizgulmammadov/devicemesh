@@ -38,3 +38,4 @@ Use the `adr` skill to add a record. Only the owner changes a status to `Accepte
 | [0032](0032-relay-on-the-bot-host.md) | A relay on the bot host, given to each device at pairing | Accepted |
 | [0033](0033-jpeg-encoder-ijg.md) | jpeg-encoder for the Mini App screen, with the IJG license | Accepted |
 | [0034](0034-h264-video-from-the-device.md) | H.264 video from the device for the Mini App screen | Accepted |
+| [0035](0035-h264-on-linux-with-cisco-openh264.md) | H.264 on Linux with Cisco's OpenH264 binary | Accepted |

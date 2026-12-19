@@ -4,6 +4,9 @@
 # starts at sign-in only when the agent's helper socket exists (devicemesh-desktop-autostart.sh).
 # Wayland sessions (ADR 0028): the portal program devicemesh-desktop-wayland is in the package too. It is the
 # only program here that links a library at link time (libpipewire-0.3.so.0); see recommends below.
+# H.264 on Linux (ADR 0035): devicemesh-openh264 downloads Cisco's OpenH264 to /usr/lib/devicemesh, a file
+# the package does not own; postinstall refreshes it, postremove deletes it. It needs curl and bzip2, which
+# are recommended: without them only that download fails.
 name: devicemesh-agent
 arch: ${NFPM_ARCH}
 version: ${VERSION}
@@ -31,13 +34,14 @@ overrides:
     # workflow fails when a program links anything else. Ubuntu 24.04 has libpipewire-0.3-0t64, which provides
     # libpipewire-0.3-0, the name of older releases (those not verified).
     recommends: [libx11-6, libx11-xcb1, libxcursor1, libxi6, libxkbcommon-x11-0, libfontconfig1,
-                 "libpipewire-0.3-0t64 | libpipewire-0.3-0", xdg-desktop-portal]
+                 "libpipewire-0.3-0t64 | libpipewire-0.3-0", xdg-desktop-portal, curl, bzip2]
     suggests: [libegl1, libgl1]
   rpm:
     # util-linux: runuser for devicemesh-remote-desktop (Debian has it as an essential package).
     depends: [systemd, "polkit >= 121", shadow-utils, util-linux]
     # pipewire-libs: libpipewire-0.3.so.0 on Fedora (Wayland program, as for the .deb above).
-    recommends: [libX11, libX11-xcb, libXcursor, libXi, libxkbcommon-x11, fontconfig, pipewire-libs, xdg-desktop-portal]
+    recommends: [libX11, libX11-xcb, libXcursor, libXi, libxkbcommon-x11, fontconfig, pipewire-libs, xdg-desktop-portal,
+                 curl, bzip2]
     suggests: [libglvnd-egl, libglvnd-glx]
 
 contents:
@@ -58,6 +62,11 @@ contents:
     file_info: {mode: 0755}
   - src: scripts/install/linux/devicemesh-remote-desktop.sh
     dst: /usr/bin/devicemesh-remote-desktop
+    file_info: {mode: 0755}
+  # H.264 on Linux (ADR 0035): the script that downloads Cisco's OpenH264 binary from Cisco on this computer
+  # when the person says yes. The binary itself is never in the package.
+  - src: scripts/install/linux/devicemesh-openh264.sh
+    dst: /usr/bin/devicemesh-openh264
     file_info: {mode: 0755}
   - src: target/pkg/devicemesh-agent.service
     dst: /usr/lib/systemd/system/devicemesh-agent.service
@@ -92,6 +101,10 @@ contents:
     file_info: {mode: 0644}
   - src: target/pkg/THIRD_PARTY_LICENSES.txt
     dst: /usr/share/doc/devicemesh-agent/THIRD_PARTY_LICENSES.txt
+    file_info: {mode: 0644}
+  # Cisco's binary licence, which must be shown where licensing information is (ADR 0035).
+  - src: scripts/package/linux/OPENH264_BINARY_LICENSE.txt
+    dst: /usr/share/doc/devicemesh-agent/OPENH264_BINARY_LICENSE.txt
     file_info: {mode: 0644}
   - src: scripts/package/linux/README
     dst: /usr/share/doc/devicemesh-agent/README
