@@ -18,6 +18,7 @@ use devicemesh_protocol::{
     MAX_TARGETS, SessionKind, Target, ToAgent, ToHelper, ToViewer, Uuid, ViewerKey,
 };
 use std::future::Future;
+use std::ops::ControlFlow;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -349,7 +350,7 @@ impl Desktop {
             return Outcome::end(EndReason::HelperGone);
         };
         let consent = self.consent;
-        let mut targets = list(helpers.as_ref());
+        let targets = list(helpers.as_ref());
         let Some((session, monitor)) = default_target(&startable(&targets, consent)) else {
             // Only the sign-in screen is there, and the device asks before each session.
             if default_target(&targets).is_some() {
@@ -360,15 +361,19 @@ impl Desktop {
         if send_targets(to_viewer, &targets).await.is_err() {
             return Outcome::default();
         }
-        let Some(mut stream) =
-            Stream::start(helpers.as_ref(), &grant, consent, session, monitor).await
+        let Some(stream) = Stream::start(helpers.as_ref(), &grant, consent, session, monitor).await
         else {
             return Outcome::end(EndReason::HelperGone);
         };
+        let mut relay = Relay {
+            helpers: helpers.as_ref(),
+            grant,
+            consent,
+            targets,
+            stream,
+            wants: None,
+        };
         let mut from_viewer = Bodies::new(from_viewer);
-        // ADR 0034: the viewer's `Video` request, once it sent one. Only such a viewer gets
-        // `Video` and `InputBlocked`; the native viewer and older bots never ask.
-        let mut wants: Option<u16> = None;
         let mut stop = self.stop.subscribe();
         stop.mark_unchanged();
         let idle = tokio::time::sleep(IDLE);
@@ -383,22 +388,10 @@ impl Desktop {
                 () = &mut idle => return Outcome::end(EndReason::Idle),
                 _ = poll.tick() => Event::Poll,
                 body = from_viewer.next() => Event::Viewer(body),
-                body = stream.from_helper.next() => Event::Helper(body),
+                body = relay.stream.from_helper.next() => Event::Helper(body),
             };
-            match event {
-                Event::Poll => {
-                    let now = list(helpers.as_ref());
-                    // The streamed session turned into the sign-in screen (the user signed out).
-                    if needs_allow(&now, stream.session, consent) {
-                        return Outcome::end(EndReason::SignInNotAllowed);
-                    }
-                    if now != targets {
-                        targets = now;
-                        if send_targets(to_viewer, &targets).await.is_err() {
-                            return Outcome::default();
-                        }
-                    }
-                }
+            let flow = match event {
+                Event::Poll => relay.poll(to_viewer).await,
                 Event::Viewer(body) => {
                     let body = match body {
                         Ok(Some(body)) => body,
@@ -409,103 +402,159 @@ impl Desktop {
                         return Outcome::error("bad message from the viewer");
                     };
                     idle.as_mut().reset(tokio::time::Instant::now() + IDLE);
-                    match msg {
-                        ToAgent::Hello { .. } => {
-                            return Outcome::error("second Hello from the viewer");
-                        }
-                        // Not input: allowed in view mode too (ADR 0034).
-                        ToAgent::Video { width } => {
-                            wants = Some(width);
-                            // Width 0 too: a helper that encodes goes back to tiles.
-                            if helpers.video(stream.session)
-                                && write_body(&mut stream.to_helper, &body).await.is_err()
-                            {
-                                return Outcome::end(EndReason::HelperGone);
-                            }
-                        }
-                        // Not input: allowed in view mode too (ADR 0027, Decision 6).
-                        ToAgent::Select { session, monitor } => {
-                            targets = list(helpers.as_ref());
-                            if !has_target(&targets, session, monitor) {
-                                if send_targets(to_viewer, &targets).await.is_err() {
-                                    return Outcome::default();
-                                }
-                            } else if needs_allow(&targets, session, consent) {
-                                return Outcome::end(EndReason::SignInNotAllowed);
-                            } else if session == stream.session {
-                                let body = ToHelper::Monitor { id: monitor }.encode();
-                                if write_body(&mut stream.to_helper, &body).await.is_err() {
-                                    return Outcome::end(EndReason::HelperGone);
-                                }
-                            } else {
-                                match Stream::start(
-                                    helpers.as_ref(),
-                                    &grant,
-                                    consent,
-                                    session,
-                                    monitor,
-                                )
-                                .await
-                                {
-                                    // The old stream closes here, after the new one started.
-                                    Some(mut next) => {
-                                        let want = ToAgent::Video {
-                                            width: wants.unwrap_or(0),
-                                        };
-                                        if wants.is_some()
-                                            && helpers.video(next.session)
-                                            && write_body(&mut next.to_helper, &want.encode())
-                                                .await
-                                                .is_err()
-                                        {
-                                            return Outcome::end(EndReason::HelperGone);
-                                        }
-                                        stream = next;
-                                    }
-                                    None => {
-                                        targets = list(helpers.as_ref());
-                                        if send_targets(to_viewer, &targets).await.is_err() {
-                                            return Outcome::default();
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        _ => {
-                            if !grant.mode.allows_input() {
-                                continue;
-                            }
-                            if write_body(&mut stream.to_helper, &body).await.is_err() {
-                                return Outcome::end(EndReason::HelperGone);
-                            }
-                        }
-                    }
+                    relay.viewer_message(msg, &body, to_viewer).await
                 }
-                Event::Helper(body) => {
-                    let body = match body {
-                        Ok(Some(body)) => body,
-                        Ok(None) | Err(_) => return Outcome::end(EndReason::HelperGone),
-                    };
-                    match ToViewer::decode(&body) {
-                        // The person at the device pressed Stop, or denied the prompt.
-                        Ok(ToViewer::End(reason)) => return Outcome::end(reason),
-                        // The agent alone says which targets there are.
-                        Ok(ToViewer::Targets(_)) => continue,
-                        Ok(ToViewer::Screen { .. } | ToViewer::Frame { .. }) => {}
-                        // Only for a viewer that reads them (ADR 0034).
-                        Ok(ToViewer::Video { .. } | ToViewer::InputBlocked) => {
-                            if wants.is_none() {
-                                continue;
-                            }
-                        }
-                        Err(_) => return Outcome::end(EndReason::HelperGone),
-                    }
-                    if write_body(to_viewer, &body).await.is_err() {
-                        return Outcome::default();
-                    }
-                }
+                Event::Helper(body) => relay.helper_message(body, to_viewer).await,
+            };
+            if let ControlFlow::Break(outcome) = flow {
+                return outcome;
             }
         }
+    }
+}
+
+/// One running session between a viewer and the helpers. Each method handles one event of the
+/// relay loop; `Break` ends the session with its outcome.
+struct Relay<'a> {
+    helpers: &'a dyn Helpers,
+    grant: DesktopGrant,
+    consent: Consent,
+    /// The targets the viewer got last.
+    targets: Vec<Target>,
+    stream: Stream,
+    /// ADR 0034: the viewer's `Video` request, once it sent one. Only such a viewer gets
+    /// `Video` and `InputBlocked`; the native viewer and older bots never ask.
+    wants: Option<u16>,
+}
+
+impl Relay<'_> {
+    /// The targets poll: send changed targets to the viewer.
+    async fn poll(&mut self, to_viewer: &mut (impl AsyncWrite + Unpin)) -> ControlFlow<Outcome> {
+        let now = list(self.helpers);
+        // The streamed session turned into the sign-in screen (the user signed out).
+        if needs_allow(&now, self.stream.session, self.consent) {
+            return ControlFlow::Break(Outcome::end(EndReason::SignInNotAllowed));
+        }
+        if now != self.targets {
+            self.targets = now;
+            self.send_targets(to_viewer).await?;
+        }
+        ControlFlow::Continue(())
+    }
+
+    /// One message from the viewer, after `Hello`. `body` is its encoded form, passed on as is.
+    async fn viewer_message(
+        &mut self,
+        msg: ToAgent,
+        body: &[u8],
+        to_viewer: &mut (impl AsyncWrite + Unpin),
+    ) -> ControlFlow<Outcome> {
+        match msg {
+            ToAgent::Hello { .. } => {
+                ControlFlow::Break(Outcome::error("second Hello from the viewer"))
+            }
+            // Not input: allowed in view mode too (ADR 0034).
+            ToAgent::Video { width } => {
+                self.wants = Some(width);
+                // Width 0 too: a helper that encodes goes back to tiles.
+                if self.helpers.video(self.stream.session) {
+                    self.send_to_helper(body).await?;
+                }
+                ControlFlow::Continue(())
+            }
+            // Not input: allowed in view mode too (ADR 0027, Decision 6).
+            ToAgent::Select { session, monitor } => self.select(session, monitor, to_viewer).await,
+            _ if !self.grant.mode.allows_input() => ControlFlow::Continue(()),
+            _ => self.send_to_helper(body).await,
+        }
+    }
+
+    /// `Select`: another monitor of the streamed session, or another session. A target that is
+    /// gone, or a helper that does not open, sends the viewer the targets again.
+    async fn select(
+        &mut self,
+        session: u32,
+        monitor: u32,
+        to_viewer: &mut (impl AsyncWrite + Unpin),
+    ) -> ControlFlow<Outcome> {
+        self.targets = list(self.helpers);
+        if !has_target(&self.targets, session, monitor) {
+            return self.send_targets(to_viewer).await;
+        }
+        if needs_allow(&self.targets, session, self.consent) {
+            return ControlFlow::Break(Outcome::end(EndReason::SignInNotAllowed));
+        }
+        if session == self.stream.session {
+            return self
+                .send_to_helper(&ToHelper::Monitor { id: monitor }.encode())
+                .await;
+        }
+        let Some(mut next) =
+            Stream::start(self.helpers, &self.grant, self.consent, session, monitor).await
+        else {
+            self.targets = list(self.helpers);
+            return self.send_targets(to_viewer).await;
+        };
+        if let Some(width) = self.wants
+            && self.helpers.video(next.session)
+            && write_body(&mut next.to_helper, &ToAgent::Video { width }.encode())
+                .await
+                .is_err()
+        {
+            return ControlFlow::Break(Outcome::end(EndReason::HelperGone));
+        }
+        // The old stream closes here, after the new one started.
+        self.stream = next;
+        ControlFlow::Continue(())
+    }
+
+    /// One message from the helper: checked, then passed on to the viewer.
+    async fn helper_message(
+        &mut self,
+        body: std::io::Result<Option<Vec<u8>>>,
+        to_viewer: &mut (impl AsyncWrite + Unpin),
+    ) -> ControlFlow<Outcome> {
+        let Ok(Some(body)) = body else {
+            return ControlFlow::Break(Outcome::end(EndReason::HelperGone));
+        };
+        match ToViewer::decode(&body) {
+            // The person at the device pressed Stop, or denied the prompt.
+            Ok(ToViewer::End(reason)) => return ControlFlow::Break(Outcome::end(reason)),
+            // The agent alone says which targets there are.
+            Ok(ToViewer::Targets(_)) => return ControlFlow::Continue(()),
+            Ok(ToViewer::Screen { .. } | ToViewer::Frame { .. }) => {}
+            // Only for a viewer that reads them (ADR 0034).
+            Ok(ToViewer::Video { .. } | ToViewer::InputBlocked) => {
+                if self.wants.is_none() {
+                    return ControlFlow::Continue(());
+                }
+            }
+            Err(_) => return ControlFlow::Break(Outcome::end(EndReason::HelperGone)),
+        }
+        if write_body(to_viewer, &body).await.is_err() {
+            return ControlFlow::Break(Outcome::default());
+        }
+        ControlFlow::Continue(())
+    }
+
+    /// Pass one body to the streamed helper. A failed write: the helper is gone.
+    async fn send_to_helper(&mut self, body: &[u8]) -> ControlFlow<Outcome> {
+        if write_body(&mut self.stream.to_helper, body).await.is_err() {
+            return ControlFlow::Break(Outcome::end(EndReason::HelperGone));
+        }
+        ControlFlow::Continue(())
+    }
+
+    /// Send the viewer [`Relay::targets`]. A failed write: the viewer left. `&mut self`, so the
+    /// future stays `Send`: a shared reference to the helper stream is not.
+    async fn send_targets(
+        &mut self,
+        to_viewer: &mut (impl AsyncWrite + Unpin),
+    ) -> ControlFlow<Outcome> {
+        if send_targets(to_viewer, &self.targets).await.is_err() {
+            return ControlFlow::Break(Outcome::default());
+        }
+        ControlFlow::Continue(())
     }
 }
 
