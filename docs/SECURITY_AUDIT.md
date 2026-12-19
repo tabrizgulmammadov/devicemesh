@@ -254,7 +254,7 @@ Unchanged from the first review: N2 (no zeroize), N4 (plain mail fallback), N5 (
 
 | ID | Severity | Where | Problem | Status |
 |----|----------|-------|---------|--------|
-| R1 | Low | `apps/agent/src/desktop.rs`, `apps/desktop-helper/src/framing.rs`, `crates/viewer-session` `write_body` | The three copies of the desktop framing differed: only the helper's writer checked `MAX_DESKTOP_MESSAGE`; the agent's and the viewer's checked only that the length fits in a `u32`. | **Fixed (PRNUM):** every writer and reader checks the same limit. Tests `a_body_over_the_limit_is_not_written` (agent, helper) and `bodies_over_the_limit_are_neither_written_nor_read` (viewer). |
+| R1 | Low | `apps/agent/src/desktop.rs`, `apps/desktop-helper/src/framing.rs`, `crates/viewer-session` `write_body` | The three copies of the desktop framing differed: only the helper's writer checked `MAX_DESKTOP_MESSAGE`; the agent's and the viewer's checked only that the length fits in a `u32`. | **Fixed (#260):** every writer and reader checks the same limit. Tests `a_body_over_the_limit_is_not_written` (agent, helper) and `bodies_over_the_limit_are_neither_written_nor_read` (viewer). |
 
 ### Checked, no finding
 
