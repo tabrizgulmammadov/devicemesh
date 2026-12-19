@@ -752,8 +752,9 @@ pub fn run(data_dir: &Path, work: &Path) -> Result<Version, Failed> {
     let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
     let (version, file) = prepare(&inbox, work, os, arch, key, running)?;
     let failed = |e: String| Failed(Some(version), e);
-    // One request, one try: a failed swap is not repeated at the next start.
-    let _ = std::fs::remove_file(inbox.join(REQUEST));
+    // The request stays: this process runs as root or SYSTEM and never writes or deletes in the
+    // bot's folder, where the bot account could point a link or a junction at a system file
+    // (security audit S5). The bot starts the helper only right after it staged a new request.
     let program = program().map_err(failed)?;
     let old = keep_old(&program, work).map_err(failed)?;
     if let Err(e) = swap(&file, &program) {

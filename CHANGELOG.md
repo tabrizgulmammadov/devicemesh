@@ -6,6 +6,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ### Security
 
+- Update helpers (agent and bot): the helper, which runs as root or SYSTEM, no longer deletes the
+  `request` file in the service's own update folder after it read it. That folder belongs to the
+  agent or bot account, which could put a link or, on Windows, a junction there and so have a
+  system file deleted. The service starts the helper only right after it staged a new request.
+
 - Agent: the first message of a desktop connection that is not checked yet (a viewer before its
   grant, a local process on the helper socket before the OS check) may be at most 4 KiB. Before,
   anyone who could open such a connection made the agent set aside up to 4 MiB for it and hold it
