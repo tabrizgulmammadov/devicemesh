@@ -25,6 +25,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ### Security
 
+- Secrets in memory are zeroed when they go away (audit N2): the device key and mail password of
+  the agent, the controller keys, bot token and mail password of the bot, the pairing secret,
+  the keys of sealed mail and of backups, and the backup's plain bytes. New direct dependency
+  `zeroize` (Apache-2.0 OR MIT), already in the tree.
+
 - Controller key change (ADR 0019): the change that moves a device to a new controller key now
   holds for one connection and one minute, like a command: it carries the device's session nonce
   and a validity window under the old key's signature, and the agent refuses it otherwise
