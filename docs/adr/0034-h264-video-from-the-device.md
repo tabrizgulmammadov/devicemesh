@@ -41,3 +41,7 @@ Checked on 2026-12-19:
 - WebRTC from the device to the phone: the iroh relay cannot carry it, it needs STUN and a TURN relay, and its support inside Telegram's iOS web view could not be confirmed (ADR 0031 also rejected it).
 - H.264 in the bot: the bot would decode tiles and encode video on 1/8 of an OCPU, the opposite of the goal.
 - OpenH264 built from source: Cisco's patent licence covers only Cisco's own binaries.
+
+## Progress
+
+- 2026-12-19 (PR #230): the protocol, the agent, the viewer session, the bot and the page, without an encoder. The owner reported in the task chat that nothing in control mode works on the Mac; the page's input was checked correct, so the device drops it. `ToViewer::InputBlocked` (tag `0x06`) now tells the page so: the helper sends it when its input sink is not allowed (`InputSink::allowed`), the agent passes it only to a viewer that sent `ToAgent::Video` (the bot sends `width` 0 to an agent of 0.1.15 or later), and the page shows a notice with where to turn on Accessibility. Tests: protocol round trips; the agent passes `Video` and `InputBlocked` only to a viewer that asked and the request only to a helper that encodes; the hub keeps a helper that sends an unknown control message and reads `Features`; the viewer session's video log starts a reader that fell behind at a key frame; the bot test carries the notice from a real agent's helper to the page's stream; the page harness shows it as a toast.
