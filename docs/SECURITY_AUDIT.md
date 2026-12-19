@@ -227,6 +227,7 @@ backup, the Mini App page, the workflows and the history. Each fix is its own pu
 | ID | Severity | Where | Problem | Status |
 |----|----------|-------|---------|--------|
 | S1 | Medium | `apps/telegram-bot/src/live.rs` `handle` | Screen requests skip the main loop, and the endpoint checked only the `initData` signature, not that it names the owner. Any Telegram account that opens the page gets signed `initData`, so the 64-hex session token was the only check (T35 says owner `initData` is needed), and such requests used up the owner's per-minute limit (L5). | **Fixed:** `live::Owner`, set by the main loop at start and after each `/start` link; other accounts get 403 before they are counted. Test `another_account_gets_no_screen_and_does_not_use_up_the_limit`. |
+| S2 | Medium | `scripts/install/linux/devicemesh-pair.sh:112`, `scripts/install/macos/devicemesh-pair.sh:133` | The pair scripts ran `chown -R _devicemesh "$data"` as root on every run. A compromised agent account (T14) could put a hard link to a root file in its folder and get that file on the owner's next `devicemesh-pair` or `install-agent.sh` run: on macOS, which has no `protected_hardlinks`, `/private/etc/sudoers` is on the same volume, so root. T27 fixed this for the bot only. | **Fixed:** the same `find -user root ( -type d -o -type f -links 1 ) -exec chown -h` as `install-bot.sh`. Checked by hand: a hard link to a root file stays root's. |
 
 ## Review: `crates/winsession` (2026-12-14)
 

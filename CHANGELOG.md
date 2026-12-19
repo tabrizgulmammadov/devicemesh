@@ -6,6 +6,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ### Security
 
+- `devicemesh-pair` (Linux and macOS) no longer runs `chown -R` on the agent's data folder as
+  root. Like `install-bot.sh` since T27, it gives the service user only root-owned folders and
+  single-link files, so a hard link that a compromised agent account made to a system file (for
+  example `/etc/sudoers` on macOS, which has no `protected_hardlinks`) is not handed to it.
+
+### Security
+
 - Live Mini App endpoint: screen requests (`screenstream`, `screeninput`, `screenstop`) now need
   `initData` of the bound owner, as threat T35 says. Before, any Telegram account that opened the
   page had `initData` signed with the bot token and only the session token stood in the way; such
