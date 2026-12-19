@@ -675,6 +675,8 @@ jobs:
           test "$(readlink /usr/local/bin/devicemesh-desktop)" = "$helper"
           test "$(stat -f %Su:%Lp "$helper")" = root:755
           codesign --verify --strict "$helper"
+          codesign -dvv -r- "$helper" 2>&1 || true
+          grep -E 'sign-helper|devicemesh-desktop|codesign|keychain' /var/log/install.log | tail -n 30 || true
           req=$(codesign -d -r- "$helper" 2>&1 | sed -n 's/^designated => //p')
           echo "$req"
           grep -q '^identifier "io.github.tabrizgulmammadov.devicemesh.desktop" and certificate [a-z]* = H"' <<<"$req"
