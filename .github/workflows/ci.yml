@@ -35,6 +35,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch, 2026-12-14
         with:
           components: rustfmt, clippy
+      # The dependencies' build output (not the workspace crates), per OS, Rust version and Cargo.lock.
+      # Only main saves it; a pull request reads main's cache and saves none, so a pull request cannot
+      # put files into a later main run. release.yml uses no cache: release files build from scratch.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
