@@ -846,14 +846,7 @@ impl Agent {
                 let result = match inner.known.get(&cmd.command_id) {
                     // Journaled by `finish_rotation`.
                     Some(Some(r)) if switch => r.clone(),
-                    _ => {
-                        let r = self.result(&mut inner, cmd.command_id, cmd.op, state)?;
-                        inner.ops.append(&OpRecord::Done {
-                            result: Box::new(r.clone()),
-                        })?;
-                        inner.known.insert(cmd.command_id, Some(r.clone()));
-                        r
-                    }
+                    _ => self.finish(&mut inner, cmd.command_id, cmd.op, state)?,
                 };
                 let after = if switch {
                     After::Switch
@@ -863,6 +856,15 @@ impl Agent {
                 return Ok((result, after));
             }
         }
+        let (state, after) = self.run_op(&cmd, endpoint, now).await;
+        let mut inner = self.lock()?;
+        let result = self.finish(&mut inner, cmd.command_id, cmd.op, state)?;
+        Ok((result, after))
+    }
+
+    /// Run an accepted command that is neither a power operation nor a key rotation: those
+    /// have their own path in [`Agent::command`]. `After` says what follows the answer.
+    async fn run_op(&self, cmd: &Command, endpoint: &Endpoint, now: u64) -> (OpState, After) {
         let mut after = After::Nothing;
         let state = match cmd.op {
             Op::Status => ops::status(&self.alias, endpoint, &crate::display::info(&self.desktop)),
@@ -900,13 +902,24 @@ impl Agent {
                 reason: "operation outside its own path".into(),
             },
         };
-        let mut inner = self.lock()?;
-        let result = self.result(&mut inner, cmd.command_id, cmd.op, state)?;
+        (state, after)
+    }
+
+    /// Journal the final result of a command and keep it, so a repeat of the same command ID
+    /// gets the same result.
+    fn finish(
+        &self,
+        inner: &mut Inner,
+        command_id: CommandId,
+        op: Op,
+        state: OpState,
+    ) -> Result<OpResult, AgentError> {
+        let result = self.result(inner, command_id, op, state)?;
         inner.ops.append(&OpRecord::Done {
             result: Box::new(result.clone()),
         })?;
-        inner.known.insert(cmd.command_id, Some(result.clone()));
-        Ok((result, after))
+        inner.known.insert(command_id, Some(result.clone()));
+        Ok(result)
     }
 
     /// Download and check the release, then start the helper (ADR 0024).
