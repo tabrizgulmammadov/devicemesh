@@ -170,6 +170,7 @@ async fn serve(
     // A `Screen` goes before the next frame: after `Start` and after every monitor switch, also
     // when the size stays the same, because the viewer starts a new picture on it.
     let mut need_screen = true;
+    let mut blocked_told = false;
     let mut tick = tokio::time::interval(FRAME_INTERVAL);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
@@ -212,6 +213,15 @@ async fn serve(
                 }
                 if let Err(e) = apply(sink, mode, &shown, &msg) {
                     log(&format!("input: {e}"));
+                }
+                // Once, and again after input worked in between: the OS drops input (ADR 0034).
+                // The agent passes it only to a viewer that reads it.
+                if msg.is_input() && mode.allows_input() {
+                    let allowed = sink.allowed();
+                    if !allowed && !blocked_told {
+                        send(w, &ToViewer::InputBlocked).await?;
+                    }
+                    blocked_told = !allowed;
                 }
             }
             _ = tick.tick() => {

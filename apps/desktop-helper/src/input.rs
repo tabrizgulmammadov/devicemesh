@@ -13,6 +13,11 @@ pub trait InputSink {
     /// `dx` scrolls left. The same signs as the viewer (egui).
     fn wheel(&mut self, dx: i32, dy: i32) -> Result<(), String>;
     fn key(&mut self, key: Key, down: bool) -> Result<(), String>;
+    /// `false` while the OS does not let this helper send input (macOS before Accessibility is
+    /// on): the viewer is told (ADR 0034).
+    fn allowed(&mut self) -> bool {
+        true
+    }
 }
 
 /// The monitor being streamed and the size of its frames, to map viewer positions.
@@ -43,8 +48,8 @@ impl Shown {
 }
 
 /// Apply one input event. In view mode nothing happens: the agent drops input already, and the
-/// helper does too. `Hello` and `Select` are not input and are ignored. Unknown key codes are
-/// ignored.
+/// helper does too. `Hello`, `Select` and `Video` are not input and are ignored. Unknown key
+/// codes are ignored.
 pub fn apply(
     sink: &mut dyn InputSink,
     mode: DesktopMode,
@@ -65,7 +70,7 @@ pub fn apply(
             Some(key) => sink.key(key, down),
             None => Ok(()),
         },
-        ToAgent::Hello { .. } | ToAgent::Select { .. } => Ok(()),
+        ToAgent::Hello { .. } | ToAgent::Select { .. } | ToAgent::Video { .. } => Ok(()),
     }
 }
 

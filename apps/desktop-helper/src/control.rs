@@ -377,6 +377,9 @@ impl InputSink for NoInput {
     fn key(&mut self, _key: Key, _down: bool) -> Result<(), String> {
         Err(self.0.clone())
     }
+    fn allowed(&mut self) -> bool {
+        false
+    }
 }
 
 #[cfg(test)]

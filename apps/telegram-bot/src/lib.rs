@@ -843,6 +843,17 @@ impl Bot {
         std::mem::take(&mut self.redraws)
     }
 
+    /// `true` when the device last reported an agent of version `first` or later.
+    fn agent_at_least(&self, id: DeviceId, first: &str) -> bool {
+        self.state
+            .registry
+            .get(id)
+            .and_then(|d| d.agent_version.as_ref())
+            .and_then(|f| devicemesh_release::Version::parse(&f.value))
+            .zip(devicemesh_release::Version::parse(first))
+            .is_some_and(|(running, first)| running >= first)
+    }
+
     /// The note for an update that a `Hello` now shows (ADR 0024).
     fn update_arrived(&mut self, device: DeviceId, agent_version: &str) -> Option<String> {
         let running = devicemesh_release::Version::parse(agent_version)?;
@@ -1952,7 +1963,8 @@ pub enum Live {
 /// A grant to the Mini App screen that finished (ADR 0031).
 #[derive(Debug)]
 pub enum WebEvent {
-    Granted(Box<ViewerLink>),
+    /// The link, and whether the device's agent knows `ToAgent::Video` (ADR 0034).
+    Granted(Box<ViewerLink>, bool),
     Failed(DeviceId, String),
 }
 

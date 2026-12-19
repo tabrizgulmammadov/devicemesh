@@ -409,6 +409,10 @@ mod server {
             self.hub.targets()
         }
 
+        fn video(&self, session: u32) -> bool {
+            self.hub.video(session)
+        }
+
         fn displays(&self) -> Vec<DisplaySession> {
             self.hub.displays()
         }
@@ -479,6 +483,10 @@ mod server {
 
         fn displays(&self) -> Vec<DisplaySession> {
             self.0.get().map(PipeServer::displays).unwrap_or_default()
+        }
+
+        fn video(&self, session: u32) -> bool {
+            self.0.get().is_some_and(|s| s.video(session))
         }
 
         fn open(&self, session: u32) -> HelperFuture {

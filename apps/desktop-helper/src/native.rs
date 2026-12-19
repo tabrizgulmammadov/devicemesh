@@ -305,6 +305,10 @@ impl InputSink for EnigoInput {
         Ok(())
     }
 
+    fn allowed(&mut self) -> bool {
+        self.get().is_ok()
+    }
+
     fn key(&mut self, key: Key, down: bool) -> Result<(), String> {
         let Some(k) = enigo_key(key) else {
             return Err(format!("no key for {key:?} on this OS"));

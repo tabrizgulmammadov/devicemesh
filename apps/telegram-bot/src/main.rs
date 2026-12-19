@@ -771,7 +771,7 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
                 let text = bot.finish_dial(&d, result, now_ms())?;
                 for event in bot.take_web_events() {
                     match (event, web.as_ref()) {
-                        (WebEvent::Granted(link), Some(w)) => w.granted(&link),
+                        (WebEvent::Granted(link, video), Some(w)) => w.granted(&link, video),
                         (WebEvent::Failed(id, why), Some(w)) => w.failed(id, why),
                         _ => {}
                     }

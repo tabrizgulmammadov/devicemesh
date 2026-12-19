@@ -47,6 +47,11 @@ const MAX_LABEL: usize = 80;
 const S_CONNECTING: u8 = 0;
 const S_CONNECTED: u8 = 1;
 const S_ENDED: u8 = 2;
+/// A notice for the page while the session goes on (ADR 0034): shown once, the picture stays.
+const S_NOTICE: u8 = 3;
+
+/// The page's notice when the device drops input (ADR 0034).
+pub const INPUT_BLOCKED_TEXT: &str = "The device does not take the clicks and keys: its system does not let devicemesh-desktop control it. On a Mac, turn on devicemesh-desktop in System Settings > Privacy & Security > Accessibility; it works within a second, without opening the screen again.";
 
 pub struct WebScreen {
     key: SigningKey,
@@ -66,6 +71,10 @@ struct Inner {
     /// A sentence for the page when no session runs: why it failed.
     note: Option<String>,
 }
+
+/// The first agent version that knows `ToAgent::Video` (ADR 0034). The bot asks an older one
+/// for nothing new: it would end the session on the unknown tag.
+pub const VIDEO_AGENT_VERSION: &str = "0.1.15";
 
 fn bump(tx: &watch::Sender<u64>) {
     tx.send_modify(|v| *v = v.wrapping_add(1));
@@ -112,18 +121,19 @@ impl WebScreen {
     }
 
     /// The device took the grant: dial it. Ignored when the page asked for another device since.
-    pub fn granted(&self, link: &ViewerLink) {
+    /// `knows_video`: the device's agent is [`VIDEO_AGENT_VERSION`] or later.
+    pub fn granted(&self, link: &ViewerLink, knows_video: bool) {
         let mut inner = self.inner();
         if inner.device != Some(link.device_id) || inner.session.is_some() {
             return;
         }
         let tx = self.changed.clone();
-        inner.session = Some(Arc::new(Session::start(
-            &self.rt,
-            &self.key,
-            link,
-            move || bump(&tx),
-        )));
+        let session = Arc::new(Session::start(&self.rt, &self.key, link, move || bump(&tx)));
+        if knows_video {
+            // Tiles still; it says that this viewer reads `InputBlocked`.
+            session.ask_video(0);
+        }
+        inner.session = Some(session);
         drop(inner);
         bump(&self.changed);
     }
@@ -231,6 +241,7 @@ impl WebScreen {
         let mut last_version: Option<u64> = None;
         let mut last_targets = String::new();
         let mut pending_targets = false;
+        let mut told_blocked = false;
         let min_gap = Duration::from_millis(1000 / MAX_FPS);
         loop {
             if !self.token_ok(token) {
@@ -251,8 +262,9 @@ impl WebScreen {
                         Status::Connected => (S_CONNECTED, String::new()),
                         Status::Ended(e) => (S_ENDED, ended_text(&e)),
                     };
-                    let (targets, frame) = s.view(|v| {
+                    let (targets, frame, blocked) = s.view(|v| {
                         let t = targets_json(v);
+                        let blocked = v.input_blocked;
                         let f = (last_version != Some(v.screen_version)).then(|| {
                             let damage = last_version.and_then(|seen| v.changed_since(seen));
                             last_version = Some(v.screen_version);
@@ -266,8 +278,14 @@ impl WebScreen {
                                 )
                             })
                         });
-                        (t, f)
+                        (t, f, blocked)
                     });
+                    if blocked && !told_blocked {
+                        told_blocked = true;
+                        if tx.send(status(S_NOTICE, INPUT_BLOCKED_TEXT)).await.is_err() {
+                            break;
+                        }
+                    }
                     if targets != last_targets {
                         last_targets = targets;
                         pending_targets = true;

@@ -415,6 +415,10 @@ mod windows {
             self.hub.targets()
         }
 
+        fn video(&self, session: u32) -> bool {
+            self.hub.video(session)
+        }
+
         fn displays(&self) -> Vec<DisplaySession> {
             self.hub.displays()
         }

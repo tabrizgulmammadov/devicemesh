@@ -205,6 +205,19 @@ pub enum ToViewer {
     /// The sessions and monitors the viewer can pick. Sent before the first `Screen`, and again
     /// when they change.
     Targets(Vec<Target>),
+    /// One H.264 frame of the shared monitor, scaled to `width` × `height` (ADR 0034), in Annex B
+    /// with the parameter sets in front of a key frame. Only after the viewer sent
+    /// [`ToAgent::Video`]; a `Screen` with the monitor's own size comes first.
+    Video {
+        width: u16,
+        height: u16,
+        key: bool,
+        data: Vec<u8>,
+    },
+    /// The device dropped input because its OS does not let the helper send it (macOS without
+    /// Accessibility). Once per stream, and again after input worked in between. Only after
+    /// [`ToAgent::Video`].
+    InputBlocked,
 }
 
 /// Mouse buttons.
@@ -244,12 +257,23 @@ pub enum ToAgent {
         session: u32,
         monitor: u32,
     },
+    /// Send H.264 video at most `width` pixels across instead of tiles, where the device can
+    /// (ADR 0034); `width` 0 keeps tiles. Either way it says that this viewer reads
+    /// [`ToViewer::Video`] and [`ToViewer::InputBlocked`]; without it the agent sends neither.
+    /// Sent again, it asks for a key frame. Not input: it works in view mode too. Only to an agent
+    /// that knows it: an older agent ends the session on an unknown tag.
+    Video {
+        width: u16,
+    },
 }
 
 impl ToAgent {
     /// `true` for input events, which the agent drops in [`DesktopMode::View`].
     pub fn is_input(&self) -> bool {
-        !matches!(self, ToAgent::Hello { .. } | ToAgent::Select { .. })
+        !matches!(
+            self,
+            ToAgent::Hello { .. } | ToAgent::Select { .. } | ToAgent::Video { .. }
+        )
     }
 }
 
@@ -257,12 +281,17 @@ const T_SCREEN: u8 = 0x01;
 const T_FRAME: u8 = 0x02;
 const T_END: u8 = 0x03;
 const T_TARGETS: u8 = 0x04;
+const T_VIDEO: u8 = 0x05;
+const T_INPUT_BLOCKED: u8 = 0x06;
 const T_HELLO: u8 = 0x10;
 const T_MOVE: u8 = 0x11;
 const T_BUTTON: u8 = 0x12;
 const T_WHEEL: u8 = 0x13;
 const T_KEY: u8 = 0x14;
 const T_SELECT: u8 = 0x15;
+const T_WANT_VIDEO: u8 = 0x16;
+/// Tag of [`ToAgent::Video`], for a reader that peeks.
+pub const TAG_WANT_VIDEO: u8 = T_WANT_VIDEO;
 
 impl ToViewer {
     pub fn encode(&self) -> Result<Vec<u8>, Error> {
@@ -315,6 +344,22 @@ impl ToViewer {
                     put_monitors(&mut out, &t.monitors)?;
                 }
             }
+            ToViewer::Video {
+                width,
+                height,
+                key,
+                data,
+            } => {
+                if *width == 0 || *height == 0 || data.is_empty() {
+                    return Err(malformed("video frame"));
+                }
+                out.push(T_VIDEO);
+                out.extend(width.to_be_bytes());
+                out.extend(height.to_be_bytes());
+                out.push(u8::from(*key));
+                out.extend(data);
+            }
+            ToViewer::InputBlocked => out.push(T_INPUT_BLOCKED),
         }
         if out.len() > MAX_DESKTOP_MESSAGE {
             return Err(Error::TooLarge);
@@ -377,6 +422,20 @@ impl ToViewer {
                 }
                 ToViewer::Targets(targets)
             }
+            T_VIDEO => {
+                let (width, height, key) = (r.u16()?, r.u16()?, r.bool()?);
+                let data = r.rest().to_vec();
+                if width == 0 || height == 0 || data.is_empty() {
+                    return Err(malformed("video frame"));
+                }
+                ToViewer::Video {
+                    width,
+                    height,
+                    key,
+                    data,
+                }
+            }
+            T_INPUT_BLOCKED => ToViewer::InputBlocked,
             _ => return Err(malformed("message tag")),
         };
         r.finish()?;
@@ -421,6 +480,10 @@ impl ToAgent {
                 out.extend(session.to_be_bytes());
                 out.extend(monitor.to_be_bytes());
             }
+            ToAgent::Video { width } => {
+                out.push(T_WANT_VIDEO);
+                out.extend(width.to_be_bytes());
+            }
         }
         out
     }
@@ -461,6 +524,7 @@ impl ToAgent {
                 session: r.u32()?,
                 monitor: r.u32()?,
             },
+            T_WANT_VIDEO => ToAgent::Video { width: r.u16()? },
             _ => return Err(malformed("message tag")),
         };
         r.finish()?;
@@ -607,6 +671,11 @@ impl<'a> Reader<'a> {
             });
         }
         Ok(monitors)
+    }
+
+    /// All bytes that are left.
+    pub(crate) fn rest(&mut self) -> &'a [u8] {
+        std::mem::take(&mut self.rest)
     }
 
     pub(crate) fn finish(self) -> Result<(), Error> {

@@ -687,7 +687,14 @@ async fn real_agent_seen(
                     height: 720,
                 };
                 let _ = write_body(&mut theirs, &screen.encode().unwrap()).await;
+                // Like a Mac without Accessibility: the first input is dropped and said so.
+                let mut told = false;
                 while let Ok(Some(body)) = read_body(&mut theirs).await {
+                    if !told && ToAgent::decode(&body).is_ok_and(|m| m.is_input()) {
+                        told = true;
+                        let blocked = ToViewer::InputBlocked.encode().unwrap();
+                        let _ = write_body(&mut theirs, &blocked).await;
+                    }
                     let _ = seen_tx.send(body);
                 }
             });
@@ -875,9 +882,17 @@ async fn the_mini_app_screen_gets_the_picture_from_the_agent_without_a_chat_mess
         key_to_text(&VerifyingKey::from_bytes(&grant.viewer_key.0).unwrap()),
         web.viewer_key()
     );
+    let mut knows_video = false;
     for event in t.bot.take_web_events() {
         match event {
-            WebEvent::Granted(link) => web.granted(&link),
+            WebEvent::Granted(link, video) => {
+                let this = devicemesh_release::Version::parse(env!("CARGO_PKG_VERSION")).unwrap();
+                let first =
+                    devicemesh_release::Version::parse(screen::VIDEO_AGENT_VERSION).unwrap();
+                assert_eq!(video, this >= first, "the test agent is this version");
+                knows_video = video;
+                web.granted(&link, video)
+            }
             WebEvent::Failed(_, why) => panic!("{why}"),
         }
     }
@@ -947,6 +962,19 @@ async fn the_mini_app_screen_gets_the_picture_from_the_agent_without_a_chat_mess
             },
         ]
     );
+    // The helper said it dropped the input: an agent that knows it tells the page, once.
+    if knows_video {
+        let mut notice = String::new();
+        read_stream(&mut rx, |kind, body| {
+            if kind == 1 && body[0] == 3 {
+                notice = String::from_utf8_lossy(&body[1..]).into_owned();
+                return true;
+            }
+            false
+        })
+        .await;
+        assert_eq!(notice, screen::INPUT_BLOCKED_TEXT);
+    }
     assert_eq!(web.input(&token, &[Event::Pick(s, m)]), Ok(()));
     assert!(web.input(&token, &[Event::Pick(999, 999)]).is_err());
     assert!(web.stop(&token));
@@ -970,7 +998,7 @@ async fn a_mini_app_screen_on_a_device_with_remote_desktop_off_gives_the_reason(
     for event in t.bot.take_web_events() {
         match event {
             WebEvent::Failed(dev, why) => web.failed(dev, why),
-            WebEvent::Granted(_) => panic!("granted"),
+            WebEvent::Granted(..) => panic!("granted"),
         }
     }
     read_stream(&mut rx, |kind, body| {

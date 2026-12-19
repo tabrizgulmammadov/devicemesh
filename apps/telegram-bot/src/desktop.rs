@@ -574,16 +574,20 @@ impl Bot {
         let id = dial.target.device_id;
         let event = match (dial.op, &r.state) {
             (Op::DesktopGrant(g), OpState::Completed { .. }) => {
-                crate::WebEvent::Granted(Box::new(ViewerLink {
-                    device_id: id,
-                    device_key: dial.target.key,
-                    session_id: g.session_id,
-                    mode: g.mode,
-                    addrs: dial.target.addrs.clone(),
-                    relay: dial.target.relay.as_ref().map(ToString::to_string),
-                    name: self.name(id),
-                    expires_at: g.expires_at,
-                }))
+                let knows_video = self.agent_at_least(id, crate::screen::VIDEO_AGENT_VERSION);
+                crate::WebEvent::Granted(
+                    Box::new(ViewerLink {
+                        device_id: id,
+                        device_key: dial.target.key,
+                        session_id: g.session_id,
+                        mode: g.mode,
+                        addrs: dial.target.addrs.clone(),
+                        relay: dial.target.relay.as_ref().map(ToString::to_string),
+                        name: self.name(id),
+                        expires_at: g.expires_at,
+                    }),
+                    knows_video,
+                )
             }
             (
                 _,

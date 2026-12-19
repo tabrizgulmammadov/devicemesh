@@ -2,7 +2,7 @@
 
 use devicemesh_protocol::{
     Consent, DesktopMode, EndReason, FromHelper, MAX_MONITORS, MAX_NAME, MAX_TARGETS, Monitor,
-    SessionKind, Target, ToAgent, ToHelper, ToViewer, Uuid,
+    SessionKind, TAG_WANT_VIDEO, Target, ToAgent, ToHelper, ToViewer, Uuid,
 };
 
 fn monitor(id: u32) -> Monitor {
@@ -173,4 +173,56 @@ fn new_end_reasons_round_trip_and_an_unknown_one_is_refused() {
         assert_eq!(ToViewer::decode(&body).unwrap(), ToViewer::End(reason));
     }
     assert!(ToViewer::decode(&[0x03, 9]).is_err());
+}
+
+#[test]
+fn video_messages_round_trip_and_refuse_empty_frames() {
+    // ADR 0034: the viewer asks for video, the agent sends frames, the helper says it can.
+    let want = ToAgent::Video { width: 1280 };
+    assert_eq!(ToAgent::decode(&want.encode()).unwrap(), want);
+    assert!(!want.is_input(), "asking for video works in view mode too");
+    assert_eq!(want.encode()[0], TAG_WANT_VIDEO);
+
+    let frame = ToViewer::Video {
+        width: 1280,
+        height: 832,
+        key: true,
+        data: vec![0, 0, 0, 1, 0x67, 0x42, 0xc0, 0x1f],
+    };
+    let body = frame.encode().unwrap();
+    assert_eq!(ToViewer::decode(&body).unwrap(), frame);
+    // The frame is the rest of the body: nothing after it to refuse.
+    assert_eq!(&body[..6], &[0x05, 0x05, 0x00, 0x03, 0x40, 0x01]);
+    for bad in [
+        ToViewer::Video {
+            width: 0,
+            height: 1,
+            key: false,
+            data: vec![1],
+        },
+        ToViewer::Video {
+            width: 1,
+            height: 1,
+            key: false,
+            data: Vec::new(),
+        },
+    ] {
+        assert!(bad.encode().is_err(), "{bad:?}");
+    }
+    assert!(
+        ToViewer::decode(&[0x05, 0, 1, 0, 1, 2, 9]).is_err(),
+        "key is a bool"
+    );
+    assert!(ToViewer::decode(&[0x05, 0, 1, 0, 1, 0]).is_err(), "no data");
+
+    let blocked = ToViewer::InputBlocked.encode().unwrap();
+    assert_eq!(ToViewer::decode(&blocked).unwrap(), ToViewer::InputBlocked);
+    assert!(ToViewer::decode(&[0x06, 0]).is_err());
+
+    let features = FromHelper::Features { video: true };
+    assert_eq!(
+        FromHelper::decode(&features.encode().unwrap()).unwrap(),
+        features
+    );
+    assert!(FromHelper::decode(&[0x33, 2]).is_err());
 }

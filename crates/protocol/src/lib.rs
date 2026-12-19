@@ -19,7 +19,7 @@ mod viewer_link;
 pub use desktop::{
     Button, DESKTOP_ALPN, DesktopGrant, DesktopMode, EndReason, GRANT_TTL_MS, GrantRefusal,
     MAX_DESKTOP_MESSAGE, MAX_FPS, MAX_MONITORS, MAX_NAME, MAX_TARGETS, MAX_TILE_BYTES, Monitor,
-    SessionKind, TILE_SIZE, Target, Tile, ToAgent, ToViewer, ViewerKey,
+    SessionKind, TAG_WANT_VIDEO, TILE_SIZE, Target, Tile, ToAgent, ToViewer, ViewerKey,
 };
 pub use desktop_pipe::{Consent, FromHelper, ToHelper};
 pub use display::{DisplayInfo, DisplayKind, DisplaySession, MAX_DISPLAY_SESSIONS, ScreenSize};
