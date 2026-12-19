@@ -4,6 +4,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+### Added
+
+- Linux: H.264 video for the Mini App screen in both desktop helpers (X11 and Wayland), with the
+  OpenH264 Video Codec provided by Cisco Systems, Inc. The packages do not contain it:
+  `devicemesh-pair` asks, while remote desktop is on, whether to download Cisco's binary (about
+  1 MB) from Cisco, checks its pinned SHA-256 and installs it in `/usr/lib/devicemesh`;
+  `--openh264 on|off` answers without the question. `sudo devicemesh-openh264 on|off` turns it on
+  or off later, and removing the package removes it. Without it the screen uses pictures as before
+  (ADR 0036).
+
 ### Changed
 
 - Mini App: new look ("Signal"). The page follows Telegram's light or dark theme even when the
@@ -24,6 +34,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
   when the session ended because remote desktop could not run or capture on the device. Before,
   it came after every end, also after Deny, Stop or no answer at the device.
 
+- macOS: the agent and bot logs (`/Library/Logs/DeviceMesh/agent.log`,
+  `/Library/Logs/DeviceMeshBot/bot.log`) no longer grow without a limit. The program now writes
+  them itself and moves the file to `.log.1` at 1 MiB, as on Windows; each line starts with a
+  millisecond time. launchd's own file (`agent.stderr.log`, `bot.stderr.log`) keeps only what comes
+  before, such as a crash message. The agent package updates its LaunchDaemon by itself; on a macOS
+  bot host, run `install-bot.sh` once more.
+
 - Mini App screen: when the page closes during H.264 video, or while nothing changes on the
   screen, the bot now ends the session at once, so the device's indicator goes too.
 
@@ -34,6 +51,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
   writable and executable memory, the `@system-service` system call set). A new CI workflow runs
   the agent as that service and checks, inside the sandbox, the desktop helper socket, logind
   through busctl and loginctl, and the start of the update helper (audit O6).
+
+- macOS: the agent, the bot and the commands that run as root (`devicemesh-pair`,
+  `devicemesh-remote-desktop`, `devicemesh-uninstall`) now live in
+  `/Library/Application Support/DeviceMesh/bin`, a folder only root may change; `/usr/local/bin`
+  keeps links to them. On a Mac with Homebrew for Intel, `/usr/local/bin` belongs to the user, and
+  launchd ran the programs there as root for the update helpers (audit O2). The setup refuses a
+  `/Library` or `/Library/Application Support` that others may write. The `.pkg` moves an existing
+  install by itself; a Mac that runs the bot needs one more run of `install-bot.sh`.
 
 - Relay on the bot host (OWNER_STEPS 10.1): the documented `/etc/iroh-relay.toml` now sets
   `enable_metrics = false`. iroh-relay 1.7.0 otherwise serves its metrics on port 9090 of every

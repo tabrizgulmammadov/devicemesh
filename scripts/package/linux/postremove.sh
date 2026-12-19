@@ -9,6 +9,9 @@ if command -v update-desktop-database >/dev/null 2>&1; then
 fi
 case "${1:-}" in
     remove | purge | 0)
+        # Cisco's OpenH264 (ADR 0036), downloaded by devicemesh-openh264: not a file of the package.
+        rm -f /usr/lib/devicemesh/libopenh264.so.8
+        rmdir /usr/lib/devicemesh 2>/dev/null || true
         echo "The device identity stays in /var/lib/devicemesh; revoke the device in Telegram before you delete it."
         ;;
 esac

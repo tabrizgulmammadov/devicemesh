@@ -11,6 +11,27 @@ sudoers=/etc/sudoers.d/devicemesh
 fail() { echo "$*" >&2; exit 1; }
 [ "$(id -u)" -eq 0 ] || fail "Run as root (sudo)."
 
+# Programs that root runs (the update helper; devicemesh-pair, -remote-desktop and -uninstall through
+# sudo) and the agent that holds the device key live in a folder that only root may change (security
+# audit O2): Homebrew for Intel Macs gives /usr/local/bin to the user, and any program of that user
+# could replace a file there. /usr/local/bin keeps links to them, for the commands only.
+bindir="/Library/Application Support/DeviceMesh/bin"
+# A real folder of root that group and others cannot write.
+root_only() {
+    [ -d "$1" ] && [ ! -L "$1" ] && [ "$(stat -f %u "$1")" = 0 ] &&
+        [ $((0$(stat -f %Lp "$1") & 022)) -eq 0 ]
+}
+for dir in /Library "/Library/Application Support"; do
+    root_only "$dir" || fail "$dir must be root's and writable by root only. Check it, then run again."
+done
+for dir in "/Library/Application Support/DeviceMesh" "$bindir"; do
+    [ ! -L "$dir" ] || fail "$dir is a link. Remove it, then run again."
+    install -d -o root -g wheel -m 0755 "$dir"
+    chown root:wheel "$dir"
+    chmod 0755 "$dir"
+    root_only "$dir" || fail "$dir is not root's."
+done
+
 # A hidden system user and group with the same free ID below 500, no shell and no password.
 if ! dscl . -read /Users/$user >/dev/null 2>&1; then
     used=$( (dscl . -list /Users UniqueID; dscl . -list /Groups PrimaryGroupID) | awk '{print $2}')
@@ -90,7 +111,7 @@ cat >"$tmp" <<'PLIST'
     <string>devicemesh.update</string>
     <key>ProgramArguments</key>
     <array>
-        <string>/usr/local/bin/devicemesh-agent</string>
+        <string>/Library/Application Support/DeviceMesh/bin/devicemesh-agent</string>
         <string>--config</string>
         <string>/Library/Application Support/DeviceMesh/agent</string>
         <string>update-helper</string>
@@ -109,5 +130,17 @@ cat >"$tmp" <<'PLIST'
 PLIST
 install -m 0644 -o root -g wheel "$tmp" "$update_plist"
 rm -f "$tmp"
-# The helper runs this script through the .pkg postinstall: never unload it here, or it stops itself.
-launchctl print system/devicemesh.update >/dev/null 2>&1 || launchctl bootstrap system "$update_plist"
+# The helper runs this script through the .pkg postinstall: never unload it while it runs, or it stops
+# itself. Otherwise load the file again, so a job from before audit O2 runs the program in $bindir now;
+# a running helper's job takes the new file at the next start of the Mac.
+if ! launchctl print system/devicemesh.update >/dev/null 2>&1; then
+    launchctl bootstrap system "$update_plist"
+elif ! launchctl print system/devicemesh.update | grep -q 'state = running'; then
+    launchctl bootout system/devicemesh.update 2>/dev/null || true
+    n=0
+    while launchctl print system/devicemesh.update >/dev/null 2>&1 && [ $n -lt 20 ]; do
+        sleep 0.5
+        n=$((n + 1))
+    done
+    launchctl bootstrap system "$update_plist"
+fi

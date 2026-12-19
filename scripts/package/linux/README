@@ -13,6 +13,7 @@ Files
 /usr/bin/devicemesh-view               DeviceMesh Viewer. Not needed for the Mini App screen.
 /usr/bin/devicemesh-pair               Pairs this computer with your bot.
 /usr/bin/devicemesh-remote-desktop     Turns remote desktop on or off.
+/usr/bin/devicemesh-openh264           Downloads Cisco's OpenH264 for H.264 video, or removes it.
 
 Pair this computer
 ------------------
@@ -34,6 +35,19 @@ On, no question:       sudo devicemesh-remote-desktop on --consent allow
 On, ask each time:     sudo devicemesh-remote-desktop on --consent ask
 Off:                   sudo devicemesh-remote-desktop off
 After turning it on, sign out and in again, so the screen helper starts.
+
+H.264 video (OpenH264)
+----------------------
+The Mini App screen is faster with H.264 video. On Linux it needs the
+OpenH264 Video Codec provided by Cisco Systems, Inc. The package does not
+contain it: devicemesh-pair asks whether to download it from Cisco (about
+1 MB, checked against a pinned SHA-256) to /usr/lib/devicemesh. Without it
+the screen uses pictures.
+On:      sudo devicemesh-openh264 on
+Off:     sudo devicemesh-openh264 off
+Status:  devicemesh-openh264 status
+Cisco's licence for its binary: /usr/share/doc/devicemesh-agent/OPENH264_BINARY_LICENSE.txt
+Removing the package also removes the downloaded file.
 
 Updates and removal
 -------------------
