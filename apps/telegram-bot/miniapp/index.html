@@ -6,7 +6,8 @@
 <meta name="color-scheme" content="light dark">
 <!-- ADR 0011, ADR 0021: Telegram's bridge script; network calls only to a Tailscale Funnel
      address (the owner's bot, live mode). One static page serves every owner, so the
-     host is a wildcard; app.js accepts only NAME.TAILNET.ts.net from ?api=. -->
+     host is a wildcard; app.js accepts only NAME.TAILNET.ts.net from ?api=. ADR 0035: in
+     live mode the bot serves this file itself and adds a header policy with connect-src 'self'. -->
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://telegram.org; style-src 'self'; img-src 'self' data:; connect-src https://*.ts.net; base-uri 'none'; form-action 'none'">
 <title>DeviceMesh</title>
 <script src="https://telegram.org/js/telegram-web-app.js?65"></script>

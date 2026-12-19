@@ -3,11 +3,12 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use devicemesh_agent::desktop::testing::OneHelper;
-use devicemesh_agent::desktop::{Desktop, HelperIo, read_body, write_body};
+use devicemesh_agent::desktop::{Desktop, HelperIo};
 use devicemesh_agent::net::bind as agent_bind;
 use devicemesh_agent::node::{Agent, serve};
 use devicemesh_agent::{PairInput, Paths, load, now_ms, pair};
 use devicemesh_bot::dial::{self, Target};
+use devicemesh_framing::{Limit, read_body, write_body};
 use devicemesh_protocol::*;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
@@ -55,14 +56,14 @@ async fn start(enabled: bool) -> Setup {
             let (ours, mut theirs) = tokio::io::duplex(1 << 16);
             tokio::spawn(async move {
                 // The consent setting, then Start.
-                let _consent = read_body(&mut theirs).await;
-                let _start = read_body(&mut theirs).await;
+                let _consent = read_body(&mut theirs, Limit::PIPE).await;
+                let _start = read_body(&mut theirs, Limit::PIPE).await;
                 let screen = ToViewer::Screen {
                     width: 1280,
                     height: 720,
                 };
-                let _ = write_body(&mut theirs, &screen.encode().unwrap()).await;
-                while let Ok(Some(_)) = read_body(&mut theirs).await {}
+                let _ = write_body(&mut theirs, &screen.encode().unwrap(), Limit::PIPE).await;
+                while let Ok(Some(_)) = read_body(&mut theirs, Limit::PIPE).await {}
             });
             Some(Box::new(ours) as Box<dyn HelperIo>)
         })
@@ -126,13 +127,17 @@ async fn view(s: &Setup, viewer: &SigningKey, id: Uuid) -> Option<ToViewer> {
             .with_ip_addr(s.target.addrs[0]);
     let conn = ep.connect(addr, DESKTOP_ALPN).await.ok()?;
     let (mut send, mut recv) = conn.open_bi().await.ok()?;
-    write_body(&mut send, &ToAgent::Hello { session_id: id }.encode())
-        .await
-        .ok()?;
-    let mut body = read_body(&mut recv).await.ok()??;
+    write_body(
+        &mut send,
+        &ToAgent::Hello { session_id: id }.encode(),
+        Limit::FIRST,
+    )
+    .await
+    .ok()?;
+    let mut body = read_body(&mut recv, Limit::DESKTOP).await.ok()??;
     if let ToViewer::Targets(targets) = ToViewer::decode(&body).unwrap() {
         assert_eq!(targets.len(), 1);
-        body = read_body(&mut recv).await.ok()??;
+        body = read_body(&mut recv, Limit::DESKTOP).await.ok()??;
     }
     // Leave as a real viewer does, so the agent frees the connection slot at once.
     conn.close(0u32.into(), b"done");

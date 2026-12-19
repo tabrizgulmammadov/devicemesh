@@ -4,7 +4,7 @@
 # starts at sign-in only when the agent's helper socket exists (devicemesh-desktop-autostart.sh).
 # Wayland sessions (ADR 0028): the portal program devicemesh-desktop-wayland is in the package too. It is the
 # only program here that links a library at link time (libpipewire-0.3.so.0); see recommends below.
-# H.264 on Linux (ADR 0035): devicemesh-openh264 downloads Cisco's OpenH264 to /usr/lib/devicemesh, a file
+# H.264 on Linux (ADR 0036): devicemesh-openh264 downloads Cisco's OpenH264 to /usr/lib/devicemesh, a file
 # the package does not own; postinstall refreshes it, postremove deletes it. It needs curl and bzip2, which
 # are recommended: without them only that download fails.
 name: devicemesh-agent
@@ -63,7 +63,7 @@ contents:
   - src: scripts/install/linux/devicemesh-remote-desktop.sh
     dst: /usr/bin/devicemesh-remote-desktop
     file_info: {mode: 0755}
-  # H.264 on Linux (ADR 0035): the script that downloads Cisco's OpenH264 binary from Cisco on this computer
+  # H.264 on Linux (ADR 0036): the script that downloads Cisco's OpenH264 binary from Cisco on this computer
   # when the person says yes. The binary itself is never in the package.
   - src: scripts/install/linux/devicemesh-openh264.sh
     dst: /usr/bin/devicemesh-openh264
@@ -102,7 +102,7 @@ contents:
   - src: target/pkg/THIRD_PARTY_LICENSES.txt
     dst: /usr/share/doc/devicemesh-agent/THIRD_PARTY_LICENSES.txt
     file_info: {mode: 0644}
-  # Cisco's binary licence, which must be shown where licensing information is (ADR 0035).
+  # Cisco's binary licence, which must be shown where licensing information is (ADR 0036).
   - src: scripts/package/linux/OPENH264_BINARY_LICENSE.txt
     dst: /usr/share/doc/devicemesh-agent/OPENH264_BINARY_LICENSE.txt
     file_info: {mode: 0644}

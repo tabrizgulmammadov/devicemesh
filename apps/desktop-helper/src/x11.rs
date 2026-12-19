@@ -46,7 +46,7 @@ impl Backend for X11 {
         Ok(Box::new(X11Input::connect(None)?))
     }
 
-    /// H.264 with Cisco's OpenH264, when it is installed (ADR 0035).
+    /// H.264 with Cisco's OpenH264, when it is installed (ADR 0036).
     #[cfg(target_os = "linux")]
     fn video(&self) -> Option<Box<dyn crate::video::VideoMaker>> {
         crate::video::native()

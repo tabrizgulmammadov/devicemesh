@@ -12,10 +12,9 @@
 //!
 //! The hub works on any byte stream, so its tests run on every OS.
 
-use crate::desktop::{
-    HelperFuture, HelperIo, MAX_FIRST_BODY, read_body, read_body_max, write_body,
-};
+use crate::desktop::{HelperFuture, HelperIo};
 use crate::desktop_pipe::{Checked, FIRST_BODY_WAIT, MAX_HANDSHAKES, STREAM_WAIT};
+use devicemesh_framing::{Limit, read_body, write_body};
 use devicemesh_protocol::{
     DisplaySession, FromHelper, MAX_TARGETS, Monitor, Target, ToHelper, Uuid,
 };
@@ -189,7 +188,7 @@ impl<P: Peer> Hub<P> {
         let opened = tokio::time::timeout(STREAM_WAIT, async {
             {
                 let mut w = control.lock().await;
-                write_body(&mut *w, &ToHelper::Open { nonce }.encode())
+                write_body(&mut *w, &ToHelper::Open { nonce }.encode(), Limit::PIPE)
                     .await
                     .map_err(|e| format!("Open to session {session}: {e}"))?;
             }
@@ -296,7 +295,7 @@ impl<P: Peer> Hub<P> {
         stopped: watch::Receiver<()>,
     ) -> Result<(), String> {
         // Any local process may connect: the OS check comes after this body (ADR 0027).
-        let first = read_body_max(&mut stream, MAX_FIRST_BODY);
+        let first = read_body(&mut stream, Limit::FIRST);
         let body = match tokio::time::timeout(FIRST_BODY_WAIT, first).await {
             Ok(Ok(Some(body))) => body,
             Ok(Ok(None)) => return Err(format!("{peer} closed before its first message")),
@@ -345,7 +344,7 @@ impl<P: Peer> Hub<P> {
         let result = loop {
             let body = tokio::select! {
                 _ = stopped.changed() => break Ok(()),
-                body = read_body(&mut read) => body,
+                body = read_body(&mut read, Limit::PIPE) => body,
             };
             match body {
                 Ok(None) => break Ok(()),
@@ -431,13 +430,15 @@ mod tests {
             kind: SessionKind::Console,
             user: "ann".into(),
         };
-        write_body(&mut ours, &hello.encode().unwrap())
+        write_body(&mut ours, &hello.encode().unwrap(), Limit::PIPE)
             .await
             .unwrap();
         // A tag from a later helper, then Features: the connection stays (ADR 0034).
-        write_body(&mut ours, &[0x3f, 1, 2]).await.unwrap();
+        write_body(&mut ours, &[0x3f, 1, 2], Limit::PIPE)
+            .await
+            .unwrap();
         let features = FromHelper::Features { video: true };
-        write_body(&mut ours, &features.encode().unwrap())
+        write_body(&mut ours, &features.encode().unwrap(), Limit::PIPE)
             .await
             .unwrap();
         let mut session = None;
@@ -464,7 +465,7 @@ mod tests {
             kind: SessionKind::Other,
             user: "mallory".into(),
         };
-        write_body(&mut ours, &hello.encode().unwrap())
+        write_body(&mut ours, &hello.encode().unwrap(), Limit::PIPE)
             .await
             .unwrap();
         for _ in 0..500 {
@@ -484,7 +485,7 @@ mod tests {
             height: 800,
             primary: true,
         }]);
-        write_body(&mut ours, &monitors.encode().unwrap())
+        write_body(&mut ours, &monitors.encode().unwrap(), Limit::PIPE)
             .await
             .unwrap();
         for _ in 0..500 {

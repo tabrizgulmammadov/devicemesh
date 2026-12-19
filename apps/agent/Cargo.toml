@@ -12,6 +12,7 @@ keywords = ["telegram", "remote-management", "p2p", "devices", "self-hosted"]
 categories = ["command-line-utilities", "network-programming"]
 
 [dependencies]
+devicemesh-framing = { version = "0.1.17", path = "../../crates/framing" }
 devicemesh-protocol = { version = "0.1.17", path = "../../crates/protocol" }
 devicemesh-release = { version = "0.1.17", path = "../../crates/release" }
 devicemesh-store = { version = "0.1.17", path = "../../crates/store" }

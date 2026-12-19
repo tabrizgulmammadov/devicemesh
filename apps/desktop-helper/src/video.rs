@@ -363,7 +363,7 @@ pub mod win {
     }
 }
 
-/// Linux: Cisco's OpenH264 binary (ADR 0035), loaded at run time through the `openh264` crate.
+/// Linux: Cisco's OpenH264 binary (ADR 0036), loaded at run time through the `openh264` crate.
 /// The install scripts download it from Cisco to [`linux::LIBRARY`]; the helper loads only that
 /// file, only when it and its folders belong to root and nobody else can write them, and only when
 /// its SHA-256 is one of Cisco's binaries (the crate's check). Without it the helper keeps tiles.

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Tests of devicemesh-openh264.sh without the network (ADR 0035): the SHA-256 check refuses a wrong
+# Tests of devicemesh-openh264.sh without the network (ADR 0036): the SHA-256 check refuses a wrong
 # file and leaves nothing behind, a right file is installed with mode 0644, and only the machines that
 # Cisco builds for have a file name. Run: sh scripts/install/linux/test-devicemesh-openh264.sh
 set -eu

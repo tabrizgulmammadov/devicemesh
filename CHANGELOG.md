@@ -12,7 +12,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
   1 MB) from Cisco, checks its pinned SHA-256 and installs it in `/usr/lib/devicemesh`;
   `--openh264 on|off` answers without the question. `sudo devicemesh-openh264 on|off` turns it on
   or off later, and removing the package removes it. Without it the screen uses pictures as before
-  (ADR 0035).
+  (ADR 0036).
 
 ### Changed
 
@@ -34,6 +34,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
   screen, the bot now ends the session at once, so the device's indicator goes too.
 
 ### Security
+
+- Live Mini App (ADR 0035): the bot now serves the Mini App page itself, from files built into
+  the signed program, at `https://NAME.TAILNET.ts.net/app/`, and the chat menu button opens that
+  page. Before, the page that opens screen sessions came from GitHub Pages, so whoever could
+  change that site, its repository or the GitHub account could open a control session on a device
+  with no tap in the chat and send the picture anywhere. The endpoint now answers only its own
+  origin with a page key from the menu button's address, sends a strict Content Security Policy
+  header (calls to its own origin only) and no CORS header, and page data from a keyboard button
+  does nothing in live mode. The GitHub Pages copy stays the page of the chat list's Open button
+  and cannot act. In BotFather, leave the Main Mini App at the GitHub Pages address.
 
 - Remote desktop: every writer of the length-prefixed desktop bodies (agent, desktop helper and
   viewer) now refuses a body over the 4 MiB message limit, as every reader already did. Before,

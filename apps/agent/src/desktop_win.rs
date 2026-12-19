@@ -518,8 +518,8 @@ mod windows {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-    use crate::desktop::{read_body, write_body};
     use crate::desktop_pipe::FIRST_BODY_WAIT;
+    use devicemesh_framing::{Limit, read_body, write_body};
     use devicemesh_protocol::{FromHelper, Monitor, ToHelper};
     use std::sync::atomic::{AtomicU32, Ordering};
     use tokio::io::{DuplexStream, duplex};
@@ -827,7 +827,9 @@ mod tests {
                 kind: SessionKind::Other,
                 user: "mallory".into(),
             };
-            write_body(&mut s, &hello.encode().unwrap()).await.unwrap();
+            write_body(&mut s, &hello.encode().unwrap(), Limit::PIPE)
+                .await
+                .unwrap();
             s
         }
 
@@ -844,7 +846,7 @@ mod tests {
 
     /// The agent closed this connection.
     async fn closed(s: &mut DuplexStream) -> bool {
-        match tokio::time::timeout(FIRST_BODY_WAIT + secs(1), read_body(s)).await {
+        match tokio::time::timeout(FIRST_BODY_WAIT + secs(1), read_body(s, Limit::PIPE)).await {
             Ok(Ok(None) | Err(_)) => true,
             Ok(Ok(Some(_))) | Err(_) => false,
         }
@@ -877,7 +879,7 @@ mod tests {
             height: 1080,
             primary: true,
         }]);
-        write_body(&mut control, &monitors.encode().unwrap())
+        write_body(&mut control, &monitors.encode().unwrap(), Limit::PIPE)
             .await
             .unwrap();
         for _ in 0..500 {
@@ -896,31 +898,49 @@ mod tests {
             (SessionKind::Console, "ann", 1)
         );
         let opening = tokio::spawn(f.hub.open(t[0].session));
-        let body = read_body(&mut control).await.unwrap().unwrap();
+        let body = read_body(&mut control, Limit::PIPE).await.unwrap().unwrap();
         let ToHelper::Open { nonce } = ToHelper::decode(&body).unwrap() else {
             panic!("not Open");
         };
         // A stream with the nonce from another process is refused; ours is taken.
         let mut thief = f.connect(peer(1, 999));
-        write_body(&mut thief, &FromHelper::Stream { nonce }.encode().unwrap())
-            .await
-            .unwrap();
+        write_body(
+            &mut thief,
+            &FromHelper::Stream { nonce }.encode().unwrap(),
+            Limit::PIPE,
+        )
+        .await
+        .unwrap();
         assert!(closed(&mut thief).await);
         let mut stream = f.connect(peer(1, 100));
-        write_body(&mut stream, &FromHelper::Stream { nonce }.encode().unwrap())
-            .await
-            .unwrap();
+        write_body(
+            &mut stream,
+            &FromHelper::Stream { nonce }.encode().unwrap(),
+            Limit::PIPE,
+        )
+        .await
+        .unwrap();
         let mut agent_end = opening.await.unwrap().unwrap();
         let start = ToHelper::Start {
             session_id: devicemesh_protocol::Uuid::from_u128(9),
             mode: devicemesh_protocol::DesktopMode::View,
             monitor: 7,
         };
-        write_body(&mut agent_end, &start.encode()).await.unwrap();
-        let got = read_body(&mut stream).await.unwrap().unwrap();
+        write_body(&mut agent_end, &start.encode(), Limit::PIPE)
+            .await
+            .unwrap();
+        let got = read_body(&mut stream, Limit::PIPE).await.unwrap().unwrap();
         assert_eq!(ToHelper::decode(&got).unwrap(), start);
-        write_body(&mut stream, b"frame").await.unwrap();
-        assert_eq!(read_body(&mut agent_end).await.unwrap().unwrap(), b"frame");
+        write_body(&mut stream, b"frame", Limit::PIPE)
+            .await
+            .unwrap();
+        assert_eq!(
+            read_body(&mut agent_end, Limit::PIPE)
+                .await
+                .unwrap()
+                .unwrap(),
+            b"frame"
+        );
     }
 
     #[tokio::test]

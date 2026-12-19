@@ -5,7 +5,7 @@
 # Asks for the /pair code and the mailbox app password, so neither is in the shell history.
 # Asks how remote desktop should work (or takes --remote-desktop), also when run again on a paired device.
 # With remote desktop on, asks whether to download Cisco's OpenH264 for H.264 video (or takes --openh264;
-# ADR 0035).
+# ADR 0036).
 # If the device is already paired, it only starts the service; the arguments are not needed.
 set -eu
 
@@ -54,7 +54,7 @@ choose_remote_desktop() {
     fi
 }
 
-# H.264 video for the Mini App screen (ADR 0035): Cisco's OpenH264, downloaded from Cisco only when the
+# H.264 video for the Mini App screen (ADR 0036): Cisco's OpenH264, downloaded from Cisco only when the
 # person says yes here or passes --openh264 on. Asked only while remote desktop is on; without a terminal
 # and without --openh264, nothing changes. A failed download does not stop the pairing.
 oh_cmd=${DEVICEMESH_OPENH264:-/usr/bin/devicemesh-openh264}

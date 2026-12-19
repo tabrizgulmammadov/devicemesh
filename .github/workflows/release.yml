@@ -343,7 +343,7 @@ jobs:
           # Not paired: a stopped agent stays stopped (a running one is restarted).
           if systemctl is-active --quiet devicemesh-agent.service; then exit 1; fi
           sudo rm $cfg
-          # H.264 on Linux (ADR 0035): off until the person turns it on; on downloads Cisco's binary for this
+          # H.264 on Linux (ADR 0036): off until the person turns it on; on downloads Cisco's binary for this
           # runner's CPU from Cisco, checks the pinned SHA-256 and installs it where the helper loads it.
           test -f /usr/share/doc/devicemesh-agent/OPENH264_BINARY_LICENSE.txt
           devicemesh-openh264 status | grep -q '^off:'
@@ -444,7 +444,7 @@ jobs:
             grep -qx "remote_desktop = false" $cfg
             grep -qx "remote_desktop_consent = \"allow\"" $cfg
             rm $cfg
-            # H.264 on Linux (ADR 0035): the script and the licence are there, OpenH264 itself is not.
+            # H.264 on Linux (ADR 0036): the script and the licence are there, OpenH264 itself is not.
             test -x /usr/bin/devicemesh-openh264
             test -f /usr/share/doc/devicemesh-agent/OPENH264_BINARY_LICENSE.txt
             devicemesh-openh264 status | grep -q "^off:"

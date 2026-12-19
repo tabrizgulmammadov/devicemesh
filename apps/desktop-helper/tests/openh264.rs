@@ -1,4 +1,4 @@
-//! Cisco's OpenH264 binary on Linux (ADR 0035): a key frame with its SPS and PPS in Baseline,
+//! Cisco's OpenH264 binary on Linux (ADR 0036): a key frame with its SPS and PPS in Baseline,
 //! then frames that are not key frames, a key frame again on request, and a short frame refused.
 //!
 //! The library comes from `DEVICEMESH_TEST_OPENH264`, a copy that the CI job downloads from Cisco

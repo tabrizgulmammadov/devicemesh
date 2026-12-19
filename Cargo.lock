@@ -1249,6 +1249,7 @@ dependencies = [
 name = "devicemesh-agent"
 version = "0.1.17"
 dependencies = [
+ "devicemesh-framing",
  "devicemesh-protocol",
  "devicemesh-release",
  "devicemesh-store",
@@ -1275,6 +1276,7 @@ dependencies = [
  "async-imap",
  "base64 0.23.1",
  "devicemesh-agent",
+ "devicemesh-framing",
  "devicemesh-protocol",
  "devicemesh-release",
  "devicemesh-store",
@@ -1306,6 +1308,7 @@ name = "devicemesh-desktop"
 version = "0.1.17"
 dependencies = [
  "ashpd",
+ "devicemesh-framing",
  "devicemesh-macvideo",
  "devicemesh-protocol",
  "devicemesh-winsession",
@@ -1321,6 +1324,14 @@ dependencies = [
  "x11rb",
  "xcap",
  "zstd",
+]
+
+[[package]]
+name = "devicemesh-framing"
+version = "0.1.17"
+dependencies = [
+ "devicemesh-protocol",
+ "tokio",
 ]
 
 [[package]]
@@ -1375,6 +1386,7 @@ version = "0.1.17"
 dependencies = [
  "devicemesh-agent",
  "devicemesh-bot",
+ "devicemesh-framing",
  "devicemesh-macurl",
  "devicemesh-protocol",
  "devicemesh-store",
@@ -1392,6 +1404,7 @@ dependencies = [
 name = "devicemesh-viewer-session"
 version = "0.1.17"
 dependencies = [
+ "devicemesh-framing",
  "devicemesh-protocol",
  "iroh",
  "tokio",

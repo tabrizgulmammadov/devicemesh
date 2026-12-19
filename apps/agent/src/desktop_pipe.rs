@@ -523,7 +523,7 @@ mod server {
     #[allow(clippy::unwrap_used, clippy::expect_used)]
     mod tests {
         use super::*;
-        use crate::desktop::{read_body, write_body};
+        use devicemesh_framing::{Limit, read_body, write_body};
         use devicemesh_protocol::{FromHelper, Monitor, ToHelper, Uuid};
         use std::path::PathBuf;
         use tokio::net::UnixStream;
@@ -588,7 +588,9 @@ mod server {
         }
 
         async fn send(stream: &mut UnixStream, msg: FromHelper) {
-            write_body(stream, &msg.encode().unwrap()).await.unwrap();
+            write_body(stream, &msg.encode().unwrap(), Limit::PIPE)
+                .await
+                .unwrap();
         }
 
         fn hello(os_session: &str) -> FromHelper {
@@ -632,7 +634,7 @@ mod server {
 
         /// The agent closed this connection.
         async fn closed(s: &mut UnixStream) -> bool {
-            match tokio::time::timeout(Duration::from_secs(5), read_body(s)).await {
+            match tokio::time::timeout(Duration::from_secs(5), read_body(s, Limit::PIPE)).await {
                 Ok(Ok(None) | Err(_)) => true,
                 Ok(Ok(Some(_))) | Err(_) => false,
             }
@@ -757,7 +759,7 @@ mod server {
             let mut control = helper(&f.path, "2").await;
             let t = until(&f.server, |t| t.len() == 1).await;
             let opening = tokio::spawn(f.server.open(t[0].session));
-            let body = read_body(&mut control).await.unwrap().unwrap();
+            let body = read_body(&mut control, Limit::PIPE).await.unwrap().unwrap();
             let ToHelper::Open { nonce } = ToHelper::decode(&body).unwrap() else {
                 panic!("not Open");
             };
@@ -773,11 +775,21 @@ mod server {
                 mode: devicemesh_protocol::DesktopMode::Control,
                 monitor: 1,
             };
-            write_body(&mut agent_end, &start.encode()).await.unwrap();
-            let got = read_body(&mut stream).await.unwrap().unwrap();
+            write_body(&mut agent_end, &start.encode(), Limit::PIPE)
+                .await
+                .unwrap();
+            let got = read_body(&mut stream, Limit::PIPE).await.unwrap().unwrap();
             assert_eq!(ToHelper::decode(&got).unwrap(), start);
-            write_body(&mut stream, b"frame").await.unwrap();
-            assert_eq!(read_body(&mut agent_end).await.unwrap().unwrap(), b"frame");
+            write_body(&mut stream, b"frame", Limit::PIPE)
+                .await
+                .unwrap();
+            assert_eq!(
+                read_body(&mut agent_end, Limit::PIPE)
+                    .await
+                    .unwrap()
+                    .unwrap(),
+                b"frame"
+            );
             // The nonce is used up.
             let mut late = UnixStream::connect(&f.path).await.unwrap();
             send(&mut late, FromHelper::Stream { nonce }).await;
@@ -792,7 +804,12 @@ mod server {
             assert!(f.server.open(t[0].session + 100).await.is_none());
             // The helper reads Open but never connects its stream.
             let opening = tokio::spawn(f.server.open(t[0].session));
-            assert!(read_body(&mut control).await.unwrap().is_some());
+            assert!(
+                read_body(&mut control, Limit::PIPE)
+                    .await
+                    .unwrap()
+                    .is_some()
+            );
             assert!(opening.await.unwrap().is_none());
             assert_eq!(f.server.hub.waiting_count(), 0);
         }
@@ -843,7 +860,9 @@ mod server {
             send(&mut monitors, FromHelper::Monitors(vec![monitor(1, true)])).await;
             assert!(closed(&mut monitors).await);
             let mut junk = UnixStream::connect(&f.path).await.unwrap();
-            write_body(&mut junk, &[0xff, 1, 2, 3]).await.unwrap();
+            write_body(&mut junk, &[0xff, 1, 2, 3], Limit::PIPE)
+                .await
+                .unwrap();
             assert!(closed(&mut junk).await);
             let mut huge = UnixStream::connect(&f.path).await.unwrap();
             tokio::io::AsyncWriteExt::write_all(&mut huge, &u32::MAX.to_be_bytes())
@@ -884,7 +903,7 @@ mod server {
             let (session, monitor) = crate::desktop::default_target(&targets).unwrap();
             assert_eq!(monitor, 2);
             let opening = tokio::spawn(f.server.open(session));
-            let body = read_body(&mut console).await.unwrap().unwrap();
+            let body = read_body(&mut console, Limit::PIPE).await.unwrap().unwrap();
             let ToHelper::Open { nonce } = ToHelper::decode(&body).unwrap() else {
                 panic!("not Open");
             };
@@ -893,9 +912,12 @@ mod server {
             assert!(opening.await.unwrap().is_some());
             // The remote helper got nothing.
             assert!(
-                tokio::time::timeout(Duration::from_millis(200), read_body(&mut remote))
-                    .await
-                    .is_err()
+                tokio::time::timeout(
+                    Duration::from_millis(200),
+                    read_body(&mut remote, Limit::PIPE)
+                )
+                .await
+                .is_err()
             );
         }
 
