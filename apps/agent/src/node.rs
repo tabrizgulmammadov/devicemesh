@@ -333,11 +333,11 @@ impl Agent {
     /// The controller moves this device to a new controller key (ADR 0019). The old key signed
     /// the message and the new key signed the proof. `config.toml` gets the new key in one
     /// atomic write before the agent uses it; only the key text changes in the file.
-    fn controller_change(&self, env: &Envelope) -> Result<(), AgentError> {
+    fn controller_change(&self, env: &Envelope, nonce: &str) -> Result<(), AgentError> {
         let mut inner = self.lock()?;
         let old = inner.controller;
         let change: ControllerKeyChange = env.open(Kind::ControllerKey, &old)?;
-        let new = change.verify(self.device_id, &old)?;
+        let new = change.verify(self.device_id, &old, nonce, crate::now_ms())?;
         let path = self.paths.config();
         let text = std::fs::read_to_string(&path).map_err(StoreError::Io)?;
         let (old_text, new_text) = (key_to_text(&old), key_to_text(&new));
@@ -683,7 +683,7 @@ impl Agent {
             }
             if env.kind == Kind::ControllerKey {
                 // From now on only the new key may connect; the bot closes this connection.
-                self.controller_change(&env)?;
+                self.controller_change(&env, &nonce)?;
                 send.finish().map_err(|e| net(&e))?;
                 let _ = tokio::time::timeout(Duration::from_secs(5), send.stopped()).await;
                 continue;

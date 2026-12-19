@@ -138,11 +138,9 @@ pub async fn switch_controller(
     controller: &SigningKey,
     target: &Target,
     new: &SigningKey,
+    now_ms: impl Fn() -> u64,
 ) -> Result<(), DialError> {
     let addr = endpoint_addr(target)?;
-    let change = ControllerKeyChange::new(target.device_id, &controller.verifying_key(), new);
-    let env = Envelope::seal(Kind::ControllerKey, &change, controller)
-        .map_err(|e| DialError::Unreachable(err("sign")(&e)))?;
     let outcome = tokio::time::timeout(TIMEOUT, async {
         let conn = endpoint
             .connect(addr, ALPN)
@@ -153,9 +151,19 @@ pub async fn switch_controller(
             .read_to_end(MAX_ENVELOPE_BYTES)
             .await
             .map_err(|e| err("hello")(&e))?;
-        Envelope::from_bytes(&bytes)
+        let hello = Envelope::from_bytes(&bytes)
             .and_then(|e| e.open_from_device::<Hello>(Kind::Hello, target.device_id, &target.key))
             .map_err(|e| err("hello")(&e))?;
+        // For this session and one minute only, like a command (audit N5).
+        let change = ControllerKeyChange::new(
+            target.device_id,
+            &controller.verifying_key(),
+            new,
+            &hello.session_nonce,
+            now_ms(),
+        );
+        let env = Envelope::seal(Kind::ControllerKey, &change, controller)
+            .map_err(|e| err("sign")(&e))?;
         let (mut send, mut recv) = conn.open_bi().await.map_err(|e| err("send")(&e))?;
         send.write_all(&env.to_bytes())
             .await

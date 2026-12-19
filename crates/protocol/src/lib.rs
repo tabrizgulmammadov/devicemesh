@@ -72,6 +72,8 @@ pub enum Error {
     Rng,
     #[error("sealed mail body is not for a controller key of this bot, or was changed")]
     Sealed,
+    #[error("message expired, is not for this session, or its time is ahead; check the clock")]
+    Stale,
 }
 
 /// Create a new Ed25519 key from the operating system random number generator.
