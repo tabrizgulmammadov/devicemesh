@@ -6,7 +6,7 @@
     <string>devicemesh.bot</string>
     <key>ProgramArguments</key>
     <array>
-        <string>/usr/local/bin/devicemesh-bot</string>
+        <string>/Library/Application Support/DeviceMesh/bin/devicemesh-bot</string>
         <string>--config</string>
         <string>/Library/Application Support/DeviceMesh/bot</string>
         <string>run</string>

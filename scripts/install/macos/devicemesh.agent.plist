@@ -6,7 +6,7 @@
     <string>devicemesh.agent</string>
     <key>ProgramArguments</key>
     <array>
-        <string>/usr/local/bin/devicemesh-agent</string>
+        <string>/Library/Application Support/DeviceMesh/bin/devicemesh-agent</string>
         <string>--config</string>
         <string>/Library/Application Support/DeviceMesh/agent</string>
         <string>run</string>

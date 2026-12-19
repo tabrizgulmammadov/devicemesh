@@ -23,8 +23,35 @@ load_daemon() {
 }
 
 sh "$here/setup.sh"
+
+# The package puts its files in /usr/local; the ones that root runs or loads move into a folder that only
+# root may change (security audit O2, setup.sh), and /usr/local/bin keeps a link for each command.
+# /usr/local/bin can belong to the user (Homebrew for Intel Macs): take only a file that root owns, with
+# one link, which another account cannot have put there. An earlier install's link was written through.
+bindir="/Library/Application Support/DeviceMesh/bin"
+fail() { echo "$*" >&2; exit 1; }
+take() { # FROM NAME
+    if [ -L "$1" ]; then
+        [ "$(readlink "$1")" = "$bindir/$2" ] || fail "$1 is a link to another file. Remove it, then install again."
+    else
+        [ -f "$1" ] && [ "$(stat -f %u:%l "$1")" = 0:1 ] && [ $((0$(stat -f %Lp "$1") & 022)) -eq 0 ] ||
+            fail "$1 is not the file of this package. Remove it, then install again."
+        install -m 0755 -o root -g wheel "$1" "$bindir/$2.new"
+        mv -f "$bindir/$2.new" "$bindir/$2"
+        rm -f "$1"
+    fi
+    [ -f "$bindir/$2" ] || fail "$bindir/$2 is missing."
+}
+for name in devicemesh-agent devicemesh-pair devicemesh-remote-desktop devicemesh-uninstall; do
+    take "/usr/local/bin/$name" $name
+    ln -sfh "$bindir/$name" "/usr/local/bin/$name"
+done
+take /usr/local/share/devicemesh/devicemesh.agent.plist devicemesh.agent.plist
+chmod 0644 "$bindir/devicemesh.agent.plist"
+ln -sfh "$bindir/devicemesh.agent.plist" /usr/local/share/devicemesh/devicemesh.agent.plist
+
 if [ -f $plist ]; then
-    install -m 0644 -o root -g wheel /usr/local/share/devicemesh/devicemesh.agent.plist $plist
+    install -m 0644 -o root -g wheel "$bindir/devicemesh.agent.plist" $plist
     load_daemon devicemesh.agent $plist
 fi
 

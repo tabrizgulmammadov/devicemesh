@@ -15,7 +15,12 @@ set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 user=_devicemeshbot
 label=devicemesh.bot
-bin=/usr/local/bin/devicemesh-bot
+# The program runs as root for the update helper and holds the controller key: it lives in a folder that
+# only root may change (security audit O2). /usr/local/bin can belong to the user (Homebrew for Intel
+# Macs); it keeps a link for the command. Before 2026-12-19 the program was /usr/local/bin/devicemesh-bot.
+bindir="/Library/Application Support/DeviceMesh/bin"
+bin=$bindir/devicemesh-bot
+old_bin=/usr/local/bin/devicemesh-bot
 data="/Library/Application Support/DeviceMesh/bot"
 logs=/Library/Logs/DeviceMeshBot
 plist=/Library/LaunchDaemons/$label.plist
@@ -25,6 +30,12 @@ update_dir="/Library/Application Support/DeviceMesh/bot-update"
 sudoers=/etc/sudoers.d/devicemesh-bot
 
 fail() { echo "$*" >&2; exit 1; }
+
+# A real folder of root that group and others cannot write.
+root_only() {
+    [ -d "$1" ] && [ ! -L "$1" ] && [ "$(stat -f %u "$1")" = 0 ] &&
+        [ $((0$(stat -f %Lp "$1") & 022)) -eq 0 ]
+}
 
 # launchctl bootout returns before launchd has removed the job, and a bootstrap right after it
 # fails with "Bootstrap failed: 5: Input/output error". Wait until the job is gone, then retry.
@@ -61,6 +72,8 @@ if [ "${1:-}" = "--uninstall" ]; then
     launchctl bootout system/$label 2>/dev/null || true
     launchctl bootout system/$update_label 2>/dev/null || true
     rm -f "$plist" "$update_plist" "$sudoers" "$bin" "$bin.next"
+    [ ! -L "$old_bin" ] || rm -f "$old_bin"
+    rmdir "$bindir" 2>/dev/null || true
     rm -rf "$update_dir"
     echo "devicemesh-bot removed. The controller key, registry and journal stay in $data."
     exit 0
@@ -80,9 +93,25 @@ while [ $# -gt 0 ]; do
 done
 if [ -n "$binary" ]; then
     [ -f "$binary" ] || fail "No file at $binary."
-else
-    [ -x "$bin" ] || fail "Give BINARY, the path to devicemesh-bot."
+elif [ ! -x "$bin" ]; then
+    # An install from before 2026-12-19: take its program, if no other account can have put it there.
+    if [ -f "$old_bin" ] && [ ! -L "$old_bin" ] && [ "$(stat -f %u:%l "$old_bin")" = 0:1 ] &&
+        [ $((0$(stat -f %Lp "$old_bin") & 022)) -eq 0 ]; then
+        binary=$old_bin
+    else
+        fail "Give BINARY, the path to devicemesh-bot."
+    fi
 fi
+for dir in /Library "/Library/Application Support"; do
+    root_only "$dir" || fail "$dir must be root's and writable by root only. Check it, then run again."
+done
+for dir in "/Library/Application Support/DeviceMesh" "$bindir"; do
+    [ ! -L "$dir" ] || fail "$dir is a link. Remove it, then run again."
+    install -d -o root -g wheel -m 0755 "$dir"
+    chown root:wheel "$dir"
+    chmod 0755 "$dir"
+    root_only "$dir" || fail "$dir is not root's."
+done
 initialized=no
 [ -e "$data/secret" ] && initialized=yes
 if [ $initialized = no ] && { [ -z "$bot" ] || [ -z "$mail" ]; }; then
@@ -110,8 +139,13 @@ if ! dscl . -read /Users/$user >/dev/null 2>&1; then
 fi
 
 launchctl bootout system/$label 2>/dev/null || true
+if [ -n "$binary" ]; then
+    install -m 0755 -o root -g wheel "$binary" "$bin.new"
+    mv -f "$bin.new" "$bin"
+fi
 install -d -m 0755 /usr/local/bin
-[ -z "$binary" ] || install -m 0755 "$binary" "$bin"
+rm -f "$old_bin"
+ln -s "$bin" "$old_bin"
 install -d -o $user -g $user -m 0700 "$data"
 install -d -o $user -g $user -m 0750 "$logs"
 
