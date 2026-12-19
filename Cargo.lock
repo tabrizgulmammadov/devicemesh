@@ -1314,6 +1314,7 @@ dependencies = [
  "devicemesh-framing",
  "devicemesh-macvideo",
  "devicemesh-protocol",
+ "devicemesh-viewer-session",
  "devicemesh-winsession",
  "devicemesh-winvideo",
  "eframe",

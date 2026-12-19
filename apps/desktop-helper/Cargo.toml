@@ -82,6 +82,9 @@ required-features = ["wayland"]
 
 [dev-dependencies]
 tokio = { version = "1.54.1", features = ["test-util"] }
+# The bot's check of every H.264 frame (audit O7), run on the frames of Cisco's OpenH264 in
+# tests/openh264.rs. A workspace crate; never in the helper's binary.
+devicemesh-viewer-session = { version = "0.1.17", path = "../../crates/viewer-session" }
 
 [lints]
 workspace = true
