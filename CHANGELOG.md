@@ -25,6 +25,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ### Security
 
+- Agent (Linux, macOS): the desktop helper check runs `loginctl`, `stat`, `id` and `who` only from
+  fixed system paths, only when the file is root's and not writable by others, and with an empty
+  environment; it no longer looks them up in `PATH` (audit O5).
+
 - Mini App screen: the bot's web viewer now accepts a device screen of at most 6144 × 3456
   pixels (it held up to 8192 × 8192, 256 MiB) and H.264 frames of at most 2 MiB, keeping 8 MiB,
   and it checks every video frame before it keeps it or passes it to the page: Annex B, defined
