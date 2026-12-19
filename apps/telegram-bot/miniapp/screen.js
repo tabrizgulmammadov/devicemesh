@@ -235,7 +235,7 @@ function stopScreen() {
     fetch(API + "/v1", {
       method: "POST",
       headers: { "Content-Type": "text/plain" },
-      body: JSON.stringify({ init_data: tg.initData, action: JSON.stringify({ v: 2, op: "screenstop", tk }) }),
+      body: JSON.stringify({ init_data: tg.initData, key: PAGE_KEY, action: JSON.stringify({ v: 2, op: "screenstop", tk }) }),
       cache: "no-store",
       credentials: "omit",
       keepalive: true,
@@ -277,6 +277,7 @@ async function stream() {
       headers: { "Content-Type": "text/plain" },
       body: JSON.stringify({
         init_data: tg.initData,
+        key: PAGE_KEY,
         action: JSON.stringify(
           wantsVideo()
             ? { v: 2, op: "screenstream", tk, w: streamWidth(), vc: 1 }
@@ -538,7 +539,7 @@ async function flushInput() {
     const r = await fetch(API + "/v1", {
       method: "POST",
       headers: { "Content-Type": "text/plain" },
-      body: JSON.stringify({ init_data: tg.initData, action: JSON.stringify({ v: 2, op: "screeninput", tk: scr.tk, e: batch }) }),
+      body: JSON.stringify({ init_data: tg.initData, key: PAGE_KEY, action: JSON.stringify({ v: 2, op: "screeninput", tk: scr.tk, e: batch }) }),
       cache: "no-store",
       credentials: "omit",
     });

@@ -3,6 +3,7 @@
 - Status: Accepted (2026-12-13, the owner in the task chat: "butun task-lari icra et ve bitir, aciq hec bir task qalmasin")
 - Date: 2026-12-13
 - Related: ADR 0011 (static page), ADR 0014 (Serverless is not a live link), ADR 0018 (actions from the page)
+- Amended by: ADR 0035 (2026-12-19): the bot serves the page itself; only its own origin with the page key may call the endpoint.
 
 ## Context
 

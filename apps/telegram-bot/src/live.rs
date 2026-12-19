@@ -38,6 +38,77 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// A screen stream ends after this; the grant behind it lasts 10 minutes.
 const STREAM_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
+/// Where the bot serves the Mini App page in live mode (ADR 0035).
+pub const PAGE_PATH: &str = "/app/";
+
+/// One file of the Mini App page, built into the program so a release signs it (ADR 0035).
+pub struct PageFile {
+    pub name: &'static str,
+    pub body: &'static [u8],
+    pub kind: &'static str,
+}
+
+/// The files of `apps/telegram-bot/miniapp`, the same bytes as the GitHub Pages copy.
+pub const PAGE_FILES: [PageFile; 5] = [
+    PageFile {
+        name: "index.html",
+        body: include_bytes!("../miniapp/index.html"),
+        kind: "text/html; charset=utf-8",
+    },
+    PageFile {
+        name: "app.js",
+        body: include_bytes!("../miniapp/app.js"),
+        kind: "text/javascript; charset=utf-8",
+    },
+    PageFile {
+        name: "screen.js",
+        body: include_bytes!("../miniapp/screen.js"),
+        kind: "text/javascript; charset=utf-8",
+    },
+    PageFile {
+        name: "app.css",
+        body: include_bytes!("../miniapp/app.css"),
+        kind: "text/css; charset=utf-8",
+    },
+    PageFile {
+        name: "icon.svg",
+        body: include_bytes!("../miniapp/icon.svg"),
+        kind: "image/svg+xml",
+    },
+];
+
+/// The page's own policy (its `<meta>` one) with calls to this origin only, and framing only by
+/// Telegram Web; a `<meta>` policy cannot set `frame-ancestors`. Both policies apply.
+pub const PAGE_CSP: &str = "default-src 'none'; script-src 'self' https://telegram.org; \
+style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; \
+frame-ancestors https://web.telegram.org https://webk.telegram.org https://webz.telegram.org";
+
+/// The key that the bot puts in its own page's address (`k=`) and that every API request must
+/// carry (ADR 0035). A page on another host that the owner opens, the GitHub Pages copy from the
+/// chat list included, gets the owner's signed `initData` but not this key, so it cannot act
+/// even from a program that forges `Origin`. HMAC-SHA256 of a fixed label under the bot token:
+/// it needs no file and changes with the token.
+pub fn page_key(bot_token: &str) -> String {
+    let mut mac = HmacSha256::new_from_slice(bot_token.as_bytes())
+        .unwrap_or_else(|_| unreachable!("HMAC accepts any key length"));
+    mac.update(b"devicemesh/v1/miniapp-page-key");
+    mac.finalize()
+        .into_bytes()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// The address of the bot's own page (ADR 0035): the chat menu button opens it.
+pub fn page_url(api_url: &str, key: &str) -> String {
+    format!("{api_url}{PAGE_PATH}?api={api_url}&k={key}")
+}
+
+/// Compare two byte strings in time that depends only on their lengths.
+fn same_bytes(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum InitDataError {
     TooLong,
@@ -171,15 +242,6 @@ pub fn valid_api_url(url: &str) -> bool {
                 && l.bytes()
                     .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
         })
-}
-
-/// The Mini App address with the live endpoint in the query, so the page knows where to post.
-pub fn app_base(miniapp_url: &str, api_url: Option<&str>) -> String {
-    match api_url {
-        Some(api) if miniapp_url.contains('?') => format!("{miniapp_url}&api={api}"),
-        Some(api) => format!("{miniapp_url}?api={api}"),
-        None => miniapp_url.to_string(),
-    }
 }
 
 /// The bound owner's Telegram user ID, shared with the endpoint. The main loop sets it at start
@@ -335,8 +397,9 @@ pub async fn bind(addr: SocketAddr) -> std::io::Result<TcpListener> {
     TcpListener::bind(addr).await
 }
 
-/// Serve `POST /v1` until the process stops. Each request with valid `initData` goes to the
-/// main loop as a [`Call`].
+/// Serve the page (`GET /app/...`) and `POST /v1` until the process stops. Each request with
+/// valid `initData` goes to the main loop as a [`Call`]. `origin` is the endpoint's own
+/// (`api_url`): only the page that the bot serves may call it (ADR 0035).
 pub async fn serve(
     listener: TcpListener,
     origin: String,
@@ -348,6 +411,7 @@ pub async fn serve(
     let Ok(origin) = HeaderValue::from_str(&origin) else {
         return;
     };
+    let key: Arc<str> = page_key(&bot_token).into();
     let bot_token: Arc<str> = bot_token.into();
     let gate = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     let window = Arc::new(Windows {
@@ -367,9 +431,10 @@ pub async fn serve(
         let Ok(permit) = gate.clone().try_acquire_owned() else {
             continue;
         };
-        let (origin, token, owner, calls, window, screen) = (
+        let (origin, token, key, owner, calls, window, screen) = (
             origin.clone(),
             bot_token.clone(),
+            key.clone(),
             owner.clone(),
             calls.clone(),
             window.clone(),
@@ -381,6 +446,7 @@ pub async fn serve(
                     req,
                     origin.clone(),
                     token.clone(),
+                    key.clone(),
                     owner.clone(),
                     calls.clone(),
                     window.clone(),
@@ -399,10 +465,41 @@ pub async fn serve(
     }
 }
 
+/// One file of the page, with the headers that keep it to Telegram and this origin.
+fn page_file(path: &str) -> Option<Answer> {
+    let name = path.strip_prefix(PAGE_PATH)?;
+    let name = if name.is_empty() { "index.html" } else { name };
+    let file = PAGE_FILES.iter().find(|f| f.name == name)?;
+    let mut r = Response::new(Full::new(Bytes::from_static(file.body)).boxed());
+    let h = r.headers_mut();
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static(file.kind));
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(PAGE_CSP),
+    );
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    // The address holds the page key: no Referer to telegram.org or anywhere else.
+    h.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    h.insert(
+        "cross-origin-resource-policy",
+        HeaderValue::from_static("same-origin"),
+    );
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    Some(r)
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn handle(
     req: Request<Incoming>,
     origin: HeaderValue,
     bot_token: Arc<str>,
+    key: Arc<str>,
     owner: Arc<Owner>,
     calls: mpsc::Sender<Call>,
     window: Arc<Windows>,
@@ -413,9 +510,16 @@ async fn handle(
         *r.status_mut() = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST);
         let h = r.headers_mut();
         h.insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
-        h.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin.clone());
-        h.insert(header::VARY, HeaderValue::from_static("Origin"));
+        // Same origin only: no CORS header, so no other site's page may read an answer.
         h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        h.insert(
+            header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        );
+        h.insert(
+            header::REFERRER_POLICY,
+            HeaderValue::from_static("no-referrer"),
+        );
         Ok(r)
     };
     let answer = |status: u16, body: String| {
@@ -426,7 +530,15 @@ async fn handle(
         )
     };
     let error = |text: &str| serde_json::json!({ "ok": false, "error": text }).to_string();
-    // A browser always sends Origin on a cross-origin POST. Other sites' pages get nothing.
+    // The page itself (ADR 0035). A top-level load sends no Origin; the files hold no data.
+    if req.method() == Method::GET {
+        return match page_file(req.uri().path()) {
+            Some(file) => Ok(file),
+            None => answer(404, error("not found")),
+        };
+    }
+    // A browser sends Origin on every POST. Only the bot's own page may call: the GitHub Pages
+    // copy and other sites' pages get nothing (ADR 0035).
     if req.headers().get(header::ORIGIN) != Some(&origin) {
         return answer(403, error("wrong origin"));
     }
@@ -441,11 +553,22 @@ async fn handle(
     #[serde(deny_unknown_fields)]
     struct Wire {
         init_data: String,
+        /// The page key from the page's own address (ADR 0035).
+        #[serde(default)]
+        key: String,
         action: String,
     }
     let Ok(wire) = serde_json::from_slice::<Wire>(&body.to_bytes()) else {
         return answer(400, error("bad request"));
     };
+    // Origin can be forged outside a browser, with an initData that another page of this bot
+    // captured; the key is only in the address that the bot gave its own menu button.
+    if !same_bytes(wire.key.as_bytes(), key.as_bytes()) {
+        return answer(
+            403,
+            error("open DeviceMesh from the menu button of the bot chat"),
+        );
+    }
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
@@ -507,6 +630,7 @@ async fn handle(
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 
@@ -537,20 +661,61 @@ mod tests {
     }
 
     #[test]
-    fn app_base_adds_the_api_query() {
-        let api = "https://pc.tail1.ts.net";
+    fn the_page_url_is_on_the_endpoint_with_its_key() {
+        let key = page_key("123:abc");
+        assert_eq!(key.len(), 64);
+        assert!(
+            key.bytes()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+        );
+        assert_ne!(key, page_key("123:abd"));
         assert_eq!(
-            app_base("https://o.github.io/m/", None),
-            "https://o.github.io/m/"
+            page_url("https://pc.tail1.ts.net", &key),
+            format!("https://pc.tail1.ts.net/app/?api=https://pc.tail1.ts.net&k={key}")
         );
         assert_eq!(
-            app_base("https://o.github.io/m/", Some(api)),
-            "https://o.github.io/m/?api=https://pc.tail1.ts.net"
+            origin_of(&page_url("https://pc.tail1.ts.net:8443", &key)).as_deref(),
+            Some("https://pc.tail1.ts.net:8443")
         );
-        assert_eq!(
-            app_base("https://o.github.io/m/?a=1", Some(api)),
-            "https://o.github.io/m/?a=1&api=https://pc.tail1.ts.net"
-        );
+    }
+
+    #[test]
+    fn same_bytes_compares_whole_strings() {
+        assert!(same_bytes(b"abc", b"abc"));
+        assert!(!same_bytes(b"abc", b"abd"));
+        assert!(!same_bytes(b"abc", b"ab"));
+        assert!(!same_bytes(b"", b"a"));
+    }
+
+    #[test]
+    fn the_served_files_are_the_repository_files() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("miniapp");
+        for f in &PAGE_FILES {
+            let disk = std::fs::read(dir.join(f.name)).expect(f.name);
+            assert_eq!(f.body, disk.as_slice(), "{}", f.name);
+        }
+        // Every file that index.html loads is served.
+        let html = std::str::from_utf8(PAGE_FILES[0].body).expect("utf-8");
+        for name in ["app.js", "screen.js", "app.css", "icon.svg"] {
+            assert!(html.contains(&format!("\"{name}\"")), "{name}");
+        }
+    }
+
+    #[test]
+    fn page_files_carry_the_security_headers() {
+        let r = page_file("/app/").expect("index");
+        let h = r.headers();
+        assert_eq!(h[header::CONTENT_TYPE], "text/html; charset=utf-8");
+        assert_eq!(h[header::CONTENT_SECURITY_POLICY], PAGE_CSP);
+        assert_eq!(h[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+        assert_eq!(h[header::REFERRER_POLICY], "no-referrer");
+        assert!(h.get(header::ACCESS_CONTROL_ALLOW_ORIGIN).is_none());
+        assert!(PAGE_CSP.contains("connect-src 'self';"));
+        assert!(PAGE_CSP.contains("frame-ancestors https://web.telegram.org"));
+        assert!(page_file("/app/app.js").is_some());
+        assert!(page_file("/app/README.md").is_none());
+        assert!(page_file("/app/../src/live.rs").is_none());
+        assert!(page_file("/v1").is_none());
     }
 
     #[test]
