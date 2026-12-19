@@ -6,6 +6,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ### Security
 
+- Windows: `install-agent.ps1` no longer picks the service account from `config.toml`, which the
+  agent's own virtual account may write. A compromised agent could add `remote_desktop = true` and
+  become LocalSystem, with `SeTcbPrivilege`, the next time the setup ran, which the agent's own
+  update does. The account now comes from the new `-RemoteDesktop on|off` parameter, which
+  `devicemesh-remote-desktop.ps1` and a pairing that turns remote desktop on pass; without it the
+  service keeps the account it has. `devicemesh-pair.ps1` reads `remote_desktop` only right after it
+  paired the device in the same run.
+
 - Agent: the first message of a desktop connection that is not checked yet (a viewer before its
   grant, a local process on the helper socket before the OS check) may be at most 4 KiB. Before,
   anyone who could open such a connection made the agent set aside up to 4 MiB for it and hold it

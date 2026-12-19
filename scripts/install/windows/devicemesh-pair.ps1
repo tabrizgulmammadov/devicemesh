@@ -34,6 +34,7 @@ try {
             -File (Join-Path $PSScriptRoot "install-agent.ps1") -NoPair
         if ($LASTEXITCODE -ne 0) { throw "install-agent.ps1 -NoPair failed ($LASTEXITCODE)." }
     }
+    $pairedNow = $false
     if (-not (Test-Path (Join-Path $DataDir "secret"))) {
         Write-Host "Pair this device. In Telegram, send /pair to your bot and copy the dm1-... or dm2-... code."
         Write-Host "Mailbox: the address that the bot reads (mail_address in its config.toml), with its app password."
@@ -48,6 +49,7 @@ try {
         try {
             & $Exe --config $DataDir pair --alias $Alias --mail $Mail --smtp $Smtp
             if ($LASTEXITCODE -ne 0) { throw "Pairing failed. Run devicemesh-pair.ps1 again with a new code." }
+            $pairedNow = $true
         } finally {
             Remove-Item Env:DEVICEMESH_MAIL_PASSWORD -ErrorAction SilentlyContinue
             Remove-Item Env:DEVICEMESH_PAIR_CODE -ErrorAction SilentlyContinue
@@ -56,15 +58,17 @@ try {
     Write-Host "[2/3] Starting $Name..."
     $since = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     $wasRunning = (Get-Service -Name $Name).Status -eq "Running"
-    # Pairing turns remote desktop on (ADR 0031), which needs the service as LocalSystem (ADR 0027).
-    # install-agent.ps1 -NoPair sets the account from config.toml, the same as devicemesh-remote-desktop.ps1.
+    # Pairing turns remote desktop on (ADR 0031), which needs the service as LocalSystem (ADR 0027). Only the
+    # config.toml that pairing just wrote in this run counts: on a paired device the agent's own account may have
+    # changed the file, and must not make itself LocalSystem (security audit S4); devicemesh-remote-desktop.ps1 is
+    # the way to turn remote desktop on there.
     $config = Join-Path $DataDir "config.toml"
-    $remoteDesktop = (Test-Path $config) -and
+    $remoteDesktop = $pairedNow -and (Test-Path $config) -and
         [bool](Select-String -CaseSensitive -Path $config -Pattern '^\s*remote_desktop\s*=\s*true\s*(#.*)?$')
     $account = (Get-CimInstance Win32_Service -Filter "Name='$Name'").StartName
     if ($remoteDesktop -and $account -ne "LocalSystem") {
         & (Join-Path $PSHOME "powershell.exe") -NoProfile -ExecutionPolicy Bypass `
-            -File (Join-Path $PSScriptRoot "install-agent.ps1") -NoPair
+            -File (Join-Path $PSScriptRoot "install-agent.ps1") -NoPair -RemoteDesktop on
         if ($LASTEXITCODE -ne 0) { throw "install-agent.ps1 -NoPair failed ($LASTEXITCODE)." }
     }
     & sc.exe config $Name start= auto | Out-Null

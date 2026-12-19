@@ -816,6 +816,13 @@ jobs:
           Test-Config "# kept`nalias = `"PC`"`nremote_desktop = false`nremote_desktop_consent = `"allow`"`n[table]`nk = 1`n"
           if ((Get-Acl $cfg).AccessToString -ne $acl) { throw "The config.toml ACL changed." }
           Test-Account "NT SERVICE\DeviceMeshAgent" $false
+          # The agent's account may write config.toml. A line it adds must not make the service LocalSystem when
+          # the setup that an update runs calls install-agent.ps1 (security audit S4): the account stays.
+          [IO.File]::WriteAllText($cfg, "remote_desktop = true`n")
+          & "$env:WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass `
+            -File "$dir\install-agent.ps1" -NoPair
+          if ($LASTEXITCODE -ne 0) { throw "install-agent.ps1 -NoPair exit code $LASTEXITCODE" }
+          Test-Account "NT SERVICE\DeviceMeshAgent" $false
           Remove-Item $cfg
 
           # Install again (upgrade path) with the default, "Allow remote desktop" ticked (ADR 0031): on, with
