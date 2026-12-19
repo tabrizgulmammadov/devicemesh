@@ -136,9 +136,9 @@ if ($Binary) {
 # account may write that file, and the setup that an update runs calls this script, so a line written by a
 # compromised agent would make it LocalSystem at the next update (security audit S4).
 $before = if ($existing) { (Get-CimInstance Win32_Service -Filter "Name='$Name'").StartName }
-$remoteDesktop = if ($RemoteDesktop) { $RemoteDesktop -eq "on" } else { $before -eq "LocalSystem" }
+$asSystem = if ($RemoteDesktop) { $RemoteDesktop -eq "on" } else { $before -eq "LocalSystem" }
 $privileges = "SeShutdownPrivilege/SeChangeNotifyPrivilege"
-if ($remoteDesktop) {
+if ($asSystem) {
     $Account = "LocalSystem"
     $privileges += "/SeTcbPrivilege/SeAssignPrimaryTokenPrivilege/SeIncreaseQuotaPrivilege"
 } else {
@@ -159,7 +159,7 @@ if ($existing) {
 Invoke-Native sc.exe @("description", $Name, "DeviceMesh agent: answers signed commands of the owner's controller.") | Out-Null
 Invoke-Native sc.exe @("sidtype", $Name, "unrestricted") | Out-Null
 Invoke-Native sc.exe @("privs", $Name, $privileges) | Out-Null
-Write-Host "$Name runs as $Account (remote desktop $(if ($remoteDesktop) { 'on' } else { 'off' }))."
+Write-Host "$Name runs as $Account (remote desktop $(if ($asSystem) { 'on' } else { 'off' }))."
 # Restart twice after a crash, then no action (the SCM repeats the last action); reset the count after one day.
 Invoke-Native sc.exe @("failure", $Name, "reset=", "86400", "actions=", "restart/60000/restart/60000//1000") | Out-Null
 
