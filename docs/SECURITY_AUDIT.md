@@ -218,6 +218,16 @@ ADR 0024 (self-update with a separate update helper, accepted, not built) also n
 - Installers set private folder ACLs. The Windows service has only `SeShutdownPrivilege` (with remote desktop on: LocalSystem with five required privileges, ADR 0027).
 - CI downloads of minisign and nfpm are pinned by SHA-256. CI runs `cargo deny`.
 
+## Review 2026-12-19 (main at `7107978`)
+
+A second pass over every flow: Telegram updates, the live endpoint and the screen, the relay
+check, pairing and iroh, protocol parsing, the FFI crates, self-update, install scripts, mail and
+backup, the Mini App page, the workflows and the history. Each fix is its own pull request.
+
+| ID | Severity | Where | Problem | Status |
+|----|----------|-------|---------|--------|
+| S1 | Medium | `apps/telegram-bot/src/live.rs` `handle` | Screen requests skip the main loop, and the endpoint checked only the `initData` signature, not that it names the owner. Any Telegram account that opens the page gets signed `initData`, so the 64-hex session token was the only check (T35 says owner `initData` is needed), and such requests used up the owner's per-minute limit (L5). | **Fixed:** `live::Owner`, set by the main loop at start and after each `/start` link; other accounts get 403 before they are counted. Test `another_account_gets_no_screen_and_does_not_use_up_the_limit`. |
+
 ## Review: `crates/winsession` (2026-12-14)
 
 The first own `unsafe` code of the project (ADR 0027 Decision 4, allowed by the owner on 2026-12-14). Windows only; on other systems the crate is empty. The crate turns off the workspace `unsafe_code = "forbid"` for itself only, and denies `unsafe_op_in_unsafe_fn` and `clippy::undocumented_unsafe_blocks`, so every block has a `// SAFETY:` comment. No raw handle or pointer leaves the crate: the API returns a tokio `NamedPipeServer`, plain numbers, strings, a `Child` that owns its process handle, and an `InputDesktop` that owns the desktop handle it opened.
