@@ -55,6 +55,10 @@ pub trait Helpers: Send + Sync {
             .map(|t| DisplaySession::new(DisplayKind::Unknown, &t.monitors))
             .collect()
     }
+    /// `true` when the helper of `session` said it encodes video (ADR 0034).
+    fn video(&self, _session: u32) -> bool {
+        false
+    }
 }
 
 /// How often a running session looks for changed targets, to send them to the viewer again.
@@ -347,6 +351,9 @@ impl Desktop {
             return Outcome::end(EndReason::HelperGone);
         };
         let mut from_viewer = Bodies::new(from_viewer);
+        // ADR 0034: the viewer's `Video` request, once it sent one. Only such a viewer gets
+        // `Video` and `InputBlocked`; the native viewer and older bots never ask.
+        let mut wants: Option<u16> = None;
         let mut stop = self.stop.subscribe();
         stop.mark_unchanged();
         let idle = tokio::time::sleep(IDLE);
@@ -391,6 +398,16 @@ impl Desktop {
                         ToAgent::Hello { .. } => {
                             return Outcome::error("second Hello from the viewer");
                         }
+                        // Not input: allowed in view mode too (ADR 0034).
+                        ToAgent::Video { width } => {
+                            wants = Some(width);
+                            if width > 0
+                                && helpers.video(stream.session)
+                                && write_body(&mut stream.to_helper, &body).await.is_err()
+                            {
+                                return Outcome::end(EndReason::HelperGone);
+                            }
+                        }
                         // Not input: allowed in view mode too (ADR 0027, Decision 6).
                         ToAgent::Select { session, monitor } => {
                             targets = list(helpers.as_ref());
@@ -416,7 +433,20 @@ impl Desktop {
                                 .await
                                 {
                                     // The old stream closes here, after the new one started.
-                                    Some(next) => stream = next,
+                                    Some(mut next) => {
+                                        let want = ToAgent::Video {
+                                            width: wants.unwrap_or(0),
+                                        };
+                                        if wants.is_some_and(|w| w > 0)
+                                            && helpers.video(next.session)
+                                            && write_body(&mut next.to_helper, &want.encode())
+                                                .await
+                                                .is_err()
+                                        {
+                                            return Outcome::end(EndReason::HelperGone);
+                                        }
+                                        stream = next;
+                                    }
                                     None => {
                                         targets = list(helpers.as_ref());
                                         if send_targets(to_viewer, &targets).await.is_err() {
@@ -447,6 +477,12 @@ impl Desktop {
                         // The agent alone says which targets there are.
                         Ok(ToViewer::Targets(_)) => continue,
                         Ok(ToViewer::Screen { .. } | ToViewer::Frame { .. }) => {}
+                        // Only for a viewer that reads them (ADR 0034).
+                        Ok(ToViewer::Video { .. } | ToViewer::InputBlocked) => {
+                            if wants.is_none() {
+                                continue;
+                            }
+                        }
                         Err(_) => return Outcome::end(EndReason::HelperGone),
                     }
                     if write_body(to_viewer, &body).await.is_err() {
@@ -561,6 +597,7 @@ pub mod testing {
     pub struct OneHelper<F> {
         target: Target,
         connect: F,
+        video: bool,
     }
 
     impl<F: Fn() -> HelperFuture + Send + Sync> OneHelper<F> {
@@ -581,7 +618,14 @@ pub mod testing {
                     }],
                 },
                 connect,
+                video: false,
             }
+        }
+
+        /// The helper says it encodes video (ADR 0034).
+        pub fn with_video(mut self) -> Self {
+            self.video = true;
+            self
         }
     }
 
@@ -596,6 +640,10 @@ pub mod testing {
             } else {
                 Box::pin(async { None })
             }
+        }
+
+        fn video(&self, session: u32) -> bool {
+            self.video && session == self.target.session
         }
     }
 }
@@ -669,6 +717,8 @@ mod tests {
         /// Sessions whose helper does not answer `open`.
         dead: Mutex<HashSet<u32>>,
         opened: mpsc::UnboundedSender<(u32, DuplexStream)>,
+        /// The helpers say they encode video (ADR 0034).
+        video: Mutex<bool>,
     }
 
     impl Helpers for Fake {
@@ -685,6 +735,10 @@ mod tests {
             let _ = self.opened.send((session, theirs));
             Box::pin(async move { Some(Box::new(ours) as Box<dyn HelperIo>) })
         }
+
+        fn video(&self, _session: u32) -> bool {
+            *self.video.lock().unwrap()
+        }
     }
 
     type Opened = mpsc::UnboundedReceiver<(u32, DuplexStream)>;
@@ -695,6 +749,7 @@ mod tests {
             targets: Mutex::new(two_sessions()),
             dead: Mutex::new(HashSet::new()),
             opened,
+            video: Mutex::new(false),
         });
         let helpers: Arc<dyn Helpers> = fake.clone();
         (Desktop::new(true, Some(helpers)), fake, rx)
@@ -707,6 +762,7 @@ mod tests {
             targets: Mutex::new(targets),
             dead: Mutex::new(HashSet::new()),
             opened,
+            video: Mutex::new(false),
         });
         let helpers: Arc<dyn Helpers> = fake.clone();
         (
@@ -905,6 +961,62 @@ mod tests {
         d.grant(g, NOW - 11 * 60_000).unwrap();
         let (mut v, _task) = connect(&d, VIEWER, 1).await;
         assert_eq!(v.next().await, Some(ToViewer::End(EndReason::Denied)));
+    }
+
+    #[tokio::test]
+    async fn video_and_input_blocked_go_only_to_a_viewer_that_asked() {
+        // ADR 0034: the native viewer never asks and must never get the new messages; the
+        // request reaches only a helper that encodes video.
+        for asks in [false, true] {
+            for encodes in [false, true] {
+                let (d, fake, mut rx) = with_helpers();
+                *fake.video.lock().unwrap() = encodes;
+                let d = Arc::new(d);
+                d.grant(grant(DesktopMode::View, 1), NOW).unwrap();
+                let (mut v, task) = connect(&d, VIEWER, 1).await;
+                v.targets().await;
+                let (_, _, mut h) = next_stream(&mut rx).await;
+                let want = ToAgent::Video { width: 1280 };
+                if asks {
+                    v.send(want).await;
+                    if encodes {
+                        let body = read_body(&mut h).await.unwrap().unwrap();
+                        assert_eq!(ToAgent::decode(&body).unwrap(), want);
+                    } else {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                }
+                let video = ToViewer::Video {
+                    width: 1280,
+                    height: 720,
+                    key: true,
+                    data: vec![0, 0, 0, 1, 0x65],
+                };
+                let marker = ToViewer::Screen {
+                    width: 800,
+                    height: 600,
+                };
+                for m in [ToViewer::InputBlocked, video.clone(), marker.clone()] {
+                    write_body(&mut h, &m.encode().unwrap()).await.unwrap();
+                }
+                let mut got = Vec::new();
+                while got.last() != Some(&marker) {
+                    got.push(v.next().await.unwrap());
+                }
+                let expected = if asks {
+                    vec![ToViewer::InputBlocked, video, marker]
+                } else {
+                    vec![marker]
+                };
+                assert_eq!(got, expected, "asks {asks}, encodes {encodes}");
+                drop(v);
+                task.await.unwrap().unwrap();
+                assert!(
+                    read_body(&mut h).await.unwrap().is_none(),
+                    "nothing more reaches the helper"
+                );
+            }
+        }
     }
 
     #[tokio::test]

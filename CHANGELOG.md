@@ -6,6 +6,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ### Added
 
+- Mini App screen: when the device drops clicks and keys because its system does not let
+  devicemesh-desktop send them (macOS without Accessibility), the page says so and where to turn
+  it on (ADR 0034). Needs this version of the agent and its helper on the device.
+- Protocol for H.264 video from the device (ADR 0034): `ToAgent::Video`, `ToViewer::Video`,
+  `ToViewer::InputBlocked` and the helper's `Features`. The agent sends the new messages only to a
+  viewer that asked, so DeviceMesh Viewer and older bots see no change; it now skips control
+  messages from a helper that it does not know. No encoder yet.
+
 - Mini App screen: in control mode a zoomed picture has a hand button: on, the mouse or one finger
   drags the picture left, right, up and down instead of the device's pointer. Shift and the wheel
   move it sideways (also in view mode).

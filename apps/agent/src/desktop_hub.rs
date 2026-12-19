@@ -41,6 +41,8 @@ struct Entry<P> {
     peer: P,
     checked: Checked,
     monitors: Vec<Monitor>,
+    /// The helper said it encodes video (ADR 0034).
+    video: bool,
     control: Arc<tokio::sync::Mutex<Writer>>,
 }
 
@@ -248,9 +250,25 @@ impl<P: Peer> Hub<P> {
             peer,
             checked,
             monitors: Vec::new(),
+            video: false,
             control: Arc::new(tokio::sync::Mutex::new(control)),
         });
         Ok(session)
+    }
+
+    /// `true` when the helper of `session` said it encodes video (ADR 0034).
+    pub fn video(&self, session: u32) -> bool {
+        self.table
+            .lock()
+            .is_ok_and(|t| t.entries.iter().any(|e| e.session == session && e.video))
+    }
+
+    fn set_video(&self, session: u32, video: bool) {
+        if let Ok(mut table) = self.table.lock()
+            && let Some(e) = table.entries.iter_mut().find(|e| e.session == session)
+        {
+            e.video = video;
+        }
     }
 
     fn set_monitors(&self, session: u32, monitors: Vec<Monitor>) {
@@ -297,7 +315,9 @@ impl<P: Peer> Hub<P> {
                 drop(permit);
                 self.deliver(nonce, &peer, Box::new(stream))
             }
-            Ok(FromHelper::Monitors(_)) => Err(format!("{peer} sent Monitors before Hello")),
+            Ok(FromHelper::Monitors(_) | FromHelper::Features { .. }) => {
+                Err(format!("{peer} sent a control message before Hello"))
+            }
             Err(e) => Err(format!("bad first message from {peer}: {e}")),
         }
     }
@@ -328,8 +348,10 @@ impl<P: Peer> Hub<P> {
                 Err(e) => break Err(format!("session {os_session}: {e}")),
                 Ok(Some(body)) => match FromHelper::decode(&body) {
                     Ok(FromHelper::Monitors(monitors)) => self.set_monitors(session, monitors),
+                    Ok(FromHelper::Features { video }) => self.set_video(session, video),
                     Ok(_) => break Err(format!("session {os_session}: unexpected message")),
-                    Err(e) => break Err(format!("session {os_session}: bad message: {e}")),
+                    // A newer helper may say more (ADR 0034): skip what this agent does not know.
+                    Err(_) => {}
                 },
             }
         };
@@ -392,6 +414,39 @@ mod tests {
         hub.deliver(77, &Id(1), Box::new(pipe().0)).unwrap();
         assert!(rx.await.is_ok());
         assert!(hub.deliver(78, &Id(1), Box::new(pipe().0)).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_helper_says_it_encodes_video_and_unknown_messages_are_skipped() {
+        let hub = Hub::new(Arc::new(SameNumber));
+        let (_stop, stopped) = watch::channel(());
+        let (mut ours, theirs) = pipe();
+        hub.serve(theirs, Id(4), stopped);
+        let hello = FromHelper::Hello {
+            os_session: "4".into(),
+            kind: SessionKind::Console,
+            user: "ann".into(),
+        };
+        write_body(&mut ours, &hello.encode().unwrap())
+            .await
+            .unwrap();
+        // A tag from a later helper, then Features: the connection stays (ADR 0034).
+        write_body(&mut ours, &[0x3f, 1, 2]).await.unwrap();
+        let features = FromHelper::Features { video: true };
+        write_body(&mut ours, &features.encode().unwrap())
+            .await
+            .unwrap();
+        let mut session = None;
+        for _ in 0..500 {
+            session = hub.targets().first().map(|t| t.session);
+            if session.is_some_and(|s| hub.video(s)) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let session = session.expect("the helper is in the table");
+        assert!(hub.video(session));
+        assert!(!hub.video(session + 1));
     }
 
     #[tokio::test]

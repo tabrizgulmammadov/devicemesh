@@ -292,6 +292,71 @@ impl Damage {
     }
 }
 
+/// Video frames kept for a reader that is behind (ADR 0034): about 4 seconds at 30 frames a
+/// second, at most [`MAX_VIDEO_BYTES`].
+const MAX_VIDEO_FRAMES: usize = 120;
+const MAX_VIDEO_BYTES: usize = 16 * 1024 * 1024;
+
+/// One H.264 frame from the device, in Annex B (ADR 0034).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VideoFrame {
+    /// Goes up by one with each frame of the session.
+    pub seq: u64,
+    pub width: u16,
+    pub height: u16,
+    pub key: bool,
+    pub data: Arc<[u8]>,
+}
+
+/// The last video frames, so a reader sends on what came since it last looked.
+#[derive(Clone, Debug, Default)]
+pub struct VideoLog {
+    frames: VecDeque<VideoFrame>,
+    bytes: usize,
+    next: u64,
+}
+
+impl VideoLog {
+    fn add(&mut self, width: u16, height: u16, key: bool, data: Vec<u8>) {
+        self.next += 1;
+        self.bytes += data.len();
+        self.frames.push_back(VideoFrame {
+            seq: self.next,
+            width,
+            height,
+            key,
+            data: data.into(),
+        });
+        while self.frames.len() > MAX_VIDEO_FRAMES || self.bytes > MAX_VIDEO_BYTES {
+            match self.frames.pop_front() {
+                Some(f) => self.bytes -= f.data.len(),
+                None => break,
+            }
+        }
+    }
+
+    /// The number of the newest frame, 0 before the first.
+    pub fn last(&self) -> u64 {
+        self.next
+    }
+
+    /// The frames after `seq`, oldest first. When some of them are gone already, it starts at
+    /// the oldest key frame kept, so a decoder never gets a frame without its reference; `None`
+    /// when no such key frame is kept.
+    pub fn since(&self, seq: u64) -> Option<Vec<VideoFrame>> {
+        let gone = self.frames.front().is_some_and(|f| f.seq > seq + 1);
+        let start = if gone {
+            self.frames.iter().position(|f| f.key)?
+        } else {
+            self.frames
+                .iter()
+                .position(|f| f.seq > seq)
+                .unwrap_or(self.frames.len())
+        };
+        Some(self.frames.iter().skip(start).cloned().collect())
+    }
+}
+
 /// What the window reads.
 #[derive(Clone, Debug)]
 pub struct View {
@@ -310,6 +375,10 @@ pub struct View {
     /// While a pick waits for its `Screen`: what was shown before. `Targets` in its place means
     /// the agent could not switch, so the pickers go back.
     switching_from: Option<Option<(u32, u32)>>,
+    /// H.264 frames, after [`Session::ask_video`] (ADR 0034).
+    pub video: VideoLog,
+    /// The device said it dropped input: its OS does not let the helper send it (ADR 0034).
+    pub input_blocked: bool,
 }
 
 impl View {
@@ -399,6 +468,8 @@ impl Session {
                 targets: Vec::new(),
                 selected: None,
                 switching_from: None,
+                video: VideoLog::default(),
+                input_blocked: false,
             }),
             changed: watch::channel(0).0,
             on_change: Box::new(on_change),
@@ -435,6 +506,14 @@ impl Session {
             return false;
         }
         self.input.send(msg).is_ok()
+    }
+
+    /// Say that this viewer reads `Video` and `InputBlocked`, and ask for H.264 at most `width`
+    /// pixels across (0: tiles). Sent again, it asks for a key frame. Only for an agent that
+    /// knows it (ADR 0034): an older one ends the session. `false`: the session is over.
+    pub fn ask_video(&self, width: u16) -> bool {
+        !matches!(self.status(), Status::Ended(_))
+            && self.input.send(ToAgent::Video { width }).is_ok()
     }
 
     /// Ask the agent to show this monitor of this session. Works in `view` mode too: it is not
@@ -640,6 +719,13 @@ fn apply(shared: &Shared, msg: ToViewer) -> Result<(), Ended> {
         }
         ToViewer::End(reason) => return Err(Ended::Device(reason)),
         ToViewer::Targets(targets) => shared.update(|v| v.set_targets(targets)),
+        ToViewer::Video {
+            width,
+            height,
+            key,
+            data,
+        } => shared.update(|v| v.video.add(width, height, key, data)),
+        ToViewer::InputBlocked => shared.update(|v| v.input_blocked = true),
     }
     Ok(())
 }
@@ -688,6 +774,39 @@ mod tests {
             h,
             zstd: zstd::bulk::compress(&raw, 1).unwrap(),
         }
+    }
+
+    #[test]
+    fn a_reader_behind_the_video_log_starts_at_a_key_frame() {
+        let mut log = VideoLog::default();
+        assert_eq!(log.since(0), Some(Vec::new()));
+        log.add(64, 32, true, vec![1]);
+        log.add(64, 32, false, vec![2]);
+        let seqs =
+            |f: Option<Vec<VideoFrame>>| f.map(|f| f.iter().map(|f| f.seq).collect::<Vec<_>>());
+        assert_eq!(seqs(log.since(0)), Some(vec![1, 2]));
+        assert_eq!(seqs(log.since(1)), Some(vec![2]));
+        assert_eq!(seqs(log.since(2)), Some(vec![]));
+        // Push the first key frame out: a reader at 0 waits for the next key frame.
+        for i in 0..MAX_VIDEO_FRAMES {
+            log.add(64, 32, i == 50, vec![3]);
+        }
+        let from_zero = seqs(log.since(0)).unwrap();
+        assert_eq!(from_zero.first(), Some(&(2 + 50 + 1)));
+        assert_eq!(log.last(), 2 + MAX_VIDEO_FRAMES as u64);
+        // A reader still in the kept frames gets them all, key frame or not.
+        assert_eq!(seqs(log.since(log.last() - 1)), Some(vec![log.last()]));
+        // No key frame kept: nothing a decoder could use.
+        let mut deltas = VideoLog::default();
+        for _ in 0..MAX_VIDEO_FRAMES + 5 {
+            deltas.add(64, 32, false, vec![4]);
+        }
+        assert_eq!(deltas.since(0), None);
+        // A big frame pushes older ones out by bytes.
+        let mut big = VideoLog::default();
+        big.add(64, 32, true, vec![0; MAX_VIDEO_BYTES]);
+        big.add(64, 32, true, vec![0; 10]);
+        assert_eq!(seqs(big.since(0)), Some(vec![2]));
     }
 
     #[test]
@@ -830,6 +949,8 @@ mod tests {
             targets: Vec::new(),
             selected: None,
             switching_from: None,
+            video: VideoLog::default(),
+            input_blocked: false,
         };
         v.set_targets(t.clone());
         assert_eq!(v.selected, Some((7, 1)));
@@ -859,6 +980,8 @@ mod tests {
             targets: Vec::new(),
             selected: None,
             switching_from: None,
+            video: VideoLog::default(),
+            input_blocked: false,
         };
         v.damage.reset(1);
         v.screen_version = 2;

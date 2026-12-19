@@ -54,6 +54,9 @@ pub enum FromHelper {
     Monitors(Vec<Monitor>),
     /// First body on a stream connection, answering [`ToHelper::Open`].
     Stream { nonce: u64 },
+    /// On the control connection after `Hello`: what this helper can do beyond tiles. `video`:
+    /// it encodes H.264 when the viewer asks (ADR 0034). An older helper never sends it.
+    Features { video: bool },
 }
 
 /// Agent to helper.
@@ -77,6 +80,7 @@ pub enum ToHelper {
 const T_HELPER_HELLO: u8 = 0x30;
 const T_MONITORS: u8 = 0x31;
 const T_STREAM: u8 = 0x32;
+const T_FEATURES: u8 = 0x33;
 const T_OPEN: u8 = 0x40;
 const T_START: u8 = 0x41;
 const T_MONITOR: u8 = 0x42;
@@ -104,6 +108,10 @@ impl FromHelper {
                 out.push(T_STREAM);
                 out.extend(nonce.to_be_bytes());
             }
+            FromHelper::Features { video } => {
+                out.push(T_FEATURES);
+                out.push(u8::from(*video));
+            }
         }
         Ok(out)
     }
@@ -118,6 +126,7 @@ impl FromHelper {
             },
             T_MONITORS => FromHelper::Monitors(r.monitors()?),
             T_STREAM => FromHelper::Stream { nonce: r.u64()? },
+            T_FEATURES => FromHelper::Features { video: r.bool()? },
             _ => return Err(malformed("helper message tag")),
         };
         r.finish()?;

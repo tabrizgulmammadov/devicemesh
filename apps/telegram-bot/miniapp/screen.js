@@ -11,6 +11,8 @@ const M_PATCH = 3;
 const M_TARGETS = 4;
 const S_CONNECTED = 1;
 const S_ENDED = 2;
+// The device dropped input (ADR 0034): a notice, the picture stays.
+const S_NOTICE = 3;
 // The bot sends at most this many pixels across. More costs the bot's CPU and the network far
 // more than it adds: the bot scales and encodes every pixel, and a phone shows about this many.
 const MAX_STREAM_WIDTH = 1600;
@@ -286,6 +288,10 @@ function message(ctx, m) {
       scr.ended = true;
       screenStatus((text || "The session ended.") + macHint(), "bad");
       $("screen-retry").hidden = false;
+      haptic("error");
+    } else if (code === S_NOTICE) {
+      scr.hinted = true;
+      toast(text, "error");
       haptic("error");
     } else if (code === S_CONNECTED) {
       screenStatus(scr.frames ? "" : "Connected. Waiting for the picture…", "wait");
