@@ -130,6 +130,9 @@ Remove-Item -Force -ErrorAction SilentlyContinue "$UpdateExe.old"
 New-Item -ItemType Directory -Force $UpdateDir | Out-Null
 Invoke-Native icacls.exe @($UpdateDir, "/inheritance:r", "/grant:r",
     "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F", "*${sid}:(OI)(CI)RX") | Out-Null
+# The helper checks at start that SYSTEM or Administrators own the folder (security audit O8). An
+# administrator's own account may own it when Windows is set to give new objects to their creator.
+Invoke-Native icacls.exe @($UpdateDir, "/setowner", "*S-1-5-32-544") | Out-Null
 $updatePath = "\`"$UpdateExe\`" --config \`"$DataDir\`" update-helper \`"$UpdateDir\`""
 if (Get-Service -Name $UpdateName -ErrorAction SilentlyContinue) {
     Invoke-Native sc.exe @("config", $UpdateName, "binPath=", $updatePath, "start=", "demand", "obj=", "LocalSystem") | Out-Null

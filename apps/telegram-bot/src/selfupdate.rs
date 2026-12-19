@@ -519,7 +519,7 @@ fn read_limited(path: &Path, max: u64) -> Result<Vec<u8>, String> {
     if !before.file_type().is_file() {
         return Err(fail(&"not a regular file"));
     }
-    let file = std::fs::File::open(path).map_err(|e| fail(&e))?;
+    let file = open_no_link(path).map_err(|e| fail(&e))?;
     let after = file.metadata().map_err(|e| fail(&e))?;
     if !after.is_file() || !same_file(&before, &after) {
         return Err(fail(&"changed while opened"));
@@ -540,10 +540,34 @@ fn same_file(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
     a.dev() == b.dev() && a.ino() == b.ino()
 }
 
-/// The bot's service account cannot make links on Windows (no SeCreateSymbolicLinkPrivilege).
-#[cfg(not(unix))]
+/// Windows: the file was opened without following a link ([`open_no_link`]), so the opened
+/// object itself must not be one (audit O8); the bot's service account cannot make links anyway
+/// (no SeCreateSymbolicLinkPrivilege).
+#[cfg(windows)]
+fn same_file(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    a.len() == b.len() && b.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
+}
+
+#[cfg(not(any(unix, windows)))]
 fn same_file(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
     a.len() == b.len()
+}
+
+/// Open for reading. On Windows without following a link (`FILE_FLAG_OPEN_REPARSE_POINT`), so a
+/// link swapped in after the first check is opened as itself and refused by [`same_file`]; on Unix
+/// [`same_file`] compares device and inode, which a swap changes.
+fn open_no_link(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    options.open(path)
 }
 
 /// The helper folder must belong to root and be writable by no one else, or the bot could swap
@@ -561,14 +585,22 @@ fn check_work_dir(work: &Path) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(not(unix))]
+/// Windows: a real folder (not a link or junction) that only SYSTEM and Administrators own and
+/// may change, read from its owner and access list (audit O8), not only trusted to the installer.
+#[cfg(windows)]
 fn check_work_dir(work: &Path) -> Result<(), String> {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
     let m = std::fs::symlink_metadata(work).map_err(|e| format!("{}: {e}", work.display()))?;
-    if m.is_dir() {
-        Ok(())
-    } else {
-        Err(format!("{} is not a folder", work.display()))
+    if !m.is_dir() || m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(format!("{} is not a folder", work.display()));
     }
+    devicemesh_winsession::check_admin_folder(work)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn check_work_dir(work: &Path) -> Result<(), String> {
+    Err(format!("{}: no helper on this OS", work.display()))
 }
 
 /// The installed bot program: fixed paths from install-bot. On Windows the helper runs from its
