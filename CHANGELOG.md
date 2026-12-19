@@ -20,6 +20,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ### Fixed
 
+- Mini App screen on a Mac: the hint to turn on Screen Recording and Accessibility now comes only
+  when the session ended because remote desktop could not run or capture on the device. Before,
+  it came after every end, also after Deny, Stop or no answer at the device.
+
 - Mini App screen: when the page closes during H.264 video, or while nothing changes on the
   screen, the bot now ends the session at once, so the device's indicator goes too.
 
@@ -31,6 +35,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
   folder are opened without following links. The setup now also makes Administrators the owner
   of that folder. An update on a device whose folder another account owns stops with a message:
   run the setup again as an administrator (audit O8).
+
+- Relay on the bot host (OWNER_STEPS 10.1): the documented `/etc/iroh-relay.toml` now sets
+  `enable_metrics = false`. iroh-relay 1.7.0 otherwise serves its metrics on port 9090 of every
+  address. On a relay set up before, add the line above `[tls]` and restart `iroh-relay`
+  (audit O4).
 
 - Agent (Linux, macOS): the desktop helper check runs `loginctl`, `stat`, `id` and `who` only from
   fixed system paths, only when the file is root's and not writable by others, and with an empty

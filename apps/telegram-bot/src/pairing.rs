@@ -169,13 +169,7 @@ impl Bot {
             .approve(id, now_ms)
             .map_err(BotError::Usage)?;
         self.state.save(&self.paths)?;
-        let mac = self
-            .state
-            .registry
-            .get(id)
-            .and_then(|d| d.os.as_ref())
-            .is_some_and(|f| f.value.to_ascii_lowercase().contains("mac"));
-        let note = if mac { MAC_SCREEN_NOTE } else { "" };
+        let note = if self.on_mac(id) { MAC_SCREEN_NOTE } else { "" };
         Ok(Some(format!("Approved {}.{note}", self.name(id))))
     }
 
