@@ -10,6 +10,9 @@ name: release
 # devicemesh-releases. When the tag exists, every job after prepare is skipped.
 # A v* tag does the same for that tag.
 # A pull request that touches the packaging builds and signs with a throwaway key and publishes nothing.
+# A publishing run signs and publishes only after the ci run of the same commit passed (job ci-gate).
+# Jobs: prepare, then the builds (linux, macos, windows) and ci-gate, then sign (read-only, the release
+# key only in a publishing run, environment release), then publish (write rights, publishing runs only).
 on:
   push:
     branches: [main]
@@ -33,6 +36,8 @@ concurrency:
 jobs:
   prepare:
     runs-on: ubuntu-24.04
+    # cargo-about builds in about 5 minutes (run 50473348935: the job took 5).
+    timeout-minutes: 20
     outputs:
       version: ${{ steps.version.outputs.version }}
       # build: run the build, test and signing jobs. publish: sign with the release key and publish.
@@ -125,6 +130,8 @@ jobs:
             nfpm: nfpm_2.49.0_Linux_arm64.tar.gz
             nfpm_sha256: d4eee71839e92c68cbd3b101640bad32d2856fc551acae0635be9118e48c9d9c
     runs-on: ${{ matrix.runner }}
+    # About 10 minutes on 2026-12-19; a stuck job ends here, not after GitHub's 6 hours.
+    timeout-minutes: 45
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
       NFPM_ARCH: ${{ matrix.arch }}
@@ -366,7 +373,10 @@ jobs:
         run: |
           # ADR 0028: the Wayland helper's library is recommended. Without Recommends (a server) the package
           # installs and only the Wayland helper cannot start; with them (the default) the library comes along.
-          docker run --rm -v "$PWD/dist:/dist:ro" -e VERSION ubuntu:24.04 bash -euxc '
+          # ubuntu:24.04, pinned by the digest of its multi-arch index (read 2026-12-19), so the same commit
+          # tests against the same image. To move: the digest of `docker buildx imagetools inspect ubuntu:24.04`.
+          docker run --rm -v "$PWD/dist:/dist:ro" -e VERSION \
+            ubuntu:24.04@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18 bash -euxc '
             export DEBIAN_FRONTEND=noninteractive
             apt-get update
             apt-get install -y --no-install-recommends /dist/*.deb
@@ -385,9 +395,12 @@ jobs:
             apt-get remove -y devicemesh-agent
             test ! -e /usr/bin/devicemesh-desktop-wayland'
 
-      - name: Install test (.rpm on Fedora, container without systemd)
+      - name: Install test (.rpm on Fedora 45, container without systemd)
         run: |
-          docker run --rm -v "$PWD/dist:/dist:ro" -e VERSION fedora:latest sh -euxc '
+          # fedora:45 (fedora:latest on 2026-12-19), pinned by the digest of its multi-arch index. To move to a
+          # newer Fedora: the digest of `docker buildx imagetools inspect fedora:NN`.
+          docker run --rm -v "$PWD/dist:/dist:ro" -e VERSION \
+            fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c sh -euxc '
             # Weak dependencies on (the dnf default), as on a desktop: the Wayland helper gets its library.
             dnf install -y --setopt=install_weak_deps=True /dist/*.rpm
             id _devicemesh
@@ -674,6 +687,8 @@ jobs:
     needs: prepare
     if: needs.prepare.outputs.build == 'true'
     runs-on: windows-latest
+    # About 10 minutes on 2026-12-19; a stuck job ends here, not after GitHub's 6 hours.
+    timeout-minutes: 45
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
       # ADR 0029, the name crates/release gives Kind::BotWindows.
@@ -856,19 +871,84 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
-  release:
-    needs: [prepare, linux, macos, windows]
+  # Publish only a commit whose ci run passed: every OS, fmt, clippy, the tests and cargo deny. Before
+  # this gate a version raise on main was signed and published even when ci failed on the same commit,
+  # and the bot then updated itself to it. A tag is held to the ci run of its commit on main.
+  ci-gate:
+    needs: prepare
     if: needs.prepare.outputs.build == 'true'
     runs-on: ubuntu-24.04
+    # The wait below gives up after 120 minutes.
+    timeout-minutes: 130
     permissions:
-      contents: write
-      id-token: write
-      attestations: write
+      actions: read
+    steps:
+      - name: Wait for the ci run of this commit to pass
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PUBLISH: ${{ needs.prepare.outputs.publish }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          api="repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$SHA&per_page=20"
+          if [ "$PUBLISH" != true ]; then
+            # Pull request: nothing is published, so nothing waits. One read checks the query and the right.
+            echo "Not a publishing run: no wait. ci runs of $SHA:"
+            gh api "$api" --jq '.workflow_runs[] | "\(.id) \(.event) \(.status) \(.conclusion)"'
+            exit 0
+          fi
+          # The newest ci run of a push to main on this commit (ci.yml never cancels those).
+          newest() {
+            gh api "$api&event=push&branch=main" \
+              --jq '[.workflow_runs[]] | max_by(.run_number) // empty | "\(.id) \(.status) \(.conclusion // "-")"'
+          }
+          start=$SECONDS failed_at=""
+          while :; do
+            line=$(newest) || { echo "::warning::Reading the ci runs failed; trying again."; line=""; }
+            if [ -n "$line" ]; then
+              read -r id status conclusion <<< "$line"
+              url="https://github.com/$REPO/actions/runs/$id"
+              echo "ci run $url: $status $conclusion"
+              if [ "$status" = completed ] && [ "$conclusion" = success ]; then
+                echo "ci passed on $SHA: $url" >> "$GITHUB_STEP_SUMMARY"
+                exit 0
+              fi
+              if [ "$status" = completed ]; then
+                # retry-unstarted.yml runs the failed jobs again within a minute or two when a job never
+                # got a runner, so a failure counts only after 5 minutes without a new attempt.
+                failed_at=${failed_at:-$SECONDS}
+                if [ $((SECONDS - failed_at)) -ge 300 ]; then
+                  echo "::error::ci ended with '$conclusion' on $SHA ($url). Nothing was signed or published. Fix main and raise the version again, or re-run ci and then the failed jobs of this run (docs/RELEASE_REPOSITORY.md, Fix forward)."
+                  exit 1
+                fi
+              else
+                failed_at=""
+              fi
+            elif [ $((SECONDS - start)) -ge 600 ]; then
+              echo "::error::No ci run of a push to main for $SHA after 10 minutes. Nothing was signed or published. A tag must point to a commit on main whose ci run passed."
+              exit 1
+            fi
+            if [ $((SECONDS - start)) -ge 7200 ]; then
+              echo "::error::The ci run of $SHA did not finish within 120 minutes. Nothing was signed or published. Re-run the failed jobs of this run once it has."
+              exit 1
+            fi
+            sleep 30
+          done
+
+  # Read-only: signs every file. Only a publishing run reads the release key, from the environment
+  # release (docs/RELEASE_KEY.md, Environment); a pull request signs with a throwaway key.
+  sign:
+    needs: [prepare, linux, macos, windows, ci-gate]
+    if: needs.prepare.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: ${{ needs.prepare.outputs.publish == 'true' && 'release' || '' }}
+    permissions:
+      contents: read
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
       PUBLISH: ${{ needs.prepare.outputs.publish }}
-      TAG: v${{ needs.prepare.outputs.version }}
-      RELEASES_REPO: tabrizgulmammadov/devicemesh-releases
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -920,14 +1000,62 @@ jobs:
           for f in $files SHA256SUMS; do "$MINISIGN" -V -p "$pub" -m "$f"; done
           ls -l
 
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed
+          path: dist/*
+          if-no-files-found: error
+
+  # Publishing runs only (main with a new version, or a v* tag): the write rights and RELEASES_TOKEN
+  # live here, not in the jobs that run for pull requests.
+  publish:
+    needs: [prepare, sign]
+    if: needs.prepare.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: release
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      TAG: v${{ needs.prepare.outputs.version }}
+      RELEASES_REPO: tabrizgulmammadov/devicemesh-releases
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed
+          path: dist
+
+      - name: Install minisign 2.0.1 (pinned, SHA-256 checked)
+        run: |
+          curl -fsSLo minisign.tar.gz https://github.com/jedisct1/minisign/releases/download/2.0.1/minisign-2.0.1-linux.tar.gz
+          echo "a6e6f0eb5affcd13b730fcd04acc0537c9260ef03eee0b510af2c35255c4273d  minisign.tar.gz" | sha256sum -c -
+          tar -xzf minisign.tar.gz -C "$RUNNER_TEMP" minisign-linux/x86_64/minisign
+          echo "MINISIGN=$RUNNER_TEMP/minisign-linux/x86_64/minisign" >> "$GITHUB_ENV"
+
+      # The files passed from sign to here as an artifact: check each against the release key again.
+      - name: Verify the signed files
+        run: |
+          cd dist
+          n=0
+          for f in *; do
+            case $f in *.minisig2 | *.minisig) continue ;; esac
+            "$MINISIGN" -V -q -p ../docs/minisign.pub -m "$f"
+            n=$((n + 1))
+          done
+          echo "$n files verify with docs/minisign.pub."
+          sha256sum -c SHA256SUMS
+
       - name: Attestation (public repository only)
-        if: needs.prepare.outputs.publish == 'true' && !github.event.repository.private
+        if: ${{ !github.event.repository.private }}
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-checksums: dist/SHA256SUMS
 
       - name: GitHub release
-        if: needs.prepare.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -970,7 +1098,6 @@ jobs:
 
       # ADR 0029: the same files in the public release repository, one release per version.
       - name: Copy to devicemesh-releases
-        if: needs.prepare.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
         run: |
