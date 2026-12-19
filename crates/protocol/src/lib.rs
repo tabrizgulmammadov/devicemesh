@@ -106,12 +106,15 @@ pub fn key_from_text(text: &str) -> Result<VerifyingKey, Error> {
 }
 
 /// Encode or decode a private key seed. Only for the secret file.
+/// The copies of the key bytes made here are zeroed (audit N2); `SigningKey` zeroes itself on
+/// drop. The returned text is the caller's to keep in a zeroing type.
 pub fn secret_key_to_text(key: &SigningKey) -> String {
-    b64::encode(&key.to_bytes())
+    b64::encode(zeroize::Zeroizing::new(key.to_bytes()).as_slice())
 }
 
 pub fn secret_key_from_text(text: &str) -> Result<SigningKey, Error> {
-    Ok(SigningKey::from_bytes(&b64::decode_array::<32>(text)?))
+    let bytes = zeroize::Zeroizing::new(b64::decode_array::<32>(text)?);
+    Ok(SigningKey::from_bytes(&bytes))
 }
 
 /// Encode random bytes, for example a session nonce, as base64url.

@@ -22,6 +22,17 @@ pub struct Secret {
     pub mail_password: String,
 }
 
+/// The keys, the token and the password are zeroed in memory when the value goes away (audit N2).
+impl Drop for Secret {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.controller_key.zeroize();
+        self.new_controller_key.zeroize();
+        self.bot_token.zeroize();
+        self.mail_password.zeroize();
+    }
+}
+
 impl Secret {
     pub fn controller_key(&self) -> Result<SigningKey, BotError> {
         Ok(secret_key_from_text(&self.controller_key)?)
@@ -341,6 +352,7 @@ pub fn rotate_controller_key(paths: &Paths, now_ms: u64) -> Result<ControllerCha
             Some(key) => key,
             None => generate_signing_key()?,
         };
+        zeroize::Zeroize::zeroize(&mut secret.new_controller_key);
         secret.new_controller_key = Some(secret_key_to_text(&key));
         save_secret_json(&paths.secret(), &secret)?;
         bot.start_controller_change(&key.verifying_key(), now_ms)?;
@@ -389,6 +401,7 @@ pub fn finish_controller_key_in_run(
 pub fn set_mail_password(paths: &Paths, password: String) -> Result<(), BotError> {
     check_mail_password(&password)?;
     let (mut secret, _) = load(paths)?;
+    zeroize::Zeroize::zeroize(&mut secret.mail_password);
     secret.mail_password = password;
     Ok(save_secret_json(&paths.secret(), &secret)?)
 }
