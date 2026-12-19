@@ -4,6 +4,7 @@
 - Date: 2026-12-17
 - Amends: ADR 0026 (Decision 3: the viewer app is no longer the only viewer; Decision 9: the consent default at pairing), ADR 0030 (step 2: the page's remote desktop part in live mode)
 - Related: ADR 0021, ADR 0027, ADR 0028, threats T24, T28, T31, T35
+- Amended by: ADR 0035 (2026-12-19): in live mode the page that is the viewer is served by the bot itself, from the signed program; the GitHub Pages copy cannot act.
 
 ## Context
 
