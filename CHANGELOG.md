@@ -20,6 +20,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ### Fixed
 
+- Mini App screen on a Mac: the hint to turn on Screen Recording and Accessibility now comes only
+  when the session ended because remote desktop could not run or capture on the device. Before,
+  it came after every end, also after Deny, Stop or no answer at the device.
+
 - macOS: the agent and bot logs (`/Library/Logs/DeviceMesh/agent.log`,
   `/Library/Logs/DeviceMeshBot/bot.log`) no longer grow without a limit. The program now writes
   them itself and moves the file to `.log.1` at 1 MiB, as on Windows; each line starts with a
@@ -31,6 +35,32 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
   screen, the bot now ends the session at once, so the device's indicator goes too.
 
 ### Security
+
+- Relay on the bot host (OWNER_STEPS 10.1): the documented `/etc/iroh-relay.toml` now sets
+  `enable_metrics = false`. iroh-relay 1.7.0 otherwise serves its metrics on port 9090 of every
+  address. On a relay set up before, add the line above `[tls]` and restart `iroh-relay`
+  (audit O4).
+
+- Agent (Linux, macOS): the desktop helper check runs `loginctl`, `stat`, `id` and `who` only from
+  fixed system paths, only when the file is root's and not writable by others, and with an empty
+  environment; it no longer looks them up in `PATH` (audit O5).
+
+- Mini App screen: the bot's web viewer now accepts a device screen of at most 6144 × 3456
+  pixels (it held up to 8192 × 8192, 256 MiB) and H.264 frames of at most 2 MiB, keeping 8 MiB,
+  and it checks every video frame before it keeps it or passes it to the page: Annex B, defined
+  NAL unit types, the SPS and PPS before the picture of a key frame. A device that sends anything
+  else ends the session (audit O7).
+
+- Secrets in memory are zeroed when they go away (audit N2): the device key and mail password of
+  the agent, the controller keys, bot token and mail password of the bot, the pairing secret,
+  the keys of sealed mail and of backups, and the backup's plain bytes. New direct dependency
+  `zeroize` (Apache-2.0 OR MIT), already in the tree.
+
+- Controller key change (ADR 0019): the change that moves a device to a new controller key now
+  holds for one connection and one minute, like a command: it carries the device's session nonce
+  and a validity window under the old key's signature, and the agent refuses it otherwise
+  (audit N5). The bot builds it after the device's hello. An updated agent refuses a key change
+  from a bot without this change; the bot updates itself, so update the bot first.
 
 - Mail: the bot no longer reads event mail whose body is not sealed to the controller key. Every
   released agent seals its mail (ADR 0023), so the plain form was only a way to put unencrypted

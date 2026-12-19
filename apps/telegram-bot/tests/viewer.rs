@@ -17,6 +17,13 @@ use devicemesh_protocol::*;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
+/// The smallest frames the bot passes on (audit O7): a key frame with its SPS and PPS before
+/// the IDR slice, then a P slice, in Annex B.
+const KEY_FRAME: [u8; 20] = [
+    0, 0, 0, 1, 0x67, 66, 0, 31, 0, 0, 0, 1, 0x68, 0xce, 0, 0, 0, 1, 0x65, 0xaa,
+];
+const P_FRAME: [u8; 6] = [0, 0, 0, 1, 0x41, 0xaa];
+
 const NOW: u64 = 1_800_000_000_000;
 const MSG: i64 = 77;
 
@@ -658,12 +665,12 @@ async fn real_agent_seen(
                     if let Ok(ToAgent::Video { width }) = ToAgent::decode(&body)
                         && width > 0
                     {
-                        for (key, nal) in [(true, 0x65), (false, 0x41)] {
+                        for (key, data) in [(true, KEY_FRAME.to_vec()), (false, P_FRAME.to_vec())] {
                             let frame = ToViewer::Video {
                                 width,
                                 height: width / 2,
                                 key,
-                                data: vec![0, 0, 0, 1, nal, 0xaa],
+                                data,
                             };
                             let _ = write_body(&mut theirs, &frame.encode().unwrap(), Limit::PIPE)
                                 .await;
@@ -849,7 +856,7 @@ async fn the_mini_app_screen_gets_the_picture_from_the_agent_without_a_chat_mess
     assert!(t.bot.take_dials().is_empty());
 
     t.bot.web_viewer = Some(web.viewer_key());
-    let token = web.begin(id).unwrap();
+    let token = web.begin(id, false).unwrap();
     let mut rx = web.stream(&token, 640, false).unwrap();
     read_stream(&mut rx, |kind, body| kind == 1 && body[0] == 0).await;
     assert_eq!(t.page(&action), None);
@@ -970,7 +977,7 @@ async fn the_mini_app_screen_gets_h264_from_a_device_that_encodes() {
     let (id, _seen) = real_agent_seen(&mut t, true, true).await;
     let web = devicemesh_bot::screen::WebScreen::new(tokio::runtime::Handle::current()).unwrap();
     t.bot.web_viewer = Some(web.viewer_key());
-    let token = web.begin(id).unwrap();
+    let token = web.begin(id, false).unwrap();
     let mut rx = web.stream(&token, 640, true).unwrap();
     t.page(&format!(
         r#"{{"v":2,"op":"screen","dev":"{id}","mode":"view"}}"#
@@ -1010,11 +1017,7 @@ async fn the_mini_app_screen_gets_h264_from_a_device_that_encodes() {
         "a key frame first, 640 × 320"
     );
     let data: &[u8] = &frames[0][5..];
-    assert_eq!(
-        data,
-        [0, 0, 0, 1, 0x65, 0xaa],
-        "the bytes as the device sent them"
-    );
+    assert_eq!(data, KEY_FRAME, "the bytes as the device sent them");
     assert_eq!(frames[1][4], 0, "then a delta frame");
     // The page closes during video: the session ends without waiting for a new frame.
     drop(rx);
@@ -1035,7 +1038,7 @@ async fn a_mini_app_screen_on_a_device_with_remote_desktop_off_gives_the_reason(
     let id = real_agent(&mut t, false).await;
     let web = devicemesh_bot::screen::WebScreen::new(tokio::runtime::Handle::current()).unwrap();
     t.bot.web_viewer = Some(web.viewer_key());
-    let token = web.begin(id).unwrap();
+    let token = web.begin(id, false).unwrap();
     let mut rx = web.stream(&token, 640, false).unwrap();
     t.page(&format!(
         r#"{{"v":2,"op":"screen","dev":"{id}","mode":"view"}}"#

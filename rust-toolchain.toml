@@ -1,0 +1,7 @@
+# The one Rust version for local builds, CI and the release builds. Every workflow reads the
+# channel line below and installs that version, so a new Rust release cannot change the result of
+# the same commit. Raise it in a pull request of its own, after CI passed with the new version.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
+profile = "minimal"
