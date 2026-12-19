@@ -231,72 +231,8 @@ fn take_flag(args: &mut Vec<String>, flag: &str) -> Option<String> {
 fn run(mut args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     let paths = Paths::new(take_flag(&mut args, "--config").map_or_else(default_dir, Into::into));
     match args.first().map(String::as_str) {
-        Some("pair") => {
-            let alias = take_flag(&mut args, "--alias");
-            let mail = take_flag(&mut args, "--mail");
-            let smtp = take_flag(&mut args, "--smtp");
-            // The code from the environment keeps it out of the process list (audit L7).
-            let code = args
-                .get(1)
-                .cloned()
-                .or_else(|| std::env::var("DEVICEMESH_PAIR_CODE").ok());
-            let (Some(code), Some(alias), Some(mail), Some(smtp)) = (code, alias, mail, smtp)
-            else {
-                return Err(USAGE.into());
-            };
-            let password = std::env::var("DEVICEMESH_MAIL_PASSWORD")
-                .map_err(|_| "set DEVICEMESH_MAIL_PASSWORD to the mailbox app password")?;
-            // Sign in once now: a wrong address or app password would otherwise only show
-            // as retries in service.log, and the bot would never see the device.
-            smtp_transport(&smtp, &mail, &password)?
-                .test_connection()
-                .map_err(|e| {
-                    format!(
-                        "mail sign-in for {mail} failed: {e}. Check the SMTP server, the bot's \
-                         mailbox address and that account's app password; nothing was saved"
-                    )
-                })?;
-            let out = pair(
-                &paths,
-                PairInput {
-                    code: code.trim(),
-                    alias: &alias,
-                    mail_address: &mail,
-                    smtp_server: &smtp,
-                    mail_password: password,
-                    now_ms: now_ms(),
-                },
-            )?;
-            println!("Device ID:   {}", out.device_id);
-            println!("Fingerprint: {}", out.fingerprint);
-            println!("Compare this fingerprint with the one the bot shows before you approve.");
-            println!("Controller:  {}", out.controller_fingerprint);
-            println!(
-                "This must match the controller fingerprint that the bot host printed. If not, revoke this device."
-            );
-            let (_, config) = load(&paths)?;
-            for line in remote_desktop_lines(&config) {
-                println!("{line}");
-            }
-            Ok(())
-        }
-        Some("send") => {
-            let (secret, config) = load(&paths)?;
-            let transport = smtp_transport(
-                &config.smtp_server,
-                &config.mail_address,
-                &secret.mail_password,
-            )?;
-            let f = flush(&paths, &config, &transport, now_ms())?;
-            println!("Sent: {}. Waiting: {}", f.sent, f.waiting);
-            if f.waiting > 0 {
-                println!(
-                    "The send budget ({} per day) is used up.",
-                    config.send_budget_per_day
-                );
-            }
-            Ok(())
-        }
+        Some("pair") => pair_cmd(&paths, args),
+        Some("send") => send_cmd(&paths),
         Some("run") => runtime()?.block_on(run_agent(paths, stop_signal())),
         #[cfg(windows)]
         Some("service") => run_service(&paths),
@@ -311,55 +247,133 @@ fn run(mut args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         }
         #[cfg(windows)]
         Some("update-helper") => run_update_service(&paths, args.get(1).ok_or(USAGE)?.into()),
-        Some("set-relay") => {
-            let arg = args.get(1).ok_or(USAGE)?;
-            let url = match arg.as_str() {
-                "off" => None,
-                text => {
-                    let checked = devicemesh_protocol::RelayText::new(text)
-                        .map_err(|e| format!("{text}: {e}"))?;
-                    Some(checked.as_str().parse::<iroh::RelayUrl>()?)
-                }
-            };
-            load(&paths)?;
-            if devicemesh_agent::write_relay(&paths, url.as_ref())? {
-                println!("Relay set. Restart the agent service to use it.");
-            } else {
-                println!("The config already holds this relay.");
-            }
-            Ok(())
-        }
-        Some("set-mail-password") => {
-            let password = std::env::var("DEVICEMESH_MAIL_PASSWORD")
-                .map_err(|_| "set DEVICEMESH_MAIL_PASSWORD to the new mailbox app password")?;
-            let (_, config) = load(&paths)?;
-            smtp_transport(&config.smtp_server, &config.mail_address, &password)?
-                .test_connection()
-                .map_err(|e| {
-                    format!(
-                        "mail sign-in for {} failed: {e}. Check the app password; nothing was saved",
-                        config.mail_address
-                    )
-                })?;
-            if devicemesh_agent::write_mail_password(&paths, &password)? {
-                println!("Mail password saved. Restart the agent service to use it.");
-            } else {
-                println!("The device already holds this mail password.");
-            }
-            Ok(())
-        }
-        Some("id") => {
-            let (secret, config) = load(&paths)?;
-            println!("Device ID:   {}", secret.device_id);
-            println!("Alias:       {}", config.alias);
-            println!(
-                "Fingerprint: {}",
-                fingerprint(&secret.signing_key()?.verifying_key())
-            );
-            Ok(())
-        }
+        Some("set-relay") => set_relay_cmd(&paths, &args),
+        Some("set-mail-password") => set_mail_password_cmd(&paths),
+        Some("id") => id_cmd(&paths),
         _ => Err(USAGE.into()),
     }
+}
+
+/// `pair CODE --alias NAME --mail ADDRESS --smtp HOST:PORT`: check the mail sign-in, then pair.
+fn pair_cmd(paths: &Paths, mut args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
+    let alias = take_flag(&mut args, "--alias");
+    let mail = take_flag(&mut args, "--mail");
+    let smtp = take_flag(&mut args, "--smtp");
+    // The code from the environment keeps it out of the process list (audit L7).
+    let code = args
+        .get(1)
+        .cloned()
+        .or_else(|| std::env::var("DEVICEMESH_PAIR_CODE").ok());
+    let (Some(code), Some(alias), Some(mail), Some(smtp)) = (code, alias, mail, smtp) else {
+        return Err(USAGE.into());
+    };
+    let password = std::env::var("DEVICEMESH_MAIL_PASSWORD")
+        .map_err(|_| "set DEVICEMESH_MAIL_PASSWORD to the mailbox app password")?;
+    // Sign in once now: a wrong address or app password would otherwise only show
+    // as retries in service.log, and the bot would never see the device.
+    smtp_transport(&smtp, &mail, &password)?
+        .test_connection()
+        .map_err(|e| {
+            format!(
+                "mail sign-in for {mail} failed: {e}. Check the SMTP server, the bot's \
+                 mailbox address and that account's app password; nothing was saved"
+            )
+        })?;
+    let out = pair(
+        paths,
+        PairInput {
+            code: code.trim(),
+            alias: &alias,
+            mail_address: &mail,
+            smtp_server: &smtp,
+            mail_password: password,
+            now_ms: now_ms(),
+        },
+    )?;
+    println!("Device ID:   {}", out.device_id);
+    println!("Fingerprint: {}", out.fingerprint);
+    println!("Compare this fingerprint with the one the bot shows before you approve.");
+    println!("Controller:  {}", out.controller_fingerprint);
+    println!(
+        "This must match the controller fingerprint that the bot host printed. If not, revoke this device."
+    );
+    let (_, config) = load(paths)?;
+    for line in remote_desktop_lines(&config) {
+        println!("{line}");
+    }
+    Ok(())
+}
+
+/// `send`: send the waiting mail now, within the daily budget.
+fn send_cmd(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
+    let (secret, config) = load(paths)?;
+    let transport = smtp_transport(
+        &config.smtp_server,
+        &config.mail_address,
+        &secret.mail_password,
+    )?;
+    let f = flush(paths, &config, &transport, now_ms())?;
+    println!("Sent: {}. Waiting: {}", f.sent, f.waiting);
+    if f.waiting > 0 {
+        println!(
+            "The send budget ({} per day) is used up.",
+            config.send_budget_per_day
+        );
+    }
+    Ok(())
+}
+
+/// `set-relay URL|off`: the iroh relay of this device (ADR 0032), written to its config.
+fn set_relay_cmd(paths: &Paths, args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    let arg = args.get(1).ok_or(USAGE)?;
+    let url = match arg.as_str() {
+        "off" => None,
+        text => {
+            let checked =
+                devicemesh_protocol::RelayText::new(text).map_err(|e| format!("{text}: {e}"))?;
+            Some(checked.as_str().parse::<iroh::RelayUrl>()?)
+        }
+    };
+    load(paths)?;
+    if devicemesh_agent::write_relay(paths, url.as_ref())? {
+        println!("Relay set. Restart the agent service to use it.");
+    } else {
+        println!("The config already holds this relay.");
+    }
+    Ok(())
+}
+
+/// `set-mail-password`: check the new app password with a sign-in, then store it.
+fn set_mail_password_cmd(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
+    let password = std::env::var("DEVICEMESH_MAIL_PASSWORD")
+        .map_err(|_| "set DEVICEMESH_MAIL_PASSWORD to the new mailbox app password")?;
+    let (_, config) = load(paths)?;
+    smtp_transport(&config.smtp_server, &config.mail_address, &password)?
+        .test_connection()
+        .map_err(|e| {
+            format!(
+                "mail sign-in for {} failed: {e}. Check the app password; nothing was saved",
+                config.mail_address
+            )
+        })?;
+    if devicemesh_agent::write_mail_password(paths, &password)? {
+        println!("Mail password saved. Restart the agent service to use it.");
+    } else {
+        println!("The device already holds this mail password.");
+    }
+    Ok(())
+}
+
+/// `id`: this device's ID, alias and key fingerprint.
+fn id_cmd(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
+    let (secret, config) = load(paths)?;
+    println!("Device ID:   {}", secret.device_id);
+    println!("Alias:       {}", config.alias);
+    println!(
+        "Fingerprint: {}",
+        fingerprint(&secret.signing_key()?.verifying_key())
+    );
+    Ok(())
 }
 
 fn main() -> ExitCode {

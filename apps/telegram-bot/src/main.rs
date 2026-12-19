@@ -150,7 +150,7 @@ async fn answer_live(
                 }
                 // The grant went out: the page streams the screen with this token (ADR 0031).
                 let token = match (screen, web) {
-                    (Some(id), Some(web)) => Some(web.begin(id)?),
+                    (Some(id), Some(web)) => Some(web.begin(id, bot.on_mac(id))?),
                     _ => None,
                 };
                 (
@@ -921,30 +921,7 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
 async fn run(mut args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     let paths = Paths::new(take_flag(&mut args, "--config").map_or_else(default_dir, Into::into));
     match args.first().map(String::as_str) {
-        Some("init") => {
-            let (Some(bot), Some(mail)) = (
-                take_flag(&mut args, "--bot"),
-                take_flag(&mut args, "--mail"),
-            ) else {
-                return Err(USAGE.into());
-            };
-            let out = init(
-                &paths,
-                InitInput {
-                    bot_username: &bot,
-                    mail_address: &mail,
-                    bot_token: env("DEVICEMESH_BOT_TOKEN")?,
-                    mail_password: env("DEVICEMESH_MAIL_PASSWORD")?,
-                    now_ms: now_ms(),
-                },
-            )?;
-            println!("Owner ID:               {}", out.owner_id);
-            println!("Controller fingerprint: {}", out.fingerprint);
-            println!("Start `devicemesh-bot run`, then open this link in Telegram");
-            println!("within 10 minutes. It works once:");
-            println!("{}", out.start_link);
-            Ok(())
-        }
+        Some("init") => init_cmd(&paths, args),
         Some("rebind-owner") => {
             let link = rebind_owner(&paths, now_ms())?;
             println!("Restart `devicemesh-bot run` if it is running, then open this link");
@@ -958,70 +935,11 @@ async fn run(mut args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             Ok(())
         }
         Some("rotate-controller-key") if args.iter().any(|a| a == "--finish") => {
-            let stranded = finish_controller_key(&paths, now_ms())?;
-            println!("The new controller key is now the only one; the old key is deleted.");
-            if !stranded.is_empty() {
-                println!("These devices still had the old key. Pair them again:");
-                for name in stranded {
-                    println!("  {name}");
-                }
-            }
-            println!("Restart `devicemesh-bot run` if it is running.");
-            Ok(())
+            finish_controller_key_cmd(&paths)
         }
-        Some("rotate-controller-key") => {
-            let out = rotate_controller_key(&paths, now_ms())?;
-            if out.started {
-                println!("New controller key. Fingerprint: {}", out.fingerprint);
-                println!("Restart `devicemesh-bot run` if it is running. New pairing codes carry");
-                println!("the new key; each device gets it at its next command.");
-            } else {
-                println!(
-                    "A controller key change is open. New key fingerprint: {}",
-                    out.fingerprint
-                );
-            }
-            if out.waiting.is_empty() {
-                println!("No device has the old key.");
-            } else {
-                println!("Devices that still have the old key:");
-                for name in &out.waiting {
-                    println!("  {name}");
-                }
-                println!(
-                    "Send each one a command, for example /status NAME. Run this command with"
-                );
-                println!(
-                    "--finish to delete the old key now; the devices above must then pair again."
-                );
-            }
-            Ok(())
-        }
-        Some("backup") => {
-            let out = take_flag(&mut args, "--out").ok_or(USAGE)?;
-            let out = std::path::Path::new(&out);
-            if out.exists() {
-                return Err(format!("{} exists; choose a new file", out.display()).into());
-            }
-            let pass = env("DEVICEMESH_BACKUP_PASSPHRASE")?;
-            let bytes = backup::create(&paths, &pass, backup::Cost::DEFAULT)?;
-            devicemesh_store::write_atomic(out, &bytes)?;
-            println!("Backup written to {}.", out.display());
-            println!(
-                "It holds the controller key. Keep it and its passphrase apart, off this computer."
-            );
-            Ok(())
-        }
-        Some("restore") => {
-            let from = take_flag(&mut args, "--from").ok_or(USAGE)?;
-            let bytes = std::fs::read(&from)?;
-            let pass = env("DEVICEMESH_BACKUP_PASSPHRASE")?;
-            let n = backup::restore(&paths, &bytes, &pass)?;
-            println!("Restored {n} files into {}.", paths.dir.display());
-            println!("Stop the bot on the old computer for good before you start this one:");
-            println!("two bots must never read the same bot token.");
-            Ok(())
-        }
+        Some("rotate-controller-key") => rotate_controller_key_cmd(&paths),
+        Some("backup") => backup_cmd(&paths, args),
+        Some("restore") => restore_cmd(&paths, args),
         Some("run") => serve(&paths).await,
         #[cfg(not(windows))]
         Some("update-helper") => {
@@ -1041,25 +959,121 @@ async fn run(mut args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         // Blocks this thread until the SCM stops the service; the bot runs on a worker thread.
         #[cfg(windows)]
         Some("service") => run_service(&paths),
-        Some("profile") => {
-            let (secret, config) = load(&paths)?;
-            let owner = Bot::open(&paths)?
-                .owner_user
-                .ok_or("No owner bound yet. Open the start link from `init` first.")?;
-            Telegram::new(&secret.bot_token)?
-                .set_profile(
-                    owner,
-                    config.miniapp_url.is_none(),
-                    include_bytes!("../../../assets/brand/bot-avatar.jpg"),
-                )
-                .await?;
-            println!(
-                "Bot profile set: name, descriptions, owner command menu (none with a Mini App), photo."
-            );
-            Ok(())
-        }
+        Some("profile") => profile_cmd(&paths).await,
         _ => Err(USAGE.into()),
     }
+}
+
+/// `init --bot USERNAME --mail ADDRESS`: a new bot folder and the owner's start link.
+fn init_cmd(paths: &Paths, mut args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
+    let (Some(bot), Some(mail)) = (
+        take_flag(&mut args, "--bot"),
+        take_flag(&mut args, "--mail"),
+    ) else {
+        return Err(USAGE.into());
+    };
+    let out = init(
+        paths,
+        InitInput {
+            bot_username: &bot,
+            mail_address: &mail,
+            bot_token: env("DEVICEMESH_BOT_TOKEN")?,
+            mail_password: env("DEVICEMESH_MAIL_PASSWORD")?,
+            now_ms: now_ms(),
+        },
+    )?;
+    println!("Owner ID:               {}", out.owner_id);
+    println!("Controller fingerprint: {}", out.fingerprint);
+    println!("Start `devicemesh-bot run`, then open this link in Telegram");
+    println!("within 10 minutes. It works once:");
+    println!("{}", out.start_link);
+    Ok(())
+}
+
+/// `rotate-controller-key --finish`: drop the old controller key (ADR 0019).
+fn finish_controller_key_cmd(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
+    let stranded = finish_controller_key(paths, now_ms())?;
+    println!("The new controller key is now the only one; the old key is deleted.");
+    if !stranded.is_empty() {
+        println!("These devices still had the old key. Pair them again:");
+        for name in stranded {
+            println!("  {name}");
+        }
+    }
+    println!("Restart `devicemesh-bot run` if it is running.");
+    Ok(())
+}
+
+/// `rotate-controller-key`: start a controller key change, or show the open one (ADR 0019).
+fn rotate_controller_key_cmd(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
+    let out = rotate_controller_key(paths, now_ms())?;
+    if out.started {
+        println!("New controller key. Fingerprint: {}", out.fingerprint);
+        println!("Restart `devicemesh-bot run` if it is running. New pairing codes carry");
+        println!("the new key; each device gets it at its next command.");
+    } else {
+        println!(
+            "A controller key change is open. New key fingerprint: {}",
+            out.fingerprint
+        );
+    }
+    if out.waiting.is_empty() {
+        println!("No device has the old key.");
+    } else {
+        println!("Devices that still have the old key:");
+        for name in &out.waiting {
+            println!("  {name}");
+        }
+        println!("Send each one a command, for example /status NAME. Run this command with");
+        println!("--finish to delete the old key now; the devices above must then pair again.");
+    }
+    Ok(())
+}
+
+/// `backup --out FILE`: the bot folder, encrypted with a passphrase (ADR 0022).
+fn backup_cmd(paths: &Paths, mut args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
+    let out = take_flag(&mut args, "--out").ok_or(USAGE)?;
+    let out = std::path::Path::new(&out);
+    if out.exists() {
+        return Err(format!("{} exists; choose a new file", out.display()).into());
+    }
+    let pass = env("DEVICEMESH_BACKUP_PASSPHRASE")?;
+    let bytes = backup::create(paths, &pass, backup::Cost::DEFAULT)?;
+    devicemesh_store::write_atomic(out, &bytes)?;
+    println!("Backup written to {}.", out.display());
+    println!("It holds the controller key. Keep it and its passphrase apart, off this computer.");
+    Ok(())
+}
+
+/// `restore --from FILE`: a backup into an empty bot folder (ADR 0022).
+fn restore_cmd(paths: &Paths, mut args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
+    let from = take_flag(&mut args, "--from").ok_or(USAGE)?;
+    let bytes = std::fs::read(&from)?;
+    let pass = env("DEVICEMESH_BACKUP_PASSPHRASE")?;
+    let n = backup::restore(paths, &bytes, &pass)?;
+    println!("Restored {n} files into {}.", paths.dir.display());
+    println!("Stop the bot on the old computer for good before you start this one:");
+    println!("two bots must never read the same bot token.");
+    Ok(())
+}
+
+/// `profile`: the bot's name, descriptions, owner command menu and photo in Telegram.
+async fn profile_cmd(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
+    let (secret, config) = load(paths)?;
+    let owner = Bot::open(paths)?
+        .owner_user
+        .ok_or("No owner bound yet. Open the start link from `init` first.")?;
+    Telegram::new(&secret.bot_token)?
+        .set_profile(
+            owner,
+            config.miniapp_url.is_none(),
+            include_bytes!("../../../assets/brand/bot-avatar.jpg"),
+        )
+        .await?;
+    println!(
+        "Bot profile set: name, descriptions, owner command menu (none with a Mini App), photo."
+    );
+    Ok(())
 }
 
 #[cfg(windows)]
