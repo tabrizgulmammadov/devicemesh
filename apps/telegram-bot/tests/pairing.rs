@@ -1,43 +1,19 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod common;
+
+use common::{OWNER, msg, temp_dir};
 use devicemesh_bot::registry::AuthState;
 use devicemesh_bot::telegram::Update;
 use devicemesh_bot::*;
 use devicemesh_protocol::*;
 use devicemesh_release::Version;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
 
 const NOW: u64 = 1_800_000_000_000;
-const OWNER: i64 = 111;
-
-fn temp_dir() -> PathBuf {
-    static N: AtomicU32 = AtomicU32::new(0);
-    let dir = std::env::temp_dir().join(format!(
-        "dm-botpair-{}-{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    dir
-}
-
-fn msg(id: i64, text: &str) -> Update {
-    serde_json::from_value(serde_json::json!({
-        "update_id": id,
-        "message": {
-            "message_id": 1,
-            "from": { "id": OWNER },
-            "chat": { "id": OWNER, "type": "private" },
-            "text": text
-        }
-    }))
-    .unwrap()
-}
 
 /// An installed bot with a bound owner.
 fn setup() -> (Paths, Bot) {
-    let paths = Paths::new(temp_dir());
+    let paths = Paths::new(temp_dir("botpair"));
     let out = init(
         &paths,
         InitInput {

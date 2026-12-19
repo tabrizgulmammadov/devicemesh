@@ -1,8 +1,10 @@
 //! Live Mini App (ADR 0021): the initData check, the owner check and the loopback endpoint.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod common;
+
+use common::{OWNER, msg};
 use devicemesh_bot::live::{self, InitDataError};
-use devicemesh_bot::telegram::Update;
 use devicemesh_bot::*;
 use hmac::{KeyInit, Mac};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -11,7 +13,6 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 type HmacSha256 = hmac::Hmac<sha2::Sha256>;
 
 const NOW: u64 = 1_800_000_000_000;
-const OWNER: i64 = 111;
 const TOKEN: &str = "123:token";
 
 /// initData as Telegram builds it: the fields, then `hash` over the sorted `key=value` lines.
@@ -142,17 +143,8 @@ fn bot_with_owner() -> Bot {
     .unwrap();
     let token = out.start_link.rsplit_once("?start=").unwrap().1.to_owned();
     let mut bot = Bot::open(&paths).unwrap();
-    let u: Update = serde_json::from_value(serde_json::json!({
-        "update_id": 1,
-        "message": {
-            "message_id": 1,
-            "from": { "id": OWNER },
-            "chat": { "id": OWNER, "type": "private" },
-            "text": format!("/start {token}"),
-        }
-    }))
-    .unwrap();
-    bot.handle(&u, NOW).unwrap();
+    bot.handle(&msg(1, &format!("/start {token}")), NOW)
+        .unwrap();
     bot
 }
 

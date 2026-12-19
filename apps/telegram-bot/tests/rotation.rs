@@ -1,6 +1,9 @@
 //! Device key rotation in the bot (ADR 0019): the command, the result, the email copy and replay.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod common;
+
+use common::OWNER;
 use devicemesh_bot::registry::Outcome;
 use devicemesh_bot::telegram::Update;
 use devicemesh_bot::*;
@@ -8,7 +11,6 @@ use devicemesh_protocol::*;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 const NOW: u64 = 1_800_000_000_000;
-const OWNER: i64 = 111;
 
 fn update(id: i64, message: serde_json::Value) -> Update {
     let mut m = serde_json::json!({

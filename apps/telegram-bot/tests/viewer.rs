@@ -2,6 +2,9 @@
 //! a real agent on localhost and open the session with the link from the reply. Linux.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod common;
+
+use common::{OWNER, buttons, data_of, msg, temp_dir};
 use devicemesh_agent as agent;
 use devicemesh_agent::desktop::testing::OneHelper;
 use devicemesh_agent::desktop::{Desktop, HelperIo, read_body, write_body};
@@ -11,37 +14,10 @@ use devicemesh_bot::telegram::{Update, code_entities};
 use devicemesh_bot::*;
 use devicemesh_protocol::*;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
 
 const NOW: u64 = 1_800_000_000_000;
-const OWNER: i64 = 111;
 const MSG: i64 = 77;
-
-fn temp_dir(kind: &str) -> PathBuf {
-    static N: AtomicU32 = AtomicU32::new(0);
-    let dir = std::env::temp_dir().join(format!(
-        "dm-viewer-{kind}-{}-{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    dir
-}
-
-fn msg(id: i64, text: &str) -> Update {
-    serde_json::from_value(serde_json::json!({
-        "update_id": id,
-        "message": {
-            "message_id": 1,
-            "from": { "id": OWNER },
-            "chat": { "id": OWNER, "type": "private" },
-            "text": text
-        }
-    }))
-    .unwrap()
-}
 
 /// What the Mini App sends with `sendData` from the keyboard button.
 fn app(id: i64, data: &str) -> Update {
@@ -74,21 +50,6 @@ fn press(id: i64, data: &str) -> Update {
     .unwrap()
 }
 
-fn buttons(keys: &Keys) -> Vec<(String, String)> {
-    match keys {
-        Keys::Inline(rows) => rows.iter().flatten().cloned().collect(),
-        other => panic!("not inline: {other:?}"),
-    }
-}
-
-fn data_of(keys: &Keys, label: &str) -> String {
-    buttons(keys)
-        .into_iter()
-        .find(|(l, _)| l == label)
-        .unwrap_or_else(|| panic!("no {label} in {keys:?}"))
-        .1
-}
-
 /// A new viewer key and the code its app shows.
 fn viewer() -> (SigningKey, String) {
     let key = generate_signing_key().unwrap();
@@ -109,7 +70,7 @@ impl T {
     }
 
     fn with_clock(clock: fn() -> u64) -> Self {
-        let paths = Paths::new(temp_dir("bot"));
+        let paths = Paths::new(temp_dir("viewer-bot"));
         let out = init(
             &paths,
             InitInput {
@@ -662,7 +623,7 @@ async fn real_agent_seen(
     let reply = t.say("/pair");
     let word = reply.split_whitespace().find(|w| w.starts_with("dm1-"));
     let code = PairingCode::decode(word.unwrap()).unwrap();
-    let paths = agent::Paths::new(temp_dir("agent"));
+    let paths = agent::Paths::new(temp_dir("viewer-agent"));
     agent::pair(
         &paths,
         agent::PairInput {
