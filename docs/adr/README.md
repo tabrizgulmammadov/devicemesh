@@ -37,3 +37,4 @@ Use the `adr` skill to add a record. Only the owner changes a status to `Accepte
 | [0031](0031-screen-in-the-mini-app.md) | The device's screen in the Mini App | Accepted |
 | [0032](0032-relay-on-the-bot-host.md) | A relay on the bot host, given to each device at pairing | Accepted |
 | [0033](0033-jpeg-encoder-ijg.md) | jpeg-encoder for the Mini App screen, with the IJG license | Accepted |
+| [0034](0034-h264-video-from-the-device.md) | H.264 video from the device for the Mini App screen | Accepted |
