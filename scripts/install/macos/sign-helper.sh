@@ -16,7 +16,7 @@ umask 077
 mkdir -p "$dir"
 chmod 0700 "$dir"
 
-# codesign finds an identity only in a keychain on the search list, and create-keychain adds one there.
+# codesign finds no identity in a keychain that is not on the search list, and create-keychain adds one there.
 # Root's list goes back to what it was when this script ends.
 list=$(security list-keychains -d user | sed 's/^ *"//; s/"$//')
 restore() {
