@@ -1022,7 +1022,13 @@ async fn run(mut args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             println!("two bots must never read the same bot token.");
             Ok(())
         }
-        Some("run") => serve(&paths).await,
+        Some("run") => {
+            // macOS: the LaunchDaemon names the log file, so the bot caps it (ADR 0016).
+            if let Err(e) = devicemesh_store::log::to_file_from_env() {
+                devicemesh_store::log_line!("log file not opened: {e}");
+            }
+            serve(&paths).await
+        }
         #[cfg(not(windows))]
         Some("update-helper") => {
             let work = std::path::Path::new(args.get(1).ok_or(USAGE)?);

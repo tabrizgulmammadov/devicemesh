@@ -26,9 +26,17 @@
     <integer>60</integer>
     <key>Umask</key>
     <integer>63</integer>
+    <!-- The program writes its log lines to agent.log itself and moves it to agent.log.1 at 1 MiB
+         (ADR 0016): launchd would keep its own log file open and let it grow without a limit.
+         agent.stderr.log gets only what comes before that file opens, such as a crash message. -->
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>DEVICEMESH_LOG_FILE</key>
+        <string>/Library/Logs/DeviceMesh/agent.log</string>
+    </dict>
     <key>StandardOutPath</key>
-    <string>/Library/Logs/DeviceMesh/agent.log</string>
+    <string>/Library/Logs/DeviceMesh/agent.stderr.log</string>
     <key>StandardErrorPath</key>
-    <string>/Library/Logs/DeviceMesh/agent.log</string>
+    <string>/Library/Logs/DeviceMesh/agent.stderr.log</string>
 </dict>
 </plist>

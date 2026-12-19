@@ -20,6 +20,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ### Fixed
 
+- macOS: the agent and bot logs (`/Library/Logs/DeviceMesh/agent.log`,
+  `/Library/Logs/DeviceMeshBot/bot.log`) no longer grow without a limit. The program now writes
+  them itself and moves the file to `.log.1` at 1 MiB, as on Windows; each line starts with a
+  millisecond time. launchd's own file (`agent.stderr.log`, `bot.stderr.log`) keeps only what comes
+  before, such as a crash message. The agent package updates its LaunchDaemon by itself; on a macOS
+  bot host, run `install-bot.sh` once more.
+
 - Mini App screen: when the page closes during H.264 video, or while nothing changes on the
   screen, the bot now ends the session at once, so the device's indicator goes too.
 

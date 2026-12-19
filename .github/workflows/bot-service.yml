@@ -112,6 +112,11 @@ jobs:
           test -z "$(sudo find "$d" ! -user _devicemeshbot)"
           if sudo grep -r -e "$TOKEN" -e "$MAIL_PASSWORD" /Library/Logs/DeviceMeshBot; then exit 1; fi
           sudo grep -q 'deleteWebhook: Unauthorized' /Library/Logs/DeviceMeshBot/bot.log
+          # The bot writes bot.log itself, capped (DEVICEMESH_LOG_FILE in the plist): each line starts with
+          # a millisecond time. launchd's own file gets only what comes before that.
+          sudo grep -Eq '^[0-9]{13} .*deleteWebhook: Unauthorized' /Library/Logs/DeviceMeshBot/bot.log
+          sudo test -e /Library/Logs/DeviceMeshBot/bot.stderr.log
+          if sudo grep -q deleteWebhook /Library/Logs/DeviceMeshBot/bot.stderr.log; then exit 1; fi
           # Run again without BINARY (after rebind-owner as root), then remove: the data stays.
           sudo touch "$d/root-written"
           sudo sh $s </dev/null
