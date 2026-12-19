@@ -64,15 +64,14 @@ impl Backend for Native {
         }
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     fn video(&self) -> Option<Box<dyn crate::video::VideoMaker>> {
-        crate::video::mac::available()
-            .then(|| Box::new(crate::video::mac::VideoToolbox) as Box<dyn crate::video::VideoMaker>)
+        crate::video::native()
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     fn encodes_video(&self) -> bool {
-        crate::video::mac::available()
+        crate::video::native().is_some()
     }
 
     #[cfg(windows)]

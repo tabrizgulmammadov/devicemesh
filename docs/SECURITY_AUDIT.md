@@ -292,3 +292,22 @@ Other points:
 - The input is the helper's own capture, scaled; the output goes to the agent like the tiles. Nothing from the network reaches this crate.
 - Checked: `cargo clippy -p devicemesh-macvideo --target x86_64-apple-darwin -D warnings` on Linux (C parts built with `zig cc`, no linking); `tests/encode.rs` on the `macos-15-intel` CI runner encodes a key frame and later frames.
 - Not checked: a real Mac's hardware encoder, and the frames in Telegram.
+
+## Review: `crates/winvideo` (2026-12-19)
+
+Windows FFI of the desktop helper (ADR 0034): the H.264 encoder of Media Foundation (`CLSID_MSH264EncoderMFT`), driven synchronously. The colour conversion (BGRA to NV12) and the Annex B scan are plain Rust and are tested on every system; the encoder is Windows only. One dependency, `windows` 0.62 (MIT or Apache-2.0, already in the lock file through other crates), for the COM interfaces, the constants and the kernel32 and ole32 functions. The same lint table as `crates/winsession`: `unsafe_code` allowed for this crate only, `unsafe_op_in_unsafe_fn` and `clippy::undocumented_unsafe_blocks` denied.
+
+| Call | Why it is sound |
+|------|-----------------|
+| `LoadLibraryExW("mfplat.dll", LOAD_LIBRARY_SEARCH_SYSTEM32)`, `GetProcAddress` | System32 only, so no DLL from the working folder. The module is never freed, so the five function pointers (`MFStartup`, `MFShutdown`, `MFCreateMediaType`, `MFCreateSample`, `MFCreateMemoryBuffer`) stay valid; each is cast to its `mfapi.h` signature. The helper does not import mfplat.dll, so it still starts on Windows N without the Media Feature Pack and keeps tiles there. |
+| `CoInitializeEx` (multithreaded), `CoUninitialize` | On the stream thread, which has no windows. `CoUninitialize` only balances a call of this encoder that succeeded; `RPC_E_CHANGED_MODE` is accepted and not balanced. The probe runs on a thread of its own, so the apartment of the control thread is not touched. |
+| `MFStartup`, `MFShutdown` | `MFShutdown` only after this encoder's `MFStartup` succeeded, after the encoder is released. |
+| `CoCreateInstance`, `SetOutputType`, `SetInputType`, `ICodecAPI::SetValue` | The documented attributes of the H.264 encoder; the VARIANTs are zeroed and get a `VT_UI4` or `VT_BOOL` value only. |
+| `MFCreateMemoryBuffer`, `Lock`/`Unlock`, `ProcessInput` | One buffer of exactly the NV12 size, written while locked with a copy of that many bytes from a `Vec` of that length. |
+| `ProcessOutput` | One `MFT_OUTPUT_DATA_BUFFER` for stream 0. Its sample and events are taken out of the `ManuallyDrop`s after the call, so they are released once. The data is copied out of the locked contiguous buffer for the length the buffer gives. |
+
+Other points:
+
+- The input is the helper's own capture, scaled; the output goes to the agent like the tiles. Nothing from the network reaches this crate.
+- Checked: `cargo clippy -p devicemesh-winvideo -p devicemesh-desktop --target x86_64-pc-windows-gnu -D warnings` on Linux; the conversion and scan tests on Linux; `tests/encode.rs` on the `windows-latest` CI runner, which skips with a message where the runner has no Media Foundation.
+- Not checked: a real PC, hardware encoders (not used: the software encoder is synchronous and present on every Windows with Media Foundation), and the frames in Telegram.

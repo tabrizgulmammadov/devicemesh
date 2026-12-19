@@ -1,5 +1,5 @@
 //! H.264 video for the Mini App screen (ADR 0034): the stream scales the monitor to the width the
-//! viewer asked for and gives it to the OS encoder (`video_mac`), and sends each encoded frame in
+//! viewer asked for and gives it to the OS encoder (`mac`, `win`), and sends each encoded frame in
 //! Annex B. This module is the part that does not depend on the OS, so it is tested everywhere.
 
 use crate::capture::Frame;
@@ -29,7 +29,8 @@ pub trait VideoEncoder {
     fn encode(&mut self, bgra: &[u8], key: bool) -> Result<Vec<Encoded>, String>;
 }
 
-/// Makes encoders. A backend that can encode has one (macOS: VideoToolbox).
+/// Makes encoders. A backend that can encode has one (macOS: VideoToolbox; Windows: Media
+/// Foundation).
 pub trait VideoMaker {
     fn encoder(&mut self, width: u32, height: u32) -> Result<Box<dyn VideoEncoder>, String>;
 }
@@ -240,6 +241,66 @@ pub mod mac {
             Ok(out)
         }
     }
+}
+
+/// Windows: Media Foundation through `devicemesh-winvideo`.
+#[cfg(windows)]
+pub mod win {
+    use super::{Encoded, FPS, KEY_EVERY, VideoEncoder, VideoMaker, bitrate};
+    use std::sync::OnceLock;
+
+    /// Makes Media Foundation encoders.
+    pub struct MediaFoundation;
+
+    /// `true` when this Windows makes an encoder: tried once per helper run.
+    pub fn available() -> bool {
+        static OK: OnceLock<bool> = OnceLock::new();
+        *OK.get_or_init(|| match devicemesh_winvideo::available() {
+            Ok(()) => true,
+            Err(e) => {
+                crate::log(&format!("no H.264 encoder: {e}"));
+                false
+            }
+        })
+    }
+
+    impl VideoMaker for MediaFoundation {
+        fn encoder(&mut self, width: u32, height: u32) -> Result<Box<dyn VideoEncoder>, String> {
+            let e = devicemesh_winvideo::Encoder::new(
+                width,
+                height,
+                bitrate(width, height),
+                FPS,
+                FPS * KEY_EVERY.as_secs() as u32,
+            )?;
+            Ok(Box::new(Mf(e)))
+        }
+    }
+
+    struct Mf(devicemesh_winvideo::Encoder);
+
+    impl VideoEncoder for Mf {
+        fn encode(&mut self, bgra: &[u8], key: bool) -> Result<Vec<Encoded>, String> {
+            Ok(self
+                .0
+                .encode(bgra, key)?
+                .into_iter()
+                .map(|(key, data)| Encoded { key, data })
+                .collect())
+        }
+    }
+}
+
+/// The OS encoder of this system, if it makes one.
+#[cfg(target_os = "macos")]
+pub fn native() -> Option<Box<dyn VideoMaker>> {
+    mac::available().then(|| Box::new(mac::VideoToolbox) as Box<dyn VideoMaker>)
+}
+
+/// The OS encoder of this system, if it makes one.
+#[cfg(windows)]
+pub fn native() -> Option<Box<dyn VideoMaker>> {
+    win::available().then(|| Box::new(win::MediaFoundation) as Box<dyn VideoMaker>)
 }
 
 /// Fakes for tests.

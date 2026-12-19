@@ -1,0 +1,35 @@
+[package]
+name = "devicemesh-winvideo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Windows FFI of DeviceMesh for the desktop helper: H.264 with Media Foundation (ADR 0034)."
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# Only COM interfaces, constants and the always present kernel32 and ole32 functions come from the
+# `windows` crate. The Media Foundation functions are looked up in mfplat.dll at run time, so the
+# helper still starts on Windows without Media Foundation (the N editions).
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_Media_MediaFoundation",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Ole",
+    "Win32_System_Variant",
+] }
+
+# The workspace lints, except `unsafe_code`: this crate is the one place for the Windows video FFI
+# of the helper, as crates/winsession is for sessions. `[lints] workspace = true` cannot be mixed
+# with overrides, so the table is copied here. Keep it in step with the root.
+[lints.rust]
+unsafe_code = "allow"
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+undocumented_unsafe_blocks = "deny"
