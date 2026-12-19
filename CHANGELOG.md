@@ -4,6 +4,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+### Added
+
+- Linux: H.264 video for the Mini App screen in both desktop helpers (X11 and Wayland), with the
+  OpenH264 Video Codec provided by Cisco Systems, Inc. The packages do not contain it:
+  `devicemesh-pair` asks, while remote desktop is on, whether to download Cisco's binary (about
+  1 MB) from Cisco, checks its pinned SHA-256 and installs it in `/usr/lib/devicemesh`;
+  `--openh264 on|off` answers without the question. `sudo devicemesh-openh264 on|off` turns it on
+  or off later, and removing the package removes it. Without it the screen uses pictures as before
+  (ADR 0036).
+
 ### Changed
 
 - Mini App: new look ("Signal"). The page follows Telegram's light or dark theme even when the

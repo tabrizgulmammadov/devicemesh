@@ -53,6 +53,19 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
+      # H.264 on Linux (ADR 0036): the download script's checks without the network, then Cisco's own
+      # binary, downloaded by the same script with its pinned SHA-256, encodes in the helper's test.
+      # Only this test reads DEVICEMESH_TEST_OPENH264; the helper loads only its fixed root-owned path.
+      - name: OpenH264 script tests
+        if: runner.os == 'Linux'
+        run: sh scripts/install/linux/test-devicemesh-openh264.sh
+      - name: OpenH264 encode test (Cisco's binary)
+        if: runner.os == 'Linux'
+        run: |
+          sh scripts/install/linux/devicemesh-openh264.sh fetch "$RUNNER_TEMP/openh264"
+          DEVICEMESH_TEST_OPENH264="$RUNNER_TEMP/openh264/libopenh264.so.8" \
+            cargo test -p devicemesh-desktop --locked --test openh264 -- --nocapture 2>&1 | tee "$RUNNER_TEMP/openh264.log"
+          grep -q '^first [0-9]* bytes' "$RUNNER_TEMP/openh264.log"
       # The helper's and the viewer's windows on a PC without a GPU: no runner has one. Windows
       # draws with WARP, Linux with Mesa's llvmpipe on Xvfb, macOS with its own renderer.
       - name: Window check packages

@@ -39,3 +39,4 @@ Use the `adr` skill to add a record. Only the owner changes a status to `Accepte
 | [0033](0033-jpeg-encoder-ijg.md) | jpeg-encoder for the Mini App screen, with the IJG license | Accepted |
 | [0034](0034-h264-video-from-the-device.md) | H.264 video from the device for the Mini App screen | Accepted |
 | [0035](0035-mini-app-page-served-by-the-bot.md) | The bot serves the Mini App page itself in live mode | Accepted |
+| [0036](0036-h264-on-linux-with-cisco-openh264.md) | H.264 on Linux with Cisco's OpenH264 binary | Accepted |
