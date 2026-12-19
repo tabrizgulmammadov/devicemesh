@@ -1016,7 +1016,22 @@ mod tests {
             "*S-1-5-32-545:(OI)(CI)RX",
         ]) && icacls(&[&d, "/setowner", "*S-1-5-32-544"]);
         assert!(installed, "icacls");
-        assert_eq!(check_admin_folder(&dir), Ok(()));
+        // A folder made under the runner's own temp folder can keep an entry for the runner's
+        // account; the installers' folders have none, so remove it here.
+        let me = std::process::Command::new(r"C:\Windows\System32\whoami.exe")
+            .args(["/user", "/fo", "csv", "/nh"])
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default();
+        let sid = me.trim().rsplit(',').next().unwrap_or("").trim_matches('"');
+        assert!(sid.starts_with("S-1-"), "{me}");
+        assert!(icacls(&[&d, "/remove", &format!("*{sid}")]));
+        let listed = std::process::Command::new(r"C:\Windows\System32\icacls.exe")
+            .arg(&d)
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default();
+        assert_eq!(check_admin_folder(&dir), Ok(()), "{listed}");
         assert!(icacls(&[&d, "/grant", "*S-1-5-32-545:(OI)(CI)W"]));
         let open = check_admin_folder(&dir);
         assert!(
