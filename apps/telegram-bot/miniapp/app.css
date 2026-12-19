@@ -313,6 +313,11 @@ body.screen-open .bar { display: none; }
 .screen-zoom .key { min-width: 40px; min-height: 40px; padding: 0 8px; font-size: 18px; }
 .screen-zoom .zoom-level { min-width: 56px; font-size: 13px; }
 .screen-zoom .key:disabled { opacity: .4; cursor: default; }
+.screen-zoom .hand svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+.screen-zoom .hand[aria-pressed="true"] { background: var(--accent, #3b82f6); color: #fff; }
+.screen-zoom .key[hidden] { display: none; }
+#screen-canvas.pan { cursor: grab; }
+#screen-canvas.pan:active { cursor: grabbing; }
 /* The device's pointer, drawn by the page; the tip of the arrow is the point. */
 .screen-cursor {
   position: absolute; left: 0; top: 0; width: 16px; height: 22px; pointer-events: none;
