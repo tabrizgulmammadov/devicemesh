@@ -31,6 +31,7 @@ pub mod stream;
 pub mod tiler;
 pub mod ui;
 pub mod upgrade;
+pub mod video;
 pub mod wayland_consent;
 
 #[cfg(any(windows, target_os = "macos"))]

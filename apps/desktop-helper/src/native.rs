@@ -64,6 +64,17 @@ impl Backend for Native {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    fn video(&self) -> Option<Box<dyn crate::video::VideoMaker>> {
+        crate::video::mac::available()
+            .then(|| Box::new(crate::video::mac::VideoToolbox) as Box<dyn crate::video::VideoMaker>)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn encodes_video(&self) -> bool {
+        crate::video::mac::available()
+    }
+
     #[cfg(windows)]
     fn desktop(&self) -> Result<Box<dyn Desktop>, String> {
         let desktop =

@@ -41,6 +41,10 @@ pipewire = { version = "0.10.1", optional = true }
 reis = { version = "=0.7.1", optional = true, default-features = false, features = ["tokio"] }
 rustix = { version = "1.1.6", optional = true, default-features = false, features = ["std", "time"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# H.264 with VideoToolbox (ADR 0034): the crate is the helper's macOS video FFI.
+devicemesh-macvideo = { version = "0.1.15", path = "../../crates/macvideo" }
+
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 xcap = "0.10.1"
 enigo = { version = "0.6.1", default-features = false }

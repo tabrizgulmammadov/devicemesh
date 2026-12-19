@@ -282,6 +282,9 @@ impl WebScreen {
         // was asked for because the frames the page needs are gone.
         let mut video_seq = video.unwrap_or(0);
         let mut video_size: Option<(u16, u16)> = None;
+        // The number of the last tile frame: tiles after video mean the device went back to
+        // tiles (its encoder failed), so the page gets JPEG patches of a new picture again.
+        let mut tiles_seen: Option<u32> = None;
         let mut asked_key = false;
         let min_gap = Duration::from_millis(1000 / MAX_FPS);
         loop {
@@ -306,6 +309,13 @@ impl WebScreen {
                     let (targets, frame, blocked, frames) = s.view(|v| {
                         let t = targets_json(v);
                         let blocked = v.input_blocked;
+                        if v.frame != tiles_seen {
+                            tiles_seen = v.frame;
+                            if video_size.take().is_some() {
+                                out = Scaler::default();
+                                last_version = None;
+                            }
+                        }
                         let screen = v.screen.as_ref().map(|sc| (sc.width(), sc.height()));
                         let video = (video.is_some() && v.video.last() > video_seq)
                             .then(|| (v.video.since(video_seq), screen));

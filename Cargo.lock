@@ -1297,6 +1297,7 @@ name = "devicemesh-desktop"
 version = "0.1.15"
 dependencies = [
  "ashpd",
+ "devicemesh-macvideo",
  "devicemesh-protocol",
  "devicemesh-winsession",
  "eframe",
@@ -1318,6 +1319,10 @@ dependencies = [
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
 ]
+
+[[package]]
+name = "devicemesh-macvideo"
+version = "0.1.15"
 
 [[package]]
 name = "devicemesh-protocol"

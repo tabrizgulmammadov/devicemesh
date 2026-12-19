@@ -274,3 +274,21 @@ Other points:
 - Toolchain: rustc 1.100.1. Clippy and tests ran on `77913ae`. The code review covers `7f64ffc`.
 - `cargo audit` 0.23.0, `cargo deny` 0.22.3.
 - Secret search: `grep` for bot token, `ghp_`, `AKIA`, `PRIVATE KEY` and minisign secret key patterns.
+
+## Review: `crates/macvideo` (2026-12-19)
+
+macOS FFI of the desktop helper (ADR 0034): an H.264 encoder with VideoToolbox. macOS only; on other systems the crate is empty. No dependencies: the C functions of CoreFoundation, CoreMedia, CoreVideo and VideoToolbox are declared in `src/mac.rs` with the types of Apple's headers and linked from the system frameworks. The same lint table as `crates/macurl`: `unsafe_code` allowed for this crate only, `unsafe_op_in_unsafe_fn` and `clippy::undocumented_unsafe_blocks` denied. Every symbol is in macOS 10.9 or earlier.
+
+| Call | Why it is sound |
+|------|-----------------|
+| `VTCompressionSessionCreate` | The out pointer is a local; the refcon is the address of the encoder's boxed `Mutex`, which lives until `Drop`, where `VTCompressionSessionInvalidate` runs first, so no callback runs after it. |
+| `CVPixelBufferCreate`, `Lock`/`Unlock`, `GetBaseAddress`, `GetBytesPerRow` | One BGRA buffer of the session's size, written only while locked, each row within `bytes_per_row` (checked to be at least the row), from a slice whose length is checked against the size. |
+| `VTSessionSetProperty`, `CFNumberCreate`, `CFDictionaryCreate`, `CFRelease` | Keys and values are framework constants or numbers made here and released after the call (`Number`'s `Drop`, the frame options after the encode). |
+| `VTCompressionSessionEncodeFrame`, `CompleteFrames` | The session and the buffer are ours; `CompleteFrames` returns after every output callback ran, so the buffer is not reused while the encoder reads it. |
+| The output callback (`output`, `frame_of`) | It reads only the sample buffer it is given, for the time of the call, checks every pointer for null, copies the parameter sets and the data into owned `Vec`s, and never panics (no `unwrap`; a poisoned lock is skipped). |
+
+Other points:
+
+- The input is the helper's own capture, scaled; the output goes to the agent like the tiles. Nothing from the network reaches this crate.
+- Checked: `cargo clippy -p devicemesh-macvideo --target x86_64-apple-darwin -D warnings` on Linux (C parts built with `zig cc`, no linking); `tests/encode.rs` on the `macos-15-intel` CI runner encodes a key frame and later frames.
+- Not checked: a real Mac's hardware encoder, and the frames in Telegram.

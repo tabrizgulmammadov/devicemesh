@@ -1,0 +1,25 @@
+[package]
+name = "devicemesh-macvideo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "macOS FFI of DeviceMesh for the desktop helper: H.264 with VideoToolbox (ADR 0034)."
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# No dependencies: the C functions of CoreFoundation, CoreMedia, CoreVideo and VideoToolbox are
+# declared here and linked from the system frameworks, only on macOS.
+
+# The workspace lints, except `unsafe_code`: this crate is the one place for the macOS video FFI
+# of the helper, as crates/macurl is for the viewer. `[lints] workspace = true` cannot be mixed
+# with overrides, so the table is copied here. Keep it in step with the root.
+[lints.rust]
+unsafe_code = "allow"
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+undocumented_unsafe_blocks = "deny"
