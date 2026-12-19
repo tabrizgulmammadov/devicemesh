@@ -12,6 +12,7 @@ keywords = ["remote-desktop", "devices", "self-hosted"]
 categories = ["command-line-utilities"]
 
 [dependencies]
+devicemesh-framing = { version = "0.1.17", path = "../../crates/framing" }
 devicemesh-protocol = { version = "0.1.17", path = "../../crates/protocol" }
 # Consent dialog and indicator windows (ADR 0026, Decision 6), the same eframe as the viewer, so no
 # new crate. glow and winit load OpenGL and X11 at run time: no system package at build time. No

@@ -22,11 +22,11 @@
 use crate::capture::{Capturer, Changes};
 use crate::consent::{ASK_WAIT, Answer, SHOW_WAIT, Showing, Ui};
 use crate::desktop::{Desktop, may_share};
-use crate::framing::{Bodies, write_body};
 use crate::input::{InputSink, Shown, apply};
 use crate::log;
 use crate::tiler::Tiler;
 use crate::video::{VideoMaker, VideoState};
+use devicemesh_framing::{Bodies, Limit, write_body};
 use devicemesh_protocol::{
     Consent, DesktopMode, EndReason, MAX_FPS, Monitor, ToAgent, ToHelper, ToViewer,
 };
@@ -56,7 +56,7 @@ pub async fn run_stream<S: AsyncRead + AsyncWrite>(
     video: Option<Box<dyn VideoMaker>>,
 ) -> Result<(), String> {
     let (r, mut w) = tokio::io::split(io);
-    let mut bodies = Bodies::new(r);
+    let mut bodies = Bodies::new(r, Limit::PIPE);
     let consent = match first_body(&mut bodies).await? {
         ToHelper::Consent(consent) => consent,
         ToHelper::Start { .. } => {
@@ -531,7 +531,7 @@ fn find(capturer: &mut dyn Capturer, id: u32) -> Result<Option<Monitor>, String>
 
 async fn send(w: &mut (impl AsyncWrite + Unpin), msg: &ToViewer) -> Result<(), String> {
     let body = msg.encode().map_err(|e| format!("encode: {e}"))?;
-    write_body(w, &body)
+    write_body(w, &body, Limit::PIPE)
         .await
         .map_err(|e| format!("stream: {e}"))
 }
@@ -561,7 +561,7 @@ mod tests {
 
     impl Agent {
         async fn send(&mut self, body: &[u8]) {
-            write_body(&mut self.w, body).await.unwrap();
+            write_body(&mut self.w, body, Limit::PIPE).await.unwrap();
         }
 
         /// `Consent` with the setting `allow`, then `Start`.
@@ -595,7 +595,7 @@ mod tests {
         let (r, w) = tokio::io::split(agent);
         (
             Agent {
-                bodies: Bodies::new(r),
+                bodies: Bodies::new(r, Limit::PIPE),
                 w,
             },
             helper,

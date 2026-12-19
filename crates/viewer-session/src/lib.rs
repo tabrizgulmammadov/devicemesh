@@ -10,9 +10,10 @@
 //! viewer keeps the latest list, and [`Session::select`] asks for another one (also in `view`
 //! mode). The agent answers a switch with a new `Screen`, which starts a new black screen.
 
+use devicemesh_framing::{Limit, read_body, write_body};
 use devicemesh_protocol::{
-    DESKTOP_ALPN, DesktopMode, EndReason, MAX_DESKTOP_MESSAGE, Monitor, SessionKind,
-    SignedViewerLink, SigningKey, TILE_SIZE, Target, Tile, ToAgent, ToViewer, ViewerLink,
+    DESKTOP_ALPN, DesktopMode, EndReason, Monitor, SessionKind, SignedViewerLink, SigningKey,
+    TILE_SIZE, Target, Tile, ToAgent, ToViewer, ViewerLink,
 };
 use iroh::endpoint::presets;
 use iroh::{Endpoint, EndpointAddr, PublicKey, RelayMap, RelayMode, RelayUrl, SecretKey};
@@ -20,7 +21,6 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, watch};
 
 /// The device must answer the dial this soon.
@@ -648,7 +648,10 @@ async fn session(
     let hello = ToAgent::Hello {
         session_id: link.session_id,
     };
-    if write_body(&mut send, &hello.encode()).await.is_err() {
+    if write_body(&mut send, &hello.encode(), Limit::FIRST)
+        .await
+        .is_err()
+    {
         return Ended::Closed;
     }
     shared.update(|v| v.status = Status::Connected);
@@ -656,7 +659,10 @@ async fn session(
     // Reads and writes run side by side, never cancelled halfway through a body.
     let writer = async {
         while let Some(msg) = input.recv().await {
-            if write_body(&mut send, &msg.encode()).await.is_err() {
+            if write_body(&mut send, &msg.encode(), Limit::DESKTOP)
+                .await
+                .is_err()
+            {
                 break;
             }
             if msg.is_input() {
@@ -667,7 +673,7 @@ async fn session(
     };
     let reader = async {
         loop {
-            let body = match read_body(&mut recv).await {
+            let body = match read_body(&mut recv, Limit::DESKTOP).await {
                 Ok(Some(body)) => body,
                 Ok(None) | Err(_) => return Ended::Closed,
             };
@@ -728,30 +734,6 @@ fn apply(shared: &Shared, msg: ToViewer) -> Result<(), Ended> {
         ToViewer::InputBlocked => shared.update(|v| v.input_blocked = true),
     }
     Ok(())
-}
-
-/// Read one length-prefixed body. `None` at a clean end of the stream.
-async fn read_body(r: &mut (impl AsyncRead + Unpin)) -> std::io::Result<Option<Vec<u8>>> {
-    let mut len = [0u8; 4];
-    match r.read_exact(&mut len).await {
-        Ok(_) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
-        Err(e) => return Err(e),
-    }
-    let len = u32::from_be_bytes(len) as usize;
-    if len > MAX_DESKTOP_MESSAGE {
-        return Err(std::io::Error::other("desktop message too large"));
-    }
-    let mut body = vec![0; len];
-    r.read_exact(&mut body).await?;
-    Ok(Some(body))
-}
-
-async fn write_body(w: &mut (impl AsyncWrite + Unpin), body: &[u8]) -> std::io::Result<()> {
-    let len = u32::try_from(body.len()).map_err(|_| std::io::Error::other("too large"))?;
-    w.write_all(&len.to_be_bytes()).await?;
-    w.write_all(body).await?;
-    w.flush().await
 }
 
 #[cfg(test)]

@@ -44,6 +44,7 @@ windows-services = "0.101.0"
 [dev-dependencies]
 base64 = "0.23.1"
 devicemesh-agent = { version = "0.1.17", path = "../agent" }
+devicemesh-framing = { version = "0.1.17", path = "../../crates/framing" }
 iroh-relay = { version = "1.6.0", default-features = false, features = ["server"] }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "io-util"] }
 
