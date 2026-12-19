@@ -40,3 +40,4 @@ Use the `adr` skill to add a record. Only the owner changes a status to `Accepte
 | [0034](0034-h264-video-from-the-device.md) | H.264 video from the device for the Mini App screen | Accepted |
 | [0035](0035-mini-app-page-served-by-the-bot.md) | The bot serves the Mini App page itself in live mode | Accepted |
 | [0036](0036-h264-on-linux-with-cisco-openh264.md) | H.264 on Linux with Cisco's OpenH264 binary | Accepted |
+| [0037](0037-mac-helper-signed-with-a-local-key.md) | The Mac desktop helper is signed with a key made on the Mac | Accepted |

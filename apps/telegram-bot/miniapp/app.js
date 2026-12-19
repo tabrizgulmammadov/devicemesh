@@ -408,7 +408,7 @@ const PAIR_NOTE =
   "for example smtp.gmail.com:465. It asks for the code and the mailbox app password.";
 const MAC_SCREEN =
   "Once on this Mac: in System Settings > Privacy & Security, turn on devicemesh-desktop under Screen Recording " +
-  "and under Accessibility. If it is missing, add /usr/local/bin/devicemesh-desktop with +. Without this, the screen stays black.";
+  "and under Accessibility. If it is missing, add /Library/Application Support/DeviceMesh/bin/devicemesh-desktop with +. Without this, the screen stays black.";
 const LINUX_SIGNIN = "After turning it on, sign out and in again, so the screen helper starts.";
 const APPROVE_STEP = "Back here, the device shows as pending. Compare its fingerprint with the one the device showed, then tap Approve.";
 

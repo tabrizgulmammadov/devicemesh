@@ -14,7 +14,7 @@ Files
 /usr/local/bin/devicemesh-remote-desktop   Turns remote desktop on or off.
 /usr/local/bin/devicemesh-uninstall        Removes the agent.
 
-The agent and the three commands that run as root are in
+The agent, the screen helper and the three commands that run as root are in
 /Library/Application Support/DeviceMesh/bin, a folder that only root may
 change; /usr/local/bin has links to them. On a Mac with Homebrew for Intel,
 /usr/local/bin belongs to your user, so a program of yours could change a
@@ -39,8 +39,10 @@ Screen access (once)
 --------------------
 In System Settings > Privacy & Security, turn on devicemesh-desktop under
 Screen Recording and under Accessibility. If it is missing, add
-/usr/local/bin/devicemesh-desktop with +. Without this, the screen stays black
-and input does nothing.
+/Library/Application Support/DeviceMesh/bin/devicemesh-desktop with +
+(Command-Shift-G opens a path). Without this, the screen stays black and input
+does nothing. The installer signs the helper with a key made on this Mac, the
+same each time, so updates keep these permissions (ADR 0037).
 
 Remote desktop
 --------------

@@ -615,7 +615,7 @@ jobs:
           install -m 0644 scripts/install/macos/devicemesh.agent.plist "$root/usr/local/share/devicemesh/"
           install -m 0644 LICENSE-MIT LICENSE-APACHE target/pkg/THIRD_PARTY_LICENSES.txt scripts/package/macos/README.txt \
             "$root/usr/local/share/doc/devicemesh-agent/"
-          install -m 0755 scripts/package/macos/postinstall scripts/install/macos/setup.sh "$scripts/"
+          install -m 0755 scripts/package/macos/postinstall scripts/install/macos/setup.sh scripts/install/macos/sign-helper.sh "$scripts/"
           # Install the app where it is, not over another copy with the same bundle ID elsewhere.
           pkgbuild --analyze --root "$root" target/component.plist
           test "$(/usr/libexec/PlistBuddy -c 'Print :0:RootRelativeBundlePath' target/component.plist)" = \
@@ -669,6 +669,20 @@ jobs:
           # Remote desktop files (ADR 0026 step 7): the helper is not running, because there is no helper socket.
           out=$(/usr/local/bin/devicemesh-desktop --version)
           grep -qx "devicemesh-desktop $VERSION" <<<"$out"
+          # The helper is in the root-only folder, signed with this Mac's key (ADR 0037): its requirement names
+          # the identifier and the certificate, not the program's hash, so the next install meets it too.
+          helper="/Library/Application Support/DeviceMesh/bin/devicemesh-desktop"
+          test "$(readlink /usr/local/bin/devicemesh-desktop)" = "$helper"
+          test "$(stat -f %Su:%Lp "$helper")" = root:755
+          codesign --verify --strict "$helper"
+          req=$(codesign -d -r- "$helper" 2>&1 | sed -n 's/^designated => //p')
+          echo "$req"
+          grep -q '^identifier "io.github.tabrizgulmammadov.devicemesh.desktop" and certificate [a-z]* = H"' <<<"$req"
+          if grep -q cdhash <<<"$req"; then exit 1; fi
+          signing="/Library/Application Support/DeviceMesh/signing"
+          test "$(sudo stat -f %Su:%Lp "$signing")" = root:700
+          test "$(sudo stat -f %Lp "$signing/keychain-password")" = 600
+          if sudo security list-keychains -d user | grep -q DeviceMesh; then exit 1; fi
           # The viewer app and its link scheme (ADR 0026 step 7).
           app="/Applications/DeviceMesh Viewer.app"
           view="$app/Contents/MacOS/devicemesh-view"
@@ -718,7 +732,7 @@ jobs:
             [ "$(stat -f %Su:%Lp /var/run/devicemesh 2>/dev/null)" = _devicemesh:755 ] && break; sleep 0.5
           done
           test "$(stat -f %Su:%Lp /var/run/devicemesh)" = _devicemesh:755
-          if pgrep -f '^/usr/local/bin/devicemesh-desktop' >/dev/null; then exit 1; fi
+          if pgrep -f '^/Library/Application Support/DeviceMesh/bin/devicemesh-desktop' >/dev/null; then exit 1; fi
           # Registered, not started: no daemon file in /Library/LaunchDaemons until devicemesh-pair (ADR 0017).
           test ! -e /Library/LaunchDaemons/devicemesh.agent.plist
           if sudo launchctl print system/devicemesh.agent >/dev/null 2>&1; then exit 1; fi
@@ -743,9 +757,15 @@ jobs:
           pkgutil --pkg-info "$PKG_ID"
           # Install again (upgrade path), then remove: the identity folder stays.
           sudo installer -pkg "$pkg" -target /
+          # The same key signs the new copy: the requirement, and so the permissions, stay (ADR 0037).
+          test "$(codesign -d -r- "$helper" 2>&1 | sed -n 's/^designated => //p')" = "$req"
+          codesign --verify -R="$req" "$helper"
           sudo devicemesh-uninstall
           test ! -e /usr/local/bin/devicemesh-agent
           test ! -e /usr/local/bin/devicemesh-desktop
+          test ! -L /usr/local/bin/devicemesh-desktop
+          sudo test ! -e "$helper"
+          sudo test ! -e "$signing"
           test ! -L /usr/local/bin/devicemesh-view
           test ! -e "$app"
           test ! -e /usr/local/bin/devicemesh-remote-desktop
