@@ -103,8 +103,10 @@ const scr = {
   panY: 0,
   // Two fingers: their distance and middle at the last move.
   pinch: null,
-  // View mode: where the drag that pans was at the last move.
+  // Where the drag that pans was at the last move: view mode, or control mode with the hand on.
   drag: null,
+  // Control mode: the hand button is on, so the mouse or one finger moves the zoomed picture.
+  hand: false,
 };
 
 const canvas = () => $("screen-canvas");
@@ -212,6 +214,7 @@ async function stream() {
   scr.zoom = 1;
   scr.pinch = null;
   scr.drag = null;
+  scr.hand = false;
   applyZoom();
   scr.chain = Promise.resolve();
   scr.abort = new AbortController();
@@ -298,6 +301,7 @@ function message(ctx, m) {
     scr.control = m[9] === 1;
     $("screen-keys").hidden = !scr.control;
     c.classList.toggle("control", scr.control);
+    applyZoom();
     ctx.fillStyle = "#000";
     ctx.fillRect(0, 0, c.width, c.height);
   } else if (kind === M_TARGETS) {
@@ -431,6 +435,19 @@ function applyZoom() {
     $("screen-zoom-out").disabled = z <= 1;
     $("screen-zoom-in").disabled = z >= ZOOM_MAX;
   }
+  // The hand is only for a zoomed picture in control mode; view mode always moves it.
+  if (z === 1) scr.hand = false;
+  const hand = $("screen-hand");
+  if (hand) {
+    hand.hidden = !(scr.control && z > 1);
+    hand.setAttribute("aria-pressed", String(scr.hand));
+  }
+  canvas().classList.toggle("pan", z > 1 && (!scr.control || scr.hand));
+}
+
+// Moving the picture, not the device's pointer: view mode, or the hand in control mode.
+function panning() {
+  return !scr.control || scr.hand;
 }
 
 // Zoom to `z`, keeping the picture point under (cx, cy), in client pixels, where it is.
@@ -547,8 +564,8 @@ function onPointerDown(ev) {
     scr.pinch = pinchOf();
     scr.drag = null;
   }
-  if (!scr.control) {
-    // View mode: one finger or the mouse moves a zoomed picture.
+  if (panning()) {
+    // One finger or the mouse moves a zoomed picture.
     if (scr.pointers.size === 1) scr.drag = { x: ev.clientX, y: ev.clientY };
     return;
   }
@@ -590,7 +607,7 @@ function onPointerMove(ev) {
     onPinchMove(ev);
     return;
   }
-  if (!scr.control) {
+  if (panning()) {
     if (before && scr.drag) {
       ev.preventDefault();
       panBy(ev.clientX - scr.drag.x, ev.clientY - scr.drag.y);
@@ -621,7 +638,7 @@ function onPointerMove(ev) {
 function onPointerUp(ev) {
   const had = scr.pointers.delete(ev.pointerId);
   if (scr.pointers.size < 2) scr.pinch = null;
-  if (!scr.control) {
+  if (panning() || scr.drag) {
     if (scr.pointers.size === 0) scr.drag = null;
     return;
   }
@@ -653,8 +670,10 @@ function onWheel(ev) {
     zoomAt(scr.zoom * Math.exp(-ev.deltaY / 300), ev.clientX, ev.clientY);
     return;
   }
-  if (!scr.control) {
-    panBy(-ev.deltaX, -ev.deltaY);
+  if (panning()) {
+    // Shift turns a plain mouse wheel sideways.
+    const sideways = ev.shiftKey && !ev.deltaX;
+    panBy(-(sideways ? ev.deltaY : ev.deltaX), sideways ? 0 : -ev.deltaY);
     return;
   }
   const unit = ev.deltaMode === 1 ? 1 : ev.deltaMode === 2 ? 3 : 1 / PIXELS_PER_NOTCH;
@@ -711,6 +730,11 @@ function tapKey(code) {
   $("screen-zoom-in").addEventListener("click", () => zoomStep(ZOOM_STEP));
   $("screen-zoom-out").addEventListener("click", () => zoomStep(1 / ZOOM_STEP));
   $("screen-zoom").addEventListener("click", () => zoomStep(0));
+  $("screen-hand").addEventListener("click", () => {
+    scr.hand = !scr.hand;
+    scr.drag = null;
+    applyZoom();
+  });
   window.addEventListener("resize", applyZoom);
   $("screen-monitor").addEventListener("change", (e) => pickMonitor(e.target.value));
   $("screen-retry").addEventListener("click", () => {

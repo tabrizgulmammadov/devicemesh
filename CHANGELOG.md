@@ -4,6 +4,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+### Added
+
+- Mini App screen: in control mode a zoomed picture has a hand button: on, the mouse or one finger
+  drags the picture left, right, up and down instead of the device's pointer. Shift and the wheel
+  move it sideways (also in view mode).
+
 ## [0.1.14] - 2026-12-19
 
 ### Added
