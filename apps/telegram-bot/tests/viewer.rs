@@ -7,11 +7,12 @@ mod common;
 use common::{OWNER, buttons, data_of, msg, temp_dir};
 use devicemesh_agent as agent;
 use devicemesh_agent::desktop::testing::OneHelper;
-use devicemesh_agent::desktop::{Desktop, HelperIo, read_body, write_body};
+use devicemesh_agent::desktop::{Desktop, HelperIo};
 use devicemesh_bot::dial;
 use devicemesh_bot::menu::Tap;
 use devicemesh_bot::telegram::{Update, code_entities};
 use devicemesh_bot::*;
+use devicemesh_framing::{Limit, read_body, write_body};
 use devicemesh_protocol::*;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
@@ -644,16 +645,16 @@ async fn real_agent_seen(
             let (ours, mut theirs) = tokio::io::duplex(1 << 16);
             tokio::spawn(async move {
                 // The consent setting, then Start.
-                let _consent = read_body(&mut theirs).await;
-                let _start = read_body(&mut theirs).await;
+                let _consent = read_body(&mut theirs, Limit::PIPE).await;
+                let _start = read_body(&mut theirs, Limit::PIPE).await;
                 let screen = ToViewer::Screen {
                     width: 1280,
                     height: 720,
                 };
-                let _ = write_body(&mut theirs, &screen.encode().unwrap()).await;
+                let _ = write_body(&mut theirs, &screen.encode().unwrap(), Limit::PIPE).await;
                 // Like a Mac without Accessibility: the first input is dropped and said so.
                 let mut told = false;
-                while let Ok(Some(body)) = read_body(&mut theirs).await {
+                while let Ok(Some(body)) = read_body(&mut theirs, Limit::PIPE).await {
                     if let Ok(ToAgent::Video { width }) = ToAgent::decode(&body)
                         && width > 0
                     {
@@ -664,13 +665,14 @@ async fn real_agent_seen(
                                 key,
                                 data: vec![0, 0, 0, 1, nal, 0xaa],
                             };
-                            let _ = write_body(&mut theirs, &frame.encode().unwrap()).await;
+                            let _ = write_body(&mut theirs, &frame.encode().unwrap(), Limit::PIPE)
+                                .await;
                         }
                     }
                     if !told && ToAgent::decode(&body).is_ok_and(|m| m.is_input()) {
                         told = true;
                         let blocked = ToViewer::InputBlocked.encode().unwrap();
-                        let _ = write_body(&mut theirs, &blocked).await;
+                        let _ = write_body(&mut theirs, &blocked, Limit::PIPE).await;
                     }
                     let _ = seen_tx.send(body);
                 }
@@ -782,15 +784,16 @@ async fn a_view_grant_reaches_the_agent_and_the_link_opens_that_session() {
             session_id: link.session_id,
         }
         .encode(),
+        Limit::PIPE,
     )
     .await
     .unwrap();
-    let first = read_body(&mut recv).await.unwrap().unwrap();
+    let first = read_body(&mut recv, Limit::PIPE).await.unwrap().unwrap();
     assert!(matches!(
         ToViewer::decode(&first).unwrap(),
         ToViewer::Targets(t) if t.len() == 1
     ));
-    let screen = read_body(&mut recv).await.unwrap().unwrap();
+    let screen = read_body(&mut recv, Limit::PIPE).await.unwrap().unwrap();
     assert_eq!(
         ToViewer::decode(&screen).unwrap(),
         ToViewer::Screen {

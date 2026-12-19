@@ -40,6 +40,7 @@ devicemesh-macurl = { version = "0.1.17", path = "../../crates/macurl" }
 
 [dev-dependencies]
 devicemesh-agent = { version = "0.1.17", path = "../agent" }
+devicemesh-framing = { version = "0.1.17", path = "../../crates/framing" }
 devicemesh-bot = { version = "0.1.17", path = "../telegram-bot" }
 
 [lints]
