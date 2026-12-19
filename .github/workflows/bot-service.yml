@@ -107,9 +107,10 @@ jobs:
           test "$(echo "$file" | wc -l)" = 1
           test "$(sudo stat -c %a:%U "$file")" = 600:devicemesh-bot
           if sudo grep -qa "$TOKEN" "$file"; then exit 1; fi
-          # Through the environment, so the passphrase is not on sudo's logged command line.
-          DEVICEMESH_BACKUP_PASSPHRASE=$secret sudo --preserve-env=DEVICEMESH_BACKUP_PASSPHRASE \
-            target/debug/devicemesh-bot --config "$RUNNER_TEMP/restored" restore --from "$file" | tee restore.txt
+          # Without sudo, which would log the passphrase with its environment: a copy the runner can read.
+          sudo install -m 0600 -o "$(id -u)" "$file" "$RUNNER_TEMP/copy.dmbk"
+          DEVICEMESH_BACKUP_PASSPHRASE=$secret target/debug/devicemesh-bot --config "$RUNNER_TEMP/restored" \
+            restore --from "$RUNNER_TEMP/copy.dmbk" | tee restore.txt
           grep -q '^Restored [0-9]* files' restore.txt
           sudo cmp "$d/secret" "$RUNNER_TEMP/restored/secret"
           if sudo journalctl --no-pager | grep -F "$secret"; then exit 1; fi
