@@ -196,7 +196,7 @@ Fix plan:
 | N4 | `crates/protocol/src/sealed.rs` `from_mail` | Mail without the sealed marker falls back to plain armor. Remove the fallback when no old agent needs it. **Fixed (#268):** every released agent (0.1.0 on) seals; `from_mail` refuses a plain body, also a signed one. Tests `plain_mail_is_refused_even_when_signed` (bot) and the protocol test. Mail transport was already TLS only (IMAP over TLS, SMTP implicit TLS or required STARTTLS). |
 | N5 | `apps/agent/src/node.rs:295` (`controller_change`) | `ControllerKeyChange` has no expiry. Only the pinned controller can send it, so the risk is low. **Fixed (#271):** it carries the session nonce, `issued_at` and `expires_at` under the old key's signature, checked like a command (one minute, 30 s skew); a change without them is refused. Test `controller_key_change_expires_and_is_bound_to_the_session`. |
 | N6 | `Cargo.lock` | `chrono 0.4.45` (RUSTSEC-2026-0543) and `pin-utils 0.1.1` (RUSTSEC-2026-0441) are unmaintained, both through `async-imap 0.12.0`. |
-| N7 | `scripts/install/linux` unit | Add `RestrictAddressFamilies`, `SystemCallFilter=@system-service`, `ProtectKernelTunables`, `ProtectKernelModules`, `PrivateDevices`, `MemoryDenyWriteExecute`, `LockPersonality`. |
+| N7 | `scripts/install/linux` unit | Add `RestrictAddressFamilies`, `SystemCallFilter=@system-service`, `ProtectKernelTunables`, `ProtectKernelModules`, `PrivateDevices`, `MemoryDenyWriteExecute`, `LockPersonality`. **Fixed:** the bot unit in #241, the agent unit in #279 (audit O6). |
 
 ADR 0024 (self-update with a separate update helper, accepted, not built) also needs:
 - Keep the release key offline. It can run code as root or SYSTEM on every device.
@@ -232,10 +232,12 @@ backup, the Mini App page, the workflows and the history. Each fix is its own pu
 | S4 | Medium | `scripts/install/windows/install-agent.ps1:131-136`, `devicemesh-pair.ps1:59-68` | Privilege escalation on Windows: the service account (virtual account or LocalSystem with `SeTcbPrivilege`, ADR 0027) was taken from `remote_desktop = true` in `config.toml`, which the virtual account may modify (`(OI)(CI)M`). The update helper runs the setup with `/S`, which runs `install-agent.ps1 -NoPair`, and the agent may request an update itself. So a compromised agent with remote desktop off (T14) became LocalSystem at the next update. | **Fixed:** the account comes from `-RemoteDesktop on|off` (passed by `devicemesh-remote-desktop.ps1` and by `devicemesh-pair.ps1` right after it paired in the same run); otherwise the current account stays. The Windows install test in `release.yml` writes the line as the agent could and checks that the account stays. |
 | S5 | Medium | `apps/agent/src/update.rs` `run`, `apps/telegram-bot/src/selfupdate.rs` `run` | The update helpers run as root or SYSTEM and deleted `<data>/update/request` after reading it. The folder belongs to the agent or bot account. On Windows that account may make the folder a junction to `\RPC Control` with an object manager link named `request`, and swap the link between the read and the delete: a SYSTEM delete of any file, a known way to SYSTEM. On Linux and macOS a symbolic link in place of the folder gives a root delete of any file named `request`. Needs a compromised service account (T14, T19). | **Fixed:** the helpers no longer write or delete anything in the service's folder; they only read there. The service starts the helper only right after it staged a new request, so nothing repeats an install. |
 
-### Open: needs an owner decision
+### Owner decisions (closed 2026-12-19 unless noted)
 
-These change the threat model, the package layout or the repository settings, so they are not
-fixed in code here.
+These changed the threat model, the package layout or the repository settings. The owner asked on
+2026-12-19 to close every gap; each row names its pull request. O3 is repository settings and the
+release job (branch protection, a release environment, the release key), outside the code of this
+pass: its own change records it.
 
 | ID | Severity | Where | Problem | Proposed fix |
 |----|----------|-------|---------|--------------|
