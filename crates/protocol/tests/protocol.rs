@@ -492,14 +492,18 @@ fn controller_key_change_needs_the_new_key_names_the_device_and_travels_signed_b
         generate_signing_key().unwrap(),
     );
     let device = DeviceId::new();
-    let c = ControllerKeyChange::new(device, &old.verifying_key(), &new);
+    const NONCE: &str = "session-nonce";
+    const T: u64 = 1_800_000_000_000;
+    let c = ControllerKeyChange::new(device, &old.verifying_key(), &new, NONCE, T);
     let env = Envelope::seal(Kind::ControllerKey, &c, &old).unwrap();
     let opened: ControllerKeyChange = Envelope::from_bytes(&env.to_bytes())
         .unwrap()
         .open(Kind::ControllerKey, &old.verifying_key())
         .unwrap();
     assert_eq!(
-        opened.verify(device, &old.verifying_key()).unwrap(),
+        opened
+            .verify(device, &old.verifying_key(), NONCE, T)
+            .unwrap(),
         new.verifying_key()
     );
     // The new key alone cannot sign the envelope, and an Ack cannot pass as one.
@@ -514,12 +518,12 @@ fn controller_key_change_needs_the_new_key_names_the_device_and_travels_signed_b
             .is_err()
     );
     assert_eq!(
-        c.verify(DeviceId::new(), &old.verifying_key()),
+        c.verify(DeviceId::new(), &old.verifying_key(), NONCE, T),
         Err(Error::DeviceMismatch)
     );
     let stranger = generate_signing_key().unwrap();
     assert_eq!(
-        c.verify(device, &stranger.verifying_key()),
+        c.verify(device, &stranger.verifying_key(), NONCE, T),
         Err(Error::SignerMismatch)
     );
     let swapped = ControllerKeyChange {
@@ -527,19 +531,62 @@ fn controller_key_change_needs_the_new_key_names_the_device_and_travels_signed_b
         ..c.clone()
     };
     assert_eq!(
-        swapped.verify(device, &old.verifying_key()),
+        swapped.verify(device, &old.verifying_key(), NONCE, T),
         Err(Error::BadSignature)
     );
     // A device key proof for the same keys is not a controller key proof.
     let device_proof = KeyRotation::new(device, CommandId::new(), &old.verifying_key(), &new);
     let mixed = ControllerKeyChange {
         proof: device_proof.proof,
-        ..c
+        ..c.clone()
     };
     assert_eq!(
-        mixed.verify(device, &old.verifying_key()),
+        mixed.verify(device, &old.verifying_key(), NONCE, T),
         Err(Error::BadSignature)
     );
+}
+
+/// Audit N5: a key change holds for one session and one minute, like a command.
+#[test]
+fn controller_key_change_expires_and_is_bound_to_the_session() {
+    let (old, new) = (
+        generate_signing_key().unwrap(),
+        generate_signing_key().unwrap(),
+    );
+    let device = DeviceId::new();
+    const T: u64 = 1_800_000_000_000;
+    let c = ControllerKeyChange::new(device, &old.verifying_key(), &new, "n1", T);
+    assert_eq!(c.expires_at - c.issued_at, MAX_COMMAND_TTL_MS);
+    let ok = |c: &ControllerKeyChange, nonce: &str, now: u64| {
+        c.verify(device, &old.verifying_key(), nonce, now)
+    };
+    assert_eq!(ok(&c, "n1", T), Ok(new.verifying_key()));
+    // Within the clock skew at both ends.
+    assert!(ok(&c, "n1", T - CLOCK_SKEW_MS).is_ok());
+    assert!(ok(&c, "n1", c.expires_at + CLOCK_SKEW_MS).is_ok());
+    // Later, earlier, another session, no session.
+    assert_eq!(
+        ok(&c, "n1", c.expires_at + CLOCK_SKEW_MS + 1),
+        Err(Error::Stale)
+    );
+    assert_eq!(ok(&c, "n1", T - CLOCK_SKEW_MS - 1), Err(Error::Stale));
+    assert_eq!(ok(&c, "n2", T), Err(Error::Stale));
+    let none = ControllerKeyChange::new(device, &old.verifying_key(), &new, "", T);
+    assert_eq!(ok(&none, "", T), Err(Error::Stale));
+    // A window longer than a command's, or none at all.
+    let long = ControllerKeyChange {
+        expires_at: T + MAX_COMMAND_TTL_MS + 1,
+        ..c.clone()
+    };
+    assert_eq!(ok(&long, "n1", T), Err(Error::Stale));
+    // A change from a bot older than audit N5 has no times or session: refused.
+    let mut wire = serde_json::to_value(&c).unwrap();
+    let obj = wire.as_object_mut().unwrap();
+    for f in ["session_nonce", "issued_at", "expires_at"] {
+        obj.remove(f);
+    }
+    let old_bot: ControllerKeyChange = serde_json::from_value(wire).unwrap();
+    assert_eq!(ok(&old_bot, "n1", T), Err(Error::Stale));
 }
 
 fn signed_event() -> (Envelope, SigningKey) {
@@ -592,11 +639,11 @@ fn a_changed_sealed_body_is_refused_and_plain_mail_still_reads() {
         Envelope::from_mail(&changed, &[&controller]),
         Err(Error::Sealed)
     );
-    assert_eq!(
-        Envelope::from_mail(&env.to_armor(), &[&controller]).unwrap(),
-        env,
-        "an agent older than ADR 0023"
-    );
+    // A plain body is refused: every released agent seals (audit N4).
+    assert!(matches!(
+        Envelope::from_mail(&env.to_armor(), &[&controller]),
+        Err(Error::Malformed(_))
+    ));
     assert_ne!(
         env.to_sealed_armor(&controller.verifying_key()).unwrap(),
         text,

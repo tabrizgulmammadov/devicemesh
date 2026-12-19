@@ -14,10 +14,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use devicemesh_protocol::{
-    Button, DesktopMode, DeviceId, SigningKey, ToAgent, ViewerLink, generate_signing_key,
-    key_to_text,
+    Button, DesktopMode, DeviceId, EndReason, SigningKey, ToAgent, ViewerLink,
+    generate_signing_key, key_to_text,
 };
-use devicemesh_viewer_session::{Area, Ended, Session, Status, View, monitor_label, target_label};
+use devicemesh_viewer_session::{
+    Area, Ended, Limits, Session, Status, VideoFrame, View, monitor_label, target_label,
+};
 use hyper::body::Bytes;
 use tokio::sync::{mpsc, watch};
 
@@ -56,6 +58,11 @@ const S_NOTICE: u8 = 3;
 /// The page's notice when the device drops input (ADR 0034).
 pub const INPUT_BLOCKED_TEXT: &str = "The device does not take the clicks and keys: its system does not let devicemesh-desktop control it. On a Mac, turn on devicemesh-desktop in System Settings > Privacy & Security > Accessibility; it works within a second, without opening the screen again.";
 
+/// Added to the text of an ended session on a Mac when the end can come from a missing
+/// permission: without Screen Recording the helper cannot capture, and the session ends with
+/// `HelperGone`. Not for an end the person chose, such as Deny or Stop.
+pub const MAC_PERMISSION_HINT: &str = " On a Mac, turn on devicemesh-desktop under Screen Recording and Accessibility in System Settings > Privacy & Security.";
+
 pub struct WebScreen {
     key: SigningKey,
     rt: tokio::runtime::Handle,
@@ -77,6 +84,8 @@ struct Inner {
     knows_video: bool,
     /// The page's video width, 0 for JPEG patches (ADR 0034).
     video_width: u16,
+    /// The device is a Mac: an end for a capture reason gets [`MAC_PERMISSION_HINT`].
+    mac: bool,
 }
 
 /// The first agent version that knows `ToAgent::Video` (ADR 0034). The bot asks an older one
@@ -107,8 +116,8 @@ impl WebScreen {
     }
 
     /// The owner asked for the screen of `device`; the grant is on its way. Ends a running
-    /// session and gives the page a new token.
-    pub fn begin(&self, device: DeviceId) -> Result<String, devicemesh_protocol::Error> {
+    /// session and gives the page a new token. `mac`: the device reports macOS.
+    pub fn begin(&self, device: DeviceId, mac: bool) -> Result<String, devicemesh_protocol::Error> {
         let mut seed = [0u8; 32];
         getrandom::fill(&mut seed).map_err(|_| devicemesh_protocol::Error::Rng)?;
         let token: String = seed.iter().map(|b| format!("{b:02x}")).collect();
@@ -119,6 +128,7 @@ impl WebScreen {
         *inner = Inner {
             token: Some(token.clone()),
             device: Some(device),
+            mac,
             ..Inner::default()
         };
         drop(inner);
@@ -134,7 +144,13 @@ impl WebScreen {
             return;
         }
         let tx = self.changed.clone();
-        let session = Arc::new(Session::start(&self.rt, &self.key, link, move || bump(&tx)));
+        let session = Arc::new(Session::start_with(
+            &self.rt,
+            &self.key,
+            link,
+            Limits::WEB,
+            move || bump(&tx),
+        ));
         if knows_video {
             // Width 0 keeps tiles; either way this viewer reads `Video` and `InputBlocked`.
             session.ask_video(inner.video_width);
@@ -272,163 +288,259 @@ impl WebScreen {
         tx: mpsc::Sender<Bytes>,
     ) {
         let mut changed = self.changed.subscribe();
-        let mut out = Scaler::default();
-        let mut last_status: Option<(u8, String)> = None;
-        let mut last_version: Option<u64> = None;
-        let mut last_targets = String::new();
-        let mut pending_targets = false;
-        let mut told_blocked = false;
-        // ADR 0034: the last video frame sent, the size the page has, and whether a key frame
-        // was asked for because the frames the page needs are gone.
-        let mut video_seq = video.unwrap_or(0);
-        let mut video_size: Option<(u16, u16)> = None;
-        // The number of the last tile frame: tiles after video mean the device went back to
-        // tiles (its encoder failed), so the page gets JPEG patches of a new picture again.
-        let mut tiles_seen: Option<u32> = None;
-        let mut asked_key = false;
+        let mut feed = Feed::new(tx, width, video);
         let min_gap = Duration::from_millis(1000 / MAX_FPS);
-        'feed: loop {
+        loop {
             if !self.token_ok(token) {
-                let _ = tx.send(status(S_ENDED, "The screen session ended.")).await;
+                let _ = feed
+                    .send(status(S_ENDED, "The screen session ended."))
+                    .await;
                 return;
             }
             // Only the session is taken under the lock; scaling and JPEG happen after it.
-            let (note, session) = {
+            let (note, session, mac) = {
                 let inner = self.inner();
-                (inner.note.clone(), inner.session.clone())
+                (inner.note.clone(), inner.session.clone(), inner.mac)
             };
-            let (st, frame) = match (session, note) {
-                (None, Some(note)) => ((S_ENDED, note), None),
-                (None, None) => ((S_CONNECTING, "Asking the device.".into()), None),
-                (Some(s), _) => {
-                    let st = match s.status() {
-                        Status::Connecting => (S_CONNECTING, "Connecting to the device.".into()),
-                        Status::Connected => (S_CONNECTED, String::new()),
-                        Status::Ended(e) => (S_ENDED, ended_text(&e)),
-                    };
-                    let (targets, frame, blocked, frames) = s.view(|v| {
-                        let t = targets_json(v);
-                        let blocked = v.input_blocked;
-                        if v.frame != tiles_seen {
-                            tiles_seen = v.frame;
-                            if video_size.take().is_some() {
-                                out = Scaler::default();
-                                last_version = None;
-                            }
-                        }
-                        let screen = v.screen.as_ref().map(|sc| (sc.width(), sc.height()));
-                        let video = (video.is_some() && v.video.last() > video_seq)
-                            .then(|| (v.video.since(video_seq), screen));
-                        // Once video runs, the tiles are not scaled or sent.
-                        let f = (video_size.is_none()
-                            && video.is_none()
-                            && last_version != Some(v.screen_version))
-                        .then(|| {
-                            let damage = last_version.and_then(|seen| v.changed_since(seen));
-                            last_version = Some(v.screen_version);
-                            v.screen.as_ref().map(|sc| {
-                                out.take(
-                                    sc.width(),
-                                    sc.height(),
-                                    sc.rgba(),
-                                    width,
-                                    damage.as_deref(),
-                                )
-                            })
-                        });
-                        (t, f, blocked, video)
-                    });
-                    let video = frames;
-                    if let Some((frames, screen)) = video {
-                        let mode = s.mode();
-                        match frames {
-                            Some(frames) => {
-                                for f in frames {
-                                    asked_key &= !f.key;
-                                    if video_size != Some((f.width, f.height)) {
-                                        video_size = Some((f.width, f.height));
-                                        let (sw, sh) = screen.unwrap_or((f.width, f.height));
-                                        let body = size_of(f.width, f.height, sw, sh, mode);
-                                        if tx.send(body).await.is_err() {
-                                            break 'feed;
-                                        }
-                                    }
-                                    video_seq = f.seq;
-                                    if tx.send(video_frame(&f)).await.is_err() {
-                                        break 'feed;
-                                    }
-                                }
-                            }
-                            // The page fell behind past every kept key frame: ask for one.
-                            None => {
-                                if !asked_key {
-                                    asked_key = true;
-                                    s.ask_video(width);
-                                }
-                            }
-                        }
-                    }
-                    if blocked && !told_blocked {
-                        told_blocked = true;
-                        if tx.send(status(S_NOTICE, INPUT_BLOCKED_TEXT)).await.is_err() {
-                            break;
-                        }
-                    }
-                    if targets != last_targets {
-                        last_targets = targets;
-                        pending_targets = true;
-                    }
-                    let mode = s.mode();
-                    (st, frame.flatten().map(|patches| (patches, mode)))
-                }
-            };
-            if last_status.as_ref() != Some(&st) {
-                if tx.send(status(st.0, &st.1)).await.is_err() {
-                    break;
-                }
-                last_status = Some(st.clone());
-            }
-            if pending_targets {
-                pending_targets = false;
-                if tx
-                    .send(frame_of(M_TARGETS, last_targets.as_bytes()))
-                    .await
-                    .is_err()
-                {
-                    break;
-                }
-            }
-            if let Some((patches, mode)) = frame {
-                if patches.resized && tx.send(size(&out, mode)).await.is_err() {
-                    break;
-                }
-                for p in patches.rects {
-                    let Some(body) = out.patch(p) else { continue };
-                    if tx.send(body).await.is_err() {
-                        break 'feed;
-                    }
-                }
-            }
-            if st.0 == S_ENDED {
+            match feed.step(note, session.as_deref(), mac).await {
                 // The page keeps the last picture and offers to open the screen again.
-                break;
+                Ok(Step::Ended) | Err(Gone) => break,
+                Ok(Step::Goes) => {}
             }
-            tokio::select! {
-                r = changed.changed() => if r.is_err() { break },
-                // The page went away while nothing changed.
-                () = tx.closed() => break,
-                () = tokio::time::sleep(KEEPALIVE) => {
-                    if tx.send(Bytes::from_static(&[0, 0, 0, 0])).await.is_err() {
-                        break;
-                    }
-                }
+            if feed.wait(&mut changed).await.is_err() {
+                break;
             }
             tokio::time::sleep(min_gap).await;
         }
         // The page went away: end the session it watched, so the device's indicator goes too.
-        if tx.is_closed() {
+        if feed.tx.is_closed() {
             self.stop(token);
         }
+    }
+}
+
+/// The page went away: a send to it failed.
+struct Gone;
+
+/// After one step of the feed: the session goes on, or it ended and the stream stops.
+enum Step {
+    Goes,
+    Ended,
+}
+
+/// What one look at the session's view gives, taken under its lock.
+struct Look {
+    targets: String,
+    /// JPEG patches to send; `None` while video runs or when nothing changed.
+    patches: Option<Patches>,
+    blocked: bool,
+    /// `None` when there is no new frame or no video asked.
+    video: Option<NewVideo>,
+}
+
+/// Video frames the page has not had yet.
+struct NewVideo {
+    /// `None`: the page fell behind past every kept key frame.
+    frames: Option<Vec<VideoFrame>>,
+    /// The device's screen size, for the page's size message.
+    screen: Option<(u16, u16)>,
+}
+
+/// One page's picture stream, and what the page has already, so each step sends only what is new.
+struct Feed {
+    tx: mpsc::Sender<Bytes>,
+    width: u16,
+    /// The page asked for H.264 (ADR 0034).
+    video: bool,
+    out: Scaler,
+    last_status: Option<(u8, String)>,
+    last_version: Option<u64>,
+    last_targets: String,
+    told_blocked: bool,
+    /// ADR 0034: the last video frame sent, the size the page has, and whether a key frame was
+    /// asked for because the frames the page needs are gone.
+    video_seq: u64,
+    video_size: Option<(u16, u16)>,
+    asked_key: bool,
+    /// The number of the last tile frame: tiles after video mean the device went back to tiles
+    /// (its encoder failed), so the page gets JPEG patches of a new picture again.
+    tiles_seen: Option<u32>,
+}
+
+impl Feed {
+    fn new(tx: mpsc::Sender<Bytes>, width: u16, video: Option<u64>) -> Self {
+        Self {
+            tx,
+            width,
+            video: video.is_some(),
+            out: Scaler::default(),
+            last_status: None,
+            last_version: None,
+            last_targets: String::new(),
+            told_blocked: false,
+            video_seq: video.unwrap_or(0),
+            video_size: None,
+            asked_key: false,
+            tiles_seen: None,
+        }
+    }
+
+    async fn send(&self, body: Bytes) -> Result<(), Gone> {
+        self.tx.send(body).await.map_err(|_| Gone)
+    }
+
+    /// Send what changed since the last step, in this order: video, the input notice, the
+    /// status, the monitors, the JPEG patches. `mac`: the device is a Mac.
+    async fn step(
+        &mut self,
+        note: Option<String>,
+        session: Option<&Session>,
+        mac: bool,
+    ) -> Result<Step, Gone> {
+        let (st, patches, targets_changed) = match (session, note) {
+            (None, Some(note)) => ((S_ENDED, note), None, false),
+            (None, None) => ((S_CONNECTING, "Asking the device.".into()), None, false),
+            (Some(s), _) => {
+                let st = session_status(s, mac);
+                let look = self.look(s);
+                if let Some(new) = look.video {
+                    self.send_video(s, new).await?;
+                }
+                if look.blocked && !self.told_blocked {
+                    self.told_blocked = true;
+                    self.send(status(S_NOTICE, INPUT_BLOCKED_TEXT)).await?;
+                }
+                let targets_changed = look.targets != self.last_targets;
+                if targets_changed {
+                    self.last_targets = look.targets;
+                }
+                (st, look.patches.map(|p| (p, s.mode())), targets_changed)
+            }
+        };
+        if self.last_status.as_ref() != Some(&st) {
+            self.send(status(st.0, &st.1)).await?;
+            self.last_status = Some(st.clone());
+        }
+        if targets_changed {
+            self.send(frame_of(M_TARGETS, self.last_targets.as_bytes()))
+                .await?;
+        }
+        if let Some((patches, mode)) = patches {
+            self.send_patches(patches, mode).await?;
+        }
+        Ok(if st.0 == S_ENDED {
+            Step::Ended
+        } else {
+            Step::Goes
+        })
+    }
+
+    /// Read the view: the monitors, the input notice, new video frames, and the changed part of
+    /// the screen scaled for the page.
+    fn look(&mut self, s: &Session) -> Look {
+        s.view(|v| {
+            if v.frame != self.tiles_seen {
+                self.tiles_seen = v.frame;
+                if self.video_size.take().is_some() {
+                    self.out = Scaler::default();
+                    self.last_version = None;
+                }
+            }
+            let screen = v.screen.as_ref().map(|sc| (sc.width(), sc.height()));
+            let video = (self.video && v.video.last() > self.video_seq).then(|| NewVideo {
+                frames: v.video.since(self.video_seq),
+                screen,
+            });
+            // Once video runs, the tiles are not scaled or sent.
+            let patches = if self.video_size.is_none()
+                && video.is_none()
+                && self.last_version != Some(v.screen_version)
+            {
+                let damage = self.last_version.and_then(|seen| v.changed_since(seen));
+                self.last_version = Some(v.screen_version);
+                v.screen.as_ref().map(|sc| {
+                    self.out.take(
+                        sc.width(),
+                        sc.height(),
+                        sc.rgba(),
+                        self.width,
+                        damage.as_deref(),
+                    )
+                })
+            } else {
+                None
+            };
+            Look {
+                targets: targets_json(v),
+                patches,
+                blocked: v.input_blocked,
+                video,
+            }
+        })
+    }
+
+    /// New H.264 frames, each new size first; `None`: ask the device for a key frame, once.
+    async fn send_video(
+        &mut self,
+        s: &Session,
+        NewVideo { frames, screen }: NewVideo,
+    ) -> Result<(), Gone> {
+        let Some(frames) = frames else {
+            // The page fell behind past every kept key frame: ask for one.
+            if !self.asked_key {
+                self.asked_key = true;
+                s.ask_video(self.width);
+            }
+            return Ok(());
+        };
+        let mode = s.mode();
+        for f in frames {
+            self.asked_key &= !f.key;
+            if self.video_size != Some((f.width, f.height)) {
+                self.video_size = Some((f.width, f.height));
+                let (sw, sh) = screen.unwrap_or((f.width, f.height));
+                self.send(size_of(f.width, f.height, sw, sh, mode)).await?;
+            }
+            self.video_seq = f.seq;
+            self.send(video_frame(&f)).await?;
+        }
+        Ok(())
+    }
+
+    /// The JPEG patches, after the new size when the picture was resized.
+    async fn send_patches(&mut self, patches: Patches, mode: DesktopMode) -> Result<(), Gone> {
+        if patches.resized {
+            self.send(size(&self.out, mode)).await?;
+        }
+        for p in patches.rects {
+            if let Some(body) = self.out.patch(p) {
+                self.send(body).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Until the session or its screen changes. A keep-alive goes out when nothing changed for
+    /// [`KEEPALIVE`], so proxies keep the stream open. `Err`: the page went away or the screen
+    /// object is gone.
+    async fn wait(&self, changed: &mut watch::Receiver<u64>) -> Result<(), Gone> {
+        tokio::select! {
+            r = changed.changed() => r.map_err(|_| Gone),
+            // The page went away while nothing changed.
+            () = self.tx.closed() => Err(Gone),
+            () = tokio::time::sleep(KEEPALIVE) => {
+                self.send(Bytes::from_static(&[0, 0, 0, 0])).await
+            }
+        }
+    }
+}
+
+/// The status line for the page while a session object exists.
+fn session_status(s: &Session, mac: bool) -> (u8, String) {
+    match s.status() {
+        Status::Connecting => (S_CONNECTING, "Connecting to the device.".into()),
+        Status::Connected => (S_CONNECTED, String::new()),
+        Status::Ended(e) => (S_ENDED, ended_text(&e, mac)),
     }
 }
 
@@ -522,8 +634,15 @@ fn flag(n: i64) -> Option<bool> {
     }
 }
 
-fn ended_text(e: &Ended) -> String {
-    e.message()
+/// Why the session ended, for the page. On a Mac, an end that a missing Screen Recording or
+/// Accessibility permission can cause gets [`MAC_PERMISSION_HINT`]; an end the person chose
+/// (Deny, Stop, no answer) or a network end does not.
+fn ended_text(e: &Ended, mac: bool) -> String {
+    let mut text = e.message();
+    if mac && matches!(e, Ended::Device(EndReason::HelperGone)) {
+        text.push_str(MAC_PERMISSION_HINT);
+    }
+    text
 }
 
 fn frame_of(kind: u8, body: &[u8]) -> Bytes {
@@ -774,6 +893,26 @@ mod tests {
 
     fn solid(w: u16, h: u16, c: u8) -> Vec<u8> {
         vec![c; usize::from(w) * usize::from(h) * 4]
+    }
+
+    #[test]
+    fn the_mac_hint_comes_only_with_an_end_a_permission_can_cause() {
+        let gone = Ended::Device(EndReason::HelperGone);
+        assert!(ended_text(&gone, true).ends_with(MAC_PERMISSION_HINT));
+        assert_eq!(ended_text(&gone, false), gone.message());
+        for chosen in [
+            Ended::Device(EndReason::DeniedAtDevice),
+            Ended::Device(EndReason::StoppedAtDevice),
+            Ended::Device(EndReason::NotAnswered),
+            Ended::Device(EndReason::StoppedByOwner),
+            Ended::Device(EndReason::Idle),
+            Ended::Device(EndReason::Denied),
+            Ended::Closed,
+            Ended::Disconnected,
+            Ended::Failed("x".into()),
+        ] {
+            assert_eq!(ended_text(&chosen, true), chosen.message(), "{chosen:?}");
+        }
     }
 
     #[test]

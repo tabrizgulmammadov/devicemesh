@@ -425,3 +425,200 @@ fn a_registry_file_of_an_older_bot_loads_and_an_unknown_display_round_trips() {
         DisplayKind::Unknown
     );
 }
+
+// Every refusal of `accept_event`, one test each, with the outcome and its reason.
+
+fn quarantined(out: Outcome) -> String {
+    match out {
+        Outcome::Quarantined(why) => why,
+        other => panic!("not quarantined: {other:?}"),
+    }
+}
+
+fn security(out: Outcome, of: DeviceId) -> String {
+    match out {
+        Outcome::Security { device, reason } if device == of => reason,
+        other => panic!("not a security event of {of}: {other:?}"),
+    }
+}
+
+#[test]
+fn a_signer_field_that_is_not_a_key_is_quarantined() {
+    let mut reg = Registry::new(OwnerId::new());
+    let d = device(&mut reg, "A", true);
+    let mut env = ip_event(&reg, &d, d.id, NOW, "203.0.113.1");
+    env.signer = "not a key".into();
+    assert_eq!(quarantined(reg.accept_event(&env)), "bad signer field");
+    assert_eq!(ip_of(&reg, d.id), None);
+}
+
+#[test]
+fn a_key_that_no_device_has_is_quarantined_as_an_unknown_signer() {
+    let mut reg = Registry::new(OwnerId::new());
+    let d = device(&mut reg, "A", true);
+    let stranger = Dev {
+        id: d.id,
+        key: generate_signing_key().unwrap(),
+    };
+    // It even names a known device: only the key counts.
+    let env = ip_event(&reg, &stranger, d.id, NOW, "203.0.113.1");
+    assert_eq!(quarantined(reg.accept_event(&env)), "unknown signer");
+    assert_eq!(ip_of(&reg, d.id), None);
+}
+
+#[test]
+fn a_changed_body_or_signature_is_quarantined() {
+    let mut reg = Registry::new(OwnerId::new());
+    let d = device(&mut reg, "A", true);
+    let good = ip_event(&reg, &d, d.id, NOW, "203.0.113.1");
+    let other = ip_event(&reg, &d, d.id, NOW + 1, "203.0.113.2");
+
+    let mut body = good.clone();
+    body.body = other.body.clone();
+    quarantined(reg.accept_event(&body));
+    let mut sig = good.clone();
+    sig.sig = other.sig.clone();
+    quarantined(reg.accept_event(&sig));
+    assert_eq!(ip_of(&reg, d.id), None);
+    // The refused copies did not mark the event as seen.
+    assert!(matches!(reg.accept_event(&good), Outcome::Applied { .. }));
+}
+
+#[test]
+fn an_envelope_of_another_kind_is_quarantined() {
+    let mut reg = Registry::new(OwnerId::new());
+    let d = device(&mut reg, "A", true);
+    let ev = Event {
+        owner_id: reg.owner_id.unwrap(),
+        device_id: d.id,
+        event_id: EventId::new(),
+        seq: NOW,
+        boot_id: "b".into(),
+        created_at: NOW,
+        agent_version: "0.1.0".into(),
+        data: EventData::IpChanged {
+            addresses: public("203.0.113.1"),
+        },
+    };
+    // The same body, signed by the device, but as a result: it may not pass as an event.
+    let env = Envelope::seal(Kind::Result, &ev, &d.key).unwrap();
+    quarantined(reg.accept_event(&env));
+    assert_eq!(ip_of(&reg, d.id), None);
+}
+
+#[test]
+fn an_event_that_names_another_device_is_a_security_event_of_its_signer() {
+    let mut reg = Registry::new(OwnerId::new());
+    let a = device(&mut reg, "A", true);
+    let b = device(&mut reg, "B", true);
+    let forged = ip_event(&reg, &a, b.id, NOW, "203.0.113.9");
+    assert_eq!(
+        security(reg.accept_event(&forged), a.id),
+        "event names another device"
+    );
+    assert_eq!(ip_of(&reg, a.id), None);
+    assert_eq!(ip_of(&reg, b.id), None);
+}
+
+#[test]
+fn an_event_for_another_owner_is_quarantined_and_changes_nothing() {
+    let mut reg = Registry::new(OwnerId::new());
+    let d = device(&mut reg, "A", true);
+    let elsewhere = Registry::new(OwnerId::new());
+    let env = ip_event(&elsewhere, &d, d.id, NOW, "203.0.113.1");
+    assert_eq!(
+        quarantined(reg.accept_event(&env)),
+        "event for another owner"
+    );
+    assert_eq!(ip_of(&reg, d.id), None);
+}
+
+#[test]
+fn an_event_of_a_revoked_device_is_a_security_event_and_changes_nothing() {
+    let mut reg = Registry::new(OwnerId::new());
+    let d = device(&mut reg, "A", true);
+    reg.revoke(d.id).unwrap();
+    let env = ip_event(&reg, &d, d.id, NOW, "203.0.113.1");
+    assert_eq!(
+        security(reg.accept_event(&env), d.id),
+        "event from a revoked device"
+    );
+    assert_eq!(ip_of(&reg, d.id), None);
+}
+
+/// A device whose key was replaced at `seq` `NOW + 10`: the old key and the rotation.
+fn rotated(reg: &mut Registry) -> (Dev, Dev, KeyRotation) {
+    let old = device(reg, "A", true);
+    let key = generate_signing_key().unwrap();
+    let rotation = KeyRotation::new(old.id, CommandId::new(), &old.key.verifying_key(), &key);
+    assert!(reg.rotate_key(old.id, &rotation, NOW + 10).unwrap());
+    let new = Dev { id: old.id, key };
+    (old, new, rotation)
+}
+
+#[test]
+fn the_replaced_key_signs_only_events_up_to_the_rotation() {
+    let mut reg = Registry::new(OwnerId::new());
+    let (old, new, _) = rotated(&mut reg);
+    // Still in the mailbox from before the rotation: applied.
+    let before = ip_event(&reg, &old, old.id, NOW + 10, "203.0.113.1");
+    assert!(matches!(reg.accept_event(&before), Outcome::Applied { .. }));
+    // Signed by the old key after it: refused, and the address stays.
+    let after = ip_event(&reg, &old, old.id, NOW + 11, "203.0.113.2");
+    assert_eq!(
+        security(reg.accept_event(&after), old.id),
+        "an event signed by its replaced key, sent after the key rotation"
+    );
+    assert_eq!(ip_of(&reg, old.id).as_deref(), Some("203.0.113.1"));
+    // The new key goes on.
+    let next = ip_event(&reg, &new, new.id, NOW + 12, "203.0.113.3");
+    assert!(matches!(reg.accept_event(&next), Outcome::Applied { .. }));
+}
+
+#[test]
+fn the_same_rotation_again_from_the_old_key_is_a_duplicate() {
+    let mut reg = Registry::new(OwnerId::new());
+    let (old, _, rotation) = rotated(&mut reg);
+    // The KEY_ROTATED mail after the result already applied it, even with a later seq.
+    let again = signed(
+        &reg,
+        &old,
+        old.id,
+        NOW + 20,
+        EventData::KeyRotated { rotation },
+    );
+    assert_eq!(reg.accept_event(&again), Outcome::Duplicate);
+}
+
+#[test]
+fn an_applied_event_keeps_only_the_results_of_its_own_device() {
+    let mut reg = Registry::new(OwnerId::new());
+    let d = device(&mut reg, "A", true);
+    let result = |device_id| OpResult {
+        command_id: CommandId::new(),
+        device_id,
+        op: Op::Status,
+        seq: 1,
+        state: OpState::Accepted,
+        at: NOW,
+    };
+    let (own, other) = (result(d.id), result(DeviceId::new()));
+    let env = signed(
+        &reg,
+        &d,
+        d.id,
+        NOW,
+        EventData::OperationResult {
+            results: vec![own.clone(), other],
+        },
+    );
+    match reg.accept_event(&env) {
+        Outcome::Applied {
+            device, results, ..
+        } => {
+            assert_eq!(device, d.id);
+            assert_eq!(results, vec![own]);
+        }
+        other => panic!("not applied: {other:?}"),
+    }
+}

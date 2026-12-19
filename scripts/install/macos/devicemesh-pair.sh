@@ -6,8 +6,10 @@
 # If the device is already paired, it only (re)starts the daemon; the arguments are not needed.
 set -eu
 
-bin=/usr/local/bin/devicemesh-agent
-template=${DEVICEMESH_PLIST:-/usr/local/share/devicemesh/devicemesh.agent.plist}
+# A folder that only root may change (security audit O2): the .pkg and install-agent.sh put them there.
+bindir="/Library/Application Support/DeviceMesh/bin"
+bin=$bindir/devicemesh-agent
+template=${DEVICEMESH_PLIST:-$bindir/devicemesh.agent.plist}
 user=_devicemesh
 label=devicemesh.agent
 data="/Library/Application Support/DeviceMesh/agent"
@@ -34,7 +36,7 @@ fail() { echo "$*" >&2; exit 1; }
 
 # Remote desktop is chosen here, at setup, so no command is needed later (ADR 0031): on with no question
 # at the screen, on with a question, or off. Without a terminal and without --remote-desktop, nothing changes.
-rd_cmd=${DEVICEMESH_REMOTE_DESKTOP:-/usr/local/bin/devicemesh-remote-desktop}
+rd_cmd=${DEVICEMESH_REMOTE_DESKTOP:-$bindir/devicemesh-remote-desktop}
 choose_remote_desktop() {
     [ -x "$rd_cmd" ] || return 0
     current=$(sudo -u $user cat "$data/config.toml" 2>/dev/null || true)
@@ -76,7 +78,8 @@ wait_mail() {
     result="" i=0
     while [ $i -lt 45 ] && [ -z "$result" ]; do
         sleep 2
-        result=$("$@" 2>/dev/null | grep -m1 -E '^Mail (not )?sent' || true)
+        # The agent writes each log line with a millisecond time in front (ADR 0016).
+        result=$("$@" 2>/dev/null | sed -E 's/^[0-9]+ //' | grep -m1 -E '^Mail (not )?sent' || true)
         i=$((i + 1))
     done
     case $result in

@@ -44,6 +44,21 @@ pub(crate) struct Rotating {
     pub rotation: KeyRotation,
 }
 
+/// The key and the password are zeroed in memory when the value goes away (audit N2).
+impl Drop for Secret {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.device_key.zeroize();
+        self.mail_password.zeroize();
+    }
+}
+
+impl Drop for Rotating {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.old_key);
+    }
+}
+
 impl Secret {
     pub fn signing_key(&self) -> Result<SigningKey, AgentError> {
         Ok(secret_key_from_text(&self.device_key)?)
@@ -55,11 +70,12 @@ impl Secret {
 
     /// The same identity with `key` as the device key and `rotating` set or cleared.
     pub(crate) fn with_key(&self, key: &SigningKey, rotating: Option<Rotating>) -> Self {
-        Self {
-            device_key: secret_key_to_text(key),
-            rotating,
-            ..self.clone()
-        }
+        let mut next = self.clone();
+        // A plain String is freed without zeroing: zero the copy before replacing it.
+        zeroize::Zeroize::zeroize(&mut next.device_key);
+        next.device_key = secret_key_to_text(key);
+        next.rotating = rotating;
+        next
     }
 }
 
@@ -434,14 +450,12 @@ pub fn write_mail_password(paths: &Paths, password: &str) -> Result<bool, AgentE
     if password.is_empty() {
         return Err(AgentError::Usage("the mail password is empty".into()));
     }
-    let secret = load_secret(paths)?;
+    let mut secret = load_secret(paths)?;
     if secret.mail_password == password {
         return Ok(false);
     }
-    let secret = Secret {
-        mail_password: password.to_owned(),
-        ..secret
-    };
+    zeroize::Zeroize::zeroize(&mut secret.mail_password);
+    secret.mail_password = password.to_owned();
     keep_owner(&paths.secret(), || {
         save_secret_json(&paths.secret(), &secret)
     })?;

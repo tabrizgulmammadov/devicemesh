@@ -175,7 +175,7 @@ flowchart LR
 
 In live mode the bot serves the page itself, from the files built into the program, at `https://NAME.TAILNET.ts.net/app/` (ADR 0035), with a Content Security Policy header that allows calls to that origin only. The chat menu button opens that address with `?api=` and a page key `k=`. The page at `miniapp_url` (GitHub Pages) stays the page that the chat list's Open button shows; it cannot act in live mode.
 
-The bot checks each request: the `Origin` must be the bot's own origin (`api_url`), the request must carry the page key, the `initData` signature must match the bot token, `auth_date` must be at most 1 hour old, and the Telegram user must be the bound owner. Other requests get 401, 403, 404, 413 or 429 and change nothing. Page data sent with a keyboard button does nothing in live mode.
+The bot checks each request: the `Origin` must be the bot's own origin (`api_url`), the request must carry the page key, the `initData` signature must match the bot token, `auth_date` must be at most 1 hour old (the page cannot get a new `initData` while it stays open; the page key closes the replay of a captured one, T28), and the Telegram user must be the bound owner. Other requests get 401, 403, 404, 413 or 429 and change nothing. Page data sent with a keyboard button does nothing in live mode.
 
 Setup on the bot host (the owner's steps; they need a Tailscale account):
 

@@ -9,7 +9,8 @@
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
-bin=/usr/local/bin/devicemesh-agent
+# setup.sh makes this folder, which only root may change (security audit O2).
+bin="/Library/Application Support/DeviceMesh/bin/devicemesh-agent"
 data="/Library/Application Support/DeviceMesh/agent"
 
 fail() { echo "$*" >&2; exit 1; }
@@ -33,7 +34,9 @@ fi
 # The steps below are shared with the .pkg (ADR 0017).
 sh "$here/setup.sh"
 launchctl bootout system/devicemesh.agent 2>/dev/null || true
+install -m 0755 -o root -g wheel "$binary" "$bin"
+# The command, for root only through sudo: a link that the user may own, to the root-only file.
 install -d -m 0755 /usr/local/bin
-install -m 0755 "$binary" "$bin"
+ln -sfh "$bin" /usr/local/bin/devicemesh-agent
 [ $paired = no ] || set --
 DEVICEMESH_PLIST="$here/devicemesh.agent.plist" sh "$here/devicemesh-pair.sh" "$@"

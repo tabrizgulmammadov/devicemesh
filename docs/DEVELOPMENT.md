@@ -6,12 +6,14 @@ Status: Phase 0. No code exists. This file describes the planned setup for Phase
 
 | Tool | Why | Install |
 |------|-----|---------|
-| Rust stable (1.100.1 on 2026-12-04) | Build | rustup, from https://rustup.rs |
+| Rust 1.100.1, pinned in `rust-toolchain.toml` | Build | rustup, from https://rustup.rs. In the repository, rustup uses the pinned version and installs it on first use |
 | Git | Source control | Already installed on the current machine (2.54.0) |
 | A Telegram account and a test bot | Bot tests | BotFather |
 | The project mailbox with an app password | Email tests | `devicemesh.app@gmail.com`. The same mailbox serves all environments (ADR 0001 amendment) |
 
 Rust 1.100.1 is installed on the development machine with the `x86_64-pc-windows-gnu` toolchain (no Visual Studio needed). It uses the installed WinLibs `gcc` for C code.
+
+`rust-toolchain.toml` pins the Rust version for local builds, CI and the release builds; every workflow reads its `channel` line. A cross target is per version: after a raise, add it again, for example `rustup target add x86_64-pc-windows-gnu`. To move to a new Rust version, change `channel` in a pull request of its own and merge it once CI passes; `rust-version` in `Cargo.toml` stays the lowest version the code needs.
 
 ## Build targets
 

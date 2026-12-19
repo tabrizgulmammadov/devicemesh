@@ -105,6 +105,13 @@ pub struct Telegram {
     base: String,
 }
 
+/// The address holds the bot token: zeroed when the client goes away (audit N2).
+impl Drop for Telegram {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.base);
+    }
+}
+
 impl Telegram {
     pub fn new(token: &str) -> Result<Self, TelegramError> {
         Self::with_api("https://api.telegram.org", token)

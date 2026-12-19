@@ -31,7 +31,13 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch, 2026-12-14
+      # The Rust version of rust-toolchain.toml, the one source for local builds and CI.
+      - id: rust
+        shell: bash
+        run: sed -n 's/^channel = "\(.*\)"$/toolchain=\1/p' rust-toolchain.toml >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch, 2026-12-14; the version comes from rust-toolchain.toml
+        with:
+          toolchain: ${{ steps.rust.outputs.toolchain }}
       - run: cargo build --locked -p devicemesh-bot
       # The update helper starts through polkit (ADR 0024), as on an Ubuntu server.
       - name: polkit
@@ -191,7 +197,13 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch, 2026-12-14
+      # The Rust version of rust-toolchain.toml, the one source for local builds and CI.
+      - id: rust
+        shell: bash
+        run: sed -n 's/^channel = "\(.*\)"$/toolchain=\1/p' rust-toolchain.toml >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch, 2026-12-14; the version comes from rust-toolchain.toml
+        with:
+          toolchain: ${{ steps.rust.outputs.toolchain }}
       - run: cargo build --locked -p devicemesh-bot
       - name: Install test
         run: |
@@ -211,6 +223,11 @@ jobs:
           test -z "$(sudo find "$d" ! -user _devicemeshbot)"
           if sudo grep -r -e "$TOKEN" -e "$MAIL_PASSWORD" /Library/Logs/DeviceMeshBot; then exit 1; fi
           sudo grep -q 'deleteWebhook: Unauthorized' /Library/Logs/DeviceMeshBot/bot.log
+          # The bot writes bot.log itself, capped (DEVICEMESH_LOG_FILE in the plist): each line starts with
+          # a millisecond time. launchd's own file gets only what comes before that.
+          sudo grep -Eq '^[0-9]{13} .*deleteWebhook: Unauthorized' /Library/Logs/DeviceMeshBot/bot.log
+          sudo test -e /Library/Logs/DeviceMeshBot/bot.stderr.log
+          if sudo grep -q deleteWebhook /Library/Logs/DeviceMeshBot/bot.stderr.log; then exit 1; fi
           # Run again without BINARY (after rebind-owner as root), then remove: the data stays.
           sudo touch "$d/root-written"
           sudo sh $s </dev/null
@@ -230,7 +247,13 @@ jobs:
         shell: pwsh
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch, 2026-12-14
+      # The Rust version of rust-toolchain.toml, the one source for local builds and CI.
+      - id: rust
+        shell: bash
+        run: sed -n 's/^channel = "\(.*\)"$/toolchain=\1/p' rust-toolchain.toml >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch, 2026-12-14; the version comes from rust-toolchain.toml
+        with:
+          toolchain: ${{ steps.rust.outputs.toolchain }}
       - run: cargo build --locked -p devicemesh-bot
       - name: Install test
         run: |

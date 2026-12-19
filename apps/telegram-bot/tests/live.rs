@@ -438,7 +438,7 @@ async fn requests_without_valid_init_data_do_not_use_up_the_rate_limit() {
 async fn the_screen_streams_only_with_the_token_of_the_owner_request() {
     let (addr, screen) = endpoint_with_screen().await;
     let device = devicemesh_protocol::DeviceId::new();
-    let token = screen.begin(device).unwrap();
+    let token = screen.begin(device, false).unwrap();
     let wrong = "cd".repeat(32);
     let stream = |tk: &str| {
         page_body(
@@ -518,7 +518,9 @@ async fn the_screen_streams_only_with_the_token_of_the_owner_request() {
 #[tokio::test]
 async fn another_account_gets_no_screen_and_does_not_use_up_the_limit() {
     let (addr, screen) = endpoint_with_screen().await;
-    let token = screen.begin(devicemesh_protocol::DeviceId::new()).unwrap();
+    let token = screen
+        .begin(devicemesh_protocol::DeviceId::new(), false)
+        .unwrap();
     // Any account that opens the Mini App has initData signed with the bot token, and a
     // screen request does not go through the main loop: the endpoint checks the owner itself.
     for op in [

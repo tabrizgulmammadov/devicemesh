@@ -41,6 +41,11 @@ pipewire = { version = "0.10.1", optional = true }
 # monotonic clock for EIS frames without `unsafe`.
 reis = { version = "=0.7.1", optional = true, default-features = false, features = ["tokio"] }
 rustix = { version = "1.1.6", optional = true, default-features = false, features = ["std", "time"] }
+# H.264 on Linux (ADR 0036): Cisco's own OpenH264 binary, which the install scripts download from
+# Cisco and the helper loads at run time from one fixed path. `libloading` only: no `source`
+# feature, so no OpenH264 is built from source or linked. The crate checks the file's SHA-256
+# against the Cisco binaries it knows before it loads it; its FFI is the crate's, not ours.
+openh264 = { version = "0.9.10", default-features = false, features = ["libloading"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # H.264 with VideoToolbox (ADR 0034): the crate is the helper's macOS video FFI.
@@ -77,6 +82,9 @@ required-features = ["wayland"]
 
 [dev-dependencies]
 tokio = { version = "1.54.1", features = ["test-util"] }
+# The bot's check of every H.264 frame (audit O7), run on the frames of Cisco's OpenH264 in
+# tests/openh264.rs. A workspace crate; never in the helper's binary.
+devicemesh-viewer-session = { version = "0.1.17", path = "../../crates/viewer-session" }
 
 [lints]
 workspace = true

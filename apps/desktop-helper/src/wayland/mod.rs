@@ -335,6 +335,15 @@ impl Backend for Wayland {
         Err("on Wayland, input comes with the screen's portal session".into())
     }
 
+    /// H.264 with Cisco's OpenH264, when it is installed (ADR 0036).
+    fn video(&self) -> Option<Box<dyn crate::video::VideoMaker>> {
+        crate::video::native()
+    }
+
+    fn encodes_video(&self) -> bool {
+        crate::video::linux::available()
+    }
+
     /// logind's `LockedHint` of the session, read on a thread of its own.
     fn desktop(&self) -> Result<Box<dyn Desktop>, String> {
         Ok(Box::new(SessionLock::new(Logind::start(

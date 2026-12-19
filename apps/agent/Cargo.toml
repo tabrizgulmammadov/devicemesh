@@ -25,6 +25,7 @@ serde = { version = "1.0.229", features = ["derive"] }
 sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }
 tokio = { version = "1.54.1", features = ["rt", "macros", "time", "rt-multi-thread", "sync", "signal", "io-util", "net"] }
 toml = "1.2.3"
+zeroize = "1.9.2"
 
 [dev-dependencies]
 n0-watcher = "1.0.1"

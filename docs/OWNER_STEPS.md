@@ -169,6 +169,9 @@ echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
    ```toml
    enable_relay = true
    enable_quic_addr_discovery = true
+   # iroh-relay 1.7.0 built with --features server serves Prometheus metrics by default on port 9090
+   # of every address (http_bind_addr's address, default [::]). Off: nobody else sees connection counts.
+   enable_metrics = false
 
    [tls]
    hostname = "relay.example.org"
@@ -198,7 +201,7 @@ echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
    [Install]
    WantedBy=multi-user.target
    ```
-   Then `sudo systemctl daemon-reload && sudo systemctl enable --now iroh-relay`. Check: `curl -sI https://relay.example.org/` answers over HTTPS.
+   Then `sudo systemctl daemon-reload && sudo systemctl enable --now iroh-relay`. Check: `curl -sI https://relay.example.org/` answers over HTTPS, and `sudo ss -ltnp | grep 9090` prints nothing (no metrics port). A relay set up before 2026-12-19: add `enable_metrics = false` above `[tls]` in `/etc/iroh-relay.toml`, then `sudo systemctl restart iroh-relay`.
 6. **Bot.** Install the bot as in section 3 (`install-bot.sh`), or move it as in section 10 with `restore`. Add two lines to `/var/lib/devicemesh-bot/config.toml`, then `sudo systemctl restart devicemesh-bot`:
    ```toml
    relay_url = "https://relay.example.org/"

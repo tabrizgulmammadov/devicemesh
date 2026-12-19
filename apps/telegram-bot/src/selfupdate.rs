@@ -579,8 +579,19 @@ fn program() -> Result<PathBuf, String> {
         let dir = exe.parent().ok_or("helper path has no folder")?;
         return Ok(dir.join("devicemesh-bot.exe"));
     }
+    if cfg!(target_os = "macos") {
+        // The folder that only root may change (security audit O2), or the path from before it,
+        // for an install that has not run install-bot.sh since.
+        let new = Path::new(MAC_BIN_DIR).join("devicemesh-bot");
+        if new.is_file() {
+            return Ok(new);
+        }
+    }
     Ok("/usr/local/bin/devicemesh-bot".into())
 }
+
+/// macOS: where install-bot.sh puts the program (security audit O2).
+const MAC_BIN_DIR: &str = "/Library/Application Support/DeviceMesh/bin";
 
 /// Copy the program into the helper folder before the swap.
 pub fn keep_old(program: &Path, work: &Path) -> Result<PathBuf, String> {
