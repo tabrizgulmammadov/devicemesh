@@ -676,7 +676,8 @@ jobs:
           test "$(stat -f %Su:%Lp "$helper")" = root:755
           codesign --verify --strict "$helper"
           codesign -dvv -r- "$helper" 2>&1 || true
-          grep package_script_service /var/log/install.log | tail -n 40 || true
+          grep 'package_script_service.*postinstall:' /var/log/install.log | tail -n 20 || true
+          sudo security find-identity -p codesigning "/Library/Application Support/DeviceMesh/signing/signing.keychain-db" || true
           req=$(codesign -d -r- "$helper" 2>&1 | sed -n 's/^designated => //p')
           echo "$req"
           grep -q '^identifier "io.github.tabrizgulmammadov.devicemesh.desktop" and certificate [a-z]* = H"' <<<"$req"
