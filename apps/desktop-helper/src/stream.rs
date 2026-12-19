@@ -139,15 +139,7 @@ pub async fn run_stream<S: AsyncRead + AsyncWrite>(
         std::future::pending::<()>().await;
     };
     let main = serve(
-        &mut w,
-        rx,
-        &mut follow,
-        capturer,
-        sink,
-        mode,
-        monitor,
-        showing,
-        video,
+        &mut w, rx, follow, capturer, sink, mode, monitor, showing, video,
     );
     tokio::select! {
         () = reader => Ok(()),
@@ -155,187 +147,267 @@ pub async fn run_stream<S: AsyncRead + AsyncWrite>(
     }
 }
 
+/// What woke the stream loop.
+enum Wake {
+    /// The person at the device pressed Stop on the indicator.
+    Stop,
+    Agent(Option<Incoming>),
+    Tick,
+}
+
 #[allow(clippy::too_many_arguments)]
-async fn serve(
-    w: &mut (impl AsyncWrite + Unpin),
+async fn serve<W: AsyncWrite + Unpin>(
+    w: &mut W,
     mut rx: mpsc::Receiver<Incoming>,
-    follow: &mut Follow<'_>,
+    follow: Follow<'_>,
     capturer: &mut dyn Capturer,
     sink: &mut dyn InputSink,
     mode: DesktopMode,
     monitor: Monitor,
     mut showing: Showing,
-    mut maker: Option<Box<dyn VideoMaker>>,
+    maker: Option<Box<dyn VideoMaker>>,
 ) -> Result<(), String> {
-    let mut tiler = Tiler::new()?;
-    // ADR 0034: H.264 instead of tiles while the viewer wants it and the encoder works.
-    let mut video: Option<VideoState> = None;
-    let mut shown = Shown {
-        frame: (u32::from(monitor.width), u32::from(monitor.height)),
-        monitor,
-    };
-    // A `Screen` goes before the next frame: after `Start` and after every monitor switch, also
-    // when the size stays the same, because the viewer starts a new picture on it.
-    let mut need_screen = true;
-    let mut blocked_told = false;
     let mut tick = tokio::time::interval(FRAME_INTERVAL);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut s = Streaming {
+        w,
+        follow,
+        capturer,
+        sink,
+        mode,
+        tiler: Tiler::new()?,
+        video: None,
+        maker,
+        shown: Shown {
+            frame: (u32::from(monitor.width), u32::from(monitor.height)),
+            monitor,
+        },
+        need_screen: true,
+        blocked_told: false,
+        tick,
+    };
     loop {
-        tokio::select! {
-            () = showing.stopped() => {
-                let _ = send(w, &ToViewer::End(EndReason::StoppedAtDevice)).await;
-                return Err("the person at the device pressed Stop".into());
+        // Each branch only reads; the handlers below run after the futures are gone.
+        let wake = tokio::select! {
+            () = showing.stopped() => Wake::Stop,
+            body = rx.recv() => Wake::Agent(body),
+            _ = s.tick.tick() => Wake::Tick,
+        };
+        match wake {
+            Wake::Stop => {
+                let why = "the person at the device pressed Stop".into();
+                return Err(s.ending(EndReason::StoppedAtDevice, why).await);
             }
-            body = rx.recv() => {
+            Wake::Agent(body) => {
                 let body = match body {
                     Some(Ok(Some(body))) => body,
                     Some(Ok(None)) | None => return Ok(()),
                     Some(Err(e)) => return Err(format!("stream: {e}")),
                 };
-                if body.first() == Some(&T_MONITOR) {
-                    let Ok(ToHelper::Monitor { id }) = ToHelper::decode(&body) else {
-                        return Err("bad Monitor body from the agent".into());
-                    };
-                    match find(capturer, id) {
-                        Ok(Some(m)) => {
-                            shown.monitor = m;
-                            need_screen = true;
-                            tiler.reset();
-                            if let Some(v) = video.as_mut() {
-                                v.need_key();
-                            }
-                            tick.reset_immediately();
-                        }
-                        Ok(None) => log(&format!("no monitor {id}; the stream stays")),
-                        Err(e) => {
-                            end(w).await;
-                            return Err(e);
-                        }
-                    }
-                    continue;
+                s.agent_body(&body).await?;
+            }
+            Wake::Tick => s.capture().await?,
+        }
+    }
+}
+
+/// One running stream after the dialog and the indicator: the monitor and the picture the
+/// viewer has, and how frames go to it, tiles or video. `Err` ends the stream.
+struct Streaming<'a, 'f, W> {
+    w: &'a mut W,
+    follow: Follow<'f>,
+    capturer: &'a mut dyn Capturer,
+    sink: &'a mut dyn InputSink,
+    mode: DesktopMode,
+    tiler: Tiler,
+    /// ADR 0034: H.264 instead of tiles while the viewer wants it and the encoder works.
+    video: Option<VideoState>,
+    /// The encoders while the stream sends tiles.
+    maker: Option<Box<dyn VideoMaker>>,
+    shown: Shown,
+    /// A `Screen` goes before the next frame: after `Start` and after every monitor switch, also
+    /// when the size stays the same, because the viewer starts a new picture on it.
+    need_screen: bool,
+    /// The viewer was told that the OS drops input, and no input worked since.
+    blocked_told: bool,
+    tick: tokio::time::Interval,
+}
+
+impl<W: AsyncWrite + Unpin> Streaming<'_, '_, W> {
+    /// One body from the agent: a monitor switch, the viewer's video request, or input.
+    async fn agent_body(&mut self, body: &[u8]) -> Result<(), String> {
+        if body.first() == Some(&T_MONITOR) {
+            let Ok(ToHelper::Monitor { id }) = ToHelper::decode(body) else {
+                return Err("bad Monitor body from the agent".into());
+            };
+            return self.switch_monitor(id).await;
+        }
+        let Ok(msg) = ToAgent::decode(body) else {
+            return Err("bad input body from the agent".into());
+        };
+        if let ToAgent::Video { width } = msg {
+            self.video_request(width);
+            return Ok(());
+        }
+        self.follow_desktop().await?;
+        if let Err(e) = apply(self.sink, self.mode, &self.shown, &msg) {
+            log(&format!("input: {e}"));
+        }
+        // Once, and again after input worked in between: the OS drops input (ADR 0034).
+        // The agent passes it only to a viewer that reads it.
+        if msg.is_input() && self.mode.allows_input() {
+            let allowed = self.sink.allowed();
+            if !allowed && !self.blocked_told {
+                self.send(&ToViewer::InputBlocked).await?;
+            }
+            self.blocked_told = !allowed;
+        }
+        Ok(())
+    }
+
+    /// `ToHelper::Monitor`: a new picture of that monitor. An unknown monitor keeps the stream.
+    async fn switch_monitor(&mut self, id: u32) -> Result<(), String> {
+        match find(self.capturer, id) {
+            Ok(Some(m)) => {
+                self.shown.monitor = m;
+                self.need_screen = true;
+                self.tiler.reset();
+                if let Some(v) = self.video.as_mut() {
+                    v.need_key();
                 }
-                let Ok(msg) = ToAgent::decode(&body) else {
-                    return Err("bad input body from the agent".into());
-                };
-                if let ToAgent::Video { width } = msg {
-                    match (width, video.as_mut()) {
-                        // Back to tiles: a whole new picture.
-                        (0, _) => {
-                            if let Some(v) = video.take() {
-                                maker = Some(v.into_maker());
-                                need_screen = true;
-                                tiler.reset();
-                            }
-                        }
-                        (width, Some(v)) => v.ask(width),
-                        (width, None) => {
-                            if let Some(m) = maker.take() {
-                                video = Some(VideoState::new(m, width));
-                                need_screen = true;
-                            }
-                        }
-                    }
-                    tick.reset_immediately();
-                    continue;
-                }
-                if let Err(why) = follow.check() {
-                    let _ = send(w, &ToViewer::End(EndReason::SignInNotAllowed)).await;
-                    return Err(why);
-                }
-                if let Err(e) = apply(sink, mode, &shown, &msg) {
-                    log(&format!("input: {e}"));
-                }
-                // Once, and again after input worked in between: the OS drops input (ADR 0034).
-                // The agent passes it only to a viewer that reads it.
-                if msg.is_input() && mode.allows_input() {
-                    let allowed = sink.allowed();
-                    if !allowed && !blocked_told {
-                        send(w, &ToViewer::InputBlocked).await?;
-                    }
-                    blocked_told = !allowed;
+                self.tick.reset_immediately();
+            }
+            Ok(None) => log(&format!("no monitor {id}; the stream stays")),
+            Err(e) => return Err(self.ending(EndReason::HelperGone, e).await),
+        }
+        Ok(())
+    }
+
+    /// The viewer's `Video` request (ADR 0034): width 0 goes back to tiles.
+    fn video_request(&mut self, width: u16) {
+        match (width, self.video.as_mut()) {
+            // Back to tiles: a whole new picture.
+            (0, _) => {
+                if let Some(v) = self.video.take() {
+                    self.maker = Some(v.into_maker());
+                    self.need_screen = true;
+                    self.tiler.reset();
                 }
             }
-            _ = tick.tick() => {
-                if let Err(why) = follow.check() {
-                    let _ = send(w, &ToViewer::End(EndReason::SignInNotAllowed)).await;
-                    return Err(why);
-                }
-                if let Some(v) = video.as_mut() {
-                    let frame = match capturer.changes(shown.monitor.id, true) {
-                        Ok(Changes::Whole(frame)) => frame,
-                        Ok(Changes::Parts(_)) => continue,
-                        Err(e) => {
-                            end(w).await;
-                            return Err(format!("capture: {e}"));
-                        }
-                    };
-                    let size = (frame.width, frame.height);
-                    let new_picture = need_screen || size != shown.frame;
-                    if new_picture {
-                        v.need_key();
-                    }
-                    let msg = match v.frame(&frame) {
-                        Ok(msg) => msg,
-                        Err(e) => {
-                            // Tiles from now on, for this stream: a new picture.
-                            log(&format!("video: {e}; tiles from now on"));
-                            video = None;
-                            need_screen = true;
-                            tiler.reset();
-                            tick.reset_immediately();
-                            continue;
-                        }
-                    };
-                    // The `Screen` goes first, once the encoder took the picture.
-                    if new_picture {
-                        let (Ok(width), Ok(height)) =
-                            (u16::try_from(size.0), u16::try_from(size.1))
-                        else {
-                            end(w).await;
-                            return Err(format!("frame {}x{} is too large", size.0, size.1));
-                        };
-                        send(w, &ToViewer::Screen { width, height }).await?;
-                        shown.frame = size;
-                        need_screen = false;
-                    }
-                    if let Some(msg) = msg {
-                        send(w, &msg).await?;
-                    }
-                    continue;
-                }
-                // The whole monitor for a new picture; otherwise what changed, which may be
-                // nothing (X11 with DAMAGE), and then nothing is sent.
-                let whole = need_screen || !tiler.has_frame();
-                let frame = match capturer.changes(shown.monitor.id, whole) {
-                    Ok(Changes::Whole(frame)) => frame,
-                    Ok(Changes::Parts(parts)) => {
-                        for msg in tiler.parts(parts)? {
-                            send(w, &msg).await?;
-                        }
-                        continue;
-                    }
-                    Err(e) => {
-                        end(w).await;
-                        return Err(format!("capture: {e}"));
-                    }
-                };
-                let size = (frame.width, frame.height);
-                if need_screen || size != shown.frame {
-                    let (Ok(width), Ok(height)) = (u16::try_from(size.0), u16::try_from(size.1))
-                    else {
-                        end(w).await;
-                        return Err(format!("frame {}x{} is too large", size.0, size.1));
-                    };
-                    send(w, &ToViewer::Screen { width, height }).await?;
-                    shown.frame = size;
-                    need_screen = false;
-                    tiler.reset();
-                }
-                for msg in tiler.frame(frame)? {
-                    send(w, &msg).await?;
+            (width, Some(v)) => v.ask(width),
+            (width, None) => {
+                if let Some(m) = self.maker.take() {
+                    self.video = Some(VideoState::new(m, width));
+                    self.need_screen = true;
                 }
             }
         }
+        self.tick.reset_immediately();
+    }
+
+    /// The frame tick: capture and send what changed, as video or as tiles.
+    async fn capture(&mut self) -> Result<(), String> {
+        self.follow_desktop().await?;
+        if self.video.is_some() {
+            return self.video_frame().await;
+        }
+        // The whole monitor for a new picture; otherwise what changed, which may be
+        // nothing (X11 with DAMAGE), and then nothing is sent.
+        let whole = self.need_screen || !self.tiler.has_frame();
+        let frame = match self.capturer.changes(self.shown.monitor.id, whole) {
+            Ok(Changes::Whole(frame)) => frame,
+            Ok(Changes::Parts(parts)) => {
+                for msg in self.tiler.parts(parts)? {
+                    self.send(&msg).await?;
+                }
+                return Ok(());
+            }
+            Err(e) => {
+                return Err(self
+                    .ending(EndReason::HelperGone, format!("capture: {e}"))
+                    .await);
+            }
+        };
+        let size = (frame.width, frame.height);
+        if self.need_screen || size != self.shown.frame {
+            self.send_screen(size).await?;
+            self.tiler.reset();
+        }
+        for msg in self.tiler.frame(frame)? {
+            self.send(&msg).await?;
+        }
+        Ok(())
+    }
+
+    /// One video frame of the whole monitor. An encoder error goes back to tiles.
+    async fn video_frame(&mut self) -> Result<(), String> {
+        let frame = match self.capturer.changes(self.shown.monitor.id, true) {
+            Ok(Changes::Whole(frame)) => frame,
+            Ok(Changes::Parts(_)) => return Ok(()),
+            Err(e) => {
+                return Err(self
+                    .ending(EndReason::HelperGone, format!("capture: {e}"))
+                    .await);
+            }
+        };
+        let size = (frame.width, frame.height);
+        let new_picture = self.need_screen || size != self.shown.frame;
+        let Some(v) = self.video.as_mut() else {
+            return Ok(());
+        };
+        if new_picture {
+            v.need_key();
+        }
+        let msg = match v.frame(&frame) {
+            Ok(msg) => msg,
+            Err(e) => {
+                // Tiles from now on, for this stream: a new picture.
+                log(&format!("video: {e}; tiles from now on"));
+                self.video = None;
+                self.need_screen = true;
+                self.tiler.reset();
+                self.tick.reset_immediately();
+                return Ok(());
+            }
+        };
+        // The `Screen` goes first, once the encoder took the picture.
+        if new_picture {
+            self.send_screen(size).await?;
+        }
+        if let Some(msg) = msg {
+            self.send(&msg).await?;
+        }
+        Ok(())
+    }
+
+    /// `Screen` for frames of `size`: the viewer starts a new picture.
+    async fn send_screen(&mut self, size: (u32, u32)) -> Result<(), String> {
+        let (Ok(width), Ok(height)) = (u16::try_from(size.0), u16::try_from(size.1)) else {
+            let why = format!("frame {}x{} is too large", size.0, size.1);
+            return Err(self.ending(EndReason::HelperGone, why).await);
+        };
+        self.send(&ToViewer::Screen { width, height }).await?;
+        self.shown.frame = size;
+        self.need_screen = false;
+        Ok(())
+    }
+
+    /// Follow the input desktop; with `ask`, the secure desktop ends the stream.
+    async fn follow_desktop(&mut self) -> Result<(), String> {
+        if let Err(why) = self.follow.check() {
+            return Err(self.ending(EndReason::SignInNotAllowed, why).await);
+        }
+        Ok(())
+    }
+
+    async fn send(&mut self, msg: &ToViewer) -> Result<(), String> {
+        send(self.w, msg).await
+    }
+
+    /// Tell the agent why the stream ends, if it is still there, and return `why` for the log.
+    async fn ending(&mut self, reason: EndReason, why: String) -> String {
+        let _ = send(self.w, &ToViewer::End(reason)).await;
+        why
     }
 }
 
