@@ -2,6 +2,7 @@
 //! action works by taps without the Mini App, a public endpoint or a typed Device ID.
 //! A button press is a `callback_query`; its data is untrusted and parsed strictly.
 
+use crate::pairing::NO_PENDING;
 use crate::registry::{AuthState, DeviceRecord};
 use crate::telegram::CallbackQuery;
 use crate::text::{alias, op_name, shown};
@@ -195,6 +196,9 @@ fn state_line(d: &DeviceRecord, now_ms: u64) -> String {
         AuthState::Revoked => "revoked".into(),
     }
 }
+
+/// The reply when a confirmed step no longer fits the device's state.
+const NOT_NOW: &str = "This step does not fit the device now.";
 
 fn allowed(act: Act, auth: AuthState) -> bool {
     match act {
@@ -515,10 +519,12 @@ impl Bot {
                                 self.name(id)
                             )
                         }
-                        Act::Approve => self.approve(&id.to_string(), now_ms)?,
-                        Act::Revoke => self.revoke(&id.to_string(), now_ms)?,
+                        Act::Approve => self
+                            .approve(id, now_ms)?
+                            .unwrap_or_else(|| NO_PENDING.into()),
+                        Act::Revoke => self.revoke(id, now_ms)?.unwrap_or_else(|| NOT_NOW.into()),
                     },
-                    _ if fresh => "This step does not fit the device now.".into(),
+                    _ if fresh => NOT_NOW.into(),
                     _ => "This question expired or was replaced. Tap the step again.".into(),
                 };
                 Some(self.menu_device(id, Some(head), now_ms))
