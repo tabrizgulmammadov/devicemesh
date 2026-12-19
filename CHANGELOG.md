@@ -4,6 +4,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+### Fixed
+
+- Mini App screen: H.264 goes to the browser's decoder with its avcC description and
+  length-prefixed frames, which Safari needs. A decoder that shows no picture within 4 seconds
+  gives way to JPEG. On a Mac, no picture after 10 seconds shows the Screen Recording hint.
+
 ## [0.1.19] - 2026-12-19
 
 ### Changed
