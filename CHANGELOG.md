@@ -6,6 +6,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ### Added
 
+- macOS: the desktop helper encodes the Mini App screen as H.264 with VideoToolbox (ADR 0034),
+  scaled on the Mac to the page width, a key frame at least every 4 seconds and nothing while the
+  screen does not change. The new crate `devicemesh-macvideo` is the helper's macOS video FFI. On
+  an encoder error the stream goes back to tiles, and the bot back to JPEG patches.
+
 - Mini App screen: H.264 video from the device, where the device encodes it (ADR 0034). The page
   asks for it where the browser has `VideoDecoder`, decodes it on the canvas, and goes back to JPEG
   patches for the same session on any decoder error or with a bot that does not know it. The bot

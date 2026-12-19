@@ -26,6 +26,7 @@ use crate::framing::{Bodies, write_body};
 use crate::input::{InputSink, Shown, apply};
 use crate::log;
 use crate::tiler::Tiler;
+use crate::video::{VideoMaker, VideoState};
 use devicemesh_protocol::{
     Consent, DesktopMode, EndReason, MAX_FPS, Monitor, ToAgent, ToHelper, ToViewer,
 };
@@ -45,12 +46,14 @@ const T_MONITOR: u8 = 0x42;
 type Incoming = std::io::Result<Option<Vec<u8>>>;
 
 /// Run one stream until the agent closes it. `Err` says why it stopped otherwise.
+/// `video`: the backend's encoders, when it has any (ADR 0034).
 pub async fn run_stream<S: AsyncRead + AsyncWrite>(
     io: S,
     desktop: &mut dyn Desktop,
     capturer: &mut dyn Capturer,
     sink: &mut dyn InputSink,
     ui: &Ui,
+    video: Option<Box<dyn VideoMaker>>,
 ) -> Result<(), String> {
     let (r, mut w) = tokio::io::split(io);
     let mut bodies = Bodies::new(r);
@@ -144,6 +147,7 @@ pub async fn run_stream<S: AsyncRead + AsyncWrite>(
         mode,
         monitor,
         showing,
+        video,
     );
     tokio::select! {
         () = reader => Ok(()),
@@ -161,8 +165,11 @@ async fn serve(
     mode: DesktopMode,
     monitor: Monitor,
     mut showing: Showing,
+    mut maker: Option<Box<dyn VideoMaker>>,
 ) -> Result<(), String> {
     let mut tiler = Tiler::new()?;
+    // ADR 0034: H.264 instead of tiles while the viewer wants it and the encoder works.
+    let mut video: Option<VideoState> = None;
     let mut shown = Shown {
         frame: (u32::from(monitor.width), u32::from(monitor.height)),
         monitor,
@@ -194,6 +201,9 @@ async fn serve(
                             shown.monitor = m;
                             need_screen = true;
                             tiler.reset();
+                            if let Some(v) = video.as_mut() {
+                                v.need_key();
+                            }
                             tick.reset_immediately();
                         }
                         Ok(None) => log(&format!("no monitor {id}; the stream stays")),
@@ -207,6 +217,27 @@ async fn serve(
                 let Ok(msg) = ToAgent::decode(&body) else {
                     return Err("bad input body from the agent".into());
                 };
+                if let ToAgent::Video { width } = msg {
+                    match (width, video.as_mut()) {
+                        // Back to tiles: a whole new picture.
+                        (0, _) => {
+                            if let Some(v) = video.take() {
+                                maker = Some(v.into_maker());
+                                need_screen = true;
+                                tiler.reset();
+                            }
+                        }
+                        (width, Some(v)) => v.ask(width),
+                        (width, None) => {
+                            if let Some(m) = maker.take() {
+                                video = Some(VideoState::new(m, width));
+                                need_screen = true;
+                            }
+                        }
+                    }
+                    tick.reset_immediately();
+                    continue;
+                }
                 if let Err(why) = follow.check() {
                     let _ = send(w, &ToViewer::End(EndReason::SignInNotAllowed)).await;
                     return Err(why);
@@ -228,6 +259,49 @@ async fn serve(
                 if let Err(why) = follow.check() {
                     let _ = send(w, &ToViewer::End(EndReason::SignInNotAllowed)).await;
                     return Err(why);
+                }
+                if let Some(v) = video.as_mut() {
+                    let frame = match capturer.changes(shown.monitor.id, true) {
+                        Ok(Changes::Whole(frame)) => frame,
+                        Ok(Changes::Parts(_)) => continue,
+                        Err(e) => {
+                            end(w).await;
+                            return Err(format!("capture: {e}"));
+                        }
+                    };
+                    let size = (frame.width, frame.height);
+                    let new_picture = need_screen || size != shown.frame;
+                    if new_picture {
+                        v.need_key();
+                    }
+                    let msg = match v.frame(&frame) {
+                        Ok(msg) => msg,
+                        Err(e) => {
+                            // Tiles from now on, for this stream: a new picture.
+                            log(&format!("video: {e}; tiles from now on"));
+                            video = None;
+                            need_screen = true;
+                            tiler.reset();
+                            tick.reset_immediately();
+                            continue;
+                        }
+                    };
+                    // The `Screen` goes first, once the encoder took the picture.
+                    if new_picture {
+                        let (Ok(width), Ok(height)) =
+                            (u16::try_from(size.0), u16::try_from(size.1))
+                        else {
+                            end(w).await;
+                            return Err(format!("frame {}x{} is too large", size.0, size.1));
+                        };
+                        send(w, &ToViewer::Screen { width, height }).await?;
+                        shown.frame = size;
+                        need_screen = false;
+                    }
+                    if let Some(msg) = msg {
+                        send(w, &msg).await?;
+                    }
+                    continue;
                 }
                 // The whole monitor for a new picture; otherwise what changed, which may be
                 // nothing (X11 with DAMAGE), and then nothing is sent.
@@ -474,6 +548,103 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn video_replaces_tiles_while_the_viewer_wants_it() {
+        // ADR 0034: a Video request switches to H.264 of that width, a change gives a delta, a
+        // monitor switch a key frame, and width 0 goes back to tiles.
+        let (mut agent, io) = pair();
+        let mut screen = FakeScreen::two_monitors();
+        let pixels = screen.pixels();
+        let mut sink = FakeSink::default();
+        let maker = crate::video::testing::FakeMaker::default();
+        let test = async {
+            agent.start(DesktopMode::View, 1).await;
+            assert!(matches!(agent.next().await, ToViewer::Screen { .. }));
+            assert!(tile_count(&agent.next().await) > 0);
+            agent.send(&ToAgent::Video { width: 50 }.encode()).await;
+            assert_eq!(
+                agent.next().await,
+                ToViewer::Screen {
+                    width: 100,
+                    height: 70
+                }
+            );
+            assert_eq!(
+                agent.next().await,
+                ToViewer::Video {
+                    width: 50,
+                    height: 34,
+                    key: true,
+                    data: vec![0, 0, 0, 1, 0x65]
+                }
+            );
+            pixels.lock().unwrap()[0] = 0xff;
+            assert!(matches!(
+                agent.next().await,
+                ToViewer::Video { key: false, .. }
+            ));
+            agent.send(&ToHelper::Monitor { id: 2 }.encode()).await;
+            assert!(matches!(agent.next().await, ToViewer::Screen { .. }));
+            assert!(matches!(
+                agent.next().await,
+                ToViewer::Video { key: true, .. }
+            ));
+            agent.send(&ToAgent::Video { width: 0 }.encode()).await;
+            assert!(matches!(agent.next().await, ToViewer::Screen { .. }));
+            assert!(tile_count(&agent.next().await) > 0);
+            drop(agent);
+        };
+        let (result, ()) = tokio::join!(
+            run_stream(
+                io,
+                fixed(),
+                &mut screen,
+                &mut sink,
+                allow_ui(),
+                Some(Box::new(maker.clone()))
+            ),
+            test
+        );
+        assert_eq!(result, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn a_failing_encoder_goes_back_to_tiles_and_no_maker_ignores_the_request() {
+        for maker in [
+            Some(crate::video::testing::FakeMaker {
+                fail: true,
+                ..Default::default()
+            }),
+            None,
+        ] {
+            let has = maker.is_some();
+            let (mut agent, io) = pair();
+            let mut screen = FakeScreen::two_monitors();
+            let pixels = screen.pixels();
+            let mut sink = FakeSink::default();
+            let test = async {
+                agent.start(DesktopMode::View, 1).await;
+                assert!(matches!(agent.next().await, ToViewer::Screen { .. }));
+                assert!(tile_count(&agent.next().await) > 0);
+                agent.send(&ToAgent::Video { width: 50 }.encode()).await;
+                if has {
+                    // The encoder failed: a new picture in tiles.
+                    assert!(matches!(agent.next().await, ToViewer::Screen { .. }));
+                    assert!(tile_count(&agent.next().await) > 0);
+                }
+                pixels.lock().unwrap()[0] = 0xff;
+                assert_eq!(tile_count(&agent.next().await), 1, "tiles go on");
+                drop(agent);
+            };
+            let maker = maker.map(|m| Box::new(m) as Box<dyn VideoMaker>);
+            let (result, ()) = tokio::join!(
+                run_stream(io, fixed(), &mut screen, &mut sink, allow_ui(), maker),
+                test
+            );
+            assert_eq!(result, Ok(()));
+        }
+    }
+
+    #[tokio::test]
     async fn start_sends_screen_then_the_whole_frame() {
         let (mut agent, io) = pair();
         let mut screen = FakeScreen::two_monitors();
@@ -492,7 +663,7 @@ mod tests {
             drop(agent);
         };
         let (result, ()) = tokio::join!(
-            run_stream(io, fixed(), &mut screen, &mut sink, allow_ui()),
+            run_stream(io, fixed(), &mut screen, &mut sink, allow_ui(), None),
             test
         );
         assert_eq!(result, Ok(()));
@@ -525,7 +696,7 @@ mod tests {
             drop(agent);
         };
         let (result, ()) = tokio::join!(
-            run_stream(io, fixed(), &mut screen, &mut sink, allow_ui()),
+            run_stream(io, fixed(), &mut screen, &mut sink, allow_ui(), None),
             test
         );
         assert_eq!(result, Ok(()));
@@ -562,7 +733,7 @@ mod tests {
             drop(agent);
         };
         let (result, ()) = tokio::join!(
-            run_stream(io, fixed(), &mut screen, &mut helper_sink, allow_ui()),
+            run_stream(io, fixed(), &mut screen, &mut helper_sink, allow_ui(), None),
             test
         );
         assert_eq!(result, Ok(()));
@@ -593,7 +764,7 @@ mod tests {
             drop(agent);
         };
         let (result, ()) = tokio::join!(
-            run_stream(io, fixed(), &mut screen, &mut helper_sink, allow_ui()),
+            run_stream(io, fixed(), &mut screen, &mut helper_sink, allow_ui(), None),
             test
         );
         assert_eq!(result, Ok(()));
@@ -613,7 +784,7 @@ mod tests {
             assert_eq!(agent.next().await, ToViewer::End(EndReason::HelperGone));
         };
         let (result, ()) = tokio::join!(
-            run_stream(io, fixed(), &mut screen, &mut sink, allow_ui()),
+            run_stream(io, fixed(), &mut screen, &mut sink, allow_ui(), None),
             test
         );
         assert!(result.unwrap_err().contains("capture"));
@@ -629,7 +800,7 @@ mod tests {
             assert_eq!(agent.next().await, ToViewer::End(EndReason::HelperGone));
         };
         let (result, ()) = tokio::join!(
-            run_stream(io, fixed(), &mut screen, &mut sink, allow_ui()),
+            run_stream(io, fixed(), &mut screen, &mut sink, allow_ui(), None),
             test
         );
         assert!(result.is_err());
@@ -641,7 +812,7 @@ mod tests {
         let mut screen = FakeScreen::two_monitors();
         let mut sink = FakeSink::default();
         agent.send(&ToHelper::Monitor { id: 1 }.encode()).await;
-        let result = run_stream(io, fixed(), &mut screen, &mut sink, allow_ui()).await;
+        let result = run_stream(io, fixed(), &mut screen, &mut sink, allow_ui(), None).await;
         assert!(result.unwrap_err().contains("not the consent setting"));
 
         // An agent from before the consent setting sends Start first: a clear error.
@@ -652,14 +823,14 @@ mod tests {
             monitor: 1,
         };
         agent.send(&start.encode()).await;
-        let result = run_stream(io, fixed(), &mut screen, &mut sink, allow_ui()).await;
+        let result = run_stream(io, fixed(), &mut screen, &mut sink, allow_ui(), None).await;
         assert!(result.unwrap_err().contains("agent is older"));
 
         // The setting, then something else than Start.
         let (mut agent, io) = pair();
         agent.send(&ToHelper::Consent(Consent::Ask).encode()).await;
         agent.send(&ToHelper::Monitor { id: 1 }.encode()).await;
-        let result = run_stream(io, fixed(), &mut screen, &mut sink, allow_ui()).await;
+        let result = run_stream(io, fixed(), &mut screen, &mut sink, allow_ui(), None).await;
         assert!(result.unwrap_err().contains("not Start"));
     }
 
@@ -697,7 +868,7 @@ mod tests {
             drop(agent);
         };
         let (result, ()) = tokio::join!(
-            run_stream(io, fixed(), &mut screen, &mut sink, allow_ui()),
+            run_stream(io, fixed(), &mut screen, &mut sink, allow_ui(), None),
             test
         );
         assert_eq!(result, Ok(()));
@@ -725,7 +896,7 @@ mod tests {
             drop(agent);
         };
         let (result, ()) = tokio::join!(
-            run_stream(io, fixed(), &mut screen, &mut sink, allow_ui()),
+            run_stream(io, fixed(), &mut screen, &mut sink, allow_ui(), None),
             test
         );
         assert_eq!(result, Ok(()));
@@ -744,8 +915,10 @@ mod tests {
                 assert!(indicator.visible(), "the indicator shows before frames");
                 drop(agent);
             };
-            let (result, ()) =
-                tokio::join!(run_stream(io, fixed(), &mut screen, &mut sink, &ui), test);
+            let (result, ()) = tokio::join!(
+                run_stream(io, fixed(), &mut screen, &mut sink, &ui, None),
+                test
+            );
             assert_eq!(result, Ok(()));
             assert_eq!(dialog.asked(), vec![mode]);
             assert_eq!(indicator.shown(), vec![mode]);
@@ -765,7 +938,10 @@ mod tests {
                 .await;
             assert_eq!(agent.next().await, ToViewer::End(EndReason::DeniedAtDevice));
         };
-        let (result, ()) = tokio::join!(run_stream(io, fixed(), &mut screen, &mut sink, &ui), test);
+        let (result, ()) = tokio::join!(
+            run_stream(io, fixed(), &mut screen, &mut sink, &ui, None),
+            test
+        );
         assert!(result.unwrap_err().contains("Deny"));
         assert_eq!(dialog.asked(), vec![DesktopMode::Control]);
         assert!(indicator.shown().is_empty());
@@ -789,7 +965,10 @@ mod tests {
             );
             assert!(started.elapsed() >= ASK_WAIT);
         };
-        let (result, ()) = tokio::join!(run_stream(io, fixed(), &mut screen, &mut sink, &ui), test);
+        let (result, ()) = tokio::join!(
+            run_stream(io, fixed(), &mut screen, &mut sink, &ui, None),
+            test
+        );
         assert!(result.unwrap_err().contains("30 s"));
         assert_eq!(dialog.open(), 0, "the dialog closed");
         assert!(indicator.shown().is_empty());
@@ -805,7 +984,10 @@ mod tests {
             agent.start_with(Consent::Ask, DesktopMode::View, 1).await;
             assert_eq!(agent.next().await, ToViewer::End(EndReason::NotAnswered));
         };
-        let (result, ()) = tokio::join!(run_stream(io, fixed(), &mut screen, &mut sink, &ui), test);
+        let (result, ()) = tokio::join!(
+            run_stream(io, fixed(), &mut screen, &mut sink, &ui, None),
+            test
+        );
         assert!(result.unwrap_err().contains("no display"));
     }
 
@@ -829,7 +1011,7 @@ mod tests {
             drop(agent);
         };
         let (result, ()) = tokio::join!(
-            run_stream(io, fixed(), &mut screen, &mut helper_sink, &ui),
+            run_stream(io, fixed(), &mut screen, &mut helper_sink, &ui, None),
             test
         );
         assert_eq!(result, Ok(()));
@@ -850,7 +1032,10 @@ mod tests {
             assert!(matches!(agent.next().await, ToViewer::Screen { .. }));
             drop(agent);
         };
-        let (result, ()) = tokio::join!(run_stream(io, fixed(), &mut screen, &mut sink, &ui), test);
+        let (result, ()) = tokio::join!(
+            run_stream(io, fixed(), &mut screen, &mut sink, &ui, None),
+            test
+        );
         assert_eq!(result, Ok(()));
         assert_eq!(screen.captured().first(), Some(&2));
     }
@@ -867,7 +1052,10 @@ mod tests {
             assert!(indicator.visible());
             drop(agent);
         };
-        let (result, ()) = tokio::join!(run_stream(io, fixed(), &mut screen, &mut sink, &ui), test);
+        let (result, ()) = tokio::join!(
+            run_stream(io, fixed(), &mut screen, &mut sink, &ui, None),
+            test
+        );
         assert_eq!(result, Ok(()));
         assert!(
             dialog.asked().is_empty(),
@@ -889,7 +1077,10 @@ mod tests {
             assert!(matches!(agent.next().await, ToViewer::Screen { .. }));
             drop(agent);
         };
-        let (result, ()) = tokio::join!(run_stream(io, fixed(), &mut screen, &mut sink, &ui), test);
+        let (result, ()) = tokio::join!(
+            run_stream(io, fixed(), &mut screen, &mut sink, &ui, None),
+            test
+        );
         assert_eq!(result, Ok(()));
         assert_eq!(dialog.asked(), vec![DesktopMode::Control]);
         assert_eq!(screen.opened(), vec![(DesktopMode::Control, Consent::Ask)]);
@@ -909,7 +1100,10 @@ mod tests {
             agent.start_with(Consent::Allow, DesktopMode::View, 1).await;
             assert_eq!(agent.next().await, ToViewer::End(EndReason::DeniedAtDevice));
         };
-        let (result, ()) = tokio::join!(run_stream(io, fixed(), &mut screen, &mut sink, &ui), test);
+        let (result, ()) = tokio::join!(
+            run_stream(io, fixed(), &mut screen, &mut sink, &ui, None),
+            test
+        );
         assert_eq!(result, Err("the portal dialog was cancelled".into()));
         assert!(
             indicator.shown().is_empty(),
@@ -940,7 +1134,10 @@ mod tests {
                 }
             }
         };
-        let (result, ()) = tokio::join!(run_stream(io, fixed(), &mut screen, &mut sink, &ui), test);
+        let (result, ()) = tokio::join!(
+            run_stream(io, fixed(), &mut screen, &mut sink, &ui, None),
+            test
+        );
         assert!(result.unwrap_err().contains("Stop"));
         assert!(!indicator.visible());
     }
@@ -959,7 +1156,10 @@ mod tests {
             agent.start_with(Consent::Allow, DesktopMode::View, 1).await;
             assert_eq!(agent.next().await, ToViewer::End(EndReason::HelperGone));
         };
-        let (result, ()) = tokio::join!(run_stream(io, fixed(), &mut screen, &mut sink, &ui), test);
+        let (result, ()) = tokio::join!(
+            run_stream(io, fixed(), &mut screen, &mut sink, &ui, None),
+            test
+        );
         assert!(result.unwrap_err().contains("indicator"));
         assert!(screen.captured().is_empty());
     }
@@ -979,7 +1179,7 @@ mod tests {
             );
         };
         let (result, ()) = tokio::join!(
-            run_stream(io, &mut desktop, &mut screen, &mut sink, &ui),
+            run_stream(io, &mut desktop, &mut screen, &mut sink, &ui, None),
             test
         );
         assert!(result.unwrap_err().contains("secure desktop"));
@@ -1007,7 +1207,7 @@ mod tests {
             );
         };
         let (result, ()) = tokio::join!(
-            run_stream(io, &mut desktop, &mut screen, &mut sink, &ui),
+            run_stream(io, &mut desktop, &mut screen, &mut sink, &ui, None),
             test
         );
         assert!(result.unwrap_err().contains("secure desktop"));
@@ -1039,7 +1239,7 @@ mod tests {
             );
         };
         let (result, ()) = tokio::join!(
-            run_stream(io, &mut desktop, &mut screen, &mut helper_sink, &ui),
+            run_stream(io, &mut desktop, &mut screen, &mut helper_sink, &ui, None),
             test
         );
         assert!(result.is_err());
@@ -1066,7 +1266,7 @@ mod tests {
             drop(agent);
         };
         let (result, ()) = tokio::join!(
-            run_stream(io, &mut desktop, &mut screen, &mut sink, &ui),
+            run_stream(io, &mut desktop, &mut screen, &mut sink, &ui, None),
             test
         );
         assert_eq!(result, Ok(()));
@@ -1090,7 +1290,7 @@ mod tests {
             drop(agent);
         };
         let (result, ()) = tokio::join!(
-            run_stream(io, &mut desktop, &mut screen, &mut sink, &ui),
+            run_stream(io, &mut desktop, &mut screen, &mut sink, &ui, None),
             test
         );
         assert_eq!(result, Ok(()));

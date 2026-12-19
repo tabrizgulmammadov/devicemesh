@@ -16,6 +16,7 @@ use crate::keys::Key;
 use crate::log;
 use crate::stream::run_stream;
 use crate::upgrade::{Program, StreamGuard, Streams};
+use crate::video::VideoMaker;
 use devicemesh_protocol::{
     Button, EndReason, FromHelper, MAX_MONITORS, MAX_NAME, Monitor, SessionKind, ToHelper, ToViewer,
 };
@@ -53,6 +54,15 @@ pub trait Backend: Send + Sync {
     /// elsewhere.
     fn desktop(&self) -> Result<Box<dyn Desktop>, String> {
         Ok(Box::new(Fixed))
+    }
+    /// H.264 encoders for a stream, where the OS has one (ADR 0034). Made on the stream's
+    /// thread. `None`: tiles only.
+    fn video(&self) -> Option<Box<dyn VideoMaker>> {
+        None
+    }
+    /// `true` when [`Backend::video`] can give encoders; said once to the agent.
+    fn encodes_video(&self) -> bool {
+        false
     }
 }
 
@@ -244,6 +254,9 @@ pub async fn control(
     let (r, mut w) = tokio::io::split(io);
     let mut bodies = Bodies::new(r);
     send(&mut w, hello).await?;
+    if backend.encodes_video() {
+        send(&mut w, &FromHelper::Features { video: true }).await?;
+    }
     let mut sent: Option<Vec<Monitor>> = None;
     let mut poll = tokio::time::interval(MONITOR_POLL);
     poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -358,7 +371,16 @@ async fn stream(
         log(&format!("input: {e}"));
         Box::new(NoInput(e))
     });
-    run_stream(io, desktop.as_mut(), capturer.as_mut(), sink.as_mut(), ui).await
+    let video = backend.video();
+    run_stream(
+        io,
+        desktop.as_mut(),
+        capturer.as_mut(),
+        sink.as_mut(),
+        ui,
+        video,
+    )
+    .await
 }
 
 /// Input that cannot be applied, with the reason.
