@@ -25,6 +25,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ### Security
 
+- Windows update helpers (agent and bot): before they use their folder, the helpers now check
+  that it is a real folder owned by SYSTEM or Administrators and that its access list lets no
+  other account change it, instead of only trusting the installer; files from the service's
+  folder are opened without following links. The setup now also makes Administrators the owner
+  of that folder. An update on a device whose folder another account owns stops with a message:
+  run the setup again as an administrator (audit O8).
+
 - Agent (Linux, macOS): the desktop helper check runs `loginctl`, `stat`, `id` and `who` only from
   fixed system paths, only when the file is root's and not writable by others, and with an empty
   environment; it no longer looks them up in `PATH` (audit O5).

@@ -1274,6 +1274,7 @@ dependencies = [
  "devicemesh-release",
  "devicemesh-store",
  "devicemesh-viewer-session",
+ "devicemesh-winsession",
  "form_urlencoded",
  "futures-util",
  "getrandom 0.4.3",
