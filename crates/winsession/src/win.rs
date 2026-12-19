@@ -13,14 +13,17 @@ use windows_sys::Win32::Foundation::{
     WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::Authorization::{
-    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+    GetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT,
 };
 use windows_sys::Win32::Security::{
-    AdjustTokenPrivileges, DuplicateTokenEx, GetTokenInformation, LUID_AND_ATTRIBUTES,
-    LookupPrivilegeNameW, PSECURITY_DESCRIPTOR, SE_PRIVILEGE_REMOVED, SECURITY_ATTRIBUTES,
-    SecurityImpersonation, SetTokenInformation, TOKEN_ADJUST_DEFAULT, TOKEN_ADJUST_PRIVILEGES,
-    TOKEN_ADJUST_SESSIONID, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_PRIVILEGES, TOKEN_QUERY,
-    TokenPrimary, TokenPrivileges, TokenSessionId,
+    ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION, AclSizeInformation,
+    AdjustTokenPrivileges, DACL_SECURITY_INFORMATION, DuplicateTokenEx, GetAce, GetAclInformation,
+    GetTokenInformation, INHERIT_ONLY_ACE, LUID_AND_ATTRIBUTES, LookupPrivilegeNameW,
+    OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SE_PRIVILEGE_REMOVED,
+    SECURITY_ATTRIBUTES, SecurityImpersonation, SetTokenInformation, TOKEN_ADJUST_DEFAULT,
+    TOKEN_ADJUST_PRIVILEGES, TOKEN_ADJUST_SESSIONID, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE,
+    TOKEN_PRIVILEGES, TOKEN_QUERY, TokenPrimary, TokenPrivileges, TokenSessionId,
 };
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
@@ -822,6 +825,130 @@ fn desktop_name(desktop: HDESK) -> io::Result<String> {
     Err(io::Error::other("the desktop name does not fit"))
 }
 
+/// Check that only SYSTEM and Administrators own and may change the folder at `path` (audit O8):
+/// the update helpers, which run as SYSTEM, call it before they use their folder. Links are not
+/// followed by the caller's own check; this reads the folder's owner and access list.
+///
+/// # Errors
+///
+/// A sentence that names the folder, when it cannot be read or fails the rule.
+pub fn check_admin_folder(path: &Path) -> Result<(), String> {
+    let fail = |why: &dyn std::fmt::Display| format!("{}: {why}", path.display());
+    let name = wide(&path.to_string_lossy());
+    let mut owner: PSID = null_mut();
+    let mut dacl: *mut ACL = null_mut();
+    let mut sd: PSECURITY_DESCRIPTOR = null_mut();
+    // SAFETY: `name` is a NUL-terminated UTF-16 path that lives through the call; the out
+    // pointers are locals. On success `owner` and `dacl` point into `sd`, which Windows allocated
+    // with LocalAlloc and which the guard frees once, after the last use of both.
+    let err = unsafe {
+        GetNamedSecurityInfoW(
+            name.as_ptr(),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+            &mut owner,
+            null_mut(),
+            &mut dacl,
+            null_mut(),
+            &mut sd,
+        )
+    };
+    let _sd = LocalMemory(sd);
+    if err != 0 {
+        return Err(fail(&io::Error::from_raw_os_error(err as i32)));
+    }
+    let owner = sid_text(owner).map_err(|e| fail(&e))?;
+    let aces = if dacl.is_null() {
+        None
+    } else {
+        Some(read_aces(dacl).map_err(|e| fail(&e))?)
+    };
+    rules::admin_only_folder(&owner, aces.as_deref()).map_err(|why| fail(&why))
+}
+
+/// A SID as `S-1-...` text. `sid` must point at a valid SID that outlives the call.
+fn sid_text(sid: PSID) -> io::Result<String> {
+    if sid.is_null() {
+        return Err(io::Error::other("no owner"));
+    }
+    let mut text: *mut u16 = null_mut();
+    // SAFETY: `sid` is a valid SID (checked for null; Windows gave it); `text` is a local out
+    // pointer. On success Windows allocates a NUL-terminated string with LocalAlloc, which the
+    // guard frees once after it is copied.
+    if unsafe { ConvertSidToStringSidW(sid, &mut text) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let _text = LocalMemory(text.cast());
+    let mut len = 0;
+    // SAFETY: the string is NUL-terminated, so every read up to the NUL is inside it.
+    while unsafe { *text.add(len) } != 0 {
+        len += 1;
+    }
+    // SAFETY: `len` units before the NUL, all inside the string read above.
+    let units = unsafe { std::slice::from_raw_parts(text, len) };
+    Ok(String::from_utf16_lossy(units))
+}
+
+/// The entries of an access list. `dacl` must point at a valid ACL that outlives the call.
+fn read_aces(dacl: *mut ACL) -> io::Result<Vec<rules::Ace>> {
+    let mut size = ACL_SIZE_INFORMATION::default();
+    // SAFETY: `dacl` is a valid ACL from GetNamedSecurityInfoW; the out buffer is a local of
+    // exactly the size passed.
+    let ok = unsafe {
+        GetAclInformation(
+            dacl,
+            (&raw mut size).cast(),
+            size_of::<ACL_SIZE_INFORMATION>() as u32,
+            AclSizeInformation,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut out = Vec::with_capacity(size.AceCount as usize);
+    for i in 0..size.AceCount {
+        let mut ace: *mut c_void = null_mut();
+        // SAFETY: `i` is below the count that Windows gave for this ACL; `ace` is a local out
+        // pointer that Windows sets to an entry inside the ACL.
+        if unsafe { GetAce(dacl, i, &mut ace) } == 0 || ace.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: every ACE starts with an ACE_HEADER; read unaligned, it is a copy.
+        let header = unsafe { ace.cast::<ACE_HEADER>().read_unaligned() };
+        let kind = header.AceType;
+        let inherit_only = u32::from(header.AceFlags) & INHERIT_ONLY_ACE != 0;
+        if kind != rules::ACE_ALLOW && kind != rules::ACE_DENY {
+            // Not read further: the rule refuses it by its kind.
+            out.push(rules::Ace {
+                kind,
+                inherit_only,
+                mask: 0,
+                sid: String::new(),
+            });
+            continue;
+        }
+        if usize::from(header.AceSize) < size_of::<ACCESS_ALLOWED_ACE>() {
+            return Err(io::Error::other("access entry too short"));
+        }
+        // SAFETY: allow and deny entries have the ACCESS_ALLOWED_ACE layout (the same as
+        // ACCESS_DENIED_ACE) and are at least that long (checked); read unaligned, a copy.
+        let entry = unsafe { ace.cast::<ACCESS_ALLOWED_ACE>().read_unaligned() };
+        // SAFETY: the SID starts at `SidStart` inside the entry, which Windows keeps valid as
+        // long as the ACL; it is only read by ConvertSidToStringSidW.
+        let sid = unsafe {
+            ace.cast::<u8>()
+                .add(std::mem::offset_of!(ACCESS_ALLOWED_ACE, SidStart))
+        };
+        out.push(rules::Ace {
+            kind,
+            inherit_only,
+            mask: entry.Mask,
+            sid: sid_text(sid.cast())?,
+        });
+    }
+    Ok(out)
+}
+
 /// Memory from a WTS function, freed with `WTSFreeMemory`.
 struct WtsMemory(*mut c_void);
 
@@ -861,6 +988,61 @@ mod tests {
             Ok(list) => list.into_iter().filter_map(|(_, name)| name).collect(),
             Err(e) => panic!("privileges: {e}"),
         }
+    }
+
+    fn icacls(args: &[&str]) -> bool {
+        std::process::Command::new(r"C:\Windows\System32\icacls.exe")
+            .args(args)
+            .output()
+            .is_ok_and(|o| o.status.success())
+    }
+
+    /// Audit O8 on the CI runner (an administrator): a folder with the install scripts' access
+    /// list and owner passes; with write for Users, or a user as owner, it does not.
+    #[test]
+    fn the_helper_folder_check_reads_owner_and_access_list() {
+        let dir = std::env::temp_dir().join(format!("dm-o8-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            panic!("{e}");
+        }
+        let d = dir.to_string_lossy().into_owned();
+        let installed = icacls(&[
+            &d,
+            "/inheritance:r",
+            "/grant:r",
+            "*S-1-5-18:(OI)(CI)F",
+            "*S-1-5-32-544:(OI)(CI)F",
+            "*S-1-5-32-545:(OI)(CI)RX",
+        ]) && icacls(&[&d, "/setowner", "*S-1-5-32-544"]);
+        assert!(installed, "icacls");
+        // A folder made under the runner's own temp folder can keep an entry for the runner's
+        // account; the installers' folders have none, so remove it here.
+        let me = std::process::Command::new(r"C:\Windows\System32\whoami.exe")
+            .args(["/user", "/fo", "csv", "/nh"])
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default();
+        let sid = me.trim().rsplit(',').next().unwrap_or("").trim_matches('"');
+        assert!(sid.starts_with("S-1-"), "{me}");
+        assert!(icacls(&[&d, "/remove", &format!("*{sid}")]));
+        let listed = std::process::Command::new(r"C:\Windows\System32\icacls.exe")
+            .arg(&d)
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default();
+        assert_eq!(check_admin_folder(&dir), Ok(()), "{listed}");
+        assert!(icacls(&[&d, "/grant", "*S-1-5-32-545:(OI)(CI)W"]));
+        let open = check_admin_folder(&dir);
+        assert!(
+            open.as_ref().is_err_and(|e| e.contains("S-1-5-32-545")),
+            "{open:?}"
+        );
+        assert!(icacls(&[&d, "/remove:g", "*S-1-5-32-545"]));
+        assert!(icacls(&[&d, "/grant", "*S-1-5-32-545:(OI)(CI)RX"]));
+        assert_eq!(check_admin_folder(&dir), Ok(()));
+        assert!(check_admin_folder(&dir.join("missing")).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // The CI runner is an administrator, not LocalSystem, so this checks a copy

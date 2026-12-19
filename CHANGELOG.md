@@ -58,6 +58,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ### Security
 
+- Windows update helpers (agent and bot): before they use their folder, the helpers now check
+  that it is a real folder owned by SYSTEM or Administrators and that its access list lets no
+  other account change it, instead of only trusting the installer; files from the service's
+  folder are opened without following links. The setup now also makes Administrators the owner
+  of that folder. An update on a device whose folder another account owns stops with a message:
+  run the setup again as an administrator (audit O8).
+
 - macOS: the agent, the bot and the commands that run as root (`devicemesh-pair`,
   `devicemesh-remote-desktop`, `devicemesh-uninstall`) now live in
   `/Library/Application Support/DeviceMesh/bin`, a folder only root may change; `/usr/local/bin`
