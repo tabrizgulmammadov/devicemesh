@@ -46,6 +46,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ### Security
 
+- macOS: the agent, the bot and the commands that run as root (`devicemesh-pair`,
+  `devicemesh-remote-desktop`, `devicemesh-uninstall`) now live in
+  `/Library/Application Support/DeviceMesh/bin`, a folder only root may change; `/usr/local/bin`
+  keeps links to them. On a Mac with Homebrew for Intel, `/usr/local/bin` belongs to the user, and
+  launchd ran the programs there as root for the update helpers (audit O2). The setup refuses a
+  `/Library` or `/Library/Application Support` that others may write. The `.pkg` moves an existing
+  install by itself; a Mac that runs the bot needs one more run of `install-bot.sh`.
+
 - Relay on the bot host (OWNER_STEPS 10.1): the documented `/etc/iroh-relay.toml` now sets
   `enable_metrics = false`. iroh-relay 1.7.0 otherwise serves its metrics on port 9090 of every
   address. On a relay set up before, add the line above `[tls]` and restart `iroh-relay`

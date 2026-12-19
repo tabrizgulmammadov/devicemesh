@@ -23,5 +23,10 @@ rm -f /Library/LaunchDaemons/$label.plist /Library/LaunchDaemons/devicemesh.upda
     /usr/local/bin/devicemesh-uninstall /usr/local/bin/devicemesh-desktop /usr/local/bin/devicemesh-view \
     /usr/local/bin/devicemesh-remote-desktop
 rm -rf /usr/local/share/devicemesh /usr/local/share/doc/devicemesh-agent "/Applications/DeviceMesh Viewer.app"
+# The root-only folder (security audit O2): the agent's files; the bot's program stays if it is there.
+bindir="/Library/Application Support/DeviceMesh/bin"
+rm -f "$bindir/devicemesh-agent" "$bindir/devicemesh-pair" "$bindir/devicemesh-remote-desktop" \
+    "$bindir/devicemesh-uninstall" "$bindir/devicemesh.agent.plist"
+rmdir "$bindir" 2>/dev/null || true
 pkgutil --forget io.github.tabrizgulmammadov.devicemesh.agent >/dev/null 2>&1 || true
 echo "devicemesh-agent removed. The device identity stays in $data; revoke the device in Telegram before you delete it."

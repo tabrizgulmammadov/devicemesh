@@ -14,6 +14,12 @@ Files
 /usr/local/bin/devicemesh-remote-desktop   Turns remote desktop on or off.
 /usr/local/bin/devicemesh-uninstall        Removes the agent.
 
+The agent and the three commands that run as root are in
+/Library/Application Support/DeviceMesh/bin, a folder that only root may
+change; /usr/local/bin has links to them. On a Mac with Homebrew for Intel,
+/usr/local/bin belongs to your user, so a program of yours could change a
+file there that root runs.
+
 Run the commands below in Terminal.
 
 Pair this Mac

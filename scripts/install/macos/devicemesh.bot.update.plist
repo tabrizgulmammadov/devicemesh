@@ -6,7 +6,7 @@
     <string>devicemesh.bot.update</string>
     <key>ProgramArguments</key>
     <array>
-        <string>/usr/local/bin/devicemesh-bot</string>
+        <string>/Library/Application Support/DeviceMesh/bin/devicemesh-bot</string>
         <string>--config</string>
         <string>/Library/Application Support/DeviceMesh/bot</string>
         <string>update-helper</string>
