@@ -25,6 +25,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ### Security
 
+- Linux agent service: `devicemesh-agent.service` gets the sandbox of the bot's unit (private
+  devices, read-only kernel settings, only Unix, IP and netlink sockets, no namespaces, no
+  writable and executable memory, the `@system-service` system call set). A new CI workflow runs
+  the agent as that service and checks, inside the sandbox, the desktop helper socket, logind
+  through busctl and loginctl, and the start of the update helper (audit O6).
+
 - Agent (Linux, macOS): the desktop helper check runs `loginctl`, `stat`, `id` and `who` only from
   fixed system paths, only when the file is root's and not writable by others, and with an empty
   environment; it no longer looks them up in `PATH` (audit O5).
