@@ -28,6 +28,84 @@ pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Largest screen width or height the viewer accepts: 8192 × 8192 RGBA is 256 MiB.
 pub const MAX_SIDE: u16 = 8192;
 
+/// How much a session may make its holder keep for one device (audit O7). A paired device
+/// chooses the screen size and the video, so a compromised one could otherwise make the holder
+/// keep the largest screen and video log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    /// Largest screen, in pixels (RGBA: four bytes each); each side at most [`MAX_SIDE`].
+    pub max_pixels: usize,
+    /// Largest H.264 frame.
+    pub max_video_frame: usize,
+    /// Video kept for a reader that is behind.
+    pub max_video_bytes: usize,
+}
+
+impl Limits {
+    /// DeviceMesh Viewer on the owner's computer.
+    pub const VIEWER: Limits = Limits {
+        max_pixels: MAX_SIDE as usize * MAX_SIDE as usize,
+        max_video_frame: devicemesh_protocol::MAX_DESKTOP_MESSAGE,
+        max_video_bytes: MAX_VIDEO_BYTES,
+    };
+    /// The bot's web viewer (ADR 0031): a 6K screen (6144 × 3456, 81 MiB as RGBA) and video
+    /// of at most 2 MiB a frame, 8 MiB kept. The page shows at most 1920 pixels across.
+    pub const WEB: Limits = Limits {
+        max_pixels: 6144 * 3456,
+        max_video_frame: 2 * 1024 * 1024,
+        max_video_bytes: 8 * 1024 * 1024,
+    };
+}
+
+/// Check that `data` is an H.264 frame in Annex B before anyone decodes it (audit O7): it
+/// starts with a start code, every NAL unit has its forbidden bit clear and a defined type
+/// (1 to 23), a key frame holds an SPS (7) and a PPS (8) before its IDR slice (5), and any
+/// frame holds a slice. The error is a sentence for the owner.
+pub fn check_annex_b(data: &[u8], key: bool, max: usize) -> Result<(), String> {
+    let bad = |why: &str| Err(format!("The device sent a video frame that {why}."));
+    if data.len() > max {
+        return bad("is too large");
+    }
+    let body = match data {
+        [0, 0, 1, rest @ ..] | [0, 0, 0, 1, rest @ ..] => rest,
+        _ => return bad("does not start with an H.264 start code"),
+    };
+    let (mut sps, mut pps, mut idr, mut slice) = (false, false, false, false);
+    let mut rest = body;
+    loop {
+        // The next start code ends this NAL unit; zeros before it are trailing zero bytes.
+        let end = rest.windows(3).position(|w| w == [0, 0, 1]);
+        let nal = end.map_or(rest, |e| &rest[..e]);
+        let trimmed = nal.len() - nal.iter().rev().take_while(|b| **b == 0).count();
+        let Some(&head) = nal[..trimmed].first() else {
+            return bad("has an empty part");
+        };
+        if head & 0x80 != 0 {
+            return bad("is not H.264");
+        }
+        match head & 0x1f {
+            7 => sps = true,
+            8 => pps = true,
+            5 if !(sps && pps) && key => return bad("is a key frame without its SPS and PPS"),
+            5 => (idr, slice) = (true, true),
+            1 => slice = true,
+            2..=4 | 6 | 9..=23 => {}
+            _ => return bad("is not H.264"),
+        }
+        match end {
+            Some(e) => rest = &rest[e + 3..],
+            None => break,
+        }
+    }
+    if key && !idr {
+        return bad("is called a key frame but has no key picture");
+    }
+    if !slice {
+        return bad("holds no picture");
+    }
+    Ok(())
+}
+
 /// Read a link the owner pasted or the OS passed. The error is a sentence for the owner.
 /// This checks the form only; `devicemesh_view::trust::check_link` also checks the signature.
 pub fn parse_link(text: &str) -> Result<SignedViewerLink, String> {
@@ -145,7 +223,17 @@ pub fn decode_tile(tile: &Tile) -> Result<Decoded, String> {
 
 impl Screen {
     pub fn new(width: u16, height: u16) -> Result<Self, String> {
-        if width == 0 || height == 0 || width > MAX_SIDE || height > MAX_SIDE {
+        Self::within(width, height, &Limits::VIEWER)
+    }
+
+    /// A black screen, refused when it is larger than `limits` allow.
+    pub fn within(width: u16, height: u16, limits: &Limits) -> Result<Self, String> {
+        if width == 0
+            || height == 0
+            || width > MAX_SIDE
+            || height > MAX_SIDE
+            || usize::from(width) * usize::from(height) > limits.max_pixels
+        {
             return Err(format!(
                 "The device sent a screen size of {width} × {height}, which the viewer cannot show."
             ));
@@ -309,14 +397,31 @@ pub struct VideoFrame {
 }
 
 /// The last video frames, so a reader sends on what came since it last looked.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct VideoLog {
     frames: VecDeque<VideoFrame>,
     bytes: usize,
     next: u64,
+    max_bytes: usize,
+}
+
+impl Default for VideoLog {
+    fn default() -> Self {
+        Self::new(MAX_VIDEO_BYTES)
+    }
 }
 
 impl VideoLog {
+    /// A log that keeps at most `max_bytes` of frames.
+    pub fn new(max_bytes: usize) -> Self {
+        Self {
+            frames: VecDeque::new(),
+            bytes: 0,
+            next: 0,
+            max_bytes,
+        }
+    }
+
     fn add(&mut self, width: u16, height: u16, key: bool, data: Vec<u8>) {
         self.next += 1;
         self.bytes += data.len();
@@ -327,7 +432,7 @@ impl VideoLog {
             key,
             data: data.into(),
         });
-        while self.frames.len() > MAX_VIDEO_FRAMES || self.bytes > MAX_VIDEO_BYTES {
+        while self.frames.len() > MAX_VIDEO_FRAMES || self.bytes > self.max_bytes {
             match self.frames.pop_front() {
                 Some(f) => self.bytes -= f.data.len(),
                 None => break,
@@ -420,6 +525,7 @@ impl View {
 }
 
 struct Shared {
+    limits: Limits,
     view: Mutex<View>,
     changed: watch::Sender<u64>,
     on_change: Box<dyn Fn() + Send + Sync>,
@@ -458,7 +564,19 @@ impl Session {
         link: &ViewerLink,
         on_change: impl Fn() + Send + Sync + 'static,
     ) -> Self {
+        Self::start_with(rt, key, link, Limits::VIEWER, on_change)
+    }
+
+    /// [`Session::start`] with other limits, for example [`Limits::WEB`].
+    pub fn start_with(
+        rt: &tokio::runtime::Handle,
+        key: &SigningKey,
+        link: &ViewerLink,
+        limits: Limits,
+        on_change: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
         let shared = Arc::new(Shared {
+            limits,
             view: Mutex::new(View {
                 status: Status::Connecting,
                 screen: None,
@@ -468,7 +586,7 @@ impl Session {
                 targets: Vec::new(),
                 selected: None,
                 switching_from: None,
-                video: VideoLog::default(),
+                video: VideoLog::new(limits.max_video_bytes),
                 input_blocked: false,
             }),
             changed: watch::channel(0).0,
@@ -696,7 +814,7 @@ async fn session(
 fn apply(shared: &Shared, msg: ToViewer) -> Result<(), Ended> {
     match msg {
         ToViewer::Screen { width, height } => {
-            let screen = Screen::new(width, height).map_err(Ended::Failed)?;
+            let screen = Screen::within(width, height, &shared.limits).map_err(Ended::Failed)?;
             shared.update(|v| {
                 v.screen = Some(screen);
                 v.screen_version += 1;
@@ -730,7 +848,15 @@ fn apply(shared: &Shared, msg: ToViewer) -> Result<(), Ended> {
             height,
             key,
             data,
-        } => shared.update(|v| v.video.add(width, height, key, data)),
+        } => {
+            if width == 0 || height == 0 || width > MAX_SIDE || height > MAX_SIDE {
+                return Err(Ended::Failed(format!(
+                    "The device sent a video size of {width} × {height}."
+                )));
+            }
+            check_annex_b(&data, key, shared.limits.max_video_frame).map_err(Ended::Failed)?;
+            shared.update(|v| v.video.add(width, height, key, data));
+        }
         ToViewer::InputBlocked => shared.update(|v| v.input_blocked = true),
     }
     Ok(())
@@ -914,6 +1040,126 @@ mod tests {
             primary: true,
         };
         assert_eq!(monitor_label(&chosen), "Chosen at the device (primary)");
+    }
+
+    /// A `Shared` as `Session::start_with` makes it, without a connection.
+    fn shared(limits: Limits) -> Shared {
+        Shared {
+            limits,
+            view: Mutex::new(View {
+                status: Status::Connected,
+                screen: None,
+                frame: None,
+                screen_version: 0,
+                damage: Damage::default(),
+                targets: Vec::new(),
+                selected: None,
+                switching_from: None,
+                video: VideoLog::new(limits.max_video_bytes),
+                input_blocked: false,
+            }),
+            changed: watch::channel(0).0,
+            on_change: Box::new(|| {}),
+            inputs_sent: AtomicU64::new(0),
+        }
+    }
+
+    const SPS: [u8; 8] = [0, 0, 0, 1, 0x67, 66, 0, 31];
+    const PPS: [u8; 6] = [0, 0, 0, 1, 0x68, 0xce];
+    const IDR: [u8; 6] = [0, 0, 1, 0x65, 0x88, 0x80];
+    const P: [u8; 6] = [0, 0, 1, 0x41, 0x9a, 0x02];
+
+    fn key_frame() -> Vec<u8> {
+        [&SPS[..], &PPS, &IDR].concat()
+    }
+
+    #[test]
+    fn video_frames_must_be_annex_b_h264() {
+        let max = Limits::WEB.max_video_frame;
+        assert_eq!(check_annex_b(&key_frame(), true, max), Ok(()));
+        assert_eq!(check_annex_b(&P, false, max), Ok(()));
+        // An access unit delimiter and an SEI before the slice are fine.
+        let aud = [
+            &[0u8, 0, 1, 0x09, 0xf0][..],
+            &[0, 0, 1, 0x06, 0x05, 0x80],
+            &P,
+        ]
+        .concat();
+        assert_eq!(check_annex_b(&aud, false, max), Ok(()));
+        for (data, key, why) in [
+            (vec![], false, "empty"),
+            (vec![0x65, 0x88], false, "no start code"),
+            (IDR.to_vec(), true, "key frame without SPS and PPS"),
+            ([&SPS[..], &IDR].concat(), true, "key frame without PPS"),
+            (
+                [&SPS[..], &PPS].concat(),
+                true,
+                "key frame without a picture",
+            ),
+            ([&SPS[..], &PPS].concat(), false, "no picture"),
+            (P.to_vec(), true, "a key frame that is a P frame"),
+            (vec![0, 0, 1, 0x80, 1], false, "forbidden bit"),
+            (vec![0, 0, 1, 0x1f, 1], false, "undefined type"),
+            ([&P[..], &[0, 0, 1]].concat(), false, "empty unit"),
+        ] {
+            assert!(check_annex_b(&data, key, max).is_err(), "{why}");
+        }
+        let mut big = key_frame();
+        big.resize(max + 1, 0x11);
+        assert!(check_annex_b(&big, true, max).is_err());
+    }
+
+    #[test]
+    fn the_web_limits_refuse_a_large_screen_and_bad_video() {
+        assert!(Screen::within(6144, 3456, &Limits::WEB).is_ok());
+        assert!(Screen::within(8192, 8192, &Limits::WEB).is_err());
+        assert!(Screen::within(8192, 8192, &Limits::VIEWER).is_ok());
+        let web = shared(Limits::WEB);
+        let big = ToViewer::Screen {
+            width: 8192,
+            height: 4096,
+        };
+        assert!(matches!(apply(&web, big), Err(Ended::Failed(_))));
+        let video = |key, data| ToViewer::Video {
+            width: 1280,
+            height: 720,
+            key,
+            data,
+        };
+        assert!(apply(&web, video(true, key_frame())).is_ok());
+        assert!(apply(&web, video(false, P.to_vec())).is_ok());
+        assert_eq!(web.view.lock().unwrap().video.last(), 2);
+        assert!(matches!(
+            apply(&web, video(false, b"<script>".to_vec())),
+            Err(Ended::Failed(_))
+        ));
+        let mut huge = key_frame();
+        huge.resize(Limits::WEB.max_video_frame + 1, 0x11);
+        assert!(matches!(
+            apply(&web, video(true, huge)),
+            Err(Ended::Failed(_))
+        ));
+        let zero = ToViewer::Video {
+            width: 0,
+            height: 720,
+            key: true,
+            data: key_frame(),
+        };
+        assert!(matches!(apply(&web, zero), Err(Ended::Failed(_))));
+        // Refused frames were not kept.
+        assert_eq!(web.view.lock().unwrap().video.last(), 2);
+        // The web log keeps at most its own byte limit.
+        let small = shared(Limits {
+            max_video_bytes: 30,
+            ..Limits::WEB
+        });
+        for _ in 0..3 {
+            apply(&small, video(true, key_frame())).unwrap();
+        }
+        assert_eq!(
+            small.view.lock().unwrap().video.since(0).map(|f| f.len()),
+            Some(1)
+        );
     }
 
     #[test]

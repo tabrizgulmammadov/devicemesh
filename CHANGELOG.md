@@ -25,6 +25,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ### Security
 
+- Mini App screen: the bot's web viewer now accepts a device screen of at most 6144 × 3456
+  pixels (it held up to 8192 × 8192, 256 MiB) and H.264 frames of at most 2 MiB, keeping 8 MiB,
+  and it checks every video frame before it keeps it or passes it to the page: Annex B, defined
+  NAL unit types, the SPS and PPS before the picture of a key frame. A device that sends anything
+  else ends the session (audit O7).
+
 - Secrets in memory are zeroed when they go away (audit N2): the device key and mail password of
   the agent, the controller keys, bot token and mail password of the bot, the pairing secret,
   the keys of sealed mail and of backups, and the backup's plain bytes. New direct dependency
