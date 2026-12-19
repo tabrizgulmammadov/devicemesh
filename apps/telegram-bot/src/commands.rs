@@ -1,0 +1,361 @@
+//! Telegram updates: the owner's text commands, and the journaled dial that each command queues.
+
+use crate::registry::{AuthState, DeviceRecord};
+use crate::telegram::Update;
+use crate::text::{UPDATE_USAGE, alias, shown, update_arg};
+use crate::{APP_ONLY, Bot, BotError, CONFIRM_TTL_MS, Dial, HELP, Keys, Record, dial, hash_token};
+use devicemesh_protocol::{CommandId, DeviceId, Op, key_from_text};
+
+impl Bot {
+    /// The `getUpdates` offset: confirms every update already in the journal.
+    pub fn offset(&self) -> Option<i64> {
+        self.last_update_id.map(|id| id + 1)
+    }
+
+    /// Decide on one update and journal it. Returns a reply `(chat_id, text)`.
+    /// An update that is already in the journal is skipped, so a crash before
+    /// the offset reached Telegram never acts twice.
+    pub fn handle(
+        &mut self,
+        update: &Update,
+        now_ms: u64,
+    ) -> Result<Option<(i64, String)>, BotError> {
+        if self.last_update_id.is_some_and(|l| update.update_id <= l) {
+            return Ok(None);
+        }
+        let reply = self.decide(update, now_ms)?;
+        self.journal.append(&Record::Update {
+            update_id: update.update_id,
+        })?;
+        self.last_update_id = Some(update.update_id);
+        self.rotate_if_full()?;
+        Ok(reply)
+    }
+
+    fn decide(&mut self, update: &Update, now_ms: u64) -> Result<Option<(i64, String)>, BotError> {
+        if let Some(q) = &update.callback_query {
+            return self.tap(update.update_id, q, now_ms);
+        }
+        let Some(msg) = &update.message else {
+            return Ok(self.ignore());
+        };
+        let Some(from) = &msg.from else {
+            return Ok(self.ignore());
+        };
+        // Only the private chat with the sender (ADR 0009).
+        if msg.chat.kind != "private" || msg.chat.id != from.id {
+            return Ok(self.ignore());
+        }
+        if let Some(app) = &msg.web_app_data {
+            if self.owner_user != Some(from.id) {
+                return Ok(self.ignore());
+            }
+            return self.app_action(update.update_id, msg.chat.id, &app.data, now_ms);
+        }
+        let Some(text) = &msg.text else {
+            return Ok(self.ignore());
+        };
+        if let Some(token) = text.strip_prefix("/start ")
+            && self.start_token_valid(token.trim(), now_ms)
+        {
+            self.journal.append(&Record::OwnerBound {
+                telegram_user_id: from.id,
+                at: now_ms,
+            })?;
+            self.owner_user = Some(from.id);
+            self.start = None;
+            let text = if self.app {
+                format!("This Telegram account now controls this DeviceMesh bot. {APP_ONLY}")
+            } else {
+                "This Telegram account now controls this DeviceMesh bot. Send /help.".into()
+            };
+            return Ok(Some((msg.chat.id, text)));
+        }
+        if self.owner_user != Some(from.id) {
+            return Ok(self.ignore());
+        }
+        let text = text.trim();
+        let (cmd, arg) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
+        // Telegram may add the bot name: /pair@devicemesh_home_bot.
+        let cmd = cmd.split_once('@').map_or(cmd, |(c, _)| c);
+        let op = match cmd {
+            "/status" => Some(Op::Status),
+            "/uptime" => Some(Op::Uptime),
+            "/netdiag" => Some(Op::NetDiag),
+            "/publicip" => Some(Op::PublicIp),
+            // A read-only command: the reply shows the path (docs/TELEGRAM_INTEGRATION.md).
+            "/connect" => Some(Op::Uptime),
+            _ => None,
+        };
+        if let Some(op) = op {
+            let reply = self.command(update.update_id, msg.chat.id, op, cmd, arg.trim(), now_ms)?;
+            return Ok(reply.map(|t| (msg.chat.id, t)));
+        }
+        let power = match cmd {
+            "/restart" => Some((Op::Restart, arg.trim().to_owned())),
+            "/shutdown" => Some((Op::Shutdown, arg.trim().to_owned())),
+            "/rotatekey" => Some((Op::RotateKey, arg.trim().to_owned())),
+            "/update" => match update_arg(arg) {
+                Some(pair) => Some(pair),
+                None => return Ok(Some((msg.chat.id, UPDATE_USAGE.into()))),
+            },
+            _ => None,
+        };
+        if let Some((op, arg)) = power {
+            let arg = arg.as_str();
+            // "/restart <Device ID> confirm" acts only right after the bot asked about this device (T1, T12).
+            let asked = self.confirm.take();
+            if let Some(id) = arg.strip_suffix(" confirm").map(str::trim)
+                && let Some(id) = self.find(id, |a| a == AuthState::Authorized)
+                && asked.is_some_and(|(d, o, exp)| d == id && o == op && now_ms <= exp)
+            {
+                self.queue_dial(update.update_id, msg.chat.id, op, id, now_ms, false)?;
+                return Ok(None);
+            }
+            let arg = arg.strip_suffix(" confirm").unwrap_or(arg);
+            return Ok(Some((msg.chat.id, self.ask_power(op, cmd, arg, now_ms))));
+        }
+        let reply = match cmd {
+            "/pair" => self.open_pairing(now_ms)?,
+            "/approve" => self.approve(arg.trim(), now_ms)?,
+            "/revoke" => self.revoke(arg.trim(), now_ms)?,
+            "/devices" => self.device_list(),
+            "/updatebot" => match self.ask_self_update() {
+                Some(text) => text,
+                None => return Ok(None),
+            },
+            "/viewer" => self.viewer_command(arg.trim(), now_ms)?,
+            "/desktop" => {
+                match self.desktop_command(update.update_id, msg.chat.id, arg.trim(), now_ms)? {
+                    Some(text) => text,
+                    None => return Ok(None),
+                }
+            }
+            // The Start button sends /start. With a page, only its button (ADR 0030).
+            "/start" if self.app => APP_ONLY.into(),
+            // `/menu` stays as the typed fallback for when the page is down (ADR 0030).
+            "/menu" | "/start" => {
+                let (text, keys) = self.menu_home(now_ms);
+                self.keys = keys;
+                text
+            }
+            "/help" => HELP.into(),
+            _ if self.app => APP_ONLY.into(),
+            _ => HELP.into(),
+        };
+        Ok(Some((msg.chat.id, reply)))
+    }
+
+    /// Resolve the name to one authorized device and queue the command. None: the
+    /// reply comes from [`Bot::finish_dial`].
+    pub(crate) fn command(
+        &mut self,
+        update_id: i64,
+        chat_id: i64,
+        op: Op,
+        cmd: &str,
+        arg: &str,
+        now_ms: u64,
+    ) -> Result<Option<String>, BotError> {
+        match self.resolve(cmd, arg) {
+            Ok(id) => self
+                .queue_dial(update_id, chat_id, op, id, now_ms, cmd == "/connect")
+                .map(|()| None),
+            Err(text) => Ok(Some(text)),
+        }
+    }
+
+    /// One authorized device for a name or a full Device ID, or the reply that says why not.
+    pub(crate) fn resolve(&self, cmd: &str, arg: &str) -> Result<DeviceId, String> {
+        if let Some(id) = self.find(arg, |a| a == AuthState::Authorized) {
+            return Ok(id);
+        }
+        let found: Vec<&DeviceRecord> = self
+            .state
+            .registry
+            .resolve(arg)
+            .into_iter()
+            .filter_map(|id| self.state.registry.get(id))
+            .filter(|d| d.auth == AuthState::Authorized)
+            .collect();
+        match found.as_slice() {
+            [] => Err(format!(
+                "No approved device matches. Send {cmd} NAME; /devices lists the names."
+            )),
+            [rec] => Ok(rec.device_id),
+            many => {
+                let mut text = String::from("More than one device has this name. Send one of:");
+                for d in many {
+                    text.push_str(&format!("\n{cmd} {}   {}", d.device_id, alias(d)));
+                }
+                Err(text)
+            }
+        }
+    }
+
+    /// Ask before a restart or shutdown. The confirm button names the full Device ID and
+    /// works for [`CONFIRM_TTL_MS`]; a page or an old button only gets this question again.
+    fn ask_power(&mut self, op: Op, cmd: &str, arg: &str, now_ms: u64) -> String {
+        let id = match self.resolve(cmd, arg) {
+            Ok(id) => id,
+            Err(text) => return text,
+        };
+        self.confirm = Some((id, op, now_ms + CONFIRM_TTL_MS));
+        let confirm = match op {
+            Op::Update(version) => format!("{cmd} {id} {version} confirm"),
+            _ => format!("{cmd} {id} confirm"),
+        };
+        self.keys = Keys::Commands(vec![confirm.clone()]);
+        format!(
+            "{}To confirm in the next 2 minutes, tap or send:\n{confirm}",
+            self.power_question(op, id)
+        )
+    }
+
+    /// The question before a restart, shutdown or key rotation, up to the confirm line.
+    pub(crate) fn power_question(&self, op: Op, id: DeviceId) -> String {
+        if let Op::Update(version) = op {
+            let running = self
+                .state
+                .registry
+                .get(id)
+                .and_then(|r| r.agent_version.as_ref())
+                .map_or("an unknown version".into(), |f| shown(&f.value));
+            return format!(
+                "Update {} to {version}?\nDevice ID: {id}\n\n\
+                 It runs {running} now and must be online. It downloads the signed release, \
+                 checks it and installs it; the agent restarts. Open apps keep running.\n",
+                self.name(id),
+            );
+        }
+        if op == Op::RotateKey {
+            return format!(
+                "Give {} a new device key?\nDevice ID: {id}\n\n\
+                 The device must be online now. Its Device ID and history stay; its fingerprint changes.\n",
+                self.name(id),
+            );
+        }
+        let effect = match op {
+            Op::Shutdown => "It stays off until someone turns it on.",
+            _ => "I report the result after it starts again.",
+        };
+        format!(
+            "{} {}?\nDevice ID: {id}\n\nOpen apps on it close without saving. {effect}\n",
+            if op == Op::Shutdown {
+                "Shut down"
+            } else {
+                "Restart"
+            },
+            self.name(id),
+        )
+    }
+
+    /// Queue a dial that the bot starts itself, not a Telegram update: its record keeps the
+    /// current read position, and its answer only updates the registry ([`Dial::version_check`]).
+    pub(crate) fn queue_quiet_dial(
+        &mut self,
+        chat_id: i64,
+        op: Op,
+        id: DeviceId,
+        now_ms: u64,
+    ) -> Result<(), BotError> {
+        let update_id = self.last_update_id.unwrap_or(0);
+        self.queue_dial(update_id, chat_id, op, id, now_ms, false)?;
+        if let Some(d) = self.dials.last_mut() {
+            d.version_check = true;
+        }
+        Ok(())
+    }
+
+    /// Journal the command before the dial, so a crash never sends it twice (ADR 0006).
+    pub(crate) fn queue_dial(
+        &mut self,
+        update_id: i64,
+        chat_id: i64,
+        op: Op,
+        id: DeviceId,
+        now_ms: u64,
+        probe: bool,
+    ) -> Result<(), BotError> {
+        let Some(rec) = self.state.registry.get(id) else {
+            return Err(BotError::Usage(format!("device {id} not in the registry")));
+        };
+        let target = dial::Target {
+            device_id: id,
+            key: key_from_text(&rec.public_key)?,
+            addrs: rec
+                .addresses
+                .as_ref()
+                .map_or_else(Vec::new, |f| dial::socket_addrs(&f.value)),
+            relay: self.relay.clone(),
+        };
+        let pinned = rec
+            .controller_key
+            .as_deref()
+            .map_or(Ok(self.controller_key), key_from_text)?;
+        let switch_to = self.new_controller.filter(|n| *n != pinned);
+        let command_id = CommandId::new();
+        self.journal.append(&Record::CommandSent {
+            update_id,
+            command_id,
+            device_id: id,
+            op,
+            at: now_ms,
+        })?;
+        if op.is_power() {
+            self.open_power.insert(command_id, (id, op));
+        }
+        if op == Op::RotateKey {
+            self.rotations.insert(command_id, id);
+        }
+        self.dials.push(Dial {
+            chat_id,
+            command_id,
+            op,
+            target,
+            ack: self.to_ack.remove(&id).unwrap_or_default(),
+            probe,
+            version_check: false,
+            controller: pinned,
+            switch_to,
+            menu: None,
+        });
+        Ok(())
+    }
+
+    fn device_list(&self) -> String {
+        let lines: Vec<String> = self
+            .state
+            .registry
+            .devices()
+            .map(|d| {
+                let id = d.device_id.to_string();
+                let os = d.os.as_ref().map_or("?".into(), |f| shown(&f.value));
+                let auth = format!("{:?}", d.auth).to_lowercase();
+                let screen = d
+                    .display
+                    .as_ref()
+                    .and_then(|s| s.info.marker())
+                    .map(|m| format!("  {m}"))
+                    .unwrap_or_default();
+                format!("{}  {}  {os}  {auth}{screen}", alias(d), &id[..8])
+            })
+            .collect();
+        if lines.is_empty() {
+            "No devices. Send /pair to add one.".into()
+        } else {
+            lines.join("\n")
+        }
+    }
+
+    fn start_token_valid(&self, token: &str, now_ms: u64) -> bool {
+        self.start
+            .as_ref()
+            .is_some_and(|(hash, expires_at)| now_ms <= *expires_at && *hash == hash_token(token))
+    }
+
+    pub(crate) fn ignore<T>(&mut self) -> Option<T> {
+        self.ignored += 1;
+        None
+    }
+}

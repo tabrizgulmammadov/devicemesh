@@ -4,7 +4,8 @@
 
 use crate::registry::{AuthState, DeviceRecord};
 use crate::telegram::CallbackQuery;
-use crate::{Bot, BotError, CONFIRM_TTL_MS, Keys, alias, op_name, shown};
+use crate::text::{alias, op_name, shown};
+use crate::{Bot, BotError, CONFIRM_TTL_MS, Keys};
 use devicemesh_protocol::{DeviceId, Op, VerifyingKey, fingerprint, key_from_text, key_to_text};
 use devicemesh_release::Version;
 
@@ -426,7 +427,6 @@ impl Bot {
         let mut notice = None;
         let mut reply = None;
         let tap = q.data.as_deref().and_then(Tap::parse);
-        let auth = |bot: &Self, id| bot.state.registry.get(id).map(|d| d.auth);
         let view = match tap {
             None => {
                 notice = Some("This button is from an older menu.".into());
@@ -451,7 +451,7 @@ impl Bot {
             }
             Some(Tap::Device(id)) => Some(self.menu_device(id, None, now_ms)),
             Some(Tap::Refresh(id)) => {
-                if auth(self, id) == Some(AuthState::Authorized) {
+                if self.auth(id) == Some(AuthState::Authorized) {
                     self.queue_dial(update_id, chat, Op::Status, id, now_ms, false)?;
                     if let Some(d) = self.dials.last_mut() {
                         d.menu = Some((chat, msg.message_id));
@@ -476,7 +476,7 @@ impl Bot {
                 v
             }
             Some(Tap::Read(op, probe, id)) => {
-                if auth(self, id) == Some(AuthState::Authorized) {
+                if self.auth(id) == Some(AuthState::Authorized) {
                     self.queue_dial(update_id, chat, op, id, now_ms, probe)?;
                     notice = Some(format!(
                         "Asking {}. The answer comes as a new message.",
@@ -491,7 +491,7 @@ impl Bot {
                     ))
                 }
             }
-            Some(Tap::Ask(act, id)) => match auth(self, id) {
+            Some(Tap::Ask(act, id)) => match self.auth(id) {
                 Some(a) if allowed(act, a) => {
                     self.tap_confirm = Some((act, id, now_ms + CONFIRM_TTL_MS));
                     Some(self.menu_confirm(act, id))
@@ -506,7 +506,7 @@ impl Bot {
                 // Only the last question, for this device and step, and only in time (T1, T12).
                 let asked = self.tap_confirm.take();
                 let fresh = asked.is_some_and(|(a, d, exp)| a == act && d == id && now_ms <= exp);
-                let head = match auth(self, id) {
+                let head = match self.auth(id) {
                     Some(a) if fresh && allowed(act, a) => match act {
                         Act::Power(op) => {
                             self.queue_dial(update_id, chat, op, id, now_ms, false)?;

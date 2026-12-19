@@ -4,6 +4,7 @@
 
 use std::convert::Infallible;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -181,6 +182,30 @@ pub fn app_base(miniapp_url: &str, api_url: Option<&str>) -> String {
     }
 }
 
+/// The bound owner's Telegram user ID, shared with the endpoint. The main loop sets it at start
+/// and after each `/start` link, so the endpoint can refuse other accounts before it counts or
+/// serves a request: screen requests do not go through the main loop (threat T35).
+#[derive(Debug, Default)]
+pub struct Owner(AtomicI64);
+
+impl Owner {
+    pub fn new(user: Option<i64>) -> Self {
+        let owner = Self::default();
+        owner.set(user);
+        owner
+    }
+
+    /// `None`: no owner, every request is refused. Telegram user IDs are positive, so 0 is free.
+    pub fn set(&self, user: Option<i64>) {
+        self.0
+            .store(user.filter(|u| *u > 0).unwrap_or(0), Ordering::Relaxed);
+    }
+
+    pub fn is(&self, user: i64) -> bool {
+        user > 0 && self.0.load(Ordering::Relaxed) == user
+    }
+}
+
 /// One page request for the main loop. The answer is the HTTP status and a JSON body.
 pub struct Call {
     pub init_data: String,
@@ -316,6 +341,7 @@ pub async fn serve(
     listener: TcpListener,
     origin: String,
     bot_token: String,
+    owner: Arc<Owner>,
     calls: mpsc::Sender<Call>,
     screen: Arc<WebScreen>,
 ) {
@@ -341,9 +367,10 @@ pub async fn serve(
         let Ok(permit) = gate.clone().try_acquire_owned() else {
             continue;
         };
-        let (origin, token, calls, window, screen) = (
+        let (origin, token, owner, calls, window, screen) = (
             origin.clone(),
             bot_token.clone(),
+            owner.clone(),
             calls.clone(),
             window.clone(),
             screen.clone(),
@@ -354,6 +381,7 @@ pub async fn serve(
                     req,
                     origin.clone(),
                     token.clone(),
+                    owner.clone(),
                     calls.clone(),
                     window.clone(),
                     screen.clone(),
@@ -375,6 +403,7 @@ async fn handle(
     req: Request<Incoming>,
     origin: HeaderValue,
     bot_token: Arc<str>,
+    owner: Arc<Owner>,
     calls: mpsc::Sender<Call>,
     window: Arc<Windows>,
     screen: Arc<WebScreen>,
@@ -420,12 +449,19 @@ async fn handle(
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
-    if let Err(e) = verify_init_data(&wire.init_data, &bot_token, now_ms) {
-        return answer(401, error(&e.to_string()));
+    let user = match verify_init_data(&wire.init_data, &bot_token, now_ms) {
+        Ok(user) => user,
+        Err(e) => return answer(401, error(&e.to_string())),
+    };
+    // Any Telegram account that opens the page gets initData signed with the bot token. Only
+    // the owner's requests are counted or served: screen requests skip the main loop's owner
+    // check (threat T35), and others must not use up the owner's limit (audit L5).
+    if !owner.is(user) {
+        return answer(403, error("this Telegram account is not the owner"));
     }
     let screen_call = ScreenCall::parse(&wire.action);
-    // Count only requests that Telegram signed, so others cannot use up the owner's limit
-    // (audit L5). Bad requests cost one HMAC; the connection cap bounds them.
+    // Count only the owner's signed requests (audit L5). Bad requests cost one HMAC; the
+    // connection cap bounds them.
     if !window.allow(screen_call.is_some()) {
         return answer(429, error("too many requests; wait a minute"));
     }
@@ -579,6 +615,19 @@ mod tests {
             ScreenCall::parse(&format!(r#"{{"v":2,"op":"screenstream","tk":"{tk}"}}"#)),
             Some(Err(()))
         );
+    }
+
+    #[test]
+    fn owner_matches_only_the_bound_positive_id() {
+        let owner = Owner::new(Some(111));
+        assert!(owner.is(111));
+        assert!(!owner.is(222));
+        owner.set(Some(222));
+        assert!(owner.is(222) && !owner.is(111));
+        owner.set(None);
+        assert!(!owner.is(0) && !owner.is(222));
+        assert!(!Owner::new(Some(0)).is(0));
+        assert!(!Owner::new(Some(-5)).is(-5));
     }
 
     #[test]

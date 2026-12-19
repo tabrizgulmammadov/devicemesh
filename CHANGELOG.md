@@ -4,6 +4,26 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+### Security
+
+- Agent: the first message of a desktop connection that is not checked yet (a viewer before its
+  grant, a local process on the helper socket before the OS check) may be at most 4 KiB. Before,
+  anyone who could open such a connection made the agent set aside up to 4 MiB for it and hold it
+  for up to 10 seconds, 8 or 32 connections at a time.
+
+- `devicemesh-pair` (Linux and macOS) no longer runs `chown -R` on the agent's data folder as
+  root. Like `install-bot.sh` since T27, it gives the service user only root-owned folders and
+  single-link files, so a hard link that a compromised agent account made to a system file (for
+  example `/etc/sudoers` on macOS, which has no `protected_hardlinks`) is not handed to it.
+
+### Security
+
+- Live Mini App endpoint: screen requests (`screenstream`, `screeninput`, `screenstop`) now need
+  `initData` of the bound owner, as threat T35 says. Before, any Telegram account that opened the
+  page had `initData` signed with the bot token and only the session token stood in the way; such
+  requests also used up the owner's per-minute limit. The endpoint now refuses other accounts with
+  403 before it counts or serves a request.
+
 ### Changed
 
 - Linux bot service: `devicemesh-bot.service` adds more systemd sandboxing (no devices, no kernel

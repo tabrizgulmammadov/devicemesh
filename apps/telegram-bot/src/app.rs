@@ -1,0 +1,334 @@
+//! Actions from the Mini App, by `sendData` or the live endpoint (ADR 0011, ADR 0021), and the
+//! snapshot the page shows.
+
+use crate::registry::AuthState;
+use crate::text::{alias, op_name, shown};
+use crate::{Bot, BotError, desktop, live};
+use devicemesh_protocol::{DeviceId, Op, ViewerLink, bytes_to_text, fingerprint, key_from_text};
+use serde::Deserialize;
+
+/// The answer to a live page request.
+#[derive(Debug)]
+pub enum Live {
+    /// HTTP status and the reason, for the page.
+    Denied(u16, String),
+    /// `text` goes to the page, `chat` to the owner's chat, `snapshot` is the fresh list.
+    Done {
+        text: Option<String>,
+        chat: Option<(i64, String)>,
+        snapshot: serde_json::Value,
+        /// The Mini App screen of this device was asked for (ADR 0031).
+        screen: Option<DeviceId>,
+    },
+}
+
+/// A grant to the Mini App screen that finished (ADR 0031).
+#[derive(Debug)]
+pub enum WebEvent {
+    /// The link, and whether the device's agent knows `ToAgent::Video` (ADR 0034).
+    Granted(Box<ViewerLink>, bool),
+    Failed(DeviceId, String),
+}
+
+/// One action from the Mini App. The page is untrusted (ADR 0011, T24): approve and
+/// revoke only ask; the owner confirms with a chat button (ADR 0013).
+#[derive(Debug, PartialEq, Eq)]
+pub enum AppAction {
+    Devices,
+    Pair,
+    Approve(DeviceId),
+    Revoke(DeviceId),
+    /// An operation on an authorized device. The page confirmed restart and shutdown (ADR 0018).
+    Run(Op, DeviceId),
+    /// Spike check: the bot received `sendData`.
+    Ping,
+    /// Update the bot to this release, the one the page showed (ADR 0030).
+    BotUpdate(devicemesh_release::Version),
+    /// A remote desktop grant for a viewer the owner added in the chat, picked by its
+    /// fingerprint when there are more than one. The page confirmed control (ADR 0030).
+    Desktop(DeviceId, desktop::DesktopMode, Option<String>),
+    /// End the remote desktop session on a device.
+    DesktopStop(DeviceId),
+    /// The device's screen in the page itself (ADR 0031). The page confirmed control.
+    Screen(DeviceId, desktop::DesktopMode),
+    /// The viewer list and the bot key, in the chat only (T31).
+    Viewers,
+    /// Remove the viewer with this fingerprint. The page confirmed it.
+    ViewerRevoke(String),
+}
+
+impl AppAction {
+    /// `{"v":2,"op":"...","dev":"<Device ID>"}`, `dev` only where the action needs it,
+    /// `"ver":"X.Y.Z"` only with `update` and `updatebot`, `"mode":"view|control"` only with
+    /// `desktop`, and `"fp":"<viewer fingerprint>"` only with `desktop` and `viewerrevoke`.
+    /// Version 1 pages asked only; they get no action, so a cached old page cannot act without a warning.
+    /// Anything else, extra fields included, is None.
+    pub fn parse(data: &str) -> Option<Self> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            v: u32,
+            op: String,
+            dev: Option<DeviceId>,
+            /// Only with `update` and `updatebot`: the version the page showed.
+            ver: Option<devicemesh_release::Version>,
+            /// Only with `desktop`.
+            mode: Option<String>,
+            /// Only with `desktop` (optional) and `viewerrevoke` (required).
+            fp: Option<String>,
+        }
+        // Telegram limits sendData to 4096 bytes; do not trust that here.
+        if data.len() > 4096 {
+            return None;
+        }
+        let w: Wire = serde_json::from_str(data).ok()?;
+        let op = w.op.as_str();
+        if w.v != 2
+            || (w.ver.is_some() && !matches!(op, "update" | "updatebot"))
+            || (w.mode.is_some() && !matches!(op, "desktop" | "screen"))
+            || (w.fp.is_some() && !matches!(op, "desktop" | "viewerrevoke"))
+        {
+            return None;
+        }
+        let fp = match w.fp {
+            Some(f) => {
+                let f = f.to_ascii_lowercase();
+                desktop::looks_like_fingerprint(&f).then_some(f)?.into()
+            }
+            None => None,
+        };
+        Some(match (op, w.dev) {
+            ("devices", None) => Self::Devices,
+            ("pair", None) => Self::Pair,
+            ("ping", None) => Self::Ping,
+            ("approve", Some(id)) => Self::Approve(id),
+            ("revoke", Some(id)) => Self::Revoke(id),
+            ("status", Some(id)) => Self::Run(Op::Status, id),
+            ("uptime", Some(id)) => Self::Run(Op::Uptime, id),
+            ("netdiag", Some(id)) => Self::Run(Op::NetDiag, id),
+            ("publicip", Some(id)) => Self::Run(Op::PublicIp, id),
+            ("restart", Some(id)) => Self::Run(Op::Restart, id),
+            ("shutdown", Some(id)) => Self::Run(Op::Shutdown, id),
+            ("rotatekey", Some(id)) => Self::Run(Op::RotateKey, id),
+            ("update", Some(id)) => Self::Run(Op::Update(w.ver?), id),
+            ("updatebot", None) => Self::BotUpdate(w.ver?),
+            ("desktop", Some(id)) => Self::Desktop(id, page_mode(&w.mode?)?, fp),
+            ("screen", Some(id)) => Self::Screen(id, page_mode(&w.mode?)?),
+            ("desktopstop", Some(id)) => Self::DesktopStop(id),
+            ("viewers", None) => Self::Viewers,
+            ("viewerrevoke", None) => Self::ViewerRevoke(fp?),
+            _ => return None,
+        })
+    }
+}
+
+/// The page's `"mode"`: `view` or `control`.
+fn page_mode(mode: &str) -> Option<desktop::DesktopMode> {
+    match mode {
+        "view" => Some(desktop::DesktopMode::View),
+        "control" => Some(desktop::DesktopMode::Control),
+        _ => None,
+    }
+}
+
+impl Bot {
+    /// One Mini App action from the owner, by `sendData` or the live endpoint.
+    pub(crate) fn app_action(
+        &mut self,
+        update_id: i64,
+        chat_id: i64,
+        data: &str,
+        now_ms: u64,
+    ) -> Result<Option<(i64, String)>, BotError> {
+        let reply = match AppAction::parse(data) {
+            Some(AppAction::Devices) => format!(
+                "List updated: {} devices. Tap Open DeviceMesh.",
+                self.state.registry.devices().count()
+            ),
+            Some(AppAction::Pair) => self.open_pairing(now_ms)?,
+            // The owner confirmed in the page; the bot checks the state again (ADR 0018).
+            Some(AppAction::Approve(id)) => self.approve(&id.to_string(), now_ms)?,
+            Some(AppAction::Revoke(id)) => {
+                if self.auth(id).is_some_and(|a| a != AuthState::Revoked) {
+                    self.revoke(&id.to_string(), now_ms)?
+                } else {
+                    "No device to revoke has this Device ID. Tap Open DeviceMesh to see them."
+                        .into()
+                }
+            }
+            Some(AppAction::Run(op, id)) => {
+                let cmd = format!("/{}", op_name(op));
+                let reply = self.command(update_id, chat_id, op, &cmd, &id.to_string(), now_ms)?;
+                return Ok(reply.map(|t| (chat_id, t)));
+            }
+            Some(AppAction::Ping) => {
+                format!("Mini App data received: {} bytes.", data.len())
+            }
+            Some(AppAction::BotUpdate(v)) => {
+                // The page's version must still be the one on offer: the caller says
+                // "Updating the bot to X" (ADR 0024).
+                if self.bot_update_offer() == Some(v) {
+                    self.self_update = Some(v);
+                    return Ok(None);
+                }
+                match self.ask_self_update() {
+                    None => {
+                        self.self_update = None;
+                        "The page showed an older release. Tap Open DeviceMesh for the new list."
+                            .into()
+                    }
+                    Some(text) => text,
+                }
+            }
+            Some(AppAction::Desktop(id, mode, fp)) => {
+                match self.desktop_from_page(update_id, chat_id, id, mode, fp.as_deref(), now_ms)? {
+                    Some(text) => text,
+                    None => return Ok(None),
+                }
+            }
+            Some(AppAction::Screen(id, mode)) => {
+                match self.screen_from_page(update_id, chat_id, id, mode, now_ms)? {
+                    Some(text) => text,
+                    None => return Ok(None),
+                }
+            }
+            Some(AppAction::DesktopStop(id)) => {
+                if self.auth(id) != Some(AuthState::Authorized) {
+                    "Only an approved device gets commands.".into()
+                } else {
+                    self.queue_dial(update_id, chat_id, Op::DesktopStop, id, now_ms, false)?;
+                    return Ok(None);
+                }
+            }
+            Some(AppAction::Viewers) => self.viewer_list(now_ms),
+            Some(AppAction::ViewerRevoke(fp)) => self.revoke_viewer(&fp, now_ms)?,
+            None => "The Mini App sent an action that this bot does not know. \
+                     Update the page or use a text command."
+                .into(),
+        };
+        Ok(Some((chat_id, reply)))
+    }
+
+    /// One action from the live page (ADR 0021). The `initData` signature proves that
+    /// Telegram opened the page for this user; only the owner acts. The chat gets the
+    /// same reply as with `sendData`, except for the list refresh, which only the page needs.
+    pub fn live(
+        &mut self,
+        bot_token: &str,
+        init_data: &str,
+        action: &str,
+        now_ms: u64,
+    ) -> Result<Live, BotError> {
+        let user = match live::verify_init_data(init_data, bot_token, now_ms) {
+            Ok(u) => u,
+            Err(e) => return Ok(Live::Denied(401, e.to_string())),
+        };
+        if self.owner_user != Some(user) {
+            return Ok(Live::Denied(
+                403,
+                "this Telegram account is not the owner".into(),
+            ));
+        }
+        let parsed = AppAction::parse(action);
+        let quiet = matches!(
+            parsed,
+            Some(AppAction::Devices | AppAction::Ping | AppAction::Screen(..))
+        );
+        let screen = match parsed {
+            Some(AppAction::Screen(id, _)) => Some(id),
+            _ => None,
+        };
+        // The pairing code goes to the chat only, never into the page (T24, audit M2).
+        let pair = matches!(parsed, Some(AppAction::Pair));
+        // The bot key to compare with the viewer is read in the chat only (T31).
+        let viewers = matches!(parsed, Some(AppAction::Viewers));
+        // Not a Telegram update: the command record keeps the current read position.
+        let update_id = self.last_update_id.unwrap_or(0);
+        let reply = self.app_action(update_id, user, action, now_ms)?;
+        Ok(Live::Done {
+            text: reply.as_ref().map(|(_, t)| {
+                if pair {
+                    "The pairing code is in the chat.".into()
+                } else if viewers {
+                    "The viewer list and the bot key are in the chat.".into()
+                } else {
+                    t.clone()
+                }
+            }),
+            // The page opens the screen only when the grant went out (no reply).
+            screen: screen.filter(|_| reply.is_none()),
+            chat: reply.filter(|_| !quiet),
+            snapshot: self.app_snapshot(now_ms),
+        })
+    }
+
+    /// The Mini App address with a display snapshot in the fragment (ADR 0011).
+    /// The fragment never reaches the static host.
+    pub fn app_url(&self, base: &str, now_ms: u64) -> String {
+        let snap = self.app_snapshot(now_ms);
+        format!("{base}#s={}", bytes_to_text(snap.to_string().as_bytes()))
+    }
+
+    /// What the page shows: devices, last results and the pairing code expiry.
+    pub fn app_snapshot(&self, now_ms: u64) -> serde_json::Value {
+        let devices: Vec<_> = self
+            .state
+            .registry
+            .devices()
+            .map(|d| {
+                let mut j = serde_json::json!({
+                    "id": d.device_id,
+                    "a": alias(d),
+                    "o": d.os.as_ref().map_or("?".into(), |f| shown(&f.value)),
+                    "s": format!("{:?}", d.auth).to_lowercase(),
+                    // When the bot last heard from the device; the page shows "seen 5 min ago".
+                    "w": (d.last_seen_at > 0).then_some(d.last_seen_at),
+                    // Shown in the page's Approve warning. A public key hash, not a secret.
+                    "f": (d.auth == AuthState::Pending).then(|| {
+                        key_from_text(&d.public_key).map_or_else(|_| "?".into(), |k| fingerprint(&k))
+                    }),
+                    // "screen" or "no screen" from the newest Hello; absent when not known.
+                    "x": d.display.as_ref().and_then(|s| s.info.marker()),
+                    "l": self.last.get(&d.device_id).map(|l| serde_json::json!({
+                        "op": op_name(l.op),
+                        "r": l.outcome,
+                        "t": l.at,
+                    })),
+                });
+                // A newer release for the page's update button (ADR 0024). Absent otherwise,
+                // so the fragment stays short.
+                if d.auth == AuthState::Authorized
+                    && let Some(v) = self.update_offer(d)
+                {
+                    j["u"] = v.to_string().into();
+                }
+                j
+            })
+            .collect();
+        // When the open pairing code expires; the code itself stays in the chat until then (ADR 0013).
+        let pairing = self
+            .pairing
+            .iter()
+            .map(|c| c.expires_at)
+            .filter(|&e| e >= now_ms)
+            .max();
+        let mut snap = serde_json::json!({
+            "v": 1, "t": now_ms, "d": devices, "p": pairing, "m": self.mail_checked_at,
+        });
+        // A newer bot release for the page's "Update the bot" button (ADR 0030).
+        if let Some(v) = self.bot_update_offer() {
+            snap["b"] = v.to_string().into();
+        }
+        // Viewer fingerprints, to pick one for a session and to remove one (ADR 0030). A
+        // fingerprint is a hash of a public key. The bot key stays in the chat (T31).
+        if !self.state.viewers.is_empty() {
+            snap["vw"] = self
+                .state
+                .viewers
+                .iter()
+                .map(|v| serde_json::json!({ "f": v.fingerprint(), "t": v.added_at }))
+                .collect();
+        }
+        snap
+    }
+}

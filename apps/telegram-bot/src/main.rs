@@ -662,6 +662,7 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
     let done_tx: Done = done_tx;
     let (api_tx, mut api_rx) = tokio::sync::mpsc::channel::<live::Call>(16);
     let mut web = None;
+    let live_owner = Arc::new(live::Owner::new(bot.owner_user));
     if let (Some(addr), Some(base)) = (config.api_listen, config.miniapp_url.as_deref()) {
         let listener = live::bind(addr)
             .await
@@ -674,6 +675,7 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
             listener,
             origin,
             secret.bot_token.clone(),
+            live_owner.clone(),
             api_tx.clone(),
             screen.clone(),
         ));
@@ -833,6 +835,7 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
             let owner = bot.owner_user;
             let reply = bot.handle(update, now_ms())?;
             if let Some(id) = bot.owner_user.filter(|id| Some(*id) != owner) {
+                live_owner.set(Some(id));
                 // The local record of who opened the link: the only check against a leaked link.
                 devicemesh_store::log_line!(
                     "Owner bound: Telegram user ID {id}. If the bot did not answer you, run `rebind-owner`."
