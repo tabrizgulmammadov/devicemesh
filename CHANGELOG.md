@@ -4,6 +4,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+### Added
+
+- Mini App screen: H.264 video from the device, where the device encodes it (ADR 0034). The page
+  asks for it where the browser has `VideoDecoder`, decodes it on the canvas, and goes back to JPEG
+  patches for the same session on any decoder error or with a bot that does not know it. The bot
+  passes the frames on unchanged; a page that falls behind gets the next key frame. No device
+  encodes yet: macOS and Windows come next.
+
 ## [0.1.15] - 2026-12-19
 
 ### Added

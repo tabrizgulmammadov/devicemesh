@@ -401,8 +401,8 @@ impl Desktop {
                         // Not input: allowed in view mode too (ADR 0034).
                         ToAgent::Video { width } => {
                             wants = Some(width);
-                            if width > 0
-                                && helpers.video(stream.session)
+                            // Width 0 too: a helper that encodes goes back to tiles.
+                            if helpers.video(stream.session)
                                 && write_body(&mut stream.to_helper, &body).await.is_err()
                             {
                                 return Outcome::end(EndReason::HelperGone);
@@ -437,7 +437,7 @@ impl Desktop {
                                         let want = ToAgent::Video {
                                             width: wants.unwrap_or(0),
                                         };
-                                        if wants.is_some_and(|w| w > 0)
+                                        if wants.is_some()
                                             && helpers.video(next.session)
                                             && write_body(&mut next.to_helper, &want.encode())
                                                 .await
