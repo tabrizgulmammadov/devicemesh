@@ -10,7 +10,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-devicemesh-protocol = { version = "0.1.15", path = "../protocol" }
+devicemesh-protocol = { version = "0.1.16", path = "../protocol" }
 
 [target.'cfg(windows)'.dependencies]
 tokio = { version = "1.54.1", features = ["net"] }

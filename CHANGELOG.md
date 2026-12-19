@@ -4,6 +4,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+## [0.1.16] - 2026-12-19
+
 ### Added
 
 - macOS: the desktop helper encodes the Mini App screen as H.264 with VideoToolbox (ADR 0034),
@@ -16,6 +18,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
   patches for the same session on any decoder error or with a bot that does not know it. The bot
   passes the frames on unchanged; a page that falls behind gets the next key frame. No device
   encodes yet: macOS and Windows come next.
+
+### Fixed
+
+- The agent builds on Windows again under `-D warnings` (an unused variable in `keep_owner`).
 
 ## [0.1.15] - 2026-12-19
 
@@ -250,7 +256,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 - The source repository is public since 2026-12-14. Docs no longer call it private; CI billing is no longer an owner step; `devicemesh-releases` stays the update source (ADR 0024, Update).
 - Telegram Mini App redesign: filter tiles, device cards with the OS and last seen time, a details sheet, Telegram bottom buttons, and a note when the page was not opened from the chat button.
 
-[Unreleased]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.15...HEAD
+[Unreleased]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.16...HEAD
+[0.1.16]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.15...v0.1.16
 [0.1.15]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.14...v0.1.15
 [0.1.14]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.13...v0.1.14
 [0.1.13]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.12...v0.1.13
