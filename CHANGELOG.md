@@ -4,6 +4,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+## [0.1.13] - 2026-12-19
+
 ### Added
 
 - Setup asks how remote desktop should work: on with no question at the screen (the default), on
@@ -204,7 +206,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 - The source repository is public since 2026-12-14. Docs no longer call it private; CI billing is no longer an owner step; `devicemesh-releases` stays the update source (ADR 0024, Update).
 - Telegram Mini App redesign: filter tiles, device cards with the OS and last seen time, a details sheet, Telegram bottom buttons, and a note when the page was not opened from the chat button.
 
-[Unreleased]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.12...HEAD
+[Unreleased]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.13...HEAD
+[0.1.13]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.12...v0.1.13
 [0.1.12]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.11...v0.1.12
 [0.1.11]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.10...v0.1.11
 [0.1.10]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.9...v0.1.10
