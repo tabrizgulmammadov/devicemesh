@@ -20,6 +20,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ### Fixed
 
+- Mini App screen on a Mac: the hint to turn on Screen Recording and Accessibility now comes only
+  when the session ended because remote desktop could not run or capture on the device. Before,
+  it came after every end, also after Deny, Stop or no answer at the device.
+
 - Mini App screen: when the page closes during H.264 video, or while nothing changes on the
   screen, the bot now ends the session at once, so the device's indicator goes too.
 
