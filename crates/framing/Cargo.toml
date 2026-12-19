@@ -10,7 +10,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-devicemesh-protocol = { version = "0.1.18", path = "../protocol" }
+devicemesh-protocol = { version = "0.1.19", path = "../protocol" }
 tokio = { version = "1.54.1", features = ["io-util"] }
 
 [dev-dependencies]

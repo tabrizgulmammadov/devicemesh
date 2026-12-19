@@ -4,6 +4,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+## [0.1.19] - 2026-12-19
+
+### Changed
+
+- Docs: `MINISIGN_KEY` stays a repository secret by the owner's decision; RELEASE_KEY.md and
+  SECURITY_AUDIT.md say why. No program changes; this release checks the release token in the
+  environment `release`.
+
 ## [0.1.18] - 2026-12-19
 
 ### Added
@@ -425,7 +433,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 - The source repository is public since 2026-12-14. Docs no longer call it private; CI billing is no longer an owner step; `devicemesh-releases` stays the update source (ADR 0024, Update).
 - Telegram Mini App redesign: filter tiles, device cards with the OS and last seen time, a details sheet, Telegram bottom buttons, and a note when the page was not opened from the chat button.
 
-[Unreleased]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.18...HEAD
+[Unreleased]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.19...HEAD
+[0.1.19]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.18...v0.1.19
 [0.1.18]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.17...v0.1.18
 [0.1.17]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.16...v0.1.17
 [0.1.16]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.15...v0.1.16
