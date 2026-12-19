@@ -55,7 +55,7 @@ Status: implemented 2026-12-13 as below, with these details:
 - A running bot reads a change started by the command at its next start: the command says to restart it.
 
 1. The owner runs `devicemesh-bot rotate-controller-key` on the controller host (local admin, like `rebind-owner`). The bot creates the new key and keeps both keys in the secret file. New pairing codes carry the new key at once.
-2. On the next connection to each authorized device, the bot sends a new envelope kind `ControllerKey`, on its own stream like `Ack`: the new public key and a proof by the new key, signed by the old key.
+2. On the next connection to each authorized device, the bot sends a new envelope kind `ControllerKey`, on its own stream like `Ack`: the new public key and a proof by the new key, signed by the old key. Since audit N5 (2026-12-19) it also carries the agent's `Hello` nonce of that connection, `issued_at` and `expires_at` (at most one minute, the clock skew of commands), all under the old key's signature, and the agent refuses a change for another session, an expired one, or one without these fields (a bot older than this change).
 3. The agent checks both signatures, writes the new `controller_key` to `config.toml` atomically, answers, and from then on accepts only the new key.
 4. The bot keeps a per-device field `controller_key` in the registry and dials each device with the key that the device has. For the switch it runs two endpoints, one per key.
 5. The bot deletes the old key when every authorized device has the new one, or when the owner runs the command with `--finish`. A device that was offline then cannot be reached and must pair again. The bot lists those devices before `--finish` acts.

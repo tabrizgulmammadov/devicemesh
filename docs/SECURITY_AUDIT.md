@@ -194,7 +194,7 @@ Fix plan:
 | N2 | protocol, agent, bot | Key bytes are not zeroed after use. Consider `zeroize`. |
 | N3 | `crates/protocol/src/sealed.rs:5`, `63`, `112` | The Ed25519 controller key also makes the X25519 key. The KDF is HMAC-SHA256 with a fixed key. This is acceptable. HKDF with a context is cleaner. |
 | N4 | `crates/protocol/src/sealed.rs` `from_mail` | Mail without the sealed marker falls back to plain armor. Remove the fallback when no old agent needs it. **Fixed (#268):** every released agent (0.1.0 on) seals; `from_mail` refuses a plain body, also a signed one. Tests `plain_mail_is_refused_even_when_signed` (bot) and the protocol test. Mail transport was already TLS only (IMAP over TLS, SMTP implicit TLS or required STARTTLS). |
-| N5 | `apps/agent/src/node.rs:295` (`controller_change`) | `ControllerKeyChange` has no expiry. Only the pinned controller can send it, so the risk is low. |
+| N5 | `apps/agent/src/node.rs:295` (`controller_change`) | `ControllerKeyChange` has no expiry. Only the pinned controller can send it, so the risk is low. **Fixed (PRNUM):** it carries the session nonce, `issued_at` and `expires_at` under the old key's signature, checked like a command (one minute, 30 s skew); a change without them is refused. Test `controller_key_change_expires_and_is_bound_to_the_session`. |
 | N6 | `Cargo.lock` | `chrono 0.4.45` (RUSTSEC-2026-0543) and `pin-utils 0.1.1` (RUSTSEC-2026-0441) are unmaintained, both through `async-imap 0.12.0`. |
 | N7 | `scripts/install/linux` unit | Add `RestrictAddressFamilies`, `SystemCallFilter=@system-service`, `ProtectKernelTunables`, `ProtectKernelModules`, `PrivateDevices`, `MemoryDenyWriteExecute`, `LockPersonality`. |
 

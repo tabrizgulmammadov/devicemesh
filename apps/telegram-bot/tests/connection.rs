@@ -1136,11 +1136,11 @@ async fn controller_key_change_is_stored_by_the_agent_and_only_the_new_key_conne
     // A key the device does not pin cannot send a change.
     let stranger = generate_signing_key().unwrap();
     assert!(
-        dial::switch_controller(&new_ep, &new, &target, &stranger)
+        dial::switch_controller(&new_ep, &new, &target, &stranger, now_ms)
             .await
             .is_err()
     );
-    dial::switch_controller(&old_ep, &old, &target, &new)
+    dial::switch_controller(&old_ep, &old, &target, &new, now_ms)
         .await
         .unwrap();
     assert_eq!(agent.controller().unwrap(), new.verifying_key());
@@ -1157,7 +1157,7 @@ async fn controller_key_change_is_stored_by_the_agent_and_only_the_new_key_conne
     assert!(uptime(old_ep.clone(), old.clone()).await.is_err());
     // A repeat with the old key is refused: the device no longer accepts it.
     assert!(
-        dial::switch_controller(&old_ep, &old, &target, &new)
+        dial::switch_controller(&old_ep, &old, &target, &new, now_ms)
             .await
             .is_err()
     );

@@ -447,7 +447,7 @@ async fn dial_one(
     if let Some(to) = d.switch_to
         && let (Some((old, ep)), Some((new, _))) = (controller(&c, &key), controller(&c, &to))
     {
-        let r = dial::switch_controller(ep, old, &d.target, new).await;
+        let r = dial::switch_controller(ep, old, &d.target, new, now_ms).await;
         if r.is_ok() {
             key = to;
         }
