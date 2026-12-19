@@ -16,6 +16,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ### Changed
 
+- Releases: a new version on `main` is signed and published only after the `ci` run of the same
+  commit passed. The release key and the release token are read only by the release jobs, through
+  the GitHub environment `release`, and the jobs that run for pull requests have read-only rights.
+  docs/RELEASE_REPOSITORY.md has a fix-forward runbook for a bad release.
+
 - Mini App: new look ("Signal"). The page follows Telegram's light or dark theme even when the
   phone's setting differs, and all text now meets WCAG AA contrast (secondary text, Approve in dark
   mode and the tonal buttons did not). The filter is a segmented control with counts; status badges

@@ -65,9 +65,11 @@ If the GitHub release step fails, the next push to `main` releases the same vers
 
 To release: raise the version in `Cargo.toml` in a pull request and merge it.
 
+A publishing run signs and publishes only after the `ci` run of a push to `main` on the same commit passed (job `ci-gate`, 2026-12-19): all three OSes, fmt, clippy, the tests and `cargo deny`. It waits up to 120 minutes for that run. If `ci` fails, nothing is signed or published and the run says so; see [Fix forward](#fix-forward). A `v*` tag must point to a commit on `main` whose `ci` run passed. The jobs: `prepare`, then `linux`, `macos`, `windows` and `ci-gate`, then `sign` (read-only rights; the release key only in a publishing run, environment `release`, [RELEASE_KEY.md](RELEASE_KEY.md)), then `publish` (write rights and `RELEASES_TOKEN`, publishing runs only). A pull request that changes the packaging runs the same jobs except `publish`, signs with a throwaway key and does not wait for `ci`.
+
 It needs the secret `RELEASES_TOKEN` in the source repository: a fine-grained token with "Contents: Read and write" on this repository only (docs/OWNER_STEPS.md, 2.5). Without it the release in the source repository is still made, and the workflow's summary warns that this repository was not updated; then use the steps below.
 
-Check: the run's summary says "Published vX.Y.Z in tabrizgulmammadov/devicemesh-releases", and the new release here lists the same files as the one in the source repository. If the copy was skipped or failed after the source release was made (no token, or an expired one), set or replace the token and re-run the `release` job of that run: it copies the files of the existing source release. A later push does not repeat it, because the tag exists.
+Check: the run's summary says "Published vX.Y.Z in tabrizgulmammadov/devicemesh-releases", and the new release here lists the same files as the one in the source repository. If the copy was skipped or failed after the source release was made (no token, or an expired one), set or replace the token and re-run the failed `publish` job of that run (Re-run failed jobs): it copies the files of the existing source release. A later push does not repeat it, because the tag exists.
 
 ## Publish a release by hand (fallback)
 
@@ -81,3 +83,23 @@ After the `release` workflow is green for `vX.Y.Z`, run the script for your OS f
 It needs `gh` signed in to your account and minisign 2 (docs/RELEASE_KEY.md).
 
 Check: the new release in this repository lists the same files. Immutable releases are on, so a published release cannot be changed; the script asks before it publishes.
+
+## Fix forward
+
+A release cannot be taken back: releases here are immutable, the agent and the bot refuse a version that is not newer than the one they run (`crates/release`), and the bot updates itself to the newest release within about 15 minutes (`auto_update`, [TELEGRAM_INTEGRATION.md](TELEGRAM_INTEGRATION.md), Bot self-update). A bad release is fixed with a newer one. Two safety nets act before that: the bot's update helper puts the old bot back when the new one does not poll Telegram within 5 minutes, and the agent's helper puts the old agent back when the new one runs no command from the bot within 10 minutes.
+
+When a release turns out bad:
+
+1. **Stop more updates where you can.** For the bot, if it still answers: set `auto_update = false` in the bot `config.toml` and restart the service, so a host that has not updated yet stays. Do not send `/update` to more devices.
+2. **Make the fix.** On `main`, a pull request that reverts the bad change or fixes it, and raises the version in `Cargo.toml` (`[workspace.package]`) above the bad one, for example 0.4.1 after a bad 0.4.0. A revert alone is not enough: without a higher version nothing is released, and no device would take it. Add a `### Fixed` line to `CHANGELOG.md` that names the bad version.
+3. **Merge and watch.** The `release` run of the merge waits for `ci` of the same commit, then publishes. Check its summary ("Published vX.Y.Z in tabrizgulmammadov/devicemesh-releases").
+4. **Bring the hosts forward.** The bot updates itself (or `/updatebot`; set `auto_update = true` again if step 1 turned it off). Devices: `/update NAME X.Y.Z`, or the "Update to X.Y.Z" button.
+5. **When the bad bot cannot update itself** (it does not answer, or its update fails): on the bot host, download `devicemesh-bot-X.Y.Z-<os>-<cpu>` of the fixed release and its `.minisig2`, check it with `minisign -V -p minisign.pub -m FILE` (README.md and [RELEASE_KEY.md](RELEASE_KEY.md) for minisign 2), and install it with the install script for the OS and the file as BINARY ([TELEGRAM_INTEGRATION.md](TELEGRAM_INTEGRATION.md), Run the bot as a service). The install scripts do not check versions, so the same way can also put the previous bot back by hand while the fix is made; do that only if the bad version did not change the bot's stored files (its CHANGELOG entry says so), because an older bot may not read a newer state file.
+6. **When a bad agent cannot update itself**: install the fixed package on the device by hand, as in [OWNER_STEPS.md](OWNER_STEPS.md) section 4, steps 1 and 2. Pairing and the identity stay.
+
+When a release run stops half-way, nothing needs a new version:
+
+- `ci-gate` failed because `ci` failed: fix `main` in a pull request that raises the version again (the failed version was never published, so the same version can also be used: its tag does not exist). If `ci` failed for a reason outside the code (a runner that never started, a network error), re-run the failed jobs of the `ci` run, and after it passes, Re-run failed jobs of the `release` run.
+- `ci-gate` timed out (no `ci` result within 120 minutes): once `ci` has finished with success, Re-run failed jobs of the `release` run.
+- `publish` failed after the GitHub release was made (copy to this repository refused, token missing or expired): fix the token, then Re-run failed jobs; it copies the existing release's files.
+- Do not merge a change to `.github/workflows/` while a release run is between `prepare` and `publish` (see Automatic publish above), or push once more after it.
