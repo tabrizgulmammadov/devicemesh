@@ -13,6 +13,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
   `--openh264 on|off` answers without the question. `sudo devicemesh-openh264 on|off` turns it on
   or off later, and removing the package removes it. Without it the screen uses pictures as before
   (ADR 0036).
+- Linux bot host: `install-bot.sh` adds a daily encrypted backup (`devicemesh-bot-backup.timer`,
+  the newest 14 copies in `/var/lib/devicemesh-bot-backup`, on once the owner makes the passphrase
+  file `/etc/devicemesh-bot/backup-passphrase`) and a check every 5 minutes
+  (`devicemesh-bot-health.timer`) that starts a failed bot or relay again, restarts a relay whose
+  `/healthz` fails twice, warns about old backups and a full disk, and can ping an outside heartbeat
+  URL. The bot unit gets memory limits for a 1 GB server (`MemoryHigh=256M`, `MemoryMax=384M`,
+  `OOMScoreAdjust=-300`). Run `install-bot.sh` once more to get them.
 
 ### Changed
 
