@@ -13,6 +13,10 @@ const M_TARGETS = 4;
 const M_VIDEO = 5;
 // Decoded frames waiting before deltas are dropped until the next key frame.
 const MAX_DECODE_QUEUE = 8;
+// A video decoder that shows no frame this long after its first key frame is given up for JPEG.
+const VIDEO_WATCH_MS = 4000;
+// No picture this long after the device connected: on a Mac, say what usually causes it.
+const NO_PICTURE_MS = 10000;
 const S_CONNECTED = 1;
 const S_ENDED = 2;
 // The device dropped input (ADR 0034): a notice, the picture stays.
@@ -347,6 +351,7 @@ function message(ctx, m) {
       haptic("error");
     } else if (code === S_CONNECTED) {
       screenStatus(scr.frames ? "" : "Connected. Waiting for the picture…", "wait");
+      noPictureWatch(scr.tk);
     } else {
       screenStatus(text || "Connecting…", "wait");
     }
@@ -420,6 +425,20 @@ function pickMonitor(value) {
   }, 3000);
 }
 
+// No picture long after the device connected: a Mac without Screen Recording for the helper
+// sends none. Say so, and keep waiting.
+function noPictureWatch(tk) {
+  clearTimeout(scr.picWatch);
+  scr.picWatch = setTimeout(() => {
+    if (scr.tk !== tk || scr.ended || scr.frames) return;
+    if (String(scr.os).toLowerCase() !== "macos") return;
+    screenStatus(
+      "No picture from the Mac yet. On the Mac, turn on devicemesh-desktop in System Settings, Privacy & Security, Screen Recording, then press Stop and open the screen again.",
+      "wait",
+    );
+  }, NO_PICTURE_MS);
+}
+
 // --- Video (ADR 0034) ---
 
 function wantsVideo() {
@@ -434,10 +453,59 @@ function closeDecoder() {
       // Closed already.
     }
   }
+  clearTimeout(scr.videoWatch);
+  scr.videoWatch = 0;
   scr.decoder = null;
   scr.videoQueue = null;
   scr.videoTs = 0;
   scr.skipToKey = false;
+}
+
+// The NAL units of Annex B data, without their start codes.
+function nalUnits(data) {
+  const starts = [];
+  for (let i = 0; i + 2 < data.length; i++) {
+    if (data[i] === 0 && data[i + 1] === 0 && data[i + 2] === 1) {
+      starts.push(i + 3);
+      i += 2;
+    }
+  }
+  return starts.map((at, n) => {
+    let end = n + 1 < starts.length ? starts[n + 1] - 3 : data.length;
+    // A four-byte start code leaves one zero byte before the next unit.
+    while (end > at && data[end - 1] === 0 && n + 1 < starts.length) end--;
+    return data.subarray(at, end);
+  });
+}
+
+// Annex B to the length-prefixed form that goes with an avcC description, without the SPS and
+// PPS, which the description carries. Safari's decoder takes only this form.
+function toAvcc(data) {
+  const units = nalUnits(data).filter((u) => u.length && (u[0] & 0x1f) !== 7 && (u[0] & 0x1f) !== 8);
+  const out = new Uint8Array(units.reduce((n, u) => n + 4 + u.length, 0));
+  const v = new DataView(out.buffer);
+  let at = 0;
+  for (const u of units) {
+    v.setUint32(at, u.length);
+    out.set(u, at + 4);
+    at += 4 + u.length;
+  }
+  return out;
+}
+
+// The avcC record (ISO 14496-15) of a key frame's SPS and PPS, or null without them.
+function avcConfig(data) {
+  const units = nalUnits(data);
+  const sps = units.find((u) => u.length > 3 && (u[0] & 0x1f) === 7);
+  const pps = units.find((u) => u.length && (u[0] & 0x1f) === 8);
+  if (!sps || !pps) return null;
+  const out = new Uint8Array(11 + sps.length + pps.length);
+  out.set([1, sps[1], sps[2], sps[3], 0xff, 0xe1, sps.length >> 8, sps.length & 0xff]);
+  out.set(sps, 8);
+  let at = 8 + sps.length;
+  out.set([1, pps.length >> 8, pps.length & 0xff], at);
+  out.set(pps, at + 3);
+  return out;
 }
 
 // The codec string of an Annex B key frame, from its SPS: "avc1.PPCCLL".
@@ -471,7 +539,9 @@ function decode(ctx, key, data) {
   }
   if (key) scr.skipToKey = false;
   try {
-    d.decode(new window.EncodedVideoChunk({ type: key ? "key" : "delta", timestamp: scr.videoTs, data }));
+    const chunk = toAvcc(data);
+    if (!chunk.length) return;
+    d.decode(new window.EncodedVideoChunk({ type: key ? "key" : "delta", timestamp: scr.videoTs, data: chunk }));
     scr.videoTs += 33333;
   } catch (_) {
     videoFailed();
@@ -487,10 +557,13 @@ function videoFrame(ctx, w, h, key, data) {
   // The first frame the page can use is a key frame with its SPS.
   if (!key) return;
   const codec = codecOf(data);
-  if (!codec) return videoFailed();
-  const config = { codec, codedWidth: w, codedHeight: h, optimizeForLatency: true };
+  const description = avcConfig(data);
+  if (!codec || !description) return videoFailed();
+  const config = { codec, description, codedWidth: w, codedHeight: h, optimizeForLatency: true };
   const decoder = new window.VideoDecoder({
     output: (frame) => {
+      clearTimeout(scr.videoWatch);
+      scr.videoWatch = 0;
       const c = canvas();
       ctx.drawImage(frame, 0, 0, c.width, c.height);
       frame.close();
@@ -501,6 +574,11 @@ function videoFrame(ctx, w, h, key, data) {
   });
   scr.decoder = decoder;
   scr.videoQueue = [[key, data]];
+  // A decoder that takes frames but shows none (or never answers) gets JPEG instead.
+  clearTimeout(scr.videoWatch);
+  scr.videoWatch = setTimeout(() => {
+    if (scr.decoder === decoder) videoFailed();
+  }, VIDEO_WATCH_MS);
   window.VideoDecoder.isConfigSupported(config)
     .then((r) => {
       if (scr.decoder !== decoder) return;
