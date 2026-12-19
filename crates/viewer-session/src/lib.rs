@@ -748,7 +748,11 @@ async fn read_body(r: &mut (impl AsyncRead + Unpin)) -> std::io::Result<Option<V
 }
 
 async fn write_body(w: &mut (impl AsyncWrite + Unpin), body: &[u8]) -> std::io::Result<()> {
-    let len = u32::try_from(body.len()).map_err(|_| std::io::Error::other("too large"))?;
+    // The same limit as the reader, so a body the other side would refuse is never sent.
+    if body.len() > MAX_DESKTOP_MESSAGE {
+        return Err(std::io::Error::other("desktop message too large"));
+    }
+    let len = body.len() as u32;
     w.write_all(&len.to_be_bytes()).await?;
     w.write_all(body).await?;
     w.flush().await
@@ -1008,5 +1012,20 @@ mod tests {
     fn links_are_checked_before_dialing() {
         assert!(parse_link("https://example.com").is_err());
         assert!(parse_link("devicemesh-view://connect?d=1").is_err());
+    }
+
+    #[tokio::test]
+    async fn bodies_over_the_limit_are_neither_written_nor_read() {
+        use tokio::io::AsyncWriteExt;
+        let (mut a, mut b) = tokio::io::duplex(64);
+        assert!(
+            write_body(&mut a, &vec![0; MAX_DESKTOP_MESSAGE + 1])
+                .await
+                .is_err()
+        );
+        a.write_all(&(MAX_DESKTOP_MESSAGE as u32 + 1).to_be_bytes())
+            .await
+            .unwrap();
+        assert!(read_body(&mut b).await.is_err());
     }
 }

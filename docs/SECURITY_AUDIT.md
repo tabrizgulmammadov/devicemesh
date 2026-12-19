@@ -250,6 +250,12 @@ fixed in code here.
 
 Unchanged from the first review: N2 (no zeroize), N4 (plain mail fallback), N5 (controller key change without expiry), and the 1 hour `initData` window (T28, accepted).
 
+### Closed after the review
+
+| ID | Severity | Where | Problem | Status |
+|----|----------|-------|---------|--------|
+| R1 | Low | `apps/agent/src/desktop.rs`, `apps/desktop-helper/src/framing.rs`, `crates/viewer-session` `write_body` | The three copies of the desktop framing differed: only the helper's writer checked `MAX_DESKTOP_MESSAGE`; the agent's and the viewer's checked only that the length fits in a `u32`. | **Fixed (PRNUM):** every writer and reader checks the same limit. Tests `a_body_over_the_limit_is_not_written` (agent, helper) and `bodies_over_the_limit_are_neither_written_nor_read` (viewer). |
+
 ### Checked, no finding
 
 - Telegram: every update and button press checks the private chat and the owner ID; `web_app_data` too; the start token is a SHA-256 hash, 10 minutes, once, cleared in the journal.

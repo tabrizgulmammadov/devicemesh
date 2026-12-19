@@ -25,6 +25,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ### Security
 
+- Remote desktop: every writer of the length-prefixed desktop bodies (agent, desktop helper and
+  viewer) now refuses a body over the 4 MiB message limit, as every reader already did. Before,
+  the agent and the viewer checked only that the length fit in 32 bits, so a bug could send a body
+  the other side drops with the whole connection.
+
 - Windows: `install-agent.ps1` no longer picks the service account from `config.toml`, which the
   agent's own virtual account may write. A compromised agent could add `remote_desktop = true` and
   become LocalSystem, with `SeTcbPrivilege`, the next time the setup ran, which the agent's own
