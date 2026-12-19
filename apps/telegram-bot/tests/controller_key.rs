@@ -1,13 +1,14 @@
 //! Controller key change in the bot (ADR 0019): start, per-device switch, finish, replay.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use devicemesh_bot::telegram::Update;
+mod common;
+
+use common::msg;
 use devicemesh_bot::*;
 use devicemesh_protocol::*;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 const NOW: u64 = 1_800_000_000_000;
-const OWNER: i64 = 111;
 
 struct T {
     paths: Paths,
@@ -50,17 +51,10 @@ impl T {
 
     fn say(&mut self, text: &str) -> Option<String> {
         self.n += 1;
-        let u: Update = serde_json::from_value(serde_json::json!({
-            "update_id": self.n,
-            "message": {
-                "message_id": 1,
-                "from": { "id": OWNER },
-                "chat": { "id": OWNER, "type": "private" },
-                "text": text,
-            }
-        }))
-        .unwrap();
-        self.bot.handle(&u, NOW).unwrap().map(|r| r.1)
+        self.bot
+            .handle(&msg(self.n, text), NOW)
+            .unwrap()
+            .map(|r| r.1)
     }
 
     /// Pair and approve one device. Returns its ID and the controller key its code carried.
