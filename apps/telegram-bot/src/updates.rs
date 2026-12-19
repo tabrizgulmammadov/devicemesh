@@ -40,9 +40,7 @@ impl Bot {
             .registry
             .get(id)
             .and_then(|d| d.agent_version.as_ref())
-            .and_then(|f| devicemesh_release::Version::parse(&f.value))
-            .zip(devicemesh_release::Version::parse(first))
-            .is_some_and(|(running, first)| running >= first)
+            .is_some_and(|f| version_at_least(&f.value, first))
     }
 
     /// The note for an update that a `Hello` now shows (ADR 0024).
@@ -95,11 +93,7 @@ impl Bot {
                 ));
                 continue;
             }
-            let update_id = self.last_update_id.unwrap_or(0);
-            self.queue_dial(update_id, u.chat_id, Op::Uptime, id, now_ms, false)?;
-            if let Some(d) = self.dials.last_mut() {
-                d.version_check = true;
-            }
+            self.queue_quiet_dial(u.chat_id, Op::Uptime, id, now_ms)?;
             self.updates.insert(
                 id,
                 PendingUpdate {
@@ -110,4 +104,11 @@ impl Bot {
         }
         Ok(notes)
     }
+}
+
+/// `true` when `running` and `first` are both X.Y.Z and `running` is `first` or later.
+pub(crate) fn version_at_least(running: &str, first: &str) -> bool {
+    devicemesh_release::Version::parse(running)
+        .zip(devicemesh_release::Version::parse(first))
+        .is_some_and(|(running, first)| running >= first)
 }

@@ -250,6 +250,23 @@ impl Bot {
         )
     }
 
+    /// Queue a dial that the bot starts itself, not a Telegram update: its record keeps the
+    /// current read position, and its answer only updates the registry ([`Dial::version_check`]).
+    pub(crate) fn queue_quiet_dial(
+        &mut self,
+        chat_id: i64,
+        op: Op,
+        id: DeviceId,
+        now_ms: u64,
+    ) -> Result<(), BotError> {
+        let update_id = self.last_update_id.unwrap_or(0);
+        self.queue_dial(update_id, chat_id, op, id, now_ms, false)?;
+        if let Some(d) = self.dials.last_mut() {
+            d.version_check = true;
+        }
+        Ok(())
+    }
+
     /// Journal the command before the dial, so a crash never sends it twice (ADR 0006).
     pub(crate) fn queue_dial(
         &mut self,

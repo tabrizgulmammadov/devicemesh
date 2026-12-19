@@ -36,6 +36,7 @@ use devicemesh_protocol::{
 };
 use devicemesh_store::Journal;
 use journal::snapshot;
+use registry::AuthState;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use text::alias;
@@ -303,7 +304,7 @@ impl Bot {
                     start = None;
                 }
                 Record::Update { update_id } => {
-                    last_update_id = Some(last_update_id.map_or(update_id, |l| l.max(update_id)));
+                    last_update_id = last_update_id.max(Some(update_id));
                 }
                 Record::CommandSent {
                     update_id,
@@ -312,7 +313,7 @@ impl Bot {
                     op,
                     ..
                 } => {
-                    last_update_id = Some(last_update_id.map_or(update_id, |l| l.max(update_id)));
+                    last_update_id = last_update_id.max(Some(update_id));
                     if op.is_power() {
                         open_power.insert(command_id, (device_id, op));
                     }
@@ -463,6 +464,11 @@ impl Bot {
     /// Buttons for the reply that [`Bot::handle`] or [`Bot::accept_pair`] just returned.
     pub fn take_keys(&mut self) -> Keys {
         std::mem::replace(&mut self.keys, Keys::App)
+    }
+
+    /// The device's authorization, or None for a device the registry does not know.
+    pub(crate) fn auth(&self, id: DeviceId) -> Option<AuthState> {
+        self.state.registry.get(id).map(|d| d.auth)
     }
 
     pub fn name(&self, id: DeviceId) -> String {
