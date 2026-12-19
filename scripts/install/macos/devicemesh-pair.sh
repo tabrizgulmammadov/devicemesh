@@ -76,7 +76,8 @@ wait_mail() {
     result="" i=0
     while [ $i -lt 45 ] && [ -z "$result" ]; do
         sleep 2
-        result=$("$@" 2>/dev/null | grep -m1 -E '^Mail (not )?sent' || true)
+        # The agent writes each log line with a millisecond time in front (ADR 0016).
+        result=$("$@" 2>/dev/null | sed -E 's/^[0-9]+ //' | grep -m1 -E '^Mail (not )?sent' || true)
         i=$((i + 1))
     done
     case $result in

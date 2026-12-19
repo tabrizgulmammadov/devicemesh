@@ -23,9 +23,17 @@
     <integer>60</integer>
     <key>Umask</key>
     <integer>63</integer>
+    <!-- The program writes its log lines to bot.log itself and moves it to bot.log.1 at 1 MiB
+         (ADR 0016): launchd would keep its own log file open and let it grow without a limit.
+         bot.stderr.log gets only what comes before that file opens, such as a crash message. -->
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>DEVICEMESH_LOG_FILE</key>
+        <string>/Library/Logs/DeviceMeshBot/bot.log</string>
+    </dict>
     <key>StandardOutPath</key>
-    <string>/Library/Logs/DeviceMeshBot/bot.log</string>
+    <string>/Library/Logs/DeviceMeshBot/bot.stderr.log</string>
     <key>StandardErrorPath</key>
-    <string>/Library/Logs/DeviceMeshBot/bot.log</string>
+    <string>/Library/Logs/DeviceMeshBot/bot.stderr.log</string>
 </dict>
 </plist>

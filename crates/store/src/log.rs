@@ -1,5 +1,7 @@
-//! Log lines of both programs (ADR 0016). They go to stderr, or in Windows service mode, where
-//! stderr is lost, to a file that is moved to `<name>.1` before it grows past a size cap.
+//! Log lines of both programs (ADR 0016). They go to stderr, or to a file that is moved to
+//! `<name>.1` before it grows past a size cap: in Windows service mode, where stderr is lost, and
+//! wherever [`LOG_FILE_ENV`] names a file (the macOS LaunchDaemons, whose own log file launchd keeps
+//! open and never caps).
 
 use std::fs::{File, OpenOptions};
 use std::io::Write;
@@ -9,6 +11,24 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Size cap of the service log. With the one old file, the log uses at most twice this.
 pub const MAX_LOG_BYTES: u64 = 1024 * 1024;
+
+/// The environment variable that names a log file for [`to_file_from_env`]. The macOS
+/// LaunchDaemons of the agent and the bot set it (scripts/install/macos).
+pub const LOG_FILE_ENV: &str = "DEVICEMESH_LOG_FILE";
+
+/// The log file that a value of [`LOG_FILE_ENV`] names: none when it is unset or empty.
+pub fn log_file(value: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    value.filter(|v| !v.is_empty()).map(PathBuf::from)
+}
+
+/// Send all later log lines to the file that [`LOG_FILE_ENV`] names, capped at [`MAX_LOG_BYTES`].
+/// Without the variable nothing changes and the lines stay on stderr.
+pub fn to_file_from_env() -> std::io::Result<()> {
+    match log_file(std::env::var_os(LOG_FILE_ENV)) {
+        Some(path) => to_file(path, MAX_LOG_BYTES),
+        None => Ok(()),
+    }
+}
 
 struct Sink {
     path: PathBuf,
@@ -81,4 +101,19 @@ macro_rules! log_line {
     ($($arg:tt)*) => {
         $crate::log::write(format_args!($($arg)*))
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_log_file_comes_from_a_set_and_non_empty_variable_only() {
+        assert_eq!(log_file(None), None);
+        assert_eq!(log_file(Some("".into())), None);
+        assert_eq!(
+            log_file(Some("/Library/Logs/DeviceMesh/agent.log".into())),
+            Some(PathBuf::from("/Library/Logs/DeviceMesh/agent.log"))
+        );
+    }
 }
