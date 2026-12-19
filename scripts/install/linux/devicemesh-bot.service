@@ -17,6 +17,28 @@ ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
 CapabilityBoundingSet=
+# More sandboxing (systemd.exec(5)). The bot needs only its state folder, outgoing TCP and UDP
+# (Telegram, mail, iroh), loopback listeners, netlink (iroh watches the network interfaces) and the
+# system bus, through which /usr/bin/systemctl starts the update helper (ADR 0024).
+# Not set: ProtectProc= and PrivateUsers=, which hide PID 1, so systemctl may take the service for
+# a chroot and skip the start of the update helper.
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+# A call outside the filter fails with EPERM instead of killing the bot.
+SystemCallErrorNumber=EPERM
 
 [Install]
 WantedBy=multi-user.target

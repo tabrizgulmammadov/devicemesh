@@ -4,6 +4,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+### Changed
+
+- Linux bot service: `devicemesh-bot.service` adds more systemd sandboxing (no devices, no kernel
+  or clock changes, only the address families and system calls a network service needs; systemd's
+  exposure score goes from 6.1 to 2.0). A running bot gets it when `install-bot.sh` runs again; the
+  bot's self-update changes only the program, not the unit. The bot-service workflow now checks that
+  the bot account can still start its update helper through polkit from inside this sandbox, and
+  nothing else.
+
 ## [0.1.17] - 2026-12-19
 
 ### Added

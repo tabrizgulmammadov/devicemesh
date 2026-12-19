@@ -26,6 +26,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch, 2026-12-14
       - run: cargo build --locked -p devicemesh-bot
+      # The update helper starts through polkit (ADR 0024), as on an Ubuntu server.
+      - name: polkit
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends polkitd
       - name: Install test
         run: |
           set -x
@@ -45,6 +50,25 @@ jobs:
           test -z "$(sudo find $d ! -user devicemesh-bot)"
           if sudo journalctl -u devicemesh-bot --no-pager | grep -e "$TOKEN" -e "$MAIL_PASSWORD"; then exit 1; fi
           sudo journalctl -u devicemesh-bot --no-pager | grep -q 'deleteWebhook: Unauthorized'
+          # The bot account starts its update helper from inside the bot's sandbox, with the command of
+          # selfupdate.rs: the unit's own sandbox options in a transient unit, then systemctl through polkit.
+          # Without a request the helper writes a failed result, which shows that it ran.
+          props=()
+          while IFS= read -r line; do props+=(-p "$line"); done < <(sed -n '/^\[Service\]/,/^\[/{
+            /^\(User\|Group\|UMask\|NoNewPrivileges\|Protect\|Private\|Restrict\|Lock\|Memory\|SystemCall\|CapabilityBoundingSet\)/p
+          }' /etc/systemd/system/devicemesh-bot.service)
+          test "${#props[@]}" -ge 40
+          as_bot() { sudo systemd-run --wait --pipe --quiet "${props[@]}" "$@"; }
+          as_bot /usr/bin/systemctl start --no-block devicemesh-bot-update.service
+          r=/var/lib/devicemesh-bot-update/result
+          for _ in $(seq 30); do sudo test -s $r && break; sleep 1; done
+          sudo cat $r
+          sudo grep -q '^failed - ' $r
+          # polkit lets the bot account start that one unit, nothing else.
+          if as_bot /usr/bin/systemctl stop devicemesh-bot.service; then exit 1; fi
+          systemctl is-active devicemesh-bot
+          sudo rm $r
+          systemd-analyze security devicemesh-bot.service | tail -n 1 >> "$GITHUB_STEP_SUMMARY"
           # Run again without BINARY (after rebind-owner as root), then remove: the data stays.
           sudo touch "$d/root-written"
           sudo sh $s </dev/null
