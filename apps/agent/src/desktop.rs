@@ -111,8 +111,21 @@ fn has_target(targets: &[Target], session: u32, monitor: u32) -> bool {
         .any(|t| t.session == session && t.monitors.iter().any(|m| m.id == monitor))
 }
 
+/// Largest first body of a connection that is not checked yet: a viewer's `Hello` (17 bytes) or
+/// a helper's `Hello` or `Stream` (two names of at most `MAX_NAME` bytes). Anyone may open such a
+/// connection, so its first body must not make the agent hold [`MAX_DESKTOP_MESSAGE`] bytes.
+pub const MAX_FIRST_BODY: usize = 4096;
+
 /// Read one length-prefixed body. `None` at a clean end of the stream.
 pub async fn read_body(r: &mut (impl AsyncRead + Unpin)) -> std::io::Result<Option<Vec<u8>>> {
+    read_body_max(r, MAX_DESKTOP_MESSAGE).await
+}
+
+/// [`read_body`] with a smaller limit, for the first body of an unchecked connection.
+pub async fn read_body_max(
+    r: &mut (impl AsyncRead + Unpin),
+    max: usize,
+) -> std::io::Result<Option<Vec<u8>>> {
     let mut len = [0u8; 4];
     match r.read_exact(&mut len).await {
         Ok(_) => {}
@@ -120,7 +133,7 @@ pub async fn read_body(r: &mut (impl AsyncRead + Unpin)) -> std::io::Result<Opti
         Err(e) => return Err(e),
     }
     let len = u32::from_be_bytes(len) as usize;
-    if len > MAX_DESKTOP_MESSAGE {
+    if len > max.min(MAX_DESKTOP_MESSAGE) {
         return Err(std::io::Error::other("desktop message too large"));
     }
     let mut body = vec![0; len];
@@ -289,7 +302,9 @@ impl Desktop {
         S: AsyncWrite + Unpin,
         R: AsyncRead + Unpin,
     {
-        let hello = tokio::time::timeout(HELLO_WAIT, read_body(&mut from_viewer)).await;
+        // Any key may connect: the grant is checked only after the `Hello`.
+        let hello =
+            tokio::time::timeout(HELLO_WAIT, read_body_max(&mut from_viewer, MAX_FIRST_BODY)).await;
         let session_id = match hello {
             Ok(Ok(Some(body))) => match ToAgent::decode(&body) {
                 Ok(ToAgent::Hello { session_id }) => session_id,
@@ -1365,6 +1380,44 @@ mod tests {
             .await
             .unwrap();
         assert!(read_body(&mut b).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_first_body_over_its_small_limit_is_refused_before_reading() {
+        let (mut a, mut b) = duplex(64);
+        a.write_all(&(MAX_FIRST_BODY as u32 + 1).to_be_bytes())
+            .await
+            .unwrap();
+        assert!(read_body_max(&mut b, MAX_FIRST_BODY).await.is_err());
+        let (mut a, mut b) = duplex(64);
+        write_body(&mut a, &[7; 17]).await.unwrap();
+        assert_eq!(
+            read_body_max(&mut b, MAX_FIRST_BODY).await.unwrap(),
+            Some(vec![7; 17])
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unchecked_viewer_with_a_large_hello_gets_nothing() {
+        let desktop = Desktop::new(true, None);
+        let (viewer_end, agent_end) = duplex(64);
+        let (from_viewer, to_viewer) = tokio::io::split(agent_end);
+        let (mut v_read, mut v_write) = tokio::io::split(viewer_end);
+        v_write
+            .write_all(&(MAX_FIRST_BODY as u32 + 1).to_be_bytes())
+            .await
+            .unwrap();
+        // Refused at the length, not after waiting HELLO_WAIT for 4 KiB that never come.
+        let out = tokio::time::timeout(
+            Duration::from_secs(2),
+            desktop.session(ViewerKey([9; 32]), to_viewer, from_viewer, || 0),
+        )
+        .await
+        .expect("refused at once");
+        assert_eq!(out, Err("no Hello from the viewer".into()));
+        let mut rest = Vec::new();
+        v_read.read_to_end(&mut rest).await.unwrap();
+        assert!(rest.is_empty());
     }
 
     #[tokio::test]
