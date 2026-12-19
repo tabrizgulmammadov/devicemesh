@@ -6,6 +6,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ### Security
 
+- Windows: `install-agent.ps1` no longer picks the service account from `config.toml`, which the
+  agent's own virtual account may write. A compromised agent could add `remote_desktop = true` and
+  become LocalSystem, with `SeTcbPrivilege`, the next time the setup ran, which the agent's own
+  update does. The account now comes from the new `-RemoteDesktop on|off` parameter, which
+  `devicemesh-remote-desktop.ps1` and a pairing that turns remote desktop on pass; without it the
+  service keeps the account it has. `devicemesh-pair.ps1` reads `remote_desktop` only right after it
+  paired the device in the same run.
+
 - Update helpers (agent and bot): the helper, which runs as root or SYSTEM, no longer deletes the
   `request` file in the service's own update folder after it read it. That folder belongs to the
   agent or bot account, which could put a link or, on Windows, a junction there and so have a
@@ -20,8 +28,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
   root. Like `install-bot.sh` since T27, it gives the service user only root-owned folders and
   single-link files, so a hard link that a compromised agent account made to a system file (for
   example `/etc/sudoers` on macOS, which has no `protected_hardlinks`) is not handed to it.
-
-### Security
 
 - Live Mini App endpoint: screen requests (`screenstream`, `screeninput`, `screenstop`) now need
   `initData` of the bound owner, as threat T35 says. Before, any Telegram account that opened the

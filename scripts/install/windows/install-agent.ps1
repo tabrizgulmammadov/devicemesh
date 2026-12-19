@@ -5,10 +5,12 @@
 # -Binary is optional when devicemesh-agent.exe is already in place (the setup .exe puts it there, ADR 0017).
 # -NoPair registers the service and starts it only if the device is already paired (used by the setup .exe).
 # -Uninstall removes the service and its user right. It keeps the data directory (the device identity).
-# Remote desktop (ADR 0027): with remote_desktop = true in <data>\config.toml the service runs as LocalSystem,
-# because only LocalSystem can start the desktop helper in each session. Otherwise it runs as the virtual account
-# NT SERVICE\DeviceMeshAgent (ADR 0016). After you change that line, run this script again
-# (devicemesh-remote-desktop.ps1 on|off changes the line and runs it).
+# Remote desktop (ADR 0027): with -RemoteDesktop on the service runs as LocalSystem, because only LocalSystem can
+# start the desktop helper in each session; with -RemoteDesktop off it runs as the virtual account
+# NT SERVICE\DeviceMeshAgent (ADR 0016). devicemesh-remote-desktop.ps1 on|off sets remote_desktop in
+# <data>\config.toml and runs this script with -RemoteDesktop; pairing does the same when it turns remote desktop on.
+# Without -RemoteDesktop the service keeps the account it has (a new service: the virtual account). The script does
+# not take the account from config.toml: the agent's own account may change that file (security audit S4).
 # devicemesh-desktop.exe next to -Binary is copied too.
 # Safe to run again: each step converges to the same end state.
 param(
@@ -17,7 +19,9 @@ param(
     [string]$Mail,
     [string]$Smtp,
     [switch]$NoPair,
-    [switch]$Uninstall
+    [switch]$Uninstall,
+    [ValidateSet("on", "off")]
+    [string]$RemoteDesktop
 )
 $ErrorActionPreference = "Stop"
 # A silent setup shows no details, so the first error also goes to %TEMP%\devicemesh-install.log.
@@ -128,17 +132,18 @@ if ($Binary) {
 # Remote desktop needs LocalSystem (ADR 0027): spawn_in_session needs SeTcbPrivilege, SeAssignPrimaryTokenPrivilege
 # and SeIncreaseQuotaPrivilege, and the helper pipe admits LocalSystem only. Required privileges keep the token
 # to the listed ones, also for LocalSystem. Without remote desktop the virtual account keeps least privilege.
-$config = Join-Path $DataDir "config.toml"
-$remoteDesktop = (Test-Path $config) -and
-    [bool](Select-String -CaseSensitive -Path $config -Pattern '^\s*remote_desktop\s*=\s*true\s*(#.*)?$')
+# The choice comes from the administrator (-RemoteDesktop) or stays as it is. Not from config.toml: the virtual
+# account may write that file, and the setup that an update runs calls this script, so a line written by a
+# compromised agent would make it LocalSystem at the next update (security audit S4).
+$before = if ($existing) { (Get-CimInstance Win32_Service -Filter "Name='$Name'").StartName }
+$asSystem = if ($RemoteDesktop) { $RemoteDesktop -eq "on" } else { $before -eq "LocalSystem" }
 $privileges = "SeShutdownPrivilege/SeChangeNotifyPrivilege"
-if ($remoteDesktop) {
+if ($asSystem) {
     $Account = "LocalSystem"
     $privileges += "/SeTcbPrivilege/SeAssignPrimaryTokenPrivilege/SeIncreaseQuotaPrivilege"
 } else {
     $Account = "NT SERVICE\$Name"
 }
-$before = if ($existing) { (Get-CimInstance Win32_Service -Filter "Name='$Name'").StartName }
 
 $paired = Test-Path (Join-Path $DataDir "secret")
 # Before pairing the service does not start at boot; devicemesh-pair.ps1 sets start=auto (ADR 0017).
@@ -154,7 +159,7 @@ if ($existing) {
 Invoke-Native sc.exe @("description", $Name, "DeviceMesh agent: answers signed commands of the owner's controller.") | Out-Null
 Invoke-Native sc.exe @("sidtype", $Name, "unrestricted") | Out-Null
 Invoke-Native sc.exe @("privs", $Name, $privileges) | Out-Null
-Write-Host "$Name runs as $Account (remote desktop $(if ($remoteDesktop) { 'on' } else { 'off' }))."
+Write-Host "$Name runs as $Account (remote desktop $(if ($asSystem) { 'on' } else { 'off' }))."
 # Restart twice after a crash, then no action (the SCM repeats the last action); reset the count after one day.
 Invoke-Native sc.exe @("failure", $Name, "reset=", "86400", "actions=", "restart/60000/restart/60000//1000") | Out-Null
 

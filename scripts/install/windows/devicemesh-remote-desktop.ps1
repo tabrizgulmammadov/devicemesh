@@ -3,8 +3,9 @@
 #   powershell -ExecutionPolicy Bypass -File "C:\Program Files\DeviceMesh\devicemesh-remote-desktop.ps1" on [-Consent ask|allow]
 #   powershell -ExecutionPolicy Bypass -File "C:\Program Files\DeviceMesh\devicemesh-remote-desktop.ps1" off
 # It sets remote_desktop (and remote_desktop_consent with -Consent) in the agent's config.toml and keeps every
-# other line; the file keeps the data folder's ACL. Before pairing it writes only these lines; pairing keeps them. Then it runs install-agent.ps1 -NoPair,
-# which runs the service as LocalSystem with remote desktop on and as NT SERVICE\DeviceMeshAgent with it off.
+# other line; the file keeps the data folder's ACL. Before pairing it writes only these lines; pairing keeps them. Then it runs
+# install-agent.ps1 -NoPair -RemoteDesktop on|off, which runs the service as LocalSystem with remote desktop on and as
+# NT SERVICE\DeviceMeshAgent with it off.
 # "ask" (the default) asks the person at the screen before each session; "allow" does not.
 # The setup .exe runs "on" for its "Allow remote desktop" option (/REMOTEDESKTOP=1 in silent mode).
 param(
@@ -87,11 +88,12 @@ if ($changed) {
     Write-Host "Remote desktop is already $State$(if ($Consent) { " (consent $Consent)" }); nothing changed."
 }
 
-# install-agent.ps1 sets the service account from config.toml and restarts a running service when the
-# account changes. A running agent reads config.toml only at start, so restart it for any other change.
+# install-agent.ps1 sets the service account from -RemoteDesktop (never from config.toml, which the agent's account
+# may change) and restarts a running service when the account changes. A running agent reads config.toml only at
+# start, so restart it for any other change.
 $service = Get-CimInstance Win32_Service -Filter "Name='$Name'"
 & "$env:WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass `
-    -File (Join-Path $PSScriptRoot "install-agent.ps1") -NoPair
+    -File (Join-Path $PSScriptRoot "install-agent.ps1") -NoPair -RemoteDesktop $State
 if ($LASTEXITCODE -ne 0) { throw "install-agent.ps1 -NoPair failed ($LASTEXITCODE). Run this script again." }
 $after = Get-CimInstance Win32_Service -Filter "Name='$Name'"
 if ($changed -and $service.State -eq "Running" -and $after.StartName -eq $service.StartName) {
