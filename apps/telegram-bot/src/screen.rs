@@ -18,7 +18,7 @@ use devicemesh_protocol::{
     key_to_text,
 };
 use devicemesh_viewer_session::{
-    Area, Ended, Session, Status, VideoFrame, View, monitor_label, target_label,
+    Area, Ended, Limits, Session, Status, VideoFrame, View, monitor_label, target_label,
 };
 use hyper::body::Bytes;
 use tokio::sync::{mpsc, watch};
@@ -136,7 +136,13 @@ impl WebScreen {
             return;
         }
         let tx = self.changed.clone();
-        let session = Arc::new(Session::start(&self.rt, &self.key, link, move || bump(&tx)));
+        let session = Arc::new(Session::start_with(
+            &self.rt,
+            &self.key,
+            link,
+            Limits::WEB,
+            move || bump(&tx),
+        ));
         if knows_video {
             // Width 0 keeps tiles; either way this viewer reads `Video` and `InputBlocked`.
             session.ask_video(inner.video_width);
