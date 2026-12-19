@@ -51,6 +51,7 @@ This session cannot change repository settings: the proxy answered `Repository s
 
 - One agent package per OS and CPU, as built by the release workflow (ADR 0017).
 - From the first release after 0.1.1, the bot program alone for each OS and CPU (ADR 0029): `devicemesh-bot-<ver>-linux-x86_64`, `devicemesh-bot-<ver>-linux-arm64`, `devicemesh-bot-<ver>-macos-arm64`, `devicemesh-bot-<ver>-macos-x86_64`, `devicemesh-bot-<ver>-windows-x86_64.exe`. The names are defined in `crates/release` (`Kind::BotLinux`, `Kind::BotMacos`, `Kind::BotWindows`).
+- From the first release after 2026-12-19, a CycloneDX 1.5 SBOM per program: `devicemesh-agent-<ver>.cdx.json`, `devicemesh-desktop-<ver>.cdx.json` (also the Wayland helper), `devicemesh-view-<ver>.cdx.json`, `devicemesh-bot-<ver>.cdx.json`. Each lists the Rust crates of that program for every OS, from `cargo-cyclonedx` (docs/DEPENDENCIES.md). They are signed and in `SHA256SUMS` like the other files.
 - A signature for each file and for `SHA256SUMS`: `<file>.minisig2` with a minisign 2 key (SLH-DSA, the default of `minisign -G`) or `<file>.minisig` with an Ed25519 key (`minisign -G -E`). The agent tries both names.
 - The trusted comment of each signature holds the file name (minisign default). The name holds the version and the target, so a file cannot be passed off as another (ADR 0024).
 - Nothing unsigned. No source code.

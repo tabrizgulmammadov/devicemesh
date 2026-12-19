@@ -13,6 +13,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
   `--openh264 on|off` answers without the question. `sudo devicemesh-openh264 on|off` turns it on
   or off later, and removing the package removes it. Without it the screen uses pictures as before
   (ADR 0036).
+- Releases: a CycloneDX SBOM per program (`devicemesh-agent-X.Y.Z.cdx.json`,
+  `devicemesh-desktop-…`, `devicemesh-view-…`, `devicemesh-bot-…`), signed and published with the
+  packages, listing the Rust crates of each program for every OS.
 
 ### Changed
 
