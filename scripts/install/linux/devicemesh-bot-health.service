@@ -5,6 +5,8 @@
 [Unit]
 Description=DeviceMesh bot host check
 After=devicemesh-bot.service
+# A check may run often (by hand, after a fix); systemd must never refuse it as starting too often.
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot

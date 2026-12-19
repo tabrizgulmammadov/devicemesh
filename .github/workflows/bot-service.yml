@@ -92,9 +92,15 @@ jobs:
           test "$(sudo stat -c %a:%U /etc/devicemesh-bot)" = 700:root
           health() { sudo systemctl start devicemesh-bot-health.service; }
           log() { sudo journalctl -u "$1" --no-pager -o cat; }
+          # journald may take a moment to store a line; on failure, show the whole log.
+          logged() {
+            for _ in $(seq 20); do log devicemesh-bot-health | grep -q "$1" && return 0; sleep 0.5; done
+            log devicemesh-bot-health
+            return 1
+          }
           # All good: the bot runs, no relay, backups off.
           health
-          log devicemesh-bot-health | grep -q 'All checks passed'
+          logged 'All checks passed'
           # Backups stay off without the passphrase file: the service is skipped, nothing is written.
           sudo systemctl start devicemesh-bot-backup.service
           if sudo test -n "$(sudo ls -A $b 2>/dev/null)"; then exit 1; fi
@@ -134,12 +140,12 @@ jobs:
           sudo systemctl daemon-reload
           if health; then exit 1; fi
           systemctl is-active devicemesh-bot
-          log devicemesh-bot-health | grep -q 'devicemesh-bot had failed'
+          logged 'devicemesh-bot had failed'
           # A bot stopped by hand stays stopped, with a warning only.
           sudo systemctl stop devicemesh-bot
           health
           test "$(systemctl is-active devicemesh-bot || true)" = inactive
-          log devicemesh-bot-health | grep -q 'enabled but stopped; left stopped'
+          logged 'enabled but stopped; left stopped'
           sudo systemctl start devicemesh-bot
           # A relay on this host (a stand-in that serves /healthz on port 80): read each time,
           # restarted after two failed reads in a row.
@@ -156,7 +162,7 @@ jobs:
           health
           test "$(systemctl show -p MainPID --value iroh-relay)" = "$pid"
           if health; then exit 1; fi
-          log devicemesh-bot-health | grep -q 'failed 2 times in a row'
+          logged 'failed 2 times in a row'
           test "$(systemctl show -p MainPID --value iroh-relay)" != "$pid"
           systemctl is-active iroh-relay
           sudo systemctl stop iroh-relay
