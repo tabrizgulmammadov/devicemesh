@@ -78,6 +78,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_body_over_the_limit_is_not_written() {
+        let (mut a, b) = tokio::io::duplex(64);
+        let mut bodies = Bodies::new(b);
+        assert!(
+            write_body(&mut a, &vec![0; MAX_DESKTOP_MESSAGE + 1])
+                .await
+                .is_err()
+        );
+        drop(a);
+        assert_eq!(bodies.next().await.unwrap(), None);
+    }
+
+    #[tokio::test]
     async fn a_too_large_length_and_a_cut_body_are_errors() {
         let (mut a, b) = tokio::io::duplex(64);
         let mut bodies = Bodies::new(b);

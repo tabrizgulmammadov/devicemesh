@@ -183,7 +183,11 @@ impl<R: AsyncRead + Unpin> Bodies<R> {
 }
 
 pub async fn write_body(w: &mut (impl AsyncWrite + Unpin), body: &[u8]) -> std::io::Result<()> {
-    let len = u32::try_from(body.len()).map_err(|_| std::io::Error::other("too large"))?;
+    // The same limit as the reader, so a body the other side would refuse is never sent.
+    if body.len() > MAX_DESKTOP_MESSAGE {
+        return Err(std::io::Error::other("desktop message too large"));
+    }
+    let len = body.len() as u32;
     w.write_all(&len.to_be_bytes()).await?;
     w.write_all(body).await?;
     w.flush().await
@@ -1420,6 +1424,16 @@ mod tests {
         write_body(&mut h, &[0x02, 0]).await.unwrap();
         assert_eq!(v.next().await, Some(ToViewer::End(EndReason::HelperGone)));
         task.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_body_over_the_limit_is_not_written() {
+        let (mut a, mut b) = duplex(64);
+        let big = vec![0u8; MAX_DESKTOP_MESSAGE + 1];
+        assert!(write_body(&mut a, &big).await.is_err());
+        // Nothing went out, so the reader sees a clean end.
+        drop(a);
+        assert_eq!(read_body(&mut b).await.unwrap(), None);
     }
 
     #[tokio::test]
