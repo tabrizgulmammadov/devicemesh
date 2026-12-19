@@ -16,8 +16,14 @@ const API = (() => {
   const api = new URLSearchParams(location.search).get("api");
   return api && /^https:\/\/[a-z0-9-]{1,63}\.[a-z0-9-]{1,63}\.ts\.net(:(443|8443|10000))?$/.test(api) ? api : null;
 })();
-// Live works from every launch that has initData: the menu button, a link, the keyboard button too.
-const live = Boolean(API && inTelegram && tg.initData);
+// ADR 0035: the page key from the address that the bot gave its menu button. The bot serves
+// this page itself in live mode and answers only requests that carry the key.
+const PAGE_KEY = (() => {
+  const k = new URLSearchParams(location.search).get("k");
+  return k && /^[0-9a-f]{64}$/.test(k) ? k : "";
+})();
+// Live works only in the page that the bot serves (it has the key) with initData: the menu button.
+const live = Boolean(API && PAGE_KEY && inTelegram && tg.initData);
 const canAct = canSend || live;
 
 // Telegram's theme can be dark while the system is light, so the page follows
@@ -606,7 +612,7 @@ async function post(op, dev, ver, extra) {
     method: "POST",
     // text/plain keeps this a simple request: no preflight.
     headers: { "Content-Type": "text/plain" },
-    body: JSON.stringify({ init_data: tg.initData, action: action(op, dev, ver, extra) }),
+    body: JSON.stringify({ init_data: tg.initData, key: PAGE_KEY, action: action(op, dev, ver, extra) }),
     cache: "no-store",
     credentials: "omit",
   });
@@ -862,7 +868,7 @@ if (live) {
 }
 
 check("launch", canSend ? "keyboard button" : inTelegram ? "other (sendData off)" : "outside Telegram");
-check("live link", live ? API : API ? "set, but no initData" : "off");
+check("live link", live ? API : API && !PAGE_KEY ? "set, but not the bot's own page" : API ? "set, but no initData" : "off");
 check("snapshot", snap ? `${snap.d.length} devices, ${read.raw.length} chars` : `missing: ${read.error}`);
 check("page URL length", String(location.href.length));
 check("WebApp version", tg ? tg.version : "no Telegram bridge");

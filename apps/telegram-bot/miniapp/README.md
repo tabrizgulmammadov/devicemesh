@@ -11,7 +11,7 @@ The page is a static user interface of the owner's own `devicemesh-bot`. It show
 ## Two modes
 
 - **Chat button (default).** Open the page with the **Open DeviceMesh** button under the message field of the bot chat. Only this launch can send actions back to the bot (Telegram `sendData`). The page closes after each action, and the answer comes in the chat.
-- **Live (optional, ADR 0021).** The owner publishes the bot's local endpoint with Tailscale Funnel and sets `api_listen` and `api_url` in the bot `config.toml`. The bot then adds `?api=https://NAME.TAILNET.ts.net` to the page address and sets the chat menu button. The page works from every launch, stays open, and shows the answers. The bot checks the Telegram `initData` signature of each request and acts only for the owner.
+- **Live (optional, ADR 0021, ADR 0035).** The owner publishes the bot's local endpoint with Tailscale Funnel and sets `api_listen` and `api_url` in the bot `config.toml`. The bot then serves these same files itself, from the program, at `https://NAME.TAILNET.ts.net/app/`, and points the chat menu button there, with `?api=` and a page key `k=` in the address. That page stays open and shows the answers. The bot answers only requests from its own origin that carry the page key, checks the Telegram `initData` signature of each request and acts only for the owner. This GitHub Pages copy cannot act in live mode: it stays the page that the chat list's Open button shows.
 
 ## What the page does not do
 

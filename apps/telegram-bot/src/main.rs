@@ -55,26 +55,22 @@ fn now_ms() -> u64 {
 /// The buttons for a reply. Each reply carries a fresh Mini App button, so its snapshot
 /// is never older than the last reply.
 fn buttons(config: &Config, bot: &Bot, keys: &Keys) -> Option<serde_json::Value> {
-    if config.miniapp_url.is_some() && config.api_url.is_some() {
+    if bot.live_page.is_some() {
         return Some(telegram::live_markup(keys));
     }
     let url = config
         .miniapp_url
         .as_deref()
-        .map(|base| bot.app_url(&live::app_base(base, config.api_url.as_deref()), now_ms()));
+        .map(|base| bot.app_url(base, now_ms()));
     telegram::markup(keys, url.as_deref())
 }
 
 /// The owner's chat menu button and command list (ADR 0030): with a Mini App page the chat
-/// shows only the page: from the menu button in live mode, from the keyboard button otherwise.
-/// Without a page, the command list.
-async fn set_menu(tg: &Telegram, config: &Config, owner: i64) {
-    let live = config
-        .miniapp_url
-        .as_deref()
-        .filter(|_| config.api_url.is_some())
-        .map(|base| live::app_base(base, config.api_url.as_deref()));
-    let (button, commands) = telegram::chat_menu(config.miniapp_url.is_some(), live.as_deref());
+/// shows only the page: from the menu button in live mode, the page that the bot serves itself
+/// (ADR 0035), from the keyboard button otherwise. Without a page, the command list.
+async fn set_menu(tg: &Telegram, config: &Config, bot: &Bot, owner: i64) {
+    let (button, commands) =
+        telegram::chat_menu(config.miniapp_url.is_some(), bot.live_page.as_deref());
     if let Err(e) = tg.set_chat_menu_button(owner, button).await {
         devicemesh_store::log_line!("{e}; the chat menu button is not set");
     }
@@ -693,7 +689,7 @@ async fn handle_update(
         devicemesh_store::log_line!(
             "Owner bound: Telegram user ID {id}. If the bot did not answer you, run `rebind-owner`."
         );
-        set_menu(tg, config, id).await;
+        set_menu(tg, config, bot, id).await;
         // Tell the old owner, so a leaked link cannot take the bot without a sign (audit L6).
         // A private chat ID is the user ID (ADR 0009).
         if let Some(old) = owner {
@@ -729,13 +725,16 @@ async fn start_live(
     live_owner: &Arc<live::Owner>,
     api_tx: &tokio::sync::mpsc::Sender<live::Call>,
 ) -> Result<Option<Arc<WebScreen>>, Box<dyn std::error::Error>> {
-    let (Some(addr), Some(base)) = (config.api_listen, config.miniapp_url.as_deref()) else {
+    let (Some(addr), Some(api_url)) = (config.api_listen, config.api_url.as_deref()) else {
         return Ok(None);
     };
     let listener = live::bind(addr)
         .await
         .map_err(|e| format!("Mini App endpoint on {addr}: {e}"))?;
-    let origin = live::origin_of(base).ok_or("miniapp_url has no origin")?;
+    // The bot serves the page itself, so the endpoint's own origin is the only one allowed to
+    // call it (ADR 0035). The page at miniapp_url stays the chat list's signpost.
+    let origin = live::origin_of(api_url).ok_or("api_url has no origin")?;
+    bot.live_page = Some(live::page_url(api_url, &live::page_key(&secret.bot_token)));
     // The screen in the Mini App (ADR 0031): the bot is the viewer, with a key in memory only.
     let screen = WebScreen::new(tokio::runtime::Handle::current())?;
     bot.web_viewer = Some(screen.viewer_key());
@@ -813,7 +812,7 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
         devicemesh_store::log_line!("Relay access check on http://{addr}{}.", relay_access::PATH);
     }
     if let Some(owner) = bot.owner_user {
-        set_menu(&tg, &config, owner).await;
+        set_menu(&tg, &config, &bot, owner).await;
     }
     let mut mail_tick = tokio::time::interval(MAIL_POLL);
     let new_mail = Arc::new(Notify::new());

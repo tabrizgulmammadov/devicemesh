@@ -189,6 +189,45 @@ fn the_owner_gets_a_fresh_list_and_a_pairing_code_from_the_live_page() {
     assert!(matches!(bot.take_keys(), Keys::Copy(_)));
 }
 
+/// ADR 0035: in live mode page data from a keyboard button (another copy of the page) does
+/// nothing; only the bot's own page acts, through the endpoint.
+#[test]
+fn page_data_from_a_keyboard_button_does_nothing_in_live_mode() {
+    let mut bot = bot_with_owner();
+    bot.live_page = Some(live::page_url(
+        "https://home.tail1.ts.net",
+        &live::page_key(TOKEN),
+    ));
+    let update: telegram::Update = serde_json::from_value(serde_json::json!({
+        "update_id": 2,
+        "message": {
+            "message_id": 2,
+            "from": { "id": OWNER },
+            "chat": { "id": OWNER, "type": "private" },
+            "web_app_data": { "data": r#"{"v":2,"op":"pair"}"#, "button_text": "Open DeviceMesh" }
+        }
+    }))
+    .unwrap();
+    let (chat, text) = bot.handle(&update, NOW).unwrap().unwrap();
+    assert_eq!(chat, OWNER);
+    assert_eq!(text, LIVE_ONLY);
+    // No pairing code was opened.
+    assert!(!matches!(bot.take_keys(), Keys::Copy(_)));
+}
+
+/// ADR 0035: the menu button opens the page that the bot serves, with its key.
+#[test]
+fn the_live_menu_button_opens_the_bots_own_page() {
+    use devicemesh_bot::telegram::{MenuButton, chat_menu};
+    let page = live::page_url("https://home.tail1.ts.net", &live::page_key(TOKEN));
+    assert!(page.starts_with("https://home.tail1.ts.net/app/?api=https://home.tail1.ts.net&k="));
+    assert!(!page.contains("github.io"));
+    assert_eq!(
+        chat_menu(true, Some(&page)),
+        (MenuButton::App(&page), false)
+    );
+}
+
 #[test]
 fn another_telegram_user_and_a_bad_signature_are_refused() {
     let mut bot = bot_with_owner();
@@ -206,7 +245,10 @@ fn another_telegram_user_and_a_bad_signature_are_refused() {
     ));
 }
 
-const ORIGIN: &str = "https://owner.github.io";
+/// The endpoint's own origin (`api_url`): the bot serves the page there (ADR 0035).
+const ORIGIN: &str = "https://home.tail1.ts.net";
+/// The GitHub Pages copy, opened from the chat list: it must not be able to act.
+const PAGES: &str = "https://owner.github.io";
 
 /// One raw HTTP/1.1 request; the endpoint closes the connection after the answer.
 async fn http(addr: std::net::SocketAddr, request: String) -> String {
@@ -268,7 +310,8 @@ fn page_body_of(id: i64, token: &str, action: &str) -> String {
         .unwrap()
         .as_secs();
     let data = signed(token, &fields(&user(id), now));
-    serde_json::json!({ "init_data": data, "action": action }).to_string()
+    serde_json::json!({ "init_data": data, "key": live::page_key(TOKEN), "action": action })
+        .to_string()
 }
 
 #[tokio::test]
@@ -276,10 +319,8 @@ async fn the_endpoint_passes_page_requests_to_the_bot_and_refuses_the_rest() {
     let addr = endpoint().await;
     let ok = http(addr, post(ORIGIN, "/v1", &page_body(TOKEN, "x"))).await;
     assert!(ok.starts_with("HTTP/1.1 200"), "{ok}");
-    assert!(
-        ok.contains("access-control-allow-origin: https://owner.github.io"),
-        "{ok}"
-    );
+    // Same origin only: no CORS header for any origin.
+    assert!(!ok.contains("access-control-allow-origin"), "{ok}");
     assert!(ok.contains(r#""seen":"x""#), "{ok}");
 
     let other = http(addr, post("https://evil.example", "/v1", "{}")).await;
@@ -304,14 +345,77 @@ async fn the_endpoint_passes_page_requests_to_the_bot_and_refuses_the_rest() {
     );
     let too_big = http(addr, post(ORIGIN, "/v1", &big)).await;
     assert!(too_big.starts_with("HTTP/1.1 413"), "{too_big}");
-    let unsigned = http(
-        addr,
-        post(ORIGIN, "/v1", r#"{"init_data":"abc","action":"x"}"#),
-    )
-    .await;
+    let unsigned =
+        serde_json::json!({ "init_data": "abc", "key": live::page_key(TOKEN), "action": "x" });
+    let unsigned = http(addr, post(ORIGIN, "/v1", &unsigned.to_string())).await;
     assert!(unsigned.starts_with("HTTP/1.1 401"), "{unsigned}");
     let forged = http(addr, post(ORIGIN, "/v1", &page_body("999:other", "x"))).await;
     assert!(forged.starts_with("HTTP/1.1 401"), "{forged}");
+}
+
+#[tokio::test]
+async fn the_github_pages_copy_and_a_page_without_the_key_cannot_act() {
+    let addr = endpoint().await;
+    // The GitHub Pages copy, with the owner's valid initData and even the key: wrong origin.
+    let pages = http(addr, post(PAGES, "/v1", &page_body(TOKEN, "x"))).await;
+    assert!(pages.starts_with("HTTP/1.1 403"), "{pages}");
+    assert!(!pages.contains("access-control-allow-origin"), "{pages}");
+    // A program that forges Origin with an initData captured by another page: no key.
+    let mut body: serde_json::Value = serde_json::from_str(&page_body(TOKEN, "x")).unwrap();
+    body.as_object_mut().unwrap().remove("key");
+    let no_key = http(addr, post(ORIGIN, "/v1", &body.to_string())).await;
+    assert!(no_key.starts_with("HTTP/1.1 403"), "{no_key}");
+    assert!(no_key.contains("menu button"), "{no_key}");
+    body["key"] = live::page_key("999:other").into();
+    let wrong = http(addr, post(ORIGIN, "/v1", &body.to_string())).await;
+    assert!(wrong.starts_with("HTTP/1.1 403"), "{wrong}");
+    // A screen request without the key is refused the same way.
+    body["action"] = format!(r#"{{"v":2,"op":"screenstop","tk":"{}"}}"#, "ab".repeat(32)).into();
+    body.as_object_mut().unwrap().remove("key");
+    let screen = http(addr, post(ORIGIN, "/v1", &body.to_string())).await;
+    assert!(screen.starts_with("HTTP/1.1 403"), "{screen}");
+}
+
+#[tokio::test]
+async fn the_bot_serves_its_page_with_strict_headers() {
+    let addr = endpoint().await;
+    let get = |path: &str| format!("GET {path} HTTP/1.1\r\nHost: home.tail1.ts.net\r\n\r\n");
+    let index = http(addr, get("/app/")).await;
+    assert!(index.starts_with("HTTP/1.1 200"), "{index}");
+    let (head, body) = index.split_once("\r\n\r\n").unwrap();
+    let head = head.to_lowercase();
+    assert!(
+        head.contains("content-type: text/html; charset=utf-8"),
+        "{head}"
+    );
+    assert!(
+        head.contains(&format!(
+            "content-security-policy: {}",
+            live::PAGE_CSP.to_lowercase()
+        )),
+        "{head}"
+    );
+    assert!(head.contains("x-content-type-options: nosniff"), "{head}");
+    assert!(head.contains("referrer-policy: no-referrer"), "{head}");
+    assert!(!head.contains("access-control-allow-origin"), "{head}");
+    let disk = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("miniapp/index.html"),
+    )
+    .unwrap();
+    assert_eq!(body, disk);
+    let js = http(addr, get("/app/app.js")).await;
+    assert!(js.starts_with("HTTP/1.1 200"), "{js}");
+    assert!(
+        js.to_lowercase().contains("content-type: text/javascript"),
+        "{js}"
+    );
+    for missing in ["/app/README.md", "/app/.nojekyll", "/", "/app/x/../app.js"] {
+        let r = http(addr, get(missing)).await;
+        assert!(r.starts_with("HTTP/1.1 404"), "{missing}: {r}");
+    }
+    // Only GET serves files: a POST to the page path is not an API call.
+    let post_page = http(addr, post(ORIGIN, "/app/", "{}")).await;
+    assert!(post_page.starts_with("HTTP/1.1 404"), "{post_page}");
 }
 
 #[tokio::test]
