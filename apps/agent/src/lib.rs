@@ -456,6 +456,8 @@ fn keep_owner(
     path: &std::path::Path,
     write: impl FnOnce() -> Result<(), StoreError>,
 ) -> Result<(), AgentError> {
+    #[cfg(not(unix))]
+    let _ = path;
     #[cfg(unix)]
     let meta = std::fs::metadata(path).map_err(StoreError::Io)?;
     write()?;
