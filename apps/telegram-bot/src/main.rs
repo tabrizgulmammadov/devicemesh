@@ -150,7 +150,7 @@ async fn answer_live(
                 }
                 // The grant went out: the page streams the screen with this token (ADR 0031).
                 let token = match (screen, web) {
-                    (Some(id), Some(web)) => Some(web.begin(id)?),
+                    (Some(id), Some(web)) => Some(web.begin(id, bot.on_mac(id))?),
                     _ => None,
                 };
                 (
