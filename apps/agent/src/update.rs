@@ -347,8 +347,9 @@ pub fn run(data_dir: &Path, work: &Path) -> Result<Version, String> {
     let kind = this_kind()?;
     let inbox = inbox(data_dir);
     let (version, file) = prepare(&inbox, work, kind, std::env::consts::ARCH, key, running)?;
-    // One request, one try: a failed install is not repeated at the next start.
-    let _ = std::fs::remove_file(inbox.join(REQUEST));
+    // The request stays: this process runs as root or SYSTEM and never writes or deletes in the
+    // agent's folder, where the agent account could point a link or a junction at a system file
+    // (security audit S5). The agent starts the helper only right after it staged a new request.
     let (program, args) = installer(kind, &file).ok_or("not an agent package")?;
     let agent = agent_program()?;
     let old = keep_old(&agent, work)?;

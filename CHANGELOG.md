@@ -14,6 +14,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
   service keeps the account it has. `devicemesh-pair.ps1` reads `remote_desktop` only right after it
   paired the device in the same run.
 
+- Update helpers (agent and bot): the helper, which runs as root or SYSTEM, no longer deletes the
+  `request` file in the service's own update folder after it read it. That folder belongs to the
+  agent or bot account, which could put a link or, on Windows, a junction there and so have a
+  system file deleted. The service starts the helper only right after it staged a new request.
+
 - Agent: the first message of a desktop connection that is not checked yet (a viewer before its
   grant, a local process on the helper socket before the OS check) may be at most 4 KiB. Before,
   anyone who could open such a connection made the agent set aside up to 4 MiB for it and hold it
@@ -24,13 +29,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
   single-link files, so a hard link that a compromised agent account made to a system file (for
   example `/etc/sudoers` on macOS, which has no `protected_hardlinks`) is not handed to it.
 
-### Security
-
 - Live Mini App endpoint: screen requests (`screenstream`, `screeninput`, `screenstop`) now need
   `initData` of the bound owner, as threat T35 says. Before, any Telegram account that opened the
   page had `initData` signed with the bot token and only the session token stood in the way; such
   requests also used up the owner's per-minute limit. The endpoint now refuses other accounts with
   403 before it counts or serves a request.
+
+### Changed
+
+- Linux bot service: `devicemesh-bot.service` adds more systemd sandboxing (no devices, no kernel
+  or clock changes, only the address families and system calls a network service needs; systemd's
+  exposure score goes from 6.1 to 2.0). A running bot gets it when `install-bot.sh` runs again; the
+  bot's self-update changes only the program, not the unit. The bot-service workflow now checks that
+  the bot account can still start its update helper through polkit from inside this sandbox, and
+  nothing else.
 
 ## [0.1.17] - 2026-12-19
 

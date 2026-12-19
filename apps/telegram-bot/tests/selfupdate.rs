@@ -4,10 +4,11 @@
 //! (its secret key was thrown away) and signatures over `fixtures/selfupdate/devicemesh-bot-0.2.0-linux-x86_64`,
 //! one naming that file in the trusted comment and one naming the arm64 file.
 
+mod common;
+
 use devicemesh_bot::selfupdate::{self, Failed, Outcome};
 use devicemesh_release::Version;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 const KEY: &str = include_str!("fixtures/selfupdate/ed25519.pub");
@@ -21,13 +22,7 @@ fn v(text: &str) -> Version {
 }
 
 fn temp_dir() -> PathBuf {
-    static N: AtomicU32 = AtomicU32::new(0);
-    let dir = std::env::temp_dir().join(format!(
-        "dm-selfupdate-{}-{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = common::temp_dir("selfupdate");
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }

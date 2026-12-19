@@ -2,43 +2,19 @@
 
 //! The button menu in the chat (ADR 0025).
 
+mod common;
+
+use common::{OWNER, buttons, data_of, msg, temp_dir};
 use devicemesh_bot::menu::{Act, MenuView, Tap};
 use devicemesh_bot::registry::AuthState;
 use devicemesh_bot::telegram::Update;
 use devicemesh_bot::*;
 use devicemesh_protocol::*;
 use devicemesh_release::Version;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
 
 const NOW: u64 = 1_800_000_000_000;
-const OWNER: i64 = 111;
 const STRANGER: i64 = 222;
 const MENU_MSG: i64 = 77;
-
-fn temp_dir() -> PathBuf {
-    static N: AtomicU32 = AtomicU32::new(0);
-    let dir = std::env::temp_dir().join(format!(
-        "dm-botmenu-{}-{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    dir
-}
-
-fn msg(id: i64, text: &str) -> Update {
-    serde_json::from_value(serde_json::json!({
-        "update_id": id,
-        "message": {
-            "message_id": 1,
-            "from": { "id": OWNER },
-            "chat": { "id": OWNER, "type": "private" },
-            "text": text
-        }
-    }))
-    .unwrap()
-}
 
 fn press(id: i64, from: i64, chat: i64, kind: &str, data: &str) -> Update {
     serde_json::from_value(serde_json::json!({
@@ -64,7 +40,7 @@ struct T {
 
 impl T {
     fn new() -> Self {
-        let paths = Paths::new(temp_dir());
+        let paths = Paths::new(temp_dir("botmenu"));
         let out = init(
             &paths,
             InitInput {
@@ -146,21 +122,6 @@ impl T {
     fn auth(&self, id: DeviceId) -> Option<AuthState> {
         self.bot.state.registry.get(id).map(|d| d.auth)
     }
-}
-
-fn buttons(keys: &Keys) -> Vec<(String, String)> {
-    match keys {
-        Keys::Inline(rows) => rows.iter().flatten().cloned().collect(),
-        other => panic!("not inline: {other:?}"),
-    }
-}
-
-fn data_of(keys: &Keys, label: &str) -> String {
-    buttons(keys)
-        .into_iter()
-        .find(|(l, _)| l == label)
-        .unwrap_or_else(|| panic!("no {label} in {keys:?}"))
-        .1
 }
 
 #[test]

@@ -2,6 +2,9 @@
 //! The agent crate is a test-only dependency here; the two binaries stay separate.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod common;
+
+use common::temp_dir;
 use devicemesh_agent::net::bind as agent_bind;
 use devicemesh_agent::node::{Agent, serve, serve_keys};
 use devicemesh_agent::{PairInput, Paths, load, now_ms, pair, pending, update};
@@ -10,17 +13,6 @@ use devicemesh_protocol::*;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
-
-fn temp_dir() -> std::path::PathBuf {
-    static N: AtomicU32 = AtomicU32::new(0);
-    let dir = std::env::temp_dir().join(format!(
-        "dm-conn-{}-{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    dir
-}
 
 struct Setup {
     controller: SigningKey,
@@ -50,7 +42,7 @@ async fn start_agent_with(power: fn(Op) -> Result<(), String>, window_ms: u64) -
 
 /// A device identity paired to a new controller key, in a new directory.
 fn paired() -> (SigningKey, OwnerId, Paths) {
-    paired_in(temp_dir())
+    paired_in(temp_dir("conn"))
 }
 
 /// [`paired`] in `dir`.
@@ -336,7 +328,7 @@ struct Tmpfs(std::path::PathBuf);
 #[cfg(target_os = "linux")]
 impl Tmpfs {
     fn new() -> Self {
-        let dir = temp_dir();
+        let dir = temp_dir("conn");
         std::fs::create_dir_all(&dir).unwrap();
         let ok = std::process::Command::new("mount")
             .args(["-t", "tmpfs", "-o", "size=1m", "tmpfs"])
@@ -717,7 +709,7 @@ async fn agent_that_stops_after_the_command() -> (Setup, tokio::task::JoinHandle
             addrs: vec![SocketAddr::from((Ipv4Addr::LOCALHOST, port))],
             relay: None,
         },
-        paths: Paths::new(temp_dir()),
+        paths: Paths::new(temp_dir("conn")),
         agent: None,
     };
     (setup, task)

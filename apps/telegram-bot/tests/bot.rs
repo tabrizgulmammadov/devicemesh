@@ -1,29 +1,18 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod common;
+
+use common::{OWNER, temp_dir};
 use devicemesh_bot::telegram::{Telegram, Update};
 use devicemesh_bot::*;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
 
 const NOW: u64 = 1_800_000_000_000;
-const OWNER: i64 = 111;
 const STRANGER: i64 = 222;
 const TRUE: &str = r#"{"ok":true,"result":true}"#;
 const SENT: &str = r#"{"ok":true,"result":{"message_id":500,"from":{"id":1},"chat":{"id":111,"type":"private"},"text":"x"}}"#;
 
-fn temp_dir() -> PathBuf {
-    static N: AtomicU32 = AtomicU32::new(0);
-    let dir = std::env::temp_dir().join(format!(
-        "dm-bot-{}-{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    dir
-}
-
 fn setup() -> (Paths, String) {
-    let paths = Paths::new(temp_dir());
+    let paths = Paths::new(temp_dir("bot"));
     let out = init(
         &paths,
         InitInput {
@@ -91,7 +80,7 @@ fn init_writes_no_secret_to_config_and_refuses_a_second_init() {
 fn init_rejects_a_username_that_is_not_a_bot_name() {
     for name in ["", "abc", "devicemesh_home", "dm bot/../x?bot"] {
         let r = init(
-            &Paths::new(temp_dir()),
+            &Paths::new(temp_dir("bot")),
             InitInput {
                 bot_username: name,
                 mail_address: "a@b",
@@ -114,7 +103,7 @@ fn init_rejects_a_bot_token_or_mail_password_that_was_not_pasted_whole() {
         ("12a:abc", "app-password"),
         ("123:token", "x"),
     ] {
-        let paths = Paths::new(temp_dir());
+        let paths = Paths::new(temp_dir("bot"));
         let r = init(
             &paths,
             InitInput {
@@ -277,7 +266,7 @@ fn damaged_journal_stops_the_bot() {
 
 #[test]
 fn missing_install_is_a_clear_error() {
-    let paths = Paths::new(temp_dir());
+    let paths = Paths::new(temp_dir("bot"));
     assert!(load(&paths).is_err());
     assert!(Bot::open(&paths).is_err());
 }

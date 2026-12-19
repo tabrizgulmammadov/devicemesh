@@ -276,147 +276,27 @@ impl Bot {
     /// Replay the journal. A damaged journal stops the bot (ADR 0008).
     pub fn open(paths: &Paths) -> Result<Self, BotError> {
         let (journal, records) = Journal::open::<Record>(&paths.journal())?;
-        let mut owner_id = None;
-        let mut controller = None;
-        let mut new_controller = None;
-        let mut decisions = Vec::new();
-        let mut owner_user = None;
-        let mut start = None;
-        let mut last_update_id: Option<i64> = None;
-        let mut open_power = HashMap::new();
-        let mut rotations = HashMap::new();
-        let mut op_messages = HashMap::new();
-        let mut unfinished = Vec::new();
-        for r in records {
-            match r {
-                Record::Init {
-                    owner_id: o,
-                    controller_public_key,
-                } => {
-                    owner_id = Some(o);
-                    controller = Some(controller_public_key);
-                }
-                Record::StartToken { hash, expires_at } => start = Some((hash, expires_at)),
-                Record::OwnerBound {
-                    telegram_user_id, ..
-                } => {
-                    owner_user = Some(telegram_user_id);
-                    start = None;
-                }
-                Record::Update { update_id } => {
-                    last_update_id = last_update_id.max(Some(update_id));
-                }
-                Record::CommandSent {
-                    update_id,
-                    command_id,
-                    device_id,
-                    op,
-                    ..
-                } => {
-                    last_update_id = last_update_id.max(Some(update_id));
-                    if op.is_power() {
-                        open_power.insert(command_id, (device_id, op));
-                    }
-                    if op == Op::RotateKey {
-                        rotations.insert(command_id, device_id);
-                    }
-                    unfinished.push((command_id, device_id, op));
-                }
-                Record::OpMessage {
-                    command_id,
-                    chat_id,
-                    message_id,
-                } => {
-                    op_messages.insert(command_id, (chat_id, message_id));
-                }
-                Record::CommandDone {
-                    command_id, result, ..
-                } => {
-                    unfinished.retain(|(id, ..)| *id != command_id);
-                    if result.is_ok_and(|r| r.state.is_final()) {
-                        open_power.remove(&command_id);
-                        rotations.remove(&command_id);
-                    }
-                }
-                Record::KeyRotated { ref rotation, .. } => {
-                    rotations.remove(&rotation.command_id);
-                    decisions.push(r);
-                }
-                Record::ControllerRotationStarted { new_public_key, .. } => {
-                    new_controller = Some(new_public_key);
-                }
-                Record::ControllerRotationFinished {
-                    ref new_public_key, ..
-                } => {
-                    controller = Some(new_public_key.clone());
-                    new_controller = None;
-                    decisions.push(r);
-                }
-                r => decisions.push(r),
-            }
-        }
-        op_messages.retain(|id, _| open_power.contains_key(id));
-        let (Some(owner_id), Some(controller)) = (owner_id, controller) else {
+        let r = journal::replay(records);
+        let (Some(owner_id), Some(controller)) = (r.owner_id, r.controller) else {
             return Err(BotError::Usage(
                 "no bot identity; run `devicemesh-bot init` first".into(),
             ));
         };
         let (mut state, rebuilt) = State::load(paths, owner_id)?;
-        // The journal wins over the state files, so an old state.json.bak cannot undo a /revoke (ADR 0008).
-        // An error here means the state already holds the decision.
-        for r in decisions {
-            let registry = &mut state.registry;
-            let _ = match r {
-                Record::DevicePending { request, .. } => registry.add_pending(&request),
-                Record::DeviceApproved { device_id, at } => {
-                    registry.approve(device_id, at).map(drop)
-                }
-                Record::DeviceRevoked { device_id, .. } => registry.revoke(device_id),
-                Record::KeyRotated {
-                    device_id,
-                    rotation,
-                    seq,
-                    ..
-                } => registry.rotate_key(device_id, &rotation, seq).map(drop),
-                Record::ControllerKeySwitched {
-                    device_id,
-                    public_key,
-                    ..
-                } => registry.set_controller_key(device_id, &public_key),
-                Record::ControllerRotationFinished {
-                    old_public_key,
-                    stranded,
-                    ..
-                } => {
-                    for id in stranded {
-                        let _ = registry.set_controller_key(id, &old_public_key);
-                    }
-                    Ok(())
-                }
-                Record::ViewerAdded { key, at } => {
-                    state.add_viewer(&key, at);
-                    Ok(())
-                }
-                Record::ViewerRevoked { key, .. } => {
-                    state.remove_viewer(&key);
-                    Ok(())
-                }
-                _ => Ok(()),
-            };
-        }
+        journal::apply_decisions(r.decisions, &mut state);
         let mut bot = Self {
             journal,
             paths: Paths::new(paths.dir.clone()),
             controller_key: key_from_text(&controller)?,
-            new_controller: new_controller.as_deref().map(key_from_text).transpose()?,
+            new_controller: r.new_controller.as_deref().map(key_from_text).transpose()?,
             switch_failed: HashSet::new(),
             link_keys: Vec::new(),
             owner_id,
-            owner_user,
+            owner_user: r.owner_user,
             web_viewer: None,
             web_events: Vec::new(),
-            start,
-            last_update_id,
+            start: r.start,
+            last_update_id: r.last_update_id,
             ignored: 0,
             state,
             rebuilt,
@@ -425,12 +305,12 @@ impl Bot {
             dials: Vec::new(),
             keys: Keys::App,
             last: HashMap::new(),
-            open_power,
-            rotations,
-            op_messages,
+            open_power: r.open_power,
+            rotations: r.rotations,
+            op_messages: r.op_messages,
             edits: Vec::new(),
             to_ack: HashMap::new(),
-            unfinished,
+            unfinished: r.unfinished,
             confirm: None,
             tap_confirm: None,
             viewer_ask: None,
