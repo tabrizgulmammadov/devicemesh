@@ -13,8 +13,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
   `--openh264 on|off` answers without the question. `sudo devicemesh-openh264 on|off` turns it on
   or off later, and removing the package removes it. Without it the screen uses pictures as before
   (ADR 0036).
+- Linux bot host: `install-bot.sh` adds a daily encrypted backup (`devicemesh-bot-backup.timer`,
+  the newest 14 copies in `/var/lib/devicemesh-bot-backup`, on once the owner makes the passphrase
+  file `/etc/devicemesh-bot/backup-passphrase`) and a check every 5 minutes
+  (`devicemesh-bot-health.timer`) that starts a failed bot or relay again, restarts a relay whose
+  `/healthz` fails twice, warns about old backups and a full disk, and can ping an outside heartbeat
+  URL. The bot unit gets memory limits for a 1 GB server (`MemoryHigh=256M`, `MemoryMax=384M`,
+  `OOMScoreAdjust=-300`). Run `install-bot.sh` once more to get them.
 
 ### Changed
+
+- Releases: a new version on `main` is signed and published only after the `ci` run of the same
+  commit passed. The release key and the release token are read only by the release jobs, through
+  the GitHub environment `release`, and the jobs that run for pull requests have read-only rights.
+  docs/RELEASE_REPOSITORY.md has a fix-forward runbook for a bad release.
 
 - Mini App: new look ("Signal"). The page follows Telegram's light or dark theme even when the
   phone's setting differs, and all text now meets WCAG AA contrast (secondary text, Approve in dark
@@ -51,6 +63,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
   writable and executable memory, the `@system-service` system call set). A new CI workflow runs
   the agent as that service and checks, inside the sandbox, the desktop helper socket, logind
   through busctl and loginctl, and the start of the update helper (audit O6).
+
+- Windows update helpers (agent and bot): before they use their folder, the helpers now check
+  that it is a real folder owned by SYSTEM or Administrators and that its access list lets no
+  other account change it, instead of only trusting the installer; files from the service's
+  folder are opened without following links. The setup now also makes Administrators the owner
+  of that folder. An update on a device whose folder another account owns stops with a message:
+  run the setup again as an administrator (audit O8).
 
 - macOS: the agent, the bot and the commands that run as root (`devicemesh-pair`,
   `devicemesh-remote-desktop`, `devicemesh-uninstall`) now live in

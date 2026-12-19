@@ -10,6 +10,14 @@ ExecStart=/usr/local/bin/devicemesh-bot --config /var/lib/devicemesh-bot run
 Restart=always
 RestartSec=60
 UMask=0077
+# Memory, sized for a 1 GB VM that also runs iroh-relay (docs/OWNER_STEPS.md 10.1). The bot idles at
+# about 18 MiB RSS (docs/TESTING.md, Resource use); a Mini App screen session holds a picture or two
+# of the device's screen (a 4K picture is 32 MiB). Above MemoryHigh the kernel reclaims and slows the
+# bot down; only above MemoryMax is it stopped and, with Restart=always, started again.
+MemoryHigh=256M
+MemoryMax=384M
+# When the whole host runs out of memory, the kernel picks another process before the bot.
+OOMScoreAdjust=-300
 StateDirectory=devicemesh-bot
 StateDirectoryMode=0700
 NoNewPrivileges=yes

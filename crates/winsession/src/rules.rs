@@ -168,9 +168,132 @@ pub(crate) fn step(input: &str, current: &str, first: &str) -> Step {
     }
 }
 
+/// One entry of a folder's access list, as [`admin_only_folder`] reads it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Ace {
+    /// `ACE_HEADER::AceType`: 0 allow, 1 deny, anything else is refused.
+    pub kind: u8,
+    /// `INHERIT_ONLY_ACE`: the entry is only for new files and folders inside.
+    pub inherit_only: bool,
+    pub mask: u32,
+    /// The SID as text, for example `S-1-5-18`.
+    pub sid: String,
+}
+
+pub(crate) const ACE_ALLOW: u8 = 0;
+pub(crate) const ACE_DENY: u8 = 1;
+const SYSTEM: &str = "S-1-5-18";
+const ADMINISTRATORS: &str = "S-1-5-32-544";
+const CREATOR_OWNER: &str = "S-1-3-0";
+
+/// Rights that change a folder or what is in it: write and append (add file, add folder), write
+/// attributes and extended attributes, delete and delete child, change the access list or the
+/// owner, the system access list, and the generic and maximum rights that include them.
+pub(crate) const WRITE_RIGHTS: u32 = 0x0000_0002
+    | 0x0000_0004
+    | 0x0000_0010
+    | 0x0000_0040
+    | 0x0000_0100
+    | 0x0001_0000
+    | 0x0004_0000
+    | 0x0008_0000
+    | 0x0100_0000
+    | 0x0200_0000
+    | 0x1000_0000
+    | 0x4000_0000;
+
+/// The update helper's folder must be owned by SYSTEM or Administrators, and only they may change
+/// it or its contents (audit O8): the install scripts give SYSTEM and Administrators full control
+/// and the service account read. `dacl` is `None` for a NULL access list, which allows everyone.
+/// An entry of a kind other than allow and deny is refused, because its effect is not checked.
+pub(crate) fn admin_only_folder(owner: &str, dacl: Option<&[Ace]>) -> Result<(), String> {
+    if owner != SYSTEM && owner != ADMINISTRATORS {
+        return Err(format!("is owned by {owner}, not SYSTEM or Administrators"));
+    }
+    let Some(dacl) = dacl else {
+        return Err("has no access list, so everyone may change it".into());
+    };
+    for ace in dacl {
+        match ace.kind {
+            ACE_DENY => {}
+            ACE_ALLOW if ace.mask & WRITE_RIGHTS == 0 => {}
+            ACE_ALLOW if ace.sid == SYSTEM || ace.sid == ADMINISTRATORS => {}
+            // The creator of a new file inside: only SYSTEM and Administrators can create one.
+            ACE_ALLOW if ace.sid == CREATOR_OWNER && ace.inherit_only => {}
+            ACE_ALLOW => return Err(format!("lets {} change it", ace.sid)),
+            kind => return Err(format!("has an access entry of kind {kind}")),
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ace(kind: u8, sid: &str, mask: u32) -> Ace {
+        Ace {
+            kind,
+            inherit_only: false,
+            mask,
+            sid: sid.into(),
+        }
+    }
+
+    /// Audit O8: what the install scripts set passes; anything that lets another account change
+    /// the folder does not.
+    #[test]
+    fn only_system_and_administrators_may_change_the_helper_folder() {
+        const FULL: u32 = 0x001f_01ff;
+        const READ_EXECUTE: u32 = 0x0012_00a9;
+        let service = "S-1-5-80-1234";
+        let installed = [
+            ace(ACE_ALLOW, "S-1-5-18", FULL),
+            ace(ACE_ALLOW, "S-1-5-32-544", FULL),
+            ace(ACE_ALLOW, service, READ_EXECUTE),
+        ];
+        assert_eq!(admin_only_folder("S-1-5-32-544", Some(&installed)), Ok(()));
+        assert_eq!(admin_only_folder("S-1-5-18", Some(&installed)), Ok(()));
+        // Owned by the service account or a user.
+        assert!(admin_only_folder(service, Some(&installed)).is_err());
+        assert!(admin_only_folder("S-1-5-21-1-2-3-1001", Some(&installed)).is_err());
+        // A NULL access list allows everyone.
+        assert!(admin_only_folder("S-1-5-18", None).is_err());
+        // Any write right for another account, also alone.
+        for right in [
+            0x2,
+            0x4,
+            0x10,
+            0x40,
+            0x100,
+            0x1_0000,
+            0x4_0000,
+            0x8_0000,
+            0x1000_0000,
+            0x4000_0000,
+        ] {
+            let mut list = installed.to_vec();
+            list.push(ace(ACE_ALLOW, service, right));
+            assert!(
+                admin_only_folder("S-1-5-18", Some(&list)).is_err(),
+                "{right:#x}"
+            );
+        }
+        let users = [ace(ACE_ALLOW, "S-1-5-32-545", 0x2)];
+        assert!(admin_only_folder("S-1-5-18", Some(&users)).is_err());
+        // Deny entries and inherit-only CREATOR OWNER are fine; another kind is not.
+        let mut list = installed.to_vec();
+        list.push(ace(ACE_DENY, "S-1-1-0", FULL));
+        list.push(Ace {
+            inherit_only: true,
+            ..ace(ACE_ALLOW, "S-1-3-0", FULL)
+        });
+        assert_eq!(admin_only_folder("S-1-5-18", Some(&list)), Ok(()));
+        list.push(ace(ACE_ALLOW, "S-1-3-0", FULL));
+        assert!(admin_only_folder("S-1-5-18", Some(&list)).is_err());
+        let object = [ace(5, "S-1-5-18", FULL)];
+        assert!(admin_only_folder("S-1-5-18", Some(&object)).is_err());
+    }
 
     #[test]
     fn session_zero_and_idle_states_are_skipped() {

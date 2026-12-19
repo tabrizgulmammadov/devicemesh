@@ -1,0 +1,12 @@
+# DeviceMesh bot host check every 5 minutes (devicemesh-bot-health.service).
+[Unit]
+Description=DeviceMesh bot host check every 5 minutes
+
+[Timer]
+OnActiveSec=1min
+OnBootSec=5min
+OnUnitActiveSec=5min
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

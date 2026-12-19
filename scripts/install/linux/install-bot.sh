@@ -4,10 +4,14 @@
 #   sudo sh install-bot.sh --uninstall
 # If the bot has no identity yet, the script asks for the bot token and the mailbox app password, runs init,
 # starts the service and shows the one-time owner link. --bot and --mail are needed only for that first run.
-# --uninstall keeps /var/lib/devicemesh-bot (controller key, registry, journal).
+# --uninstall keeps /var/lib/devicemesh-bot (controller key, registry, journal), the backups in
+# /var/lib/devicemesh-bot-backup and /etc/devicemesh-bot (the backup passphrase).
 # The script also installs the update helper (ADR 0024, bot self-update): the oneshot unit
 # devicemesh-bot-update.service, its folder /var/lib/devicemesh-bot-update and a polkit rule that lets
 # the bot user start that one unit. An install from before 2026-12-15 needs one more run of this script.
+# It also installs two timers (2026-12-19): devicemesh-bot-backup.timer, a daily encrypted backup into
+# /var/lib/devicemesh-bot-backup once /etc/devicemesh-bot/backup-passphrase exists, and
+# devicemesh-bot-health.timer, a check of the bot, the relay and the backups every 5 minutes.
 # Without BINARY the installed binary stays: run it so after rebind-owner or set-mail-password as root.
 # Safe to run again: each step converges to the same end state.
 set -eu
@@ -20,6 +24,10 @@ unit=/etc/systemd/system/devicemesh-bot.service
 update_unit=/etc/systemd/system/devicemesh-bot-update.service
 update_dir=/var/lib/devicemesh-bot-update
 rule=/etc/polkit-1/rules.d/50-devicemesh-bot.rules
+libexec=/usr/local/libexec/devicemesh-bot
+etc=/etc/devicemesh-bot
+timers="devicemesh-bot-backup.timer devicemesh-bot-health.timer"
+ops_units="devicemesh-bot-backup.service devicemesh-bot-backup.timer devicemesh-bot-health.service devicemesh-bot-health.timer"
 
 fail() { echo "$*" >&2; exit 1; }
 
@@ -39,12 +47,16 @@ read_secret() {
 command -v systemctl >/dev/null || fail "systemd is required (ADR 0007)."
 
 if [ "${1:-}" = "--uninstall" ]; then
+    # shellcheck disable=SC2086 # unit names have no spaces
+    systemctl disable --now $timers 2>/dev/null || true
     systemctl disable --now devicemesh-bot.service 2>/dev/null || true
     systemctl stop devicemesh-bot-update.service 2>/dev/null || true
+    for u in $ops_units; do rm -f "/etc/systemd/system/$u"; done
     rm -f "$unit" "$update_unit" "$rule" "$bin" "$bin.next"
-    rm -rf "$update_dir"
+    rm -rf "$update_dir" "$libexec"
     systemctl daemon-reload
-    echo "devicemesh-bot removed. The controller key, registry and journal stay in $data."
+    echo "devicemesh-bot removed. The controller key, registry and journal stay in $data;"
+    echo "the backups in /var/lib/devicemesh-bot-backup and the passphrase in $etc stay too."
     exit 0
 fi
 
@@ -85,6 +97,13 @@ install -d -m 0755 /etc/polkit-1/rules.d
 install -m 0644 "$here/50-devicemesh-bot.rules" "$rule"
 command -v pkcheck >/dev/null ||
     echo "polkit is not installed: the bot cannot start its update helper, so it cannot update itself." >&2
+# Backups and the host check (2026-12-19). The passphrase file is the owner's: this script never
+# writes it, only the folder it goes into.
+install -d -m 0755 "$libexec"
+install -m 0755 "$here/devicemesh-bot-backup.sh" "$libexec/backup"
+install -m 0755 "$here/devicemesh-bot-health.sh" "$libexec/health"
+for u in $ops_units; do install -m 0644 "$here/$u" "/etc/systemd/system/$u"; done
+install -d -o root -g root -m 0700 "$etc"
 systemctl daemon-reload
 
 link=""
@@ -106,7 +125,13 @@ fi
 find "$data" -user root \( -type d -o -type f -links 1 \) -exec chown -h $user:$user {} +
 
 systemctl enable --now devicemesh-bot.service
+# shellcheck disable=SC2086 # unit names have no spaces
+systemctl enable --now $timers
 echo "devicemesh-bot started."
+if [ ! -e "$etc/backup-passphrase" ]; then
+    echo "Daily backups are off until you make the passphrase file $etc/backup-passphrase (root, mode"
+    echo "0600, one line of 12 characters or more); see docs/TELEGRAM_INTEGRATION.md, Backups on Linux."
+fi
 if [ -n "$link" ]; then
     echo "Open this link in Telegram within 10 minutes. It works once:"
     echo "$link"
