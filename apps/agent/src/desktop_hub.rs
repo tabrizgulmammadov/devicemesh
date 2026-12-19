@@ -12,7 +12,9 @@
 //!
 //! The hub works on any byte stream, so its tests run on every OS.
 
-use crate::desktop::{HelperFuture, HelperIo, read_body, write_body};
+use crate::desktop::{
+    HelperFuture, HelperIo, MAX_FIRST_BODY, read_body, read_body_max, write_body,
+};
 use crate::desktop_pipe::{Checked, FIRST_BODY_WAIT, MAX_HANDSHAKES, STREAM_WAIT};
 use devicemesh_protocol::{
     DisplaySession, FromHelper, MAX_TARGETS, Monitor, Target, ToHelper, Uuid,
@@ -293,7 +295,9 @@ impl<P: Peer> Hub<P> {
         permit: OwnedSemaphorePermit,
         stopped: watch::Receiver<()>,
     ) -> Result<(), String> {
-        let body = match tokio::time::timeout(FIRST_BODY_WAIT, read_body(&mut stream)).await {
+        // Any local process may connect: the OS check comes after this body (ADR 0027).
+        let first = read_body_max(&mut stream, MAX_FIRST_BODY);
+        let body = match tokio::time::timeout(FIRST_BODY_WAIT, first).await {
             Ok(Ok(Some(body))) => body,
             Ok(Ok(None)) => return Err(format!("{peer} closed before its first message")),
             Ok(Err(e)) => return Err(format!("{peer}: {e}")),
