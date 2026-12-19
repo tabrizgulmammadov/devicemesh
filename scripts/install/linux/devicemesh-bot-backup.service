@@ -1,0 +1,49 @@
+# DeviceMesh bot encrypted backup (ADR 0022), started each day by devicemesh-bot-backup.timer.
+# install-bot.sh installs it. It runs only once the owner made the passphrase file (root, 0600):
+#   /etc/devicemesh-bot/backup-passphrase   (one line, 12 characters or more)
+# systemd hands that file to the service as a credential; it is never in this unit or the journal.
+# The copies go to /var/lib/devicemesh-bot-backup; the newest KEEP stay. They do not leave this host:
+# an off-site copy is the owner's step (docs/TELEGRAM_INTEGRATION.md, Backups on Linux).
+[Unit]
+Description=DeviceMesh bot encrypted backup
+ConditionPathExists=/etc/devicemesh-bot/backup-passphrase
+
+[Service]
+Type=oneshot
+User=devicemesh-bot
+Group=devicemesh-bot
+ExecStart=/usr/local/libexec/devicemesh-bot/backup
+Environment=KEEP=14
+LoadCredential=passphrase:/etc/devicemesh-bot/backup-passphrase
+StateDirectory=devicemesh-bot-backup
+StateDirectoryMode=0700
+UMask=0077
+Nice=10
+IOSchedulingClass=idle
+# Argon2id takes 64 MiB (ADR 0022).
+MemoryMax=256M
+TimeoutStartSec=10min
+# The bot's sandbox, without network: the backup reads /var/lib/devicemesh-bot and writes only
+# its own folder.
+PrivateNetwork=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM

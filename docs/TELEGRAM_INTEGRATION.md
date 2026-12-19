@@ -35,6 +35,32 @@ Run the install script once on the controller host (ADR 0016, ADR 0007 accounts)
 - Not handled: move of a console bot folder into the service folder. A new `init` makes a new controller identity, and each device must pair again.
 - `-Uninstall` (Windows) and `--uninstall` remove the service and the binary. The data folder stays.
 - The scripts also install the bot's update helper (ADR 0024, "Bot self-update", 2026-12-15): Windows the demand-start service `DeviceMeshBotUpdate` as SYSTEM with its own copy `devicemesh-bot-update.exe` and the folder `%ProgramData%\DeviceMesh\bot-update`; Linux the oneshot unit `devicemesh-bot-update.service`, the folder `/var/lib/devicemesh-bot-update` and the polkit rule `50-devicemesh-bot.rules`; macOS the LaunchDaemon `devicemesh.bot.update`, the folder `/Library/Application Support/DeviceMesh/bot-update` and `/etc/sudoers.d/devicemesh-bot`. A bot installed before 2026-12-15 has none of them: run the script once more (without the binary argument is enough), or the bot cannot update itself and says so. See "Bot self-update" below.
+- Linux only, since 2026-12-19: the unit `devicemesh-bot` has `MemoryHigh=256M`, `MemoryMax=384M` and `OOMScoreAdjust=-300`, sized for a 1 GB server that also runs the relay (the bot idles at about 18 MiB; [TESTING.md](TESTING.md), Resource use). Above 256 MiB the kernel slows the bot down; above 384 MiB it stops it, and systemd starts it again after 60 s. The script also installs two timers, below. Run it once more on a bot installed before.
+
+### Backups on Linux
+
+`install-bot.sh` installs `devicemesh-bot-backup.timer`: each day at about 03:30 it runs `devicemesh-bot backup` as the bot account into `/var/lib/devicemesh-bot-backup/bot-YYYYMMDDTHHMMSSZ.dmbk` and keeps the newest 14 (`Environment=KEEP=14` in `devicemesh-bot-backup.service`; change it with `systemctl edit devicemesh-bot-backup.service`). It runs only once the passphrase file exists; the script never writes it:
+
+```bash
+sudo sh -c 'umask 077; cat > /etc/devicemesh-bot/backup-passphrase'   # type the passphrase, Enter, then Ctrl+D
+sudo systemctl start devicemesh-bot-backup.service                    # the first backup now
+sudo ls -l /var/lib/devicemesh-bot-backup && journalctl -u devicemesh-bot-backup -n 5
+```
+
+The passphrase must have 12 characters or more. systemd hands the file to the backup as a credential (`LoadCredential=`); it is not in a unit file, the environment of the bot or the journal. Keep a second copy of the passphrase off this host (a password manager): a backup without it cannot be read.
+
+These copies stay on the host, so they help after a damaged or deleted file, not after the loss of the host. The off-site copy is the owner's: after each pairing or revoke, and at least each month, copy the newest file off the host, for example `scp HOST:/var/lib/devicemesh-bot-backup/bot-….dmbk .` after `sudo cp` to your account, or with an encrypted backup tool you already use. The file is encrypted with the passphrase (ADR 0022), so it may sit in a cloud drive; the passphrase must not sit next to it. Restore as in "To back up the bot or move it" above, with `devicemesh-bot restore --from FILE`.
+
+### Health checks on Linux
+
+`install-bot.sh` installs `devicemesh-bot-health.timer`: every 5 minutes a root oneshot checks the host and writes to `journalctl -u devicemesh-bot-health` (problems at priority err, so `journalctl -p err -u devicemesh-bot-health` lists only them):
+
+- `devicemesh-bot`: a unit that systemd stopped restarting (state `failed`) is started again. A bot stopped by hand stays stopped, with a warning.
+- `iroh-relay`, when the unit exists (section 10.1 of [OWNER_STEPS.md](OWNER_STEPS.md)): started when it failed or is enabled but not running, and its `/healthz` is read on this host (`https://HOSTNAME/healthz` through 127.0.0.1 with the `hostname` of `/etc/iroh-relay.toml`, else `http://127.0.0.1/healthz`). Two failed reads in a row restart the relay.
+- Backups, when the passphrase file exists: a warning when the newest copy is older than 2 days.
+- Disk: an error at 90 % or more on the file system of `/var/lib`.
+
+The unit fails when it found a problem, so `systemctl --failed` shows it until the next good check. It cannot see a bot that runs but no longer polls Telegram, and nothing on the host can report a host that is off. For that, an outside monitor (owner step, [OWNER_STEPS.md](OWNER_STEPS.md) 10.1 step 10): put `HEARTBEAT_URL=https://...` into `/etc/devicemesh-bot/health.env` (root, mode 0600; the URL of a heartbeat check at a monitoring service), and the check fetches it after each good run, so the service alerts when the pings stop. `RELAY_HEALTH_URL=` in the same file replaces the relay URL above.
 
 ## Commands
 

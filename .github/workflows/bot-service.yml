@@ -9,6 +9,7 @@ on:
       - apps/telegram-bot/**
       - scripts/install/*/install-bot.*
       - scripts/install/linux/devicemesh-bot.service
+      - scripts/install/linux/devicemesh-bot-*
       - scripts/install/macos/devicemesh.bot.plist
   workflow_dispatch:
 
@@ -75,6 +76,93 @@ jobs:
           systemctl is-active devicemesh-bot
           sudo rm $r
           systemd-analyze security devicemesh-bot.service | tail -n 1 >> "$GITHUB_STEP_SUMMARY"
+          # Memory limits for a 1 GB host (the unit's MemoryHigh, MemoryMax and OOMScoreAdjust).
+          test "$(systemctl show -p MemoryHigh --value devicemesh-bot)" = $((256 * 1024 * 1024))
+          test "$(systemctl show -p MemoryMax --value devicemesh-bot)" = $((384 * 1024 * 1024))
+          test "$(cat /proc/"$(systemctl show -p MainPID --value devicemesh-bot)"/oom_score_adj)" = -300
+      - name: Backups and the host check
+        run: |
+          set -x
+          s=scripts/install/linux/install-bot.sh d=/var/lib/devicemesh-bot
+          b=/var/lib/devicemesh-bot-backup pass=/etc/devicemesh-bot/backup-passphrase
+          systemctl is-enabled devicemesh-bot-backup.timer devicemesh-bot-health.timer
+          systemctl is-active devicemesh-bot-backup.timer devicemesh-bot-health.timer
+          # The timer must not run a check in the middle of the steps below.
+          sudo systemctl stop devicemesh-bot-health.timer
+          test "$(sudo stat -c %a:%U /etc/devicemesh-bot)" = 700:root
+          health() { sudo systemctl start devicemesh-bot-health.service; }
+          log() { sudo journalctl -u "$1" --no-pager -o cat; }
+          # All good: the bot runs, no relay, backups off.
+          health
+          log devicemesh-bot-health | grep -q 'All checks passed'
+          # Backups stay off without the passphrase file: the service is skipped, nothing is written.
+          sudo systemctl start devicemesh-bot-backup.service
+          if sudo test -n "$(sudo ls -A $b 2>/dev/null)"; then exit 1; fi
+          # With it: one encrypted copy, the bot's own, that restores with the passphrase.
+          secret=ci-backup-passphrase-0123
+          printf '%s\n' "$secret" | sudo install -m 0600 /dev/stdin $pass
+          sudo systemctl start devicemesh-bot-backup.service
+          test "$(sudo stat -c %a:%U $b)" = 700:devicemesh-bot
+          file=$(sudo find $b -name 'bot-*.dmbk')
+          test "$(echo "$file" | wc -l)" = 1
+          test "$(sudo stat -c %a:%U "$file")" = 600:devicemesh-bot
+          if sudo grep -qa "$TOKEN" "$file"; then exit 1; fi
+          # Through the environment, so the passphrase is not on sudo's logged command line.
+          DEVICEMESH_BACKUP_PASSPHRASE=$secret sudo --preserve-env=DEVICEMESH_BACKUP_PASSPHRASE \
+            target/debug/devicemesh-bot --config "$RUNNER_TEMP/restored" restore --from "$file" | tee restore.txt
+          grep -q '^Restored [0-9]* files' restore.txt
+          sudo cmp "$d/secret" "$RUNNER_TEMP/restored/secret"
+          if sudo journalctl --no-pager | grep -F "$secret"; then exit 1; fi
+          if grep -rF "$secret" /etc/systemd/system/devicemesh-bot*; then exit 1; fi
+          # Rotation: 20 older copies, one new run, the newest 14 stay (the new one among them).
+          for i in $(seq -w 1 20); do sudo -u devicemesh-bot touch "$b/bot-202001${i}T000000Z.dmbk"; done
+          sleep 1
+          sudo systemctl start devicemesh-bot-backup.service
+          test "$(sudo find $b -name 'bot-*.dmbk' | wc -l)" = 14
+          sudo test -e "$file"
+          sudo test ! -e "$b/bot-20200108T000000Z.dmbk"
+          sudo test -e "$b/bot-20200109T000000Z.dmbk"
+          # A failed bot (systemd gave up) is started again; the check reports it.
+          sudo mkdir -p /run/systemd/system/devicemesh-bot.service.d
+          printf '[Service]\nRestart=no\n' | sudo tee /run/systemd/system/devicemesh-bot.service.d/ci.conf
+          sudo systemctl daemon-reload
+          sudo systemctl kill -s KILL devicemesh-bot
+          for _ in $(seq 20); do [ "$(systemctl is-active devicemesh-bot || true)" = failed ] && break; sleep 0.5; done
+          test "$(systemctl is-active devicemesh-bot || true)" = failed
+          sudo rm -r /run/systemd/system/devicemesh-bot.service.d
+          sudo systemctl daemon-reload
+          if health; then exit 1; fi
+          systemctl is-active devicemesh-bot
+          log devicemesh-bot-health | grep -q 'devicemesh-bot had failed'
+          # A bot stopped by hand stays stopped, with a warning only.
+          sudo systemctl stop devicemesh-bot
+          health
+          test "$(systemctl is-active devicemesh-bot || true)" = inactive
+          log devicemesh-bot-health | grep -q 'enabled but stopped; left stopped'
+          sudo systemctl start devicemesh-bot
+          # A relay on this host (a stand-in that serves /healthz on port 80): read each time,
+          # restarted after two failed reads in a row.
+          sudo install -d /srv/relay
+          echo '{"status":"ok","version":"ci"}' | sudo tee /srv/relay/healthz
+          printf '[Service]\nExecStart=/usr/bin/python3 -m http.server 80 --bind 127.0.0.1 --directory /srv/relay\n' |
+            sudo tee /etc/systemd/system/iroh-relay.service
+          sudo systemctl daemon-reload
+          sudo systemctl start iroh-relay
+          for _ in $(seq 20); do curl -fs http://127.0.0.1/healthz && break; sleep 0.5; done
+          health
+          sudo rm /srv/relay/healthz
+          pid=$(systemctl show -p MainPID --value iroh-relay)
+          health
+          test "$(systemctl show -p MainPID --value iroh-relay)" = "$pid"
+          if health; then exit 1; fi
+          log devicemesh-bot-health | grep -q 'failed 2 times in a row'
+          test "$(systemctl show -p MainPID --value iroh-relay)" != "$pid"
+          systemctl is-active iroh-relay
+          sudo systemctl stop iroh-relay
+          sudo rm /etc/systemd/system/iroh-relay.service
+          sudo systemctl daemon-reload
+          sudo systemctl start devicemesh-bot-health.timer
+          log devicemesh-bot-health
           # Run again without BINARY (after rebind-owner as root), then remove: the data stays.
           sudo touch "$d/root-written"
           sudo sh $s </dev/null
@@ -83,8 +171,12 @@ jobs:
           test "$(sudo stat -c %U "$d/root-written")" = devicemesh-bot
           sudo sh $s --uninstall
           test ! -e /etc/systemd/system/devicemesh-bot.service
+          test ! -e /etc/systemd/system/devicemesh-bot-backup.timer
+          test ! -e /etc/systemd/system/devicemesh-bot-health.timer
+          test ! -e /usr/local/libexec/devicemesh-bot
           test ! -e /usr/local/bin/devicemesh-bot
           sudo test -f $d/secret
+          sudo test -f /etc/devicemesh-bot/backup-passphrase
 
   macos:
     # Intel image: the arm64 pool was full on 2026-12-14 (see ci.yml).
