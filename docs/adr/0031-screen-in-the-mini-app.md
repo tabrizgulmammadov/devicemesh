@@ -51,3 +51,7 @@ Facts:
 - WebRTC from the device to the phone: a signalling server and a TURN relay, and the agent would need a WebRTC stack.
 - A WebSocket: hyper's upgrade adds code, and a long POST answer plus short input posts is enough.
 - Asking on the device each time (`ask`) by default: the owner asked for permission once, at install.
+
+## Progress
+
+- 2026-12-19, the owner in the task chat: the choice belongs in setup, not in a later command ("secim kimi olmalidir qosulma zamani (setup)"). Decision 5 stays the default and setup now asks. Windows: the setup's components page has "Allow remote desktop" and, new, "No question at the screen" (both ticked; unticked, `-Consent ask`; silent `/CONSENT=ask|allow`); one hidden section runs `devicemesh-remote-desktop.ps1` once both are known. macOS and Linux: `devicemesh-pair` asks on, on with a question, or off, with the current setting as the default, also when run again on a paired device; `--remote-desktop allow|ask|off` answers without a terminal; with neither, nothing changes (the install tests run it with no terminal). The choice is still made only at the device (ADR 0026, Decision 6).

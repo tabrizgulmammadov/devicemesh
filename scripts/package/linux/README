@@ -20,6 +20,8 @@ Pair this computer
    "Get a pairing code". The code comes in the chat.
 2. Run:
    sudo devicemesh-pair --alias NAME --mail ADDRESS --smtp HOST:PORT
+   It also asks how remote desktop should work: on with no question at the screen,
+   on with the person at the screen allowing each session, or off. Run it again to change it.
    NAME is a name for this computer. ADDRESS is the bot's mailbox. HOST:PORT
    is its SMTP server, for example smtp.gmail.com:465.
 3. Paste the code and the mailbox app password when it asks.

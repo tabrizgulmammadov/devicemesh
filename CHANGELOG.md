@@ -4,6 +4,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+### Added
+
+- Setup asks how remote desktop should work: on with no question at the screen (the default), on
+  with the person at the screen allowing each session, or off. Windows: the setup's new option
+  "No question at the screen" (silent `/CONSENT=ask|allow`). macOS and Linux: `devicemesh-pair`
+  asks, also when run again on a paired device, or takes `--remote-desktop allow|ask|off`.
+
 ## [0.1.12] - 2026-12-18
 
 ### Changed

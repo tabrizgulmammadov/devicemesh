@@ -824,6 +824,10 @@ jobs:
           Invoke-Setup $setup @("/S")
           Test-Config "remote_desktop = true`nremote_desktop_consent = `"allow`"`n"
           Test-Account "LocalSystem" $true
+          # /CONSENT=ask unticks "No question at the screen": on, and the person at the screen allows each session.
+          Invoke-Setup $setup @("/S", "/REMOTEDESKTOP=1", "/CONSENT=ask")
+          Test-Config "remote_desktop = true`nremote_desktop_consent = `"ask`"`n"
+          Test-Account "LocalSystem" $true
           Invoke-Setup $setup @("/S", "/REMOTEDESKTOP=1")
           Test-Config "remote_desktop = true`nremote_desktop_consent = `"allow`"`n"
           Test-Account "LocalSystem" $true
