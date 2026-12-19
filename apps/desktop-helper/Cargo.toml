@@ -12,7 +12,7 @@ keywords = ["remote-desktop", "devices", "self-hosted"]
 categories = ["command-line-utilities"]
 
 [dependencies]
-devicemesh-protocol = { version = "0.1.16", path = "../../crates/protocol" }
+devicemesh-protocol = { version = "0.1.17", path = "../../crates/protocol" }
 # Consent dialog and indicator windows (ADR 0026, Decision 6), the same eframe as the viewer, so no
 # new crate. glow and winit load OpenGL and X11 at run time: no system package at build time. No
 # default fonts (OFL and Ubuntu font licenses): text uses the OS fonts. No `wayland`: the Linux
@@ -43,7 +43,7 @@ rustix = { version = "1.1.6", optional = true, default-features = false, feature
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # H.264 with VideoToolbox (ADR 0034): the crate is the helper's macOS video FFI.
-devicemesh-macvideo = { version = "0.1.16", path = "../../crates/macvideo" }
+devicemesh-macvideo = { version = "0.1.17", path = "../../crates/macvideo" }
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 xcap = "0.10.1"
@@ -57,9 +57,9 @@ enigo = { version = "0.6.1", default-features = false }
 # back to WARP, which draws on the CPU. Only the dx12 backend is built.
 eframe = { version = "0.38.0", default-features = false, features = ["wgpu_no_default_features"] }
 wgpu = { version = "30.0.2", default-features = false, features = ["dx12"] }
-devicemesh-winsession = { version = "0.1.16", path = "../../crates/winsession" }
+devicemesh-winsession = { version = "0.1.17", path = "../../crates/winsession" }
 # H.264 with Media Foundation (ADR 0034): the crate is the helper's Windows video FFI.
-devicemesh-winvideo = { version = "0.1.16", path = "../../crates/winvideo" }
+devicemesh-winvideo = { version = "0.1.17", path = "../../crates/winvideo" }
 
 [features]
 # The Wayland program `devicemesh-desktop-wayland` (Linux only; ADR 0028).
