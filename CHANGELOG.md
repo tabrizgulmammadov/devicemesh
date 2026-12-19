@@ -4,6 +4,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+## [0.1.15] - 2026-12-19
+
 ### Added
 
 - Mini App screen: when the device drops clicks and keys because its system does not let
@@ -13,7 +15,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
   `ToViewer::InputBlocked` and the helper's `Features`. The agent sends the new messages only to a
   viewer that asked, so DeviceMesh Viewer and older bots see no change; it now skips control
   messages from a helper that it does not know. No encoder yet.
-
 - Mini App screen: in control mode a zoomed picture has a hand button: on, the mouse or one finger
   drags the picture left, right, up and down instead of the device's pointer. Shift and the wheel
   move it sideways (also in view mode).
@@ -236,7 +237,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 - The source repository is public since 2026-12-14. Docs no longer call it private; CI billing is no longer an owner step; `devicemesh-releases` stays the update source (ADR 0024, Update).
 - Telegram Mini App redesign: filter tiles, device cards with the OS and last seen time, a details sheet, Telegram bottom buttons, and a note when the page was not opened from the chat button.
 
-[Unreleased]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.14...HEAD
+[Unreleased]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.15...HEAD
+[0.1.15]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.14...v0.1.15
 [0.1.14]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.13...v0.1.14
 [0.1.13]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.12...v0.1.13
 [0.1.12]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.11...v0.1.12
