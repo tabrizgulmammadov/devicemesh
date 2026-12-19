@@ -29,6 +29,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ### Security
 
+- Relay on the bot host (OWNER_STEPS 10.1): the documented `/etc/iroh-relay.toml` now sets
+  `enable_metrics = false`. iroh-relay 1.7.0 otherwise serves its metrics on port 9090 of every
+  address. On a relay set up before, add the line above `[tls]` and restart `iroh-relay`
+  (audit O4).
+
 - Agent (Linux, macOS): the desktop helper check runs `loginctl`, `stat`, `id` and `who` only from
   fixed system paths, only when the file is root's and not writable by others, and with an empty
   environment; it no longer looks them up in `PATH` (audit O5).
