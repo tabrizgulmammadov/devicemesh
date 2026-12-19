@@ -99,6 +99,8 @@ Make a new key pair, replace `MINISIGN_KEY` in the environment `release` and `do
 
 ## Environment `release`
 
+**Owner decision, 2026-12-19:** `MINISIGN_KEY` stays a repository secret. The offline backup of `minisign.key` cannot be found, and a secret cannot be read back from GitHub, so step 4 below is not possible without a new key. A new key would stop every installed agent and bot from accepting updates, because they trust only `docs/minisign.pub`. Do not delete the repository secret `MINISIGN_KEY`: without it no release can be signed. The release jobs still run in the environment `release`, and the `ci-gate` job still stops a release whose `ci` run failed. `RELEASES_TOKEN` can still be replaced by a new fine-grained token in the environment (step 5). A move to a new key needs a release that trusts both keys first; that needs an ADR.
+
 The release workflow reads the two release secrets, `MINISIGN_KEY` and `RELEASES_TOKEN`, only in its jobs `sign` (in a publishing run) and `publish`, and both jobs name the GitHub environment `release`. A pull request's jobs never name it. Until the owner moves the secrets, they are still repository secrets, which any workflow job of the repository can read; after the move, only a job of the environment `release`, on `main` or a `v*` tag, can. GitHub creates the environment by itself at the first publishing run that names it, with no rules; the steps below set its rules. GitHub labels are from GitHub's documentation, not verified on your account.
 
 1. **Create it.** Open https://github.com/tabrizgulmammadov/devicemesh/settings/environments (Settings, Environments). If `release` is not listed, New environment, name `release`, Configure environment.
