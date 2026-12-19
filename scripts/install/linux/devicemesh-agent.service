@@ -21,6 +21,31 @@ ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
 CapabilityBoundingSet=
+# More sandboxing (systemd.exec(5), audit O6), the set of the bot unit. The agent needs its state
+# folder, its runtime folder for the desktop helper socket (helpers in the users' sessions connect to
+# it; the agent starts no program there), outgoing TCP and UDP (iroh, STUN, SMTP), netlink (iroh
+# watches the network interfaces) and the system bus: /usr/bin/busctl asks logind to restart or
+# shut down, /usr/bin/loginctl checks a helper's session, /usr/bin/systemctl starts the update helper
+# (ADR 0024), each allowed by polkit.
+# Not set: ProtectProc= and PrivateUsers=, which hide PID 1 and other users' processes, so
+# systemctl may take the service for a chroot and polkit may not see the caller.
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+# A call outside the filter fails with EPERM instead of killing the agent.
+SystemCallErrorNumber=EPERM
 
 [Install]
 WantedBy=multi-user.target

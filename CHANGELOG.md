@@ -58,6 +58,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ### Security
 
+- Linux agent service: `devicemesh-agent.service` gets the sandbox of the bot's unit (private
+  devices, read-only kernel settings, only Unix, IP and netlink sockets, no namespaces, no
+  writable and executable memory, the `@system-service` system call set). A new CI workflow runs
+  the agent as that service and checks, inside the sandbox, the desktop helper socket, logind
+  through busctl and loginctl, and the start of the update helper (audit O6).
+
 - Windows update helpers (agent and bot): before they use their folder, the helpers now check
   that it is a real folder owned by SYSTEM or Administrators and that its access list lets no
   other account change it, instead of only trusting the installer; files from the service's
