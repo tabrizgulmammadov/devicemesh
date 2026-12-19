@@ -1,5 +1,6 @@
 //! Cisco's OpenH264 binary on Linux (ADR 0036): a key frame with its SPS and PPS in Baseline,
 //! then frames that are not key frames, a key frame again on request, and a short frame refused.
+//! Every frame also passes the bot's check before the page decodes it (audit O7).
 //!
 //! The library comes from `DEVICEMESH_TEST_OPENH264`, a copy that the CI job downloads from Cisco
 //! with the install script's hash check (`devicemesh-openh264 fetch DIR`). Only this test reads
@@ -13,6 +14,11 @@
 fn a_key_frame_has_its_parameter_sets_and_later_frames_are_not_keys() {
     use devicemesh_desktop::video::linux::OpenH264;
     use devicemesh_desktop::video::{VideoMaker, nal_types};
+    use devicemesh_viewer_session::{Limits, check_annex_b};
+    let bot_accepts = |data: &[u8], key: bool| {
+        check_annex_b(data, key, Limits::WEB.max_video_frame)
+            .unwrap_or_else(|e| panic!("the bot refuses the frame: {e}"));
+    };
     let Some(path) = std::env::var_os("DEVICEMESH_TEST_OPENH264") else {
         eprintln!("DEVICEMESH_TEST_OPENH264 is not set, skipped");
         return;
@@ -33,6 +39,7 @@ fn a_key_frame_has_its_parameter_sets_and_later_frames_are_not_keys() {
     );
     let frame = &first[0];
     assert!(frame.key);
+    bot_accepts(&frame.data, true);
     let types = nal_types(&frame.data);
     assert!(
         types.contains(&7) && types.contains(&8) && types.contains(&5),
@@ -57,6 +64,7 @@ fn a_key_frame_has_its_parameter_sets_and_later_frames_are_not_keys() {
         moved[i * 4096..(i + 1) * 4096].fill(0);
         let out = e.encode(&moved, false).unwrap();
         assert_eq!(out.len(), 1, "each frame comes back at once");
+        bot_accepts(&out[0].data, out[0].key);
         later.extend(out);
     }
     assert!(later.iter().all(|f| !f.key), "later frames are not keys");
@@ -66,6 +74,9 @@ fn a_key_frame_has_its_parameter_sets_and_later_frames_are_not_keys() {
     );
     let again = e.encode(&gradient, true).unwrap();
     assert!(again.iter().any(|f| f.key), "a key frame on request");
+    for f in &again {
+        bot_accepts(&f.data, f.key);
+    }
     assert!(
         again.iter().any(|f| nal_types(&f.data).contains(&7)),
         "the requested key frame has its SPS"
