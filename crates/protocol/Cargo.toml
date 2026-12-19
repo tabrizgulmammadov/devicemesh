@@ -10,7 +10,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-aes-gcm = { version = "0.10.3", default-features = false, features = ["aes", "alloc"] }
+aes-gcm = { version = "0.10.3", default-features = false, features = ["aes", "alloc", "zeroize"] }
 base64 = "0.23.1"
 curve25519-dalek = { version = "5.1.0", default-features = false }
 devicemesh-release = { version = "0.1.17", path = "../release", features = ["serde"] }
@@ -20,6 +20,7 @@ hmac = "0.13.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.11.3"
+zeroize = "1.9.2"
 thiserror = "2.0.21"
 uuid = { version = "1.29.3", features = ["v4", "v7", "serde"] }
 

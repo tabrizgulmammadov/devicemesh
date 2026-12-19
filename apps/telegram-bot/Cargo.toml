@@ -12,7 +12,7 @@ keywords = ["telegram", "remote-management", "p2p", "devices", "self-hosted"]
 categories = ["command-line-utilities", "network-programming"]
 
 [dependencies]
-aes-gcm = { version = "0.10.3", default-features = false, features = ["aes", "alloc"] }
+aes-gcm = { version = "0.10.3", default-features = false, features = ["aes", "alloc", "zeroize"] }
 argon2 = { version = "0.6.0", default-features = false, features = ["alloc"] }
 async-imap = { version = "0.12.0", default-features = false, features = ["runtime-tokio"] }
 devicemesh-protocol = { version = "0.1.17", path = "../../crates/protocol" }
@@ -37,6 +37,7 @@ hyper = { version = "1.13.0", features = ["server", "http1"] }
 hyper-util = { version = "0.1.21", features = ["tokio"] }
 toml = "1.2.3"
 iroh = { version = "1.6.0", default-features = false, features = ["tls-aws-lc-rs"] }
+zeroize = "1.9.2"
 
 [target.'cfg(windows)'.dependencies]
 windows-services = "0.101.0"

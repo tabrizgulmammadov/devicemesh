@@ -17,6 +17,13 @@ pub struct PairingCode {
     pub relay_url: Option<RelayText>,
 }
 
+/// Zeroes the secret when the code goes away (audit N2).
+impl Drop for PairingCode {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.secret);
+    }
+}
+
 /// Hides the secret, so a debug print or a log line cannot leak it (audit N1).
 impl std::fmt::Debug for PairingCode {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

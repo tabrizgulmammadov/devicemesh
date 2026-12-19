@@ -76,13 +76,18 @@ pub struct Bundle {
     pub files: BTreeMap<String, String>,
 }
 
-fn key(passphrase: &str, salt: &[u8], cost: Cost) -> Result<[u8; 32], BackupError> {
+/// The key is zeroed when the caller drops it (audit N2).
+fn key(
+    passphrase: &str,
+    salt: &[u8],
+    cost: Cost,
+) -> Result<zeroize::Zeroizing<[u8; 32]>, BackupError> {
     let params =
         argon2::Params::new(cost.m_kib, cost.t, cost.p, Some(32)).map_err(|_| BackupError::Kdf)?;
     let argon = argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params);
-    let mut out = [0u8; 32];
+    let mut out = zeroize::Zeroizing::new([0u8; 32]);
     argon
-        .hash_password_into(passphrase.as_bytes(), salt, &mut out)
+        .hash_password_into(passphrase.as_bytes(), salt, out.as_mut_slice())
         .map_err(|_| BackupError::Kdf)?;
     Ok(out)
 }
@@ -104,8 +109,10 @@ pub fn seal(bundle: &Bundle, passphrase: &str, cost: Cost) -> Result<Vec<u8>, Ba
     out.extend_from_slice(&salt);
     out.extend_from_slice(&nonce);
     let k = key(passphrase, &salt, cost)?;
-    let cipher = Aes256Gcm::new_from_slice(&k).map_err(|_| BackupError::Kdf)?;
-    let body = serde_json::to_vec(bundle).map_err(|_| BackupError::NotABackup)?;
+    let cipher = Aes256Gcm::new_from_slice(k.as_slice()).map_err(|_| BackupError::Kdf)?;
+    // The bundle holds the secret file: its plain bytes are zeroed after encryption.
+    let body =
+        zeroize::Zeroizing::new(serde_json::to_vec(bundle).map_err(|_| BackupError::NotABackup)?);
     let sealed = cipher
         .encrypt(
             Nonce::from_slice(&nonce),
@@ -142,7 +149,7 @@ pub fn open(file: &[u8], passphrase: &str) -> Result<Bundle, BackupError> {
     }
     let (salt, nonce) = (&header[18..34], &header[34..46]);
     let k = key(passphrase, salt, cost)?;
-    let cipher = Aes256Gcm::new_from_slice(&k).map_err(|_| BackupError::Kdf)?;
+    let cipher = Aes256Gcm::new_from_slice(k.as_slice()).map_err(|_| BackupError::Kdf)?;
     let body = cipher
         .decrypt(
             Nonce::from_slice(nonce),
@@ -152,6 +159,7 @@ pub fn open(file: &[u8], passphrase: &str) -> Result<Bundle, BackupError> {
             },
         )
         .map_err(|_| BackupError::Decrypt)?;
+    let body = zeroize::Zeroizing::new(body);
     let bundle: Bundle = serde_json::from_slice(&body).map_err(|_| BackupError::NotABackup)?;
     if bundle.v != 1 {
         return Err(BackupError::NotABackup);
