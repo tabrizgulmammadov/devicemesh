@@ -273,8 +273,7 @@ async fn watch_mail(server: String, user: String, password: String, new_mail: Ar
                     backoff = 1;
                 }
                 devicemesh_store::log_line!("IMAP IDLE: {e}; again in {backoff} s");
-                tokio::time::sleep(Duration::from_secs(backoff)).await;
-                backoff = (backoff * 2).min(300);
+                back_off(&mut backoff, 300).await;
             }
         }
     }
@@ -612,6 +611,148 @@ async fn self_update_step(
     Ok(())
 }
 
+/// One dial ended: journal it, queue its reply and pass a Mini App screen grant on. When the last
+/// device has the new controller key, the change ends and the old key's endpoint closes (ADR 0019).
+#[allow(clippy::too_many_arguments)]
+fn dial_finished(
+    paths: &Paths,
+    bot: &mut Bot,
+    outbox: &mut Outbox,
+    web: Option<&Arc<WebScreen>>,
+    controllers: &mut Controllers,
+    d: &devicemesh_bot::Dial,
+    switched: Option<Result<(), dial::DialError>>,
+    result: Result<dial::Answer, dial::DialError>,
+) -> Result<(), BotError> {
+    let note = match switched {
+        Some(s) => bot.controller_switched(d.target.device_id, s, now_ms())?,
+        None => None,
+    };
+    let text = bot.finish_dial(d, result, now_ms())?;
+    for event in bot.take_web_events() {
+        match (event, web) {
+            (WebEvent::Granted(link, video), Some(w)) => w.granted(&link, video),
+            (WebEvent::Failed(id, why), Some(w)) => w.failed(id, why),
+            _ => {}
+        }
+    }
+    // Empty: a version check that found nothing new (ADR 0024).
+    if text.is_empty() {
+    } else if bot.awaits_result(d.command_id) {
+        outbox.push_op(d.chat_id, text, Keys::App, d.command_id);
+    } else {
+        outbox.push(d.chat_id, text, Keys::App);
+    }
+    if let Some(note) = note {
+        outbox.push(d.chat_id, note, Keys::App);
+    }
+    if bot.controller_change_complete() {
+        finish_controller_key_in_run(paths, bot, now_ms())?;
+        drop_old_controller(bot, controllers);
+        devicemesh_store::log_line!("Controller key change finished: the old key is deleted.");
+        outbox.push(
+            d.chat_id,
+            "Every device has the new controller key. I deleted the old key.".into(),
+            Keys::App,
+        );
+    }
+    Ok(())
+}
+
+/// Keep only the endpoint of the current controller key, and sign viewer links with it.
+fn drop_old_controller(bot: &mut Bot, controllers: &mut Controllers) {
+    let (current, _) = bot.controller_keys();
+    let (kept, old): (Vec<_>, Vec<_>) = controllers
+        .iter()
+        .cloned()
+        .partition(|(k, _)| k.verifying_key() == current);
+    *controllers = Arc::new(kept);
+    bot.set_link_keys(controllers.iter().map(|(k, _)| k.clone()).collect());
+    tokio::spawn(async move {
+        for (_, ep) in old {
+            ep.close().await;
+        }
+    });
+}
+
+/// Decide on one Telegram update and queue its reply. A `/start` link that bound a new owner is
+/// logged, and the old owner is told.
+async fn handle_update(
+    tg: &Telegram,
+    config: &Config,
+    bot: &mut Bot,
+    outbox: &mut Outbox,
+    live_owner: &live::Owner,
+    update: &telegram::Update,
+) -> Result<(), BotError> {
+    let owner = bot.owner_user;
+    let reply = bot.handle(update, now_ms())?;
+    if let Some(id) = bot.owner_user.filter(|id| Some(*id) != owner) {
+        live_owner.set(Some(id));
+        // The local record of who opened the link: the only check against a leaked link.
+        devicemesh_store::log_line!(
+            "Owner bound: Telegram user ID {id}. If the bot did not answer you, run `rebind-owner`."
+        );
+        set_menu(tg, config, id).await;
+        // Tell the old owner, so a leaked link cannot take the bot without a sign (audit L6).
+        // A private chat ID is the user ID (ADR 0009).
+        if let Some(old) = owner {
+            outbox.push(
+                old,
+                "This Telegram account no longer controls this DeviceMesh bot: \
+                 another account opened a /start link. If you did not make that link, \
+                 run `rebind-owner` on the controller host."
+                    .into(),
+                Keys::Inline(Vec::new()),
+            );
+        }
+    }
+    let keys = bot.take_keys();
+    if let Some(reply) = reply {
+        queue_reply(tg, config, bot, outbox, reply, keys).await;
+    }
+    Ok(())
+}
+
+/// Sleep `secs` seconds, then double it, up to `max`, for the next try.
+async fn back_off(secs: &mut u64, max: u64) {
+    tokio::time::sleep(Duration::from_secs(*secs)).await;
+    *secs = (*secs * 2).min(max);
+}
+
+/// The live Mini App endpoint (ADR 0021), when the config sets `api_listen` and `miniapp_url`.
+/// Returns the Mini App screen, whose viewer key is the bot's (ADR 0031).
+async fn start_live(
+    config: &Config,
+    secret: &Secret,
+    bot: &mut Bot,
+    live_owner: &Arc<live::Owner>,
+    api_tx: &tokio::sync::mpsc::Sender<live::Call>,
+) -> Result<Option<Arc<WebScreen>>, Box<dyn std::error::Error>> {
+    let (Some(addr), Some(base)) = (config.api_listen, config.miniapp_url.as_deref()) else {
+        return Ok(None);
+    };
+    let listener = live::bind(addr)
+        .await
+        .map_err(|e| format!("Mini App endpoint on {addr}: {e}"))?;
+    let origin = live::origin_of(base).ok_or("miniapp_url has no origin")?;
+    // The screen in the Mini App (ADR 0031): the bot is the viewer, with a key in memory only.
+    let screen = WebScreen::new(tokio::runtime::Handle::current())?;
+    bot.web_viewer = Some(screen.viewer_key());
+    tokio::spawn(live::serve(
+        listener,
+        origin,
+        secret.bot_token.clone(),
+        live_owner.clone(),
+        api_tx.clone(),
+        screen.clone(),
+    ));
+    devicemesh_store::log_line!(
+        "Live Mini App endpoint on http://{addr}; Tailscale Funnel publishes it."
+    );
+    Ok(Some(screen))
+}
+
 /// Long-poll Telegram until the process stops. Network errors retry with backoff;
 /// a journal error stops the bot, because it can no longer prove what it did.
 async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
@@ -621,8 +762,7 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
     let mut backoff = 1u64;
     while let Err(e) = tg.delete_webhook().await {
         devicemesh_store::log_line!("{e}; retry in {backoff} s");
-        tokio::time::sleep(Duration::from_secs(backoff)).await;
-        backoff = (backoff * 2).min(60);
+        back_off(&mut backoff, 60).await;
     }
     if bot.owner_user.is_none() {
         devicemesh_store::log_line!(
@@ -661,29 +801,8 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
     let (done_tx, mut done_rx) = tokio::sync::mpsc::unbounded_channel();
     let done_tx: Done = done_tx;
     let (api_tx, mut api_rx) = tokio::sync::mpsc::channel::<live::Call>(16);
-    let mut web = None;
     let live_owner = Arc::new(live::Owner::new(bot.owner_user));
-    if let (Some(addr), Some(base)) = (config.api_listen, config.miniapp_url.as_deref()) {
-        let listener = live::bind(addr)
-            .await
-            .map_err(|e| format!("Mini App endpoint on {addr}: {e}"))?;
-        let origin = live::origin_of(base).ok_or("miniapp_url has no origin")?;
-        // The screen in the Mini App (ADR 0031): the bot is the viewer, with a key in memory only.
-        let screen = WebScreen::new(tokio::runtime::Handle::current())?;
-        bot.web_viewer = Some(screen.viewer_key());
-        tokio::spawn(live::serve(
-            listener,
-            origin,
-            secret.bot_token.clone(),
-            live_owner.clone(),
-            api_tx.clone(),
-            screen.clone(),
-        ));
-        web = Some(screen);
-        devicemesh_store::log_line!(
-            "Live Mini App endpoint on http://{addr}; Tailscale Funnel publishes it."
-        );
-    }
+    let web = start_live(&config, &secret, &mut bot, &live_owner, &api_tx).await?;
     let relay_allowed = relay_access::Allowed::default();
     if let Some(addr) = config.relay_access_listen {
         let listener = relay_access::bind(addr)
@@ -766,49 +885,7 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
                 continue;
             }
             Some((d, switched, result)) = done_rx.recv() => {
-                let note = match switched {
-                    Some(s) => bot.controller_switched(d.target.device_id, s, now_ms())?,
-                    None => None,
-                };
-                let text = bot.finish_dial(&d, result, now_ms())?;
-                for event in bot.take_web_events() {
-                    match (event, web.as_ref()) {
-                        (WebEvent::Granted(link, video), Some(w)) => w.granted(&link, video),
-                        (WebEvent::Failed(id, why), Some(w)) => w.failed(id, why),
-                        _ => {}
-                    }
-                }
-                // Empty: a version check that found nothing new (ADR 0024).
-                if text.is_empty() {
-                } else if bot.awaits_result(d.command_id) {
-                    outbox.push_op(d.chat_id, text, Keys::App, d.command_id);
-                } else {
-                    outbox.push(d.chat_id, text, Keys::App);
-                }
-                if let Some(note) = note {
-                    outbox.push(d.chat_id, note, Keys::App);
-                }
-                if bot.controller_change_complete() {
-                    finish_controller_key_in_run(paths, &mut bot, now_ms())?;
-                    let (current, _) = bot.controller_keys();
-                    let (kept, old): (Vec<_>, Vec<_>) = controllers
-                        .iter()
-                        .cloned()
-                        .partition(|(k, _)| k.verifying_key() == current);
-                    controllers = Arc::new(kept);
-                    bot.set_link_keys(controllers.iter().map(|(k, _)| k.clone()).collect());
-                    tokio::spawn(async move {
-                        for (_, ep) in old {
-                            ep.close().await;
-                        }
-                    });
-                    devicemesh_store::log_line!("Controller key change finished: the old key is deleted.");
-                    outbox.push(
-                        d.chat_id,
-                        "Every device has the new controller key. I deleted the old key.".into(),
-                        Keys::App,
-                    );
-                }
+                dial_finished(paths, &mut bot, &mut outbox, web.as_ref(), &mut controllers, &d, switched, result)?;
                 send_all(&tg, &config, &mut bot, &mut outbox).await?;
                 continue;
             }
@@ -825,39 +902,13 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
             }
             Err(e) => {
                 devicemesh_store::log_line!("{e}; retry in {backoff} s");
-                tokio::time::sleep(Duration::from_secs(backoff)).await;
-                backoff = (backoff * 2).min(60);
+                back_off(&mut backoff, 60).await;
                 continue;
             }
         };
         let ignored = bot.ignored;
         for update in &updates {
-            let owner = bot.owner_user;
-            let reply = bot.handle(update, now_ms())?;
-            if let Some(id) = bot.owner_user.filter(|id| Some(*id) != owner) {
-                live_owner.set(Some(id));
-                // The local record of who opened the link: the only check against a leaked link.
-                devicemesh_store::log_line!(
-                    "Owner bound: Telegram user ID {id}. If the bot did not answer you, run `rebind-owner`."
-                );
-                set_menu(&tg, &config, id).await;
-                // Tell the old owner, so a leaked link cannot take the bot without a sign (audit L6).
-                // A private chat ID is the user ID (ADR 0009).
-                if let Some(old) = owner {
-                    outbox.push(
-                        old,
-                        "This Telegram account no longer controls this DeviceMesh bot: \
-                         another account opened a /start link. If you did not make that link, \
-                         run `rebind-owner` on the controller host."
-                            .into(),
-                        Keys::Inline(Vec::new()),
-                    );
-                }
-            }
-            let keys = bot.take_keys();
-            if let Some(reply) = reply {
-                queue_reply(&tg, &config, &mut bot, &mut outbox, reply, keys).await;
-            }
+            handle_update(&tg, &config, &mut bot, &mut outbox, &live_owner, update).await?;
         }
         send_all(&tg, &config, &mut bot, &mut outbox).await?;
         delete_closed_codes(&tg, &mut bot).await;
