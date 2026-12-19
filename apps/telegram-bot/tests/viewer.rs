@@ -647,6 +647,15 @@ fn the_link_line_is_a_code_block() {
 /// A paired agent on localhost, remote desktop on or off. The helper sends one `Screen`, then
 /// waits until the session ends.
 async fn real_agent(t: &mut T, enabled: bool) -> DeviceId {
+    real_agent_seen(t, enabled).await.0
+}
+
+/// [`real_agent`], and each body that reaches the helper after `Start`.
+async fn real_agent_seen(
+    t: &mut T,
+    enabled: bool,
+) -> (DeviceId, tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>) {
+    let (seen_tx, seen) = tokio::sync::mpsc::unbounded_channel();
     let reply = t.say("/pair");
     let word = reply.split_whitespace().find(|w| w.starts_with("dm1-"));
     let code = PairingCode::decode(word.unwrap()).unwrap();
@@ -665,8 +674,9 @@ async fn real_agent(t: &mut T, enabled: bool) -> DeviceId {
     .unwrap();
     let (secret, config) = agent::load(&paths).unwrap();
     let mut node = agent::node::Agent::open(&paths, &secret, &config).unwrap();
-    let helper = OneHelper::new(|| {
-        Box::pin(async {
+    let helper = OneHelper::new(move || {
+        let seen_tx = seen_tx.clone();
+        Box::pin(async move {
             let (ours, mut theirs) = tokio::io::duplex(1 << 16);
             tokio::spawn(async move {
                 // The consent setting, then Start.
@@ -677,7 +687,9 @@ async fn real_agent(t: &mut T, enabled: bool) -> DeviceId {
                     height: 720,
                 };
                 let _ = write_body(&mut theirs, &screen.encode().unwrap()).await;
-                while let Ok(Some(_)) = read_body(&mut theirs).await {}
+                while let Ok(Some(body)) = read_body(&mut theirs).await {
+                    let _ = seen_tx.send(body);
+                }
             });
             Some(Box::new(ours) as Box<dyn HelperIo>)
         })
@@ -693,7 +705,7 @@ async fn real_agent(t: &mut T, enabled: bool) -> DeviceId {
         .port();
     tokio::spawn(agent::node::serve(Arc::new(node), endpoint));
     t.pair_with(&code, "TEST-PC", &key, secret.device_id, port);
-    secret.device_id
+    (secret.device_id, seen)
 }
 
 /// Send the queued command to the agent and return the reply the owner gets.
@@ -841,7 +853,7 @@ async fn read_stream(
 #[tokio::test(flavor = "multi_thread")]
 async fn the_mini_app_screen_gets_the_picture_from_the_agent_without_a_chat_message() {
     let mut t = T::with_clock(agent::now_ms);
-    let id = real_agent(&mut t, true).await;
+    let (id, mut seen) = real_agent_seen(&mut t, true).await;
     let web = devicemesh_bot::screen::WebScreen::new(tokio::runtime::Handle::current()).unwrap();
     // Without the live link the page gets a reason and nothing goes out.
     let action = format!(r#"{{"v":2,"op":"screen","dev":"{id}","mode":"control"}}"#);
@@ -898,9 +910,43 @@ async fn the_mini_app_screen_gets_the_picture_from_the_agent_without_a_chat_mess
     let size = size.expect("the size comes before the picture");
     assert_eq!(&size[..8], &[2, 128, 1, 104, 5, 0, 2, 208]);
     assert_eq!(size[8], 1, "control mode");
-    // Input reaches the session; stop ends it.
+    // Input from the page reaches the device's helper, in screen pixels; stop ends it.
     use devicemesh_bot::screen::Event;
-    assert_eq!(web.input(&token, &[Event::Move(10, 10)]), Ok(()));
+    let click = [
+        Event::Move(10, 10),
+        Event::Button(Button::Left, true),
+        Event::Button(Button::Left, false),
+        Event::Wheel(0, -2),
+        Event::Key(0x04, true),
+    ];
+    assert_eq!(web.input(&token, &click), Ok(()));
+    let mut got = Vec::new();
+    while got.len() < click.len() {
+        let body = tokio::time::timeout(std::time::Duration::from_secs(10), seen.recv())
+            .await
+            .expect("the input reaches the helper")
+            .expect("the helper is open");
+        got.push(ToAgent::decode(&body).unwrap());
+    }
+    assert_eq!(
+        got,
+        [
+            ToAgent::MouseMove { x: 10, y: 10 },
+            ToAgent::Button {
+                button: Button::Left,
+                down: true
+            },
+            ToAgent::Button {
+                button: Button::Left,
+                down: false
+            },
+            ToAgent::Wheel { dx: 0, dy: -2 },
+            ToAgent::Key {
+                code: 0x04,
+                down: true
+            },
+        ]
+    );
     assert_eq!(web.input(&token, &[Event::Pick(s, m)]), Ok(()));
     assert!(web.input(&token, &[Event::Pick(999, 999)]).is_err());
     assert!(web.stop(&token));
