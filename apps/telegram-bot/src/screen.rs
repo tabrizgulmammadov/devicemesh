@@ -287,7 +287,7 @@ impl WebScreen {
         let mut tiles_seen: Option<u32> = None;
         let mut asked_key = false;
         let min_gap = Duration::from_millis(1000 / MAX_FPS);
-        loop {
+        'feed: loop {
             if !self.token_ok(token) {
                 let _ = tx.send(status(S_ENDED, "The screen session ended.")).await;
                 return;
@@ -350,12 +350,12 @@ impl WebScreen {
                                         let (sw, sh) = screen.unwrap_or((f.width, f.height));
                                         let body = size_of(f.width, f.height, sw, sh, mode);
                                         if tx.send(body).await.is_err() {
-                                            return;
+                                            break 'feed;
                                         }
                                     }
                                     video_seq = f.seq;
                                     if tx.send(video_frame(&f)).await.is_err() {
-                                        return;
+                                        break 'feed;
                                     }
                                 }
                             }
@@ -405,7 +405,7 @@ impl WebScreen {
                 for p in patches.rects {
                     let Some(body) = out.patch(p) else { continue };
                     if tx.send(body).await.is_err() {
-                        break;
+                        break 'feed;
                     }
                 }
             }
@@ -415,6 +415,8 @@ impl WebScreen {
             }
             tokio::select! {
                 r = changed.changed() => if r.is_err() { break },
+                // The page went away while nothing changed.
+                () = tx.closed() => break,
                 () = tokio::time::sleep(KEEPALIVE) => {
                     if tx.send(Bytes::from_static(&[0, 0, 0, 0])).await.is_err() {
                         break;

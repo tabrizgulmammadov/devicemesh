@@ -1013,6 +1013,17 @@ async fn the_mini_app_screen_gets_h264_from_a_device_that_encodes() {
         "the bytes as the device sent them"
     );
     assert_eq!(frames[1][4], 0, "then a delta frame");
+    // The page closes during video: the session ends without waiting for a new frame.
+    drop(rx);
+    let mut ended = false;
+    for _ in 0..30 {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        if web.input(&token, &[]) == Err("this screen session ended; open it again") {
+            ended = true;
+            break;
+        }
+    }
+    assert!(ended, "the page's session ends when the page goes away");
 }
 
 #[tokio::test(flavor = "multi_thread")]

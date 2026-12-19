@@ -4,6 +4,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+### Fixed
+
+- Mini App screen: when the page closes during H.264 video, or while nothing changes on the
+  screen, the bot now ends the session at once, so the device's indicator goes too.
+
 ### Security
 
 - Windows: `install-agent.ps1` no longer picks the service account from `config.toml`, which the
