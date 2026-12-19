@@ -4,7 +4,8 @@
 
 use crate::registry::{AuthState, DeviceRecord};
 use crate::telegram::CallbackQuery;
-use crate::{Bot, BotError, CONFIRM_TTL_MS, Keys, alias, op_name, shown};
+use crate::text::{alias, op_name, shown};
+use crate::{Bot, BotError, CONFIRM_TTL_MS, Keys};
 use devicemesh_protocol::{DeviceId, Op, VerifyingKey, fingerprint, key_from_text, key_to_text};
 use devicemesh_release::Version;
 

@@ -1,0 +1,279 @@
+//! The outcome of each dial, results that come later, and the messages they edit (ADR 0006).
+
+use crate::text::{describe, describe_no_answer, describe_path, op_name};
+use crate::{
+    Bot, BotError, Dial, Edit, LastResult, PendingUpdate, Record, UPDATE_CHECK_MS, UPDATE_WAIT_MS,
+    WebEvent, dial, menu,
+};
+use devicemesh_protocol::{CommandId, DeviceId, Op, OpResult, OpState};
+
+impl Bot {
+    /// Notes for the commands whose dial the last bot stop cut off. Each gets a `CommandDone`,
+    /// so the next start does not report it again. A restart or shutdown stays open:
+    /// a later result from `Hello` or an email still closes it.
+    pub fn interrupted(&mut self, now_ms: u64) -> Result<Vec<String>, BotError> {
+        let mut notes = Vec::new();
+        for (command_id, device, op) in std::mem::take(&mut self.unfinished) {
+            self.journal.append(&Record::CommandDone {
+                command_id,
+                result: Err("the bot stopped during the dial".into()),
+                at: now_ms,
+            })?;
+            let (name, op_text) = (self.name(device), op_name(op));
+            notes.push(if op.is_power() {
+                format!(
+                    "{name} {op_text}: the bot stopped while it sent the command. \
+                     I report the result if the device sends one."
+                )
+            } else {
+                format!(
+                    "{name} {op_text}: no answer. The bot stopped while it sent the command. \
+                     Send it again if you need the result."
+                )
+            });
+        }
+        Ok(notes)
+    }
+
+    /// Commands that [`Bot::handle`] journaled and the caller must now send.
+    pub fn take_dials(&mut self) -> Vec<Dial> {
+        std::mem::take(&mut self.dials)
+    }
+
+    /// True while a restart or shutdown waits for its final result. Its reply is then the
+    /// operation message: send it with [`crate::outbox::Outbox::push_op`] and pass its ID to [`Bot::op_message`].
+    pub fn awaits_result(&self, command_id: CommandId) -> bool {
+        self.open_power.contains_key(&command_id)
+    }
+
+    /// Journal the message that shows an open restart or shutdown, so its final result
+    /// edits it, also after a bot restart. A closed command gets nothing.
+    pub fn op_message(
+        &mut self,
+        command_id: CommandId,
+        chat_id: i64,
+        message_id: i64,
+    ) -> Result<(), BotError> {
+        if !self.awaits_result(command_id) {
+            return Ok(());
+        }
+        self.journal.append(&Record::OpMessage {
+            command_id,
+            chat_id,
+            message_id,
+        })?;
+        self.op_messages.insert(command_id, (chat_id, message_id));
+        Ok(())
+    }
+
+    /// Operation messages to edit. Telegram sends no notification for an edit, so the
+    /// result also goes out as a new note.
+    pub fn take_edits(&mut self) -> Vec<Edit> {
+        std::mem::take(&mut self.edits)
+    }
+
+    /// Journal the outcome of one dial and return the reply text. Results the device kept in
+    /// `Hello` are journaled too and added to the reply.
+    pub fn finish_dial(
+        &mut self,
+        dial: &Dial,
+        answer: Result<dial::Answer, dial::DialError>,
+        now_ms: u64,
+    ) -> Result<String, BotError> {
+        let device = dial.target.device_id;
+        let name = self.name(device);
+        let mut path = None;
+        // The command left the bot and no result came: the installer may have stopped the agent.
+        let no_result = matches!(answer, Err(dial::DialError::NoResult(_)));
+        let (result, mut lines, (outcome, text)) = match answer {
+            Err(dial::DialError::NoResult(e)) if dial.probe => (
+                Err(e.clone()),
+                Vec::new(),
+                (
+                    "uncertain",
+                    format!("{name}: connected, then no answer came ({e}). Send /connect again."),
+                ),
+            ),
+            Err(e) => {
+                let said = describe_no_answer(&name, dial.op, &e);
+                (Err(e.to_string()), Vec::new(), said)
+            }
+            Ok(a) => {
+                if self.relay.is_some() && !dial.probe {
+                    path = match a.path {
+                        dial::Path::Direct(_) => Some("Path: direct."),
+                        dial::Path::Relay => Some("Path: relay."),
+                        dial::Path::Unknown => None,
+                    };
+                }
+                let probe = dial
+                    .probe
+                    .then(|| ("ok", describe_path(&name, a.path, a.rtt_ms)));
+                self.state
+                    .registry
+                    .accept_hello(device, a.seq, &a.agent_version);
+                if let Some(info) = &a.display
+                    && self
+                        .state
+                        .registry
+                        .accept_display(device, a.seq, info.clone(), now_ms)
+                {
+                    // A cache like the rest of the registry, saved so "seen" survives a restart.
+                    self.state.save(&self.paths)?;
+                }
+                let mut lines = Vec::new();
+                lines.extend(self.update_arrived(device, &a.agent_version));
+                for r in &a.unacked {
+                    let ack = self.to_ack.entry(device).or_default();
+                    if !ack.contains(&r.command_id) {
+                        ack.push(r.command_id);
+                    }
+                    lines.extend(self.late_result(device, r, now_ms)?);
+                }
+                self.push_relay(dial, &a, now_ms)?;
+                let said = probe.unwrap_or_else(|| describe(&name, &a.result));
+                (Ok(a.result), lines, said)
+            }
+        };
+        // A push that did not arrive goes again at the next contact.
+        if matches!(dial.op, Op::SetRelay(_)) && result.is_err() {
+            self.relay_pushed.remove(&device);
+        }
+        if let Ok(r) = &result
+            && r.state.is_final()
+        {
+            self.open_power.remove(&dial.command_id);
+            self.op_messages.remove(&dial.command_id);
+        }
+        let text = match &result {
+            Err(_) if self.is_web_grant(dial.op) => {
+                self.web_events.push(WebEvent::Failed(device, text));
+                String::new()
+            }
+            Ok(r) if matches!(r.op, Op::DesktopGrant(_) | Op::DesktopStop) => {
+                self.desktop_answer(dial, r).unwrap_or(text)
+            }
+            Ok(r) if r.op == Op::RotateKey => match &r.state {
+                OpState::KeyRotated { rotation } => self
+                    .key_rotated(device, rotation, r.seq, now_ms)?
+                    .unwrap_or(text),
+                _ => {
+                    self.rotations.remove(&dial.command_id);
+                    text
+                }
+            },
+            _ => text,
+        };
+        let started = match &result {
+            Ok(r) => matches!(r.state, OpState::Completed { .. }),
+            Err(_) => no_result,
+        };
+        self.journal.append(&Record::CommandDone {
+            command_id: dial.command_id,
+            result: result.map(Box::new),
+            at: now_ms,
+        })?;
+        if dial.version_check {
+            if let Some(u) = self.updates.get_mut(&device) {
+                u.checking = false;
+                u.next_check = now_ms + UPDATE_CHECK_MS;
+            }
+            return Ok(lines.join("\n\n"));
+        }
+        if let (Op::Update(version), true) = (dial.op, started) {
+            self.updates.insert(
+                device,
+                PendingUpdate {
+                    version,
+                    chat_id: dial.chat_id,
+                    next_check: now_ms + UPDATE_CHECK_MS,
+                    give_up: now_ms + UPDATE_WAIT_MS,
+                    checking: false,
+                },
+            );
+            lines.push(format!(
+                "I check the version of {name} every few minutes and tell you when it runs {version}."
+            ));
+        }
+        self.last.insert(
+            device,
+            LastResult {
+                op: dial.op,
+                outcome,
+                at: now_ms,
+            },
+        );
+        if let Some((chat_id, message_id)) = dial.menu {
+            let (text, keys) = self.menu_device(device, Some(text), now_ms);
+            self.redraws.push(menu::MenuView {
+                chat_id,
+                message_id,
+                text,
+                keys,
+            });
+            return Ok(lines.join("\n\n"));
+        }
+        lines.insert(0, text);
+        if let Some(path) = path {
+            lines.insert(1, path.to_owned());
+        }
+        Ok(lines.join("\n\n"))
+    }
+
+    /// Menu messages that a finished dial redraws, for the caller to edit.
+    pub fn take_redraws(&mut self) -> Vec<menu::MenuView> {
+        std::mem::take(&mut self.redraws)
+    }
+
+    /// Final results of earlier restarts and shutdowns, from an email event (ADR 0006).
+    /// Each text is a note for the owner. A result the journal already has gives nothing.
+    pub fn late_results(
+        &mut self,
+        device: DeviceId,
+        results: &[OpResult],
+        now_ms: u64,
+    ) -> Result<Vec<String>, BotError> {
+        let mut notes = Vec::new();
+        for r in results {
+            notes.extend(self.late_result(device, r, now_ms)?);
+        }
+        Ok(notes)
+    }
+
+    fn late_result(
+        &mut self,
+        device: DeviceId,
+        r: &OpResult,
+        now_ms: u64,
+    ) -> Result<Option<String>, BotError> {
+        if self.open_power.get(&r.command_id) != Some(&(device, r.op))
+            || r.device_id != device
+            || !r.state.is_final()
+        {
+            return Ok(None);
+        }
+        self.journal.append(&Record::CommandDone {
+            command_id: r.command_id,
+            result: Ok(Box::new(r.clone())),
+            at: now_ms,
+        })?;
+        self.open_power.remove(&r.command_id);
+        let (outcome, text) = describe(&self.name(device), r);
+        if let Some((chat_id, message_id)) = self.op_messages.remove(&r.command_id) {
+            self.edits.push(Edit {
+                chat_id,
+                message_id,
+                text: text.clone(),
+            });
+        }
+        self.last.insert(
+            device,
+            LastResult {
+                op: r.op,
+                outcome,
+                at: now_ms,
+            },
+        );
+        Ok(Some(text))
+    }
+}
