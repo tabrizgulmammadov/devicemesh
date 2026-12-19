@@ -141,7 +141,14 @@ After section 7 works: on a second computer, `devicemesh-bot restore --from FILE
 
 ### 10.1 Bot on a cloud server with a relay (ADR 0032, not checked on a real server)
 
-For a bot on a server that has no LAN or VPN with the devices, for example an Oracle Cloud Always Free instance (Ubuntu 24.04, aarch64). The devices need only the agent and the pairing code.
+For a bot on a server that has no LAN or VPN with the devices, for example an Oracle Cloud Always Free instance with Ubuntu 24.04: an Ampere A1 (aarch64, bot program `devicemesh-bot-X.Y.Z-linux-arm64`) or an E2.1.Micro (x86_64, 1 GB of memory, `devicemesh-bot-X.Y.Z-linux-x86_64`). The devices need only the agent and the pairing code.
+
+On an E2.1.Micro, add a swap file before anything else. Without swap, the kernel stops a process (it may be the bot) when the 1 GB runs out, and a Rust build such as step 3 can need more than that (not measured here). Check with `free -m` (Swap line) afterwards:
+```bash
+sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile
+sudo mkswap /swapfile && sudo swapon /swapfile
+echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
+```
 
 1. **Ports.** In the cloud firewall (Oracle: Security List of the subnet) allow in TCP 80, TCP 443 and UDP 7842. On the server:
    ```bash
@@ -154,7 +161,8 @@ For a bot on a server that has no LAN or VPN with the devices, for example an Or
    ```bash
    sudo apt install -y build-essential pkg-config
    curl https://sh.rustup.rs -sSf | sh -s -- -y && . "$HOME/.cargo/env"
-   cargo install iroh-relay --version 1.7.0 --features server --locked
+   # -j 1 on a 1 GB instance: one compiler at a time, so the build fits with the swap file.
+   cargo install iroh-relay --version 1.7.0 --features server --locked -j 1
    sudo install -m 0755 ~/.cargo/bin/iroh-relay /usr/local/bin/iroh-relay
    ```
 4. **Relay config** `/etc/iroh-relay.toml` (replace the host name and the mail):
