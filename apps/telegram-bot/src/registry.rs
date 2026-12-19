@@ -5,7 +5,7 @@
 
 use devicemesh_protocol::{
     Addresses, DeviceId, DisplayInfo, Envelope, Error, Event, EventData, EventId, KeyRotation,
-    Kind, OpResult, OwnerId, PairRequest, SECURITY_STATE_RESET, key_from_text,
+    Kind, OpResult, OwnerId, PairRequest, SECURITY_STATE_RESET, VerifyingKey, key_from_text,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -108,6 +108,26 @@ pub enum Outcome {
         device: DeviceId,
         reason: String,
     },
+}
+
+/// Why an event envelope is not applied: the [`Outcome`]s that change no field.
+#[derive(Debug)]
+enum Refused {
+    Duplicate,
+    Held,
+    Quarantined(String),
+    Security { device: DeviceId, reason: String },
+}
+
+impl From<Refused> for Outcome {
+    fn from(r: Refused) -> Self {
+        match r {
+            Refused::Duplicate => Outcome::Duplicate,
+            Refused::Held => Outcome::Held,
+            Refused::Quarantined(why) => Outcome::Quarantined(why),
+            Refused::Security { device, reason } => Outcome::Security { device, reason },
+        }
+    }
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -223,9 +243,33 @@ impl Registry {
     }
 
     /// Verify one event envelope and apply it (docs/EMAIL_INTEGRATION.md, state rebuild).
+    /// The checks, in order: the signer is a key of a known device (`signer`), the
+    /// envelope opens as an event of that device and owner (`open_event`), and the device may
+    /// send it now (`admit`). Only then do its fields change.
     pub fn accept_event(&mut self, env: &Envelope) -> Outcome {
+        let owner = self.owner_id;
+        let checked = self.signer(env).and_then(|(rec, claimed, retired_until)| {
+            let ev = open_event(env, rec.device_id, &claimed, owner)?;
+            rec.admit(env, &ev, retired_until)?;
+            Ok((rec, ev))
+        });
+        match checked {
+            Ok((rec, ev)) => {
+                let changed = rec.apply(&ev);
+                event_outcome(rec.device_id, ev, changed)
+            }
+            Err(refused) => refused.into(),
+        }
+    }
+
+    /// The device whose current or replaced key claims to sign `env`, that key, and, for the
+    /// replaced key (ADR 0019), the last `seq` it may still sign.
+    fn signer(
+        &mut self,
+        env: &Envelope,
+    ) -> Result<(&mut DeviceRecord, VerifyingKey, Option<u64>), Refused> {
         let Ok(claimed) = env.claimed_signer() else {
-            return Outcome::Quarantined("bad signer field".into());
+            return Err(Refused::Quarantined("bad signer field".into()));
         };
         let claimed_text = devicemesh_protocol::key_to_text(&claimed);
         let Some(rec) = self.devices.values_mut().find(|d| {
@@ -234,122 +278,14 @@ impl Registry {
                     .as_ref()
                     .is_some_and(|r| r.value == claimed_text)
         }) else {
-            return Outcome::Quarantined("unknown signer".into());
+            return Err(Refused::Quarantined("unknown signer".into()));
         };
-        let device = rec.device_id;
         let retired_until = rec
             .retired_key
             .as_ref()
             .filter(|r| r.value == claimed_text)
             .map(|r| r.seq);
-        let ev: Event = match env.open_from_device(Kind::Event, device, &claimed) {
-            Ok(ev) => ev,
-            Err(Error::DeviceMismatch) => {
-                return Outcome::Security {
-                    device,
-                    reason: "event names another device".into(),
-                };
-            }
-            Err(e) => return Outcome::Quarantined(e.to_string()),
-        };
-        if Some(ev.owner_id) != self.owner_id {
-            return Outcome::Quarantined("event for another owner".into());
-        }
-        match rec.auth {
-            AuthState::Revoked => {
-                return Outcome::Security {
-                    device,
-                    reason: "event from a revoked device".into(),
-                };
-            }
-            AuthState::Pending => {
-                if !rec.held.contains(env) {
-                    if rec.held.len() >= HELD_LIMIT {
-                        rec.held.remove(0);
-                    }
-                    rec.held.push(env.clone());
-                }
-                return Outcome::Held;
-            }
-            AuthState::Authorized => {}
-        }
-        if let Some(limit) = retired_until {
-            // The same rotation again, from the mail after the result applied it, or a resend after a crash.
-            if let EventData::KeyRotated { rotation } = &ev.data
-                && rotation.new_key == rec.public_key
-            {
-                return Outcome::Duplicate;
-            }
-            if ev.seq > limit {
-                return Outcome::Security {
-                    device,
-                    reason: "an event signed by its replaced key, sent after the key rotation"
-                        .into(),
-                };
-            }
-        }
-        if !rec.seen.insert(ev.event_id) {
-            return Outcome::Duplicate;
-        }
-        if rec.seen.len() > SEEN_LIMIT {
-            // EventId is UUID v7, so the smallest ID is the oldest.
-            rec.seen.pop_first();
-        }
-        rec.last_seen_at = rec.last_seen_at.max(ev.created_at);
-        let s = ev.seq;
-        let mut changed = set(&mut rec.agent_version, ev.agent_version.clone(), s);
-        match &ev.data {
-            EventData::Boot {
-                boot_time,
-                addresses,
-                ..
-            } => {
-                changed |= set(&mut rec.last_boot_at, *boot_time, s);
-                changed |= set(&mut rec.vpn, addresses.vpn.clone(), s);
-                changed |= set(&mut rec.addresses, addresses.clone(), s);
-            }
-            EventData::Recovered { addresses, .. } | EventData::IpChanged { addresses } => {
-                changed |= set(&mut rec.vpn, addresses.vpn.clone(), s);
-                changed |= set(&mut rec.addresses, addresses.clone(), s);
-            }
-            EventData::VpnChanged { vpn } => changed |= set(&mut rec.vpn, vpn.clone(), s),
-            EventData::AgentUpdated { new_version, .. } => {
-                changed |= set(&mut rec.agent_version, new_version.clone(), s);
-            }
-            EventData::Security { .. }
-            | EventData::OperationResult { .. }
-            | EventData::KeyRotated { .. } => {}
-        }
-        if let EventData::KeyRotated { rotation } = ev.data {
-            return Outcome::KeyRotated {
-                device,
-                rotation,
-                seq: ev.seq,
-            };
-        }
-        if let EventData::Security { kind, count } = &ev.data {
-            // The kind is device text: only a known kind is named, so it cannot shape the note.
-            let what = if kind == SECURITY_STATE_RESET {
-                "its state files were damaged, so it started with an empty state (same Device ID and key)"
-            } else {
-                "a security event of a kind this bot does not know"
-            };
-            return Outcome::Security {
-                device,
-                reason: format!("the device reports {what}; count {count}"),
-            };
-        }
-        let mut results = match ev.data {
-            EventData::Boot { recovered, .. } | EventData::Recovered { recovered, .. } => recovered,
-            EventData::OperationResult { results } => results,
-            _ => Vec::new(),
-        };
-        results.retain(|r| r.device_id == device);
-        Outcome::Applied {
-            device,
-            changed,
-            results,
-        }
+        Ok((rec, claimed, retired_until))
     }
 
     /// Replace the key of `device` with the new key of `rotation`, once its proof holds for the
@@ -441,5 +377,148 @@ impl Registry {
             })
             .map(|d| d.device_id)
             .collect()
+    }
+}
+
+/// Open `env` as an event of `device`, signed by `claimed`, for this bot's owner.
+fn open_event(
+    env: &Envelope,
+    device: DeviceId,
+    claimed: &VerifyingKey,
+    owner: Option<OwnerId>,
+) -> Result<Event, Refused> {
+    let ev: Event = match env.open_from_device(Kind::Event, device, claimed) {
+        Ok(ev) => ev,
+        Err(Error::DeviceMismatch) => {
+            return Err(Refused::Security {
+                device,
+                reason: "event names another device".into(),
+            });
+        }
+        Err(e) => return Err(Refused::Quarantined(e.to_string())),
+    };
+    if Some(ev.owner_id) != owner {
+        return Err(Refused::Quarantined("event for another owner".into()));
+    }
+    Ok(ev)
+}
+
+impl DeviceRecord {
+    /// May this device send `ev` now? A pending device's event waits ([`Refused::Held`]); a
+    /// revoked device, the replaced key after its rotation and an event seen before are refused.
+    /// `Ok` marks the event as seen.
+    fn admit(
+        &mut self,
+        env: &Envelope,
+        ev: &Event,
+        retired_until: Option<u64>,
+    ) -> Result<(), Refused> {
+        let device = self.device_id;
+        match self.auth {
+            AuthState::Revoked => {
+                return Err(Refused::Security {
+                    device,
+                    reason: "event from a revoked device".into(),
+                });
+            }
+            AuthState::Pending => {
+                if !self.held.contains(env) {
+                    if self.held.len() >= HELD_LIMIT {
+                        self.held.remove(0);
+                    }
+                    self.held.push(env.clone());
+                }
+                return Err(Refused::Held);
+            }
+            AuthState::Authorized => {}
+        }
+        if let Some(limit) = retired_until {
+            // The same rotation again, from the mail after the result applied it, or a resend after a crash.
+            if let EventData::KeyRotated { rotation } = &ev.data
+                && rotation.new_key == self.public_key
+            {
+                return Err(Refused::Duplicate);
+            }
+            if ev.seq > limit {
+                return Err(Refused::Security {
+                    device,
+                    reason: "an event signed by its replaced key, sent after the key rotation"
+                        .into(),
+                });
+            }
+        }
+        if !self.seen.insert(ev.event_id) {
+            return Err(Refused::Duplicate);
+        }
+        if self.seen.len() > SEEN_LIMIT {
+            // EventId is UUID v7, so the smallest ID is the oldest.
+            self.seen.pop_first();
+        }
+        Ok(())
+    }
+
+    /// Take the fields of an admitted event; each keeps the newest `seq`. True if one changed.
+    fn apply(&mut self, ev: &Event) -> bool {
+        self.last_seen_at = self.last_seen_at.max(ev.created_at);
+        let s = ev.seq;
+        let mut changed = set(&mut self.agent_version, ev.agent_version.clone(), s);
+        match &ev.data {
+            EventData::Boot {
+                boot_time,
+                addresses,
+                ..
+            } => {
+                changed |= set(&mut self.last_boot_at, *boot_time, s);
+                changed |= set(&mut self.vpn, addresses.vpn.clone(), s);
+                changed |= set(&mut self.addresses, addresses.clone(), s);
+            }
+            EventData::Recovered { addresses, .. } | EventData::IpChanged { addresses } => {
+                changed |= set(&mut self.vpn, addresses.vpn.clone(), s);
+                changed |= set(&mut self.addresses, addresses.clone(), s);
+            }
+            EventData::VpnChanged { vpn } => changed |= set(&mut self.vpn, vpn.clone(), s),
+            EventData::AgentUpdated { new_version, .. } => {
+                changed |= set(&mut self.agent_version, new_version.clone(), s);
+            }
+            EventData::Security { .. }
+            | EventData::OperationResult { .. }
+            | EventData::KeyRotated { .. } => {}
+        }
+        changed
+    }
+}
+
+/// What an applied event means for the bot: a key rotation to check, a security note, or the
+/// operation results it carries (only those of its own device).
+fn event_outcome(device: DeviceId, ev: Event, changed: bool) -> Outcome {
+    if let EventData::KeyRotated { rotation } = ev.data {
+        return Outcome::KeyRotated {
+            device,
+            rotation,
+            seq: ev.seq,
+        };
+    }
+    if let EventData::Security { kind, count } = &ev.data {
+        // The kind is device text: only a known kind is named, so it cannot shape the note.
+        let what = if kind == SECURITY_STATE_RESET {
+            "its state files were damaged, so it started with an empty state (same Device ID and key)"
+        } else {
+            "a security event of a kind this bot does not know"
+        };
+        return Outcome::Security {
+            device,
+            reason: format!("the device reports {what}; count {count}"),
+        };
+    }
+    let mut results = match ev.data {
+        EventData::Boot { recovered, .. } | EventData::Recovered { recovered, .. } => recovered,
+        EventData::OperationResult { results } => results,
+        _ => Vec::new(),
+    };
+    results.retain(|r| r.device_id == device);
+    Outcome::Applied {
+        device,
+        changed,
+        results,
     }
 }
