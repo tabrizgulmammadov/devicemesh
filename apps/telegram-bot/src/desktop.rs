@@ -4,7 +4,8 @@
 
 use crate::menu::{Tap, ago};
 use crate::registry::AuthState;
-use crate::{Bot, BotError, CONFIRM_TTL_MS, Dial, Keys, shown_text};
+use crate::text::shown_text;
+use crate::{Bot, BotError, CONFIRM_TTL_MS, Dial, Keys};
 pub use devicemesh_protocol::DesktopMode;
 use devicemesh_protocol::{
     DesktopGrant, DeviceId, GRANT_TTL_MS, Op, OpResult, OpState, Reject, Uuid, VerifyingKey,
