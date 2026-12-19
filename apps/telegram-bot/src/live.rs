@@ -233,8 +233,9 @@ impl Windows {
 /// action returned; it is the only way to the session.
 #[derive(Debug, PartialEq, Eq)]
 enum ScreenCall {
-    /// `{"v":2,"op":"screenstream","tk":"...","w":1280}`: the picture stream.
-    Stream(String, u16),
+    /// `{"v":2,"op":"screenstream","tk":"...","w":1280,"vc":1}`: the picture stream; `vc` 1
+    /// asks for H.264 where the device can (ADR 0034).
+    Stream(String, u16, bool),
     /// `{"v":2,"op":"screeninput","tk":"...","e":[...]}`: input events.
     Input(String, Vec<screen::Event>),
     /// `{"v":2,"op":"screenstop","tk":"..."}`: end the session.
@@ -251,6 +252,7 @@ impl ScreenCall {
             op: String,
             tk: String,
             w: Option<u16>,
+            vc: Option<u8>,
             e: Option<serde_json::Value>,
         }
         let head: serde_json::Value = serde_json::from_str(action).ok()?;
@@ -265,8 +267,13 @@ impl ScreenCall {
         if w.v != 2 || !token_ok {
             return Some(Err(()));
         }
+        let video = match w.vc {
+            None | Some(0) => false,
+            Some(1) if w.op == "screenstream" => true,
+            Some(_) => return Some(Err(())),
+        };
         Some(match (w.op.as_str(), w.w, w.e) {
-            ("screenstream", Some(width), None) => Ok(Self::Stream(w.tk, width)),
+            ("screenstream", Some(width), None) => Ok(Self::Stream(w.tk, width, video)),
             ("screeninput", None, Some(e)) => screen::parse_events(&e)
                 .map(|e| Self::Input(w.tk, e))
                 .ok_or(()),
@@ -426,8 +433,8 @@ async fn handle(
     match screen_call {
         None => {}
         Some(Err(())) => return answer(400, error("bad screen request")),
-        Some(Ok(ScreenCall::Stream(token, width))) => {
-            let Some(rx) = screen.stream(&token, width) else {
+        Some(Ok(ScreenCall::Stream(token, width, video))) => {
+            let Some(rx) = screen.stream(&token, width, video) else {
                 return answer(410, error("this screen session ended; open it again"));
             };
             return reply(
@@ -531,8 +538,21 @@ mod tests {
             ScreenCall::parse(&format!(
                 r#"{{"v":2,"op":"screenstream","tk":"{tk}","w":1280}}"#
             )),
-            Some(Ok(ScreenCall::Stream(tk.clone(), 1280)))
+            Some(Ok(ScreenCall::Stream(tk.clone(), 1280, false)))
         );
+        // ADR 0034: `vc` 1 asks for video, only on the stream.
+        assert_eq!(
+            ScreenCall::parse(&format!(
+                r#"{{"v":2,"op":"screenstream","tk":"{tk}","w":1280,"vc":1}}"#
+            )),
+            Some(Ok(ScreenCall::Stream(tk.clone(), 1280, true)))
+        );
+        for bad in [
+            format!(r#"{{"v":2,"op":"screenstream","tk":"{tk}","w":1280,"vc":2}}"#),
+            format!(r#"{{"v":2,"op":"screenstop","tk":"{tk}","vc":1}}"#),
+        ] {
+            assert_eq!(ScreenCall::parse(&bad), Some(Err(())), "{bad}");
+        }
         assert_eq!(
             ScreenCall::parse(&format!(r#"{{"v":2,"op":"screenstop","tk":"{tk}"}}"#)),
             Some(Ok(ScreenCall::Stop(tk.clone())))

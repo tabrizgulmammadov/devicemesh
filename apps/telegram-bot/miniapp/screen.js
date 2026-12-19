@@ -9,6 +9,10 @@ const M_STATUS = 1;
 const M_SIZE = 2;
 const M_PATCH = 3;
 const M_TARGETS = 4;
+// One H.264 frame from the device (ADR 0034): width, height (u16), key (u8), Annex B.
+const M_VIDEO = 5;
+// Decoded frames waiting before deltas are dropped until the next key frame.
+const MAX_DECODE_QUEUE = 8;
 const S_CONNECTED = 1;
 const S_ENDED = 2;
 // The device dropped input (ADR 0034): a notice, the picture stays.
@@ -105,6 +109,13 @@ const scr = {
   panY: 0,
   // Two fingers: their distance and middle at the last move.
   pinch: null,
+  // ADR 0034: H.264 from the device. `noVideo` once the bot, the device or the decoder could not;
+  // the decoder, frames waiting for it while it starts, and the next timestamp.
+  noVideo: false,
+  decoder: null,
+  videoQueue: null,
+  videoTs: 0,
+  skipToKey: false,
   // Where the drag that pans was at the last move: view mode, or control mode with the hand on.
   drag: null,
   // Control mode: the hand button is on, so the mouse or one finger moves the zoomed picture.
@@ -142,6 +153,7 @@ async function openScreen(d, mode) {
     scr.name = String(d.a);
     scr.os = String(d.o || "");
     scr.mode = mode;
+    scr.noVideo = false;
     showScreen();
     stream();
     haptic("success");
@@ -183,6 +195,7 @@ function stopScreen() {
   scr.tk = null;
   scr.ended = true;
   if (scr.abort) scr.abort.abort();
+  closeDecoder();
   clearTimeout(scr.timer);
   scr.queue = [];
   hideScreen();
@@ -219,6 +232,7 @@ async function stream() {
   scr.hand = false;
   applyZoom();
   scr.chain = Promise.resolve();
+  closeDecoder();
   scr.abort = new AbortController();
   hideCursor();
   showMonitors([]);
@@ -231,12 +245,22 @@ async function stream() {
       headers: { "Content-Type": "text/plain" },
       body: JSON.stringify({
         init_data: tg.initData,
-        action: JSON.stringify({ v: 2, op: "screenstream", tk, w: streamWidth() }),
+        action: JSON.stringify(
+          wantsVideo()
+            ? { v: 2, op: "screenstream", tk, w: streamWidth(), vc: 1 }
+            : { v: 2, op: "screenstream", tk, w: streamWidth() },
+        ),
       }),
       cache: "no-store",
       credentials: "omit",
       signal: scr.abort.signal,
     });
+    if (r.status === 400 && wantsVideo()) {
+      // A bot older than ADR 0034 refuses the field: ask again for JPEG.
+      scr.noVideo = true;
+      if (scr.tk === tk) stream();
+      return;
+    }
     if (!r.ok || !r.body) {
       let why = `the bot answered ${r.status}`;
       try {
@@ -317,6 +341,8 @@ function message(ctx, m) {
     } catch (_) {
       // A broken list leaves the picker as it was.
     }
+  } else if (kind === M_VIDEO && m.length > 6) {
+    videoFrame(ctx, view.getUint16(1), view.getUint16(3), m[5] === 1, m.slice(6));
   } else if (kind === M_PATCH && m.length > 9) {
     const x = view.getUint16(1);
     const y = view.getUint16(3);
@@ -364,6 +390,99 @@ function pickMonitor(value) {
   setTimeout(() => {
     if (!scr.ended && scr.frames === 0) screenStatus("");
   }, 3000);
+}
+
+// --- Video (ADR 0034) ---
+
+function wantsVideo() {
+  return !scr.noVideo && typeof window.VideoDecoder === "function";
+}
+
+function closeDecoder() {
+  if (scr.decoder && scr.decoder.state !== "closed") {
+    try {
+      scr.decoder.close();
+    } catch (_) {
+      // Closed already.
+    }
+  }
+  scr.decoder = null;
+  scr.videoQueue = null;
+  scr.videoTs = 0;
+  scr.skipToKey = false;
+}
+
+// The codec string of an Annex B key frame, from its SPS: "avc1.PPCCLL".
+function codecOf(data) {
+  for (let i = 0; i + 7 < data.length; i++) {
+    if (data[i] === 0 && data[i + 1] === 0 && data[i + 2] === 1 && (data[i + 3] & 0x1f) === 7) {
+      const hex = (b) => b.toString(16).padStart(2, "0");
+      return `avc1.${hex(data[i + 4])}${hex(data[i + 5])}${hex(data[i + 6])}`;
+    }
+  }
+  return null;
+}
+
+// The decoder failed or cannot start: the same session goes on with JPEG.
+function videoFailed() {
+  if (scr.noVideo || scr.ended || !scr.tk) return;
+  scr.noVideo = true;
+  closeDecoder();
+  if (scr.abort) scr.abort.abort();
+  stream();
+}
+
+function decode(ctx, key, data) {
+  const d = scr.decoder;
+  if (!d || d.state !== "configured") return;
+  if (scr.skipToKey && !key) return;
+  if (!key && d.decodeQueueSize > MAX_DECODE_QUEUE) {
+    // Too far behind: wait for the next key frame rather than show old pictures.
+    scr.skipToKey = true;
+    return;
+  }
+  if (key) scr.skipToKey = false;
+  try {
+    d.decode(new window.EncodedVideoChunk({ type: key ? "key" : "delta", timestamp: scr.videoTs, data }));
+    scr.videoTs += 33333;
+  } catch (_) {
+    videoFailed();
+  }
+}
+
+function videoFrame(ctx, w, h, key, data) {
+  if (scr.decoder) {
+    if (scr.videoQueue) scr.videoQueue.push([key, data]);
+    else decode(ctx, key, data);
+    return;
+  }
+  // The first frame the page can use is a key frame with its SPS.
+  if (!key) return;
+  const codec = codecOf(data);
+  if (!codec) return videoFailed();
+  const config = { codec, codedWidth: w, codedHeight: h, optimizeForLatency: true };
+  const decoder = new window.VideoDecoder({
+    output: (frame) => {
+      const c = canvas();
+      ctx.drawImage(frame, 0, 0, c.width, c.height);
+      frame.close();
+      scr.clicked = 0;
+      if (scr.frames++ === 0) screenStatus("");
+    },
+    error: () => videoFailed(),
+  });
+  scr.decoder = decoder;
+  scr.videoQueue = [[key, data]];
+  window.VideoDecoder.isConfigSupported(config)
+    .then((r) => {
+      if (scr.decoder !== decoder) return;
+      if (!r || !r.supported) return videoFailed();
+      decoder.configure(config);
+      const queued = scr.videoQueue || [];
+      scr.videoQueue = null;
+      for (const [k, d] of queued) decode(ctx, k, d);
+    })
+    .catch(() => videoFailed());
 }
 
 // --- Input (control mode) ---

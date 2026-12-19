@@ -647,13 +647,16 @@ fn the_link_line_is_a_code_block() {
 /// A paired agent on localhost, remote desktop on or off. The helper sends one `Screen`, then
 /// waits until the session ends.
 async fn real_agent(t: &mut T, enabled: bool) -> DeviceId {
-    real_agent_seen(t, enabled).await.0
+    real_agent_seen(t, enabled, false).await.0
 }
 
 /// [`real_agent`], and each body that reaches the helper after `Start`.
+/// `video`: the helper encodes video: for each `Video` request with a width it sends a key frame
+/// and a delta frame of that width (ADR 0034).
 async fn real_agent_seen(
     t: &mut T,
     enabled: bool,
+    video: bool,
 ) -> (DeviceId, tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>) {
     let (seen_tx, seen) = tokio::sync::mpsc::unbounded_channel();
     let reply = t.say("/pair");
@@ -690,6 +693,19 @@ async fn real_agent_seen(
                 // Like a Mac without Accessibility: the first input is dropped and said so.
                 let mut told = false;
                 while let Ok(Some(body)) = read_body(&mut theirs).await {
+                    if let Ok(ToAgent::Video { width }) = ToAgent::decode(&body)
+                        && width > 0
+                    {
+                        for (key, nal) in [(true, 0x65), (false, 0x41)] {
+                            let frame = ToViewer::Video {
+                                width,
+                                height: width / 2,
+                                key,
+                                data: vec![0, 0, 0, 1, nal, 0xaa],
+                            };
+                            let _ = write_body(&mut theirs, &frame.encode().unwrap()).await;
+                        }
+                    }
                     if !told && ToAgent::decode(&body).is_ok_and(|m| m.is_input()) {
                         told = true;
                         let blocked = ToViewer::InputBlocked.encode().unwrap();
@@ -701,6 +717,7 @@ async fn real_agent_seen(
             Some(Box::new(ours) as Box<dyn HelperIo>)
         })
     });
+    let helper = if video { helper.with_video() } else { helper };
     node.desktop = Desktop::new(enabled, Some(Arc::new(helper)));
     let key = secret.signing_key().unwrap();
     let endpoint = agent::net::bind(&key, 0, None).await.unwrap();
@@ -860,7 +877,7 @@ async fn read_stream(
 #[tokio::test(flavor = "multi_thread")]
 async fn the_mini_app_screen_gets_the_picture_from_the_agent_without_a_chat_message() {
     let mut t = T::with_clock(agent::now_ms);
-    let (id, mut seen) = real_agent_seen(&mut t, true).await;
+    let (id, mut seen) = real_agent_seen(&mut t, true, false).await;
     let web = devicemesh_bot::screen::WebScreen::new(tokio::runtime::Handle::current()).unwrap();
     // Without the live link the page gets a reason and nothing goes out.
     let action = format!(r#"{{"v":2,"op":"screen","dev":"{id}","mode":"control"}}"#);
@@ -869,7 +886,7 @@ async fn the_mini_app_screen_gets_the_picture_from_the_agent_without_a_chat_mess
 
     t.bot.web_viewer = Some(web.viewer_key());
     let token = web.begin(id).unwrap();
-    let mut rx = web.stream(&token, 640).unwrap();
+    let mut rx = web.stream(&token, 640, false).unwrap();
     read_stream(&mut rx, |kind, body| kind == 1 && body[0] == 0).await;
     assert_eq!(t.page(&action), None);
     let (reply, op) = dial_op(&mut t).await;
@@ -983,13 +1000,68 @@ async fn the_mini_app_screen_gets_the_picture_from_the_agent_without_a_chat_mess
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_mini_app_screen_gets_h264_from_a_device_that_encodes() {
+    // ADR 0034: the page asks for video, the helper encodes, the bot only forwards.
+    let mut t = T::with_clock(agent::now_ms);
+    let (id, _seen) = real_agent_seen(&mut t, true, true).await;
+    let web = devicemesh_bot::screen::WebScreen::new(tokio::runtime::Handle::current()).unwrap();
+    t.bot.web_viewer = Some(web.viewer_key());
+    let token = web.begin(id).unwrap();
+    let mut rx = web.stream(&token, 640, true).unwrap();
+    t.page(&format!(
+        r#"{{"v":2,"op":"screen","dev":"{id}","mode":"view"}}"#
+    ));
+    dial_op(&mut t).await;
+    let mut knows = false;
+    for event in t.bot.take_web_events() {
+        match event {
+            WebEvent::Granted(link, video) => {
+                knows = video;
+                web.granted(&link, video)
+            }
+            WebEvent::Failed(_, why) => panic!("{why}"),
+        }
+    }
+    if !knows {
+        // An agent older than the video version: nothing new to check.
+        return;
+    }
+    let mut size = None;
+    let mut frames = Vec::new();
+    read_stream(&mut rx, |kind, body| {
+        match kind {
+            2 => size = Some(body.to_vec()),
+            5 => frames.push(body.to_vec()),
+            3 => assert!(frames.is_empty(), "no JPEG once video runs"),
+            _ => {}
+        }
+        frames.len() == 2
+    })
+    .await;
+    // The page's picture is the video's 640 × 320, the device's screen 1280 × 720 for input.
+    assert_eq!(&size.unwrap()[..8], &[2, 128, 1, 64, 5, 0, 2, 208]);
+    assert_eq!(
+        &frames[0][..5],
+        &[2, 128, 1, 64, 1],
+        "a key frame first, 640 × 320"
+    );
+    let data: &[u8] = &frames[0][5..];
+    assert_eq!(
+        data,
+        [0, 0, 0, 1, 0x65, 0xaa],
+        "the bytes as the device sent them"
+    );
+    assert_eq!(frames[1][4], 0, "then a delta frame");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_mini_app_screen_on_a_device_with_remote_desktop_off_gives_the_reason() {
     let mut t = T::with_clock(agent::now_ms);
     let id = real_agent(&mut t, false).await;
     let web = devicemesh_bot::screen::WebScreen::new(tokio::runtime::Handle::current()).unwrap();
     t.bot.web_viewer = Some(web.viewer_key());
     let token = web.begin(id).unwrap();
-    let mut rx = web.stream(&token, 640).unwrap();
+    let mut rx = web.stream(&token, 640, false).unwrap();
     t.page(&format!(
         r#"{{"v":2,"op":"screen","dev":"{id}","mode":"view"}}"#
     ));

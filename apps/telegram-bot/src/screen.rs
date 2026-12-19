@@ -40,6 +40,9 @@ const M_SIZE: u8 = 2;
 const M_PATCH: u8 = 3;
 /// The monitors the page can switch to, as JSON (see [`targets_json`]).
 const M_TARGETS: u8 = 4;
+/// One H.264 frame from the device (ADR 0034): width and height (`u16`), key (`u8`), then the
+/// frame in Annex B.
+const M_VIDEO: u8 = 5;
 /// Longest monitor label sent to the page, in characters.
 const MAX_LABEL: usize = 80;
 
@@ -70,6 +73,10 @@ struct Inner {
     session: Option<Arc<Session>>,
     /// A sentence for the page when no session runs: why it failed.
     note: Option<String>,
+    /// The device's agent knows `ToAgent::Video` (ADR 0034).
+    knows_video: bool,
+    /// The page's video width, 0 for JPEG patches (ADR 0034).
+    video_width: u16,
 }
 
 /// The first agent version that knows `ToAgent::Video` (ADR 0034). The bot asks an older one
@@ -112,8 +119,7 @@ impl WebScreen {
         *inner = Inner {
             token: Some(token.clone()),
             device: Some(device),
-            session: None,
-            note: None,
+            ..Inner::default()
         };
         drop(inner);
         bump(&self.changed);
@@ -130,9 +136,10 @@ impl WebScreen {
         let tx = self.changed.clone();
         let session = Arc::new(Session::start(&self.rt, &self.key, link, move || bump(&tx)));
         if knows_video {
-            // Tiles still; it says that this viewer reads `InputBlocked`.
-            session.ask_video(0);
+            // Width 0 keeps tiles; either way this viewer reads `Video` and `InputBlocked`.
+            session.ask_video(inner.video_width);
         }
+        inner.knows_video = knows_video;
         inner.session = Some(session);
         drop(inner);
         bump(&self.changed);
@@ -220,7 +227,14 @@ impl WebScreen {
 
     /// The picture stream for the page, `width` pixels wide at most. None: wrong token.
     /// Each message is a `u32` big-endian length and a body that starts with its kind.
-    pub fn stream(self: &Arc<Self>, token: &str, width: u16) -> Option<mpsc::Receiver<Bytes>> {
+    /// `video`: H.264 from the device where it can (ADR 0034); the page falls back by asking
+    /// again without it.
+    pub fn stream(
+        self: &Arc<Self>,
+        token: &str,
+        width: u16,
+        video: bool,
+    ) -> Option<mpsc::Receiver<Bytes>> {
         if !self.token_ok(token) {
             return None;
         }
@@ -228,13 +242,35 @@ impl WebScreen {
         let me = self.clone();
         let token = token.to_owned();
         let width = width.clamp(MIN_WIDTH, MAX_WIDTH);
+        // Frames from before this stream are not sent: its request asks for a key frame.
+        let video_from = {
+            let mut inner = self.inner();
+            inner.video_width = if video { width } else { 0 };
+            if inner.knows_video
+                && let Some(s) = &inner.session
+            {
+                s.ask_video(inner.video_width);
+            }
+            inner
+                .session
+                .as_ref()
+                .map_or(0, |s| s.view(|v| v.video.last()))
+        };
         self.rt.spawn(async move {
-            me.feed(&token, width, tx).await;
+            me.feed(&token, width, video.then_some(video_from), tx)
+                .await;
         });
         Some(rx)
     }
 
-    async fn feed(self: Arc<Self>, token: &str, width: u16, tx: mpsc::Sender<Bytes>) {
+    /// `video`: send H.264 frames after this number (ADR 0034); `None`: JPEG patches only.
+    async fn feed(
+        self: Arc<Self>,
+        token: &str,
+        width: u16,
+        video: Option<u64>,
+        tx: mpsc::Sender<Bytes>,
+    ) {
         let mut changed = self.changed.subscribe();
         let mut out = Scaler::default();
         let mut last_status: Option<(u8, String)> = None;
@@ -242,6 +278,11 @@ impl WebScreen {
         let mut last_targets = String::new();
         let mut pending_targets = false;
         let mut told_blocked = false;
+        // ADR 0034: the last video frame sent, the size the page has, and whether a key frame
+        // was asked for because the frames the page needs are gone.
+        let mut video_seq = video.unwrap_or(0);
+        let mut video_size: Option<(u16, u16)> = None;
+        let mut asked_key = false;
         let min_gap = Duration::from_millis(1000 / MAX_FPS);
         loop {
             if !self.token_ok(token) {
@@ -262,10 +303,17 @@ impl WebScreen {
                         Status::Connected => (S_CONNECTED, String::new()),
                         Status::Ended(e) => (S_ENDED, ended_text(&e)),
                     };
-                    let (targets, frame, blocked) = s.view(|v| {
+                    let (targets, frame, blocked, frames) = s.view(|v| {
                         let t = targets_json(v);
                         let blocked = v.input_blocked;
-                        let f = (last_version != Some(v.screen_version)).then(|| {
+                        let screen = v.screen.as_ref().map(|sc| (sc.width(), sc.height()));
+                        let video = (video.is_some() && v.video.last() > video_seq)
+                            .then(|| (v.video.since(video_seq), screen));
+                        // Once video runs, the tiles are not scaled or sent.
+                        let f = (video_size.is_none()
+                            && video.is_none()
+                            && last_version != Some(v.screen_version))
+                        .then(|| {
                             let damage = last_version.and_then(|seen| v.changed_since(seen));
                             last_version = Some(v.screen_version);
                             v.screen.as_ref().map(|sc| {
@@ -278,8 +326,38 @@ impl WebScreen {
                                 )
                             })
                         });
-                        (t, f, blocked)
+                        (t, f, blocked, video)
                     });
+                    let video = frames;
+                    if let Some((frames, screen)) = video {
+                        let mode = s.mode();
+                        match frames {
+                            Some(frames) => {
+                                for f in frames {
+                                    asked_key &= !f.key;
+                                    if video_size != Some((f.width, f.height)) {
+                                        video_size = Some((f.width, f.height));
+                                        let (sw, sh) = screen.unwrap_or((f.width, f.height));
+                                        let body = size_of(f.width, f.height, sw, sh, mode);
+                                        if tx.send(body).await.is_err() {
+                                            return;
+                                        }
+                                    }
+                                    video_seq = f.seq;
+                                    if tx.send(video_frame(&f)).await.is_err() {
+                                        return;
+                                    }
+                                }
+                            }
+                            // The page fell behind past every kept key frame: ask for one.
+                            None => {
+                                if !asked_key {
+                                    asked_key = true;
+                                    s.ask_video(width);
+                                }
+                            }
+                        }
+                    }
                     if blocked && !told_blocked {
                         told_blocked = true;
                         if tx.send(status(S_NOTICE, INPUT_BLOCKED_TEXT)).await.is_err() {
@@ -452,12 +530,27 @@ fn status(code: u8, text: &str) -> Bytes {
 }
 
 fn size(s: &Scaler, mode: DesktopMode) -> Bytes {
+    size_of(s.dw, s.dh, s.sw, s.sh, mode)
+}
+
+/// The picture's size on the page, the screen's size on the device, and the mode.
+fn size_of(dw: u16, dh: u16, sw: u16, sh: u16, mode: DesktopMode) -> Bytes {
     let mut body = Vec::with_capacity(9);
-    for v in [s.dw, s.dh, s.sw, s.sh] {
+    for v in [dw, dh, sw, sh] {
         body.extend(v.to_be_bytes());
     }
     body.push(u8::from(mode == DesktopMode::Control));
     frame_of(M_SIZE, &body)
+}
+
+/// One H.264 frame for the page (ADR 0034).
+fn video_frame(f: &devicemesh_viewer_session::VideoFrame) -> Bytes {
+    let mut body = Vec::with_capacity(f.data.len() + 5);
+    body.extend(f.width.to_be_bytes());
+    body.extend(f.height.to_be_bytes());
+    body.push(u8::from(f.key));
+    body.extend_from_slice(&f.data);
+    frame_of(M_VIDEO, &body)
 }
 
 /// A rectangle of the scaled picture, in pixels.
