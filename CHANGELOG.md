@@ -4,6 +4,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+### Changed
+
+- Mini App: new look ("Signal"). The page follows Telegram's light or dark theme even when the
+  phone's setting differs, and all text now meets WCAG AA contrast (secondary text, Approve in dark
+  mode and the tonal buttons did not). The filter is a segmented control with counts; status badges
+  have a shape as well as a word; a device not heard from for a day shows its "seen" time in amber.
+  In live mode the first list shows placeholder rows while it loads and a "Could not reach your
+  bot" panel with Try again if it fails, and active devices get View and Control on their cards.
+  The device sheet puts Remote desktop first, then Checks, then Power and access. The screen view
+  keeps the picture clear: zoom, the hand and the monitor picker are in a dock below it, a mode
+  chip says View only or Control, Telegram's header and bottom bar turn dark with it, and a note
+  explains the wait when the device asks the person at it. The launch page opened from the chat
+  list says where the devices are and offers Close and go to the chat.
+
 ### Fixed
 
 - Mini App screen: when the page closes during H.264 video, or while nothing changes on the

@@ -20,6 +20,16 @@ const API = (() => {
 const live = Boolean(API && inTelegram && tg.initData);
 const canAct = canSend || live;
 
+// Telegram's theme can be dark while the system is light, so the page follows
+// tg.colorScheme (app.css :root[data-scheme]); outside Telegram the media query decides.
+function applyScheme() {
+  if (tg && (tg.colorScheme === "dark" || tg.colorScheme === "light")) {
+    document.documentElement.dataset.scheme = tg.colorScheme;
+  }
+}
+applyScheme();
+if (tg && typeof tg.onEvent === "function") tg.onEvent("themeChanged", applyScheme);
+
 function readSnapshot() {
   const params = new URLSearchParams(location.hash.slice(1));
   const raw = params.get("s");
@@ -83,6 +93,8 @@ const WARN = {
     `Control ${d.a} from here? You use its mouse and keyboard. A notice shows on its screen.`,
 };
 const STATE = { authorized: "Active", pending: "Pending", revoked: "Revoked" };
+// A device not heard from for this long shows its "seen" time in amber.
+const STALE_MS = 24 * 60 * 60000;
 const OS = { windows: ["Windows", "i-windows"], linux: ["Linux", "i-linux"], macos: ["macOS", "i-apple"] };
 const OP_NAME = { status: "Status", uptime: "Uptime", netdiag: "Network", publicip: "Public IP", restart: "Restart", shutdown: "Shut down", rotatekey: "New key", update: "Update", desktop: "Remote desktop", "desktop stop": "End session" };
 const RESULT = { ok: "done", failed: "failed", rejected: "refused", unreachable: "not reached" };
@@ -143,8 +155,8 @@ function lastLine(d) {
   if (!d.l || typeof d.l !== "object") return null;
   const ok = d.l.r === "ok";
   const p = el("span", "last");
-  const r = el("span", ok ? "r-ok" : "r-bad", ok ? "✓" : "!");
-  r.setAttribute("aria-hidden", "true");
+  const r = icon(ok ? "i-check" : "i-alert");
+  r.classList.add(ok ? "r-ok" : "r-bad");
   p.append(r, `${OP_NAME[d.l.op] || d.l.op} ${RESULT[d.l.r] || d.l.r} · ${clock(d.l.t)}`);
   return p;
 }
@@ -221,6 +233,7 @@ function render() {
   for (const k of Object.keys(count)) $("n-" + k).textContent = String(count[k]);
   for (const b of document.querySelectorAll(".stat")) {
     b.setAttribute("aria-pressed", String(b.dataset.filter === filter));
+    b.dataset.count = String(count[b.dataset.filter]);
   }
   // Pending devices first: they wait for the owner.
   const shown = all
@@ -237,6 +250,11 @@ function render() {
   renderPairing();
   renderBotUpdate();
   renderViewers();
+  // A list came after a failed first load (Refresh, a later answer): the error panel goes.
+  if (snap) {
+    document.body.classList.remove("load-failed");
+    $("load-error").hidden = true;
+  }
 }
 
 function card(d) {
@@ -247,8 +265,13 @@ function card(d) {
   const name = el("span", "name", String(d.a));
   const meta = el("span", "meta");
   const pill = el("span", "pill " + String(d.s), STATE[d.s] || String(d.s));
-  const seen = typeof d.w === "number" ? " · seen " + ago(d.w) : "";
-  meta.append(pill, ` ${osOf(d)[0]}${seen}${screenOf(d)}`);
+  const rest = el("span", "rest", `${osOf(d)[0]}${screenOf(d)}`);
+  meta.append(pill, rest);
+  if (typeof d.w === "number") {
+    // Not heard from for a day: shown in amber. The snapshot has no online flag.
+    const stale = d.s === "authorized" && Date.now() - d.w > STALE_MS;
+    rest.append(" · ", el("span", stale ? "stale" : "", "seen " + ago(d.w)));
+  }
   body.append(name, meta);
   const chev = icon("i-chevron");
   chev.classList.add("chev");
@@ -261,8 +284,16 @@ function card(d) {
   if (d.s === "pending") {
     const quick = el("div", "quick");
     const reject = button("Reject", "btn danger", "i-ban", () => act("revoke", d));
-    const approve = button("Approve", "btn ok", "i-check", () => act("approve", d));
+    const approve = button("Approve", "btn primary", "i-check", () => act("approve", d));
     quick.append(reject, approve);
+    li.append(quick);
+  } else if (live && d.s === "authorized" && screenWord(d) !== "no screen") {
+    // The screen in one tap from the list (ADR 0031), live mode only. Control still asks first.
+    const quick = el("div", "quick");
+    quick.append(
+      button("View", "btn neutral", "i-screen", () => openScreen(d, "view")),
+      button("Control", "btn neutral", "i-pointer", () => act("screencontrol", d)),
+    );
     li.append(quick);
   }
   return li;
@@ -284,20 +315,20 @@ function button(label, cls, ic, onClick) {
   return b;
 }
 
-function fact(dl, name, value, mono) {
-  dl.append(el("dt", "", name), el("dd", mono ? "mono" : "", value));
+function fact(dl, name, value, cls) {
+  dl.append(el("dt", "", name), el("dd", cls === true ? "mono" : cls || "", value));
 }
 
 function openSheet(d) {
   haptic("tap");
   $("sheet-os").replaceWith(Object.assign(osBadge(d), { id: "sheet-os" }));
   $("sheet-title").textContent = String(d.a);
-  $("sheet-sub").textContent = `${STATE[d.s] || d.s} · ${osOf(d)[0]}`;
+  $("sheet-sub").replaceChildren(el("span", "pill " + String(d.s), STATE[d.s] || String(d.s)), osOf(d)[0]);
   const facts = $("sheet-facts");
   facts.replaceChildren();
   fact(facts, "Device ID", String(d.id), true);
   if (typeof d.w === "number") fact(facts, "Last seen", `${ago(d.w)} (${new Date(d.w).toLocaleString()})`);
-  if (d.s === "pending") fact(facts, "Fingerprint", String(d.f || "unknown"), true);
+  if (d.s === "pending") fact(facts, "Fingerprint", String(d.f || "unknown"), "fingerprint");
   if (screenWord(d)) fact(facts, "Display", screenWord(d));
   if (d.l && typeof d.l === "object") {
     fact(facts, "Last action", `${OP_NAME[d.l.op] || d.l.op} ${RESULT[d.l.r] || d.l.r} at ${clock(d.l.t)}`);
@@ -305,16 +336,18 @@ function openSheet(d) {
   if (d.s === "revoked") fact(facts, "Note", "Pair it again to use it.");
   const ops = $("sheet-ops");
   ops.replaceChildren();
-  if (d.s === "pending") ops.append(button("Approve", "op", "i-check", () => act("approve", d)));
+  if (d.s === "pending") ops.append(button("Approve", "op op-primary", "i-check", () => act("approve", d)));
   for (const [op, label, ic] of OPS[d.s] || []) ops.append(button(label, "op", ic, () => act(op, d)));
   // The bot sends `u` only when a newer release is known (ADR 0024).
   if (d.s === "authorized" && typeof d.u === "string") {
-    ops.append(button(`Update to ${d.u}`, "op", "i-download", () => act("update", d)));
+    ops.append(button(`Update to ${d.u}`, "op op-update", "i-download", () => act("update", d)));
   }
+  $("sheet-ops-head").hidden = d.s !== "authorized";
   renderDesk(d);
   const danger = $("sheet-danger");
   danger.replaceChildren();
   for (const [op, label, ic] of DANGER[d.s] || []) danger.append(button(label, "btn danger", ic, () => act(op, d)));
+  $("sheet-danger-head").hidden = d.s !== "authorized";
   $("scrim").hidden = false;
   $("sheet").hidden = false;
   document.body.classList.add("locked");
@@ -704,10 +737,38 @@ snap = read.snap;
 render();
 $("launch").hidden = canAct;
 document.body.classList.toggle("cannot-act", !canAct);
+// Live: the first list. Without a snapshot (menu button, profile, Home Screen) the page shows
+// placeholder rows, then the list, or an error panel with Try again.
+function loadList() {
+  const first = !snap;
+  document.body.classList.toggle("loading", first);
+  document.body.classList.remove("load-failed");
+  $("load-error").hidden = true;
+  $("skeleton").hidden = !first;
+  if (first) {
+    $("fresh").textContent = "Loading…";
+    $("fresh").className = "chip loading";
+  }
+  post("devices")
+    .catch((e) => {
+      if (snap) {
+        toast(`List not loaded: ${e.message || e}`, "error");
+        return;
+      }
+      renderFresh();
+      document.body.classList.add("load-failed");
+      $("load-error-text").textContent =
+        `${e.message || e}. Check that the bot is running and that its live link is on.`;
+      $("load-error").hidden = false;
+    })
+    .finally(() => {
+      document.body.classList.remove("loading");
+      $("skeleton").hidden = true;
+    });
+}
 if (live) {
   document.body.classList.add("live");
-  // A launch from the menu button has no snapshot: ask for the list at once.
-  post("devices").catch((e) => toast(`List not loaded: ${e.message || e}`, "error"));
+  loadList();
 }
 $("launch-close").hidden = !inTelegram;
 
@@ -777,6 +838,7 @@ for (const t of document.querySelectorAll(".os-tile")) {
   });
 }
 $("ping").addEventListener("click", () => send("ping"));
+$("load-error-retry").addEventListener("click", loadList);
 $("viewers-show").addEventListener("click", () => send("viewers"));
 $("botupdate-go").addEventListener("click", () => {
   const v = snap && typeof snap.b === "string" ? snap.b : null;

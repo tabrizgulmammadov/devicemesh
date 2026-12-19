@@ -122,13 +122,36 @@ const scr = {
   hand: false,
 };
 
+// The console's background (app.css .screen --c-bg), for Telegram's header and bottom bar.
+const CONSOLE_BG = "#0b0d10";
+
 const canvas = () => $("screen-canvas");
+
+// After this long with a "wait" status and no picture, the page says why it may wait:
+// a device set to ask each time waits up to 30 s for the person at it.
+const WAIT_NOTE_MS = 4000;
+let waitNoteTimer = 0;
+
+function hideWaitNote() {
+  clearTimeout(waitNoteTimer);
+  waitNoteTimer = 0;
+  $("screen-wait-note").hidden = true;
+}
 
 function screenStatus(text, kind) {
   const s = $("screen-status");
   s.textContent = text;
   s.className = "screen-status " + (kind || "");
   s.hidden = !text;
+  const note = $("screen-wait-note");
+  if (!text || kind !== "wait") {
+    hideWaitNote();
+  } else if (!waitNoteTimer && note.hidden) {
+    waitNoteTimer = setTimeout(() => {
+      waitNoteTimer = 0;
+      if (!scr.ended && scr.frames === 0 && !$("screen-status").hidden) note.hidden = false;
+    }, WAIT_NOTE_MS);
+  }
 }
 
 function macHint() {
@@ -169,6 +192,8 @@ async function openScreen(d, mode) {
 function showScreen() {
   $("screen-title").textContent = scr.name;
   $("screen-mode").textContent = scr.mode === "control" ? "Control" : "View only";
+  // app.css colors the mode chip: control acts on the device.
+  $("screen").dataset.mode = scr.mode;
   $("screen").hidden = false;
   $("screen-retry").hidden = true;
   $("screen-keys").hidden = true;
@@ -177,15 +202,22 @@ function showScreen() {
   if (at("6.1")) tg.BackButton.show();
   if (at("7.7") && typeof tg.disableVerticalSwipes === "function") tg.disableVerticalSwipes();
   if (at("6.2") && typeof tg.enableClosingConfirmation === "function") tg.enableClosingConfirmation();
+  // Telegram's header and bottom bar take the console's color (hex colors: Bot API 6.9).
+  if (at("6.9")) tg.setHeaderColor(CONSOLE_BG);
+  if (at("7.10")) tg.setBottomBarColor(CONSOLE_BG);
 }
 
 function hideScreen() {
   $("screen").hidden = true;
+  // A session closed while waiting must not open the next one with the note already up.
+  hideWaitNote();
   document.body.classList.remove("locked", "screen-open");
   nativeButtons(true);
   if (at("6.1")) tg.BackButton.hide();
   if (at("7.7") && typeof tg.enableVerticalSwipes === "function") tg.enableVerticalSwipes();
   if (at("6.2") && typeof tg.disableClosingConfirmation === "function") tg.disableClosingConfirmation();
+  if (at("6.9")) tg.setHeaderColor("secondary_bg_color");
+  if (at("7.10")) tg.setBottomBarColor("secondary_bg_color");
 }
 
 // End the session: the device's indicator goes away and the grant is spent.
