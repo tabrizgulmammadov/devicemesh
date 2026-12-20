@@ -349,6 +349,8 @@ function openSheet(d) {
     ops.append(button(`Update to ${d.u}`, "op op-update", "i-download", () => act("update", d)));
   }
   $("sheet-ops-head").hidden = d.s !== "authorized";
+  // An update is not a check: the title names it when the button is there.
+  $("sheet-ops-head").textContent = typeof d.u === "string" ? "Checks and update" : "Checks";
   renderDesk(d);
   const danger = $("sheet-danger");
   danger.replaceChildren();
