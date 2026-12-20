@@ -128,9 +128,6 @@ impl Capturer for XcapScreen {
         Ok(out)
     }
 
-    /// macOS: a Retina screen has twice its size in points across. When the viewer shows no more
-    /// than the points, the picture is taken at 1x: a quarter of the pixels to grab, copy, scale
-    /// and encode, so more frames a second with less CPU.
     /// macOS: without Screen Recording, captures hold only the desktop picture and this helper's
     /// own windows.
     #[cfg(target_os = "macos")]
@@ -138,6 +135,10 @@ impl Capturer for XcapScreen {
         !objc2_core_graphics::CGPreflightScreenCaptureAccess()
     }
 
+    /// macOS: a Retina screen has twice its size in points across. When the viewer shows no more
+    /// than the points, the picture is taken at 1x: a quarter of the pixels to grab, copy, scale
+    /// and encode, so more frames a second with less CPU. A failed 1x capture is tried again like
+    /// any other, so one empty image (a Space or full-screen switch) does not end the session.
     #[cfg(target_os = "macos")]
     fn capture_video(&mut self, id: u32, max: u32) -> Result<Changes, String> {
         if !self.cache.iter().any(|(i, _)| *i == id) {
@@ -149,7 +150,7 @@ impl Capturer for XcapScreen {
             .find(|(i, _)| *i == id)
             .and_then(|(_, m)| m.width().ok());
         if points.is_some_and(|w| max <= w) {
-            return capture_points(id).map(Changes::Whole);
+            return retried(|| capture_points(id)).map(Changes::Whole);
         }
         self.changes(id, true)
     }
@@ -164,16 +165,21 @@ impl Capturer for XcapScreen {
             .find(|(i, _)| *i == id)
             .map(|(_, m)| m)
             .ok_or_else(|| format!("no monitor {id}"))?;
-        let mut tries = 0;
-        let image = loop {
-            match monitor.capture_image() {
-                Ok(image) => break image,
-                Err(e) if tries >= RETRIES => return Err(format!("capture: {e}")),
-                Err(_) => tries += 1,
-            }
-        };
+        let image = retried(|| monitor.capture_image().map_err(|e| format!("capture: {e}")))?;
         let (w, h) = (image.width(), image.height());
         Frame::from_rgba(w, h, image.into_raw())
+    }
+}
+
+/// `capture` again after a failure, up to `RETRIES` more times; the last error ends it.
+fn retried<T>(mut capture: impl FnMut() -> Result<T, String>) -> Result<T, String> {
+    let mut tries = 0;
+    loop {
+        match capture() {
+            Ok(v) => return Ok(v),
+            Err(e) if tries >= RETRIES => return Err(e),
+            Err(_) => tries += 1,
+        }
     }
 }
 
@@ -419,6 +425,26 @@ impl InputSink for EnigoInput {
 mod tests {
     use super::*;
     use crate::keys::from_hid;
+
+    #[test]
+    fn a_failed_capture_is_tried_again_and_the_last_error_ends_it() {
+        let mut calls = 0;
+        let got = retried(|| {
+            calls += 1;
+            if calls < 3 {
+                Err("empty".to_string())
+            } else {
+                Ok(calls)
+            }
+        });
+        assert_eq!(got, Ok(3));
+        let mut calls = 0;
+        let got: Result<(), String> = retried(|| {
+            calls += 1;
+            Err(format!("empty {calls}"))
+        });
+        assert_eq!(got, Err(format!("empty {}", RETRIES + 1)));
+    }
 
     #[test]
     fn hid_codes_to_enigo_keys() {
