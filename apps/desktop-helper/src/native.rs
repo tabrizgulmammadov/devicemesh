@@ -179,7 +179,9 @@ impl EnigoInput {
                 self.tried = Instant::now();
                 let made = new_enigo(prompt);
                 if let Err(e) = &made {
-                    crate::log(&format!("{e}; turn on devicemesh-desktop under Accessibility"));
+                    crate::log(&format!(
+                        "{e}; turn on devicemesh-desktop under Accessibility"
+                    ));
                 }
                 self.enigo = Some(made);
             }
