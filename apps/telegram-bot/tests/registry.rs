@@ -357,6 +357,30 @@ fn hello_with_a_lower_seq_than_an_applied_email_does_not_overwrite_newer_fields(
 }
 
 #[test]
+fn an_answer_from_the_device_moves_seen_on_and_never_back() {
+    let mut reg = Registry::new(OwnerId::new());
+    let a = device(&mut reg, "A", true);
+    let seen = |reg: &Registry| reg.get(a.id).unwrap().last_seen_at;
+    let first = seen(&reg);
+    reg.seen(a.id, first + 60_000);
+    assert_eq!(seen(&reg), first + 60_000);
+    reg.seen(a.id, first + 1);
+    assert_eq!(
+        seen(&reg),
+        first + 60_000,
+        "an older time does not move it back"
+    );
+    let p = device(&mut reg, "P", false);
+    let pending = reg.get(p.id).unwrap().last_seen_at;
+    reg.seen(p.id, pending + 60_000);
+    assert_eq!(
+        reg.get(p.id).unwrap().last_seen_at,
+        pending,
+        "only an authorized device"
+    );
+}
+
+#[test]
 fn the_display_report_is_kept_per_device_newest_hello_first() {
     let mut reg = Registry::new(OwnerId::new());
     let a = device(&mut reg, "A", true);
