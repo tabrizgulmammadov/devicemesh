@@ -6,9 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ### Fixed
 
-- macOS: one empty screen capture (a Space or full-screen switch) no longer ends a video
-  session; the helper tries it again like other captures. A session that ends because the
-  screen cannot be read says so.
+- Remote desktop: captures that fail for a moment (macOS gives empty images while it switches a
+  Space, a full-screen window or the lock screen) no longer end the session; it ends only when
+  captures fail for 3 seconds, and then says that the screen could not be read. The 1x capture
+  on macOS is tried again like the others.
 - Mini App: the keys row in control mode no longer fades the last key when it is scrolled to
   its end.
 

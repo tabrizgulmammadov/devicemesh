@@ -122,6 +122,7 @@ pub(crate) mod testing {
         pixels: Arc<Mutex<Vec<u8>>>,
         captured: Vec<u32>,
         fail_after: Option<usize>,
+        fail_next: usize,
         captures: usize,
         opened: Vec<(DesktopMode, Consent)>,
         refuse: Option<Refused>,
@@ -138,6 +139,7 @@ pub(crate) mod testing {
                 pixels: Arc::new(Mutex::new(vec![0; 100 * 70 * 4])),
                 captured: Vec::new(),
                 fail_after: None,
+                fail_next: 0,
                 captures: 0,
                 opened: Vec::new(),
                 refuse: None,
@@ -198,6 +200,11 @@ pub(crate) mod testing {
             self.fail_after = Some(n);
         }
 
+        /// The next `n` captures fail; later ones work again.
+        pub fn fail_next(&mut self, n: usize) {
+            self.fail_next = n;
+        }
+
         /// The monitors captured, a repeat counted once.
         pub fn captured(&self) -> Vec<u32> {
             let mut out = self.captured.clone();
@@ -232,6 +239,10 @@ pub(crate) mod testing {
         fn capture(&mut self, id: u32) -> Result<Frame, String> {
             if self.fail_after.is_some_and(|n| self.captures >= n) {
                 return Err("the screen is gone".into());
+            }
+            if self.fail_next > 0 {
+                self.fail_next -= 1;
+                return Err("no image".into());
             }
             self.captures += 1;
             self.captured.push(id);

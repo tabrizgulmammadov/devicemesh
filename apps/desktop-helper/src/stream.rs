@@ -42,6 +42,9 @@ pub const FRAME_INTERVAL: Duration = Duration::from_millis(1000 / MAX_FPS as u64
 const QUEUE: usize = 1024;
 /// Tag of `ToHelper::Monitor`; every other body on the stream is in the `ToAgent` encoding.
 const T_MONITOR: u8 = 0x42;
+/// Captures may fail this long before the stream ends: macOS gives empty images while it
+/// switches a Space, a full-screen window or the lock screen.
+pub const CAPTURE_GRACE: Duration = Duration::from_secs(3);
 
 type Incoming = std::io::Result<Option<Vec<u8>>>;
 
@@ -185,6 +188,7 @@ async fn serve<W: AsyncWrite + Unpin>(
         need_screen: true,
         blocked_told: false,
         screen_told: false,
+        failing_since: None,
         tick,
     };
     loop {
@@ -233,6 +237,8 @@ struct Streaming<'a, 'f, W> {
     blocked_told: bool,
     /// [`ToViewer::ScreenBlocked`] went to this stream's viewer.
     screen_told: bool,
+    /// When captures started to fail, if the last one failed.
+    failing_since: Option<tokio::time::Instant>,
     tick: tokio::time::Interval,
 }
 
@@ -325,17 +331,15 @@ impl<W: AsyncWrite + Unpin> Streaming<'_, '_, W> {
         let frame = match self.capturer.changes(self.shown.monitor.id, whole) {
             Ok(Changes::Whole(frame)) => frame,
             Ok(Changes::Parts(parts)) => {
+                self.failing_since = None;
                 for msg in self.tiler.parts(parts)? {
                     self.send(&msg).await?;
                 }
                 return Ok(());
             }
-            Err(e) => {
-                return Err(self
-                    .ending(EndReason::HelperGone, format!("capture: {e}"))
-                    .await);
-            }
+            Err(e) => return self.capture_failed(e).await,
         };
+        self.failing_since = None;
         let size = (frame.width, frame.height);
         if self.need_screen || size != self.shown.frame {
             self.send_screen(size).await?;
@@ -347,18 +351,29 @@ impl<W: AsyncWrite + Unpin> Streaming<'_, '_, W> {
         Ok(())
     }
 
+    /// A failed capture: the stream keeps its viewer through [`CAPTURE_GRACE`] and ends only when
+    /// captures fail for longer.
+    async fn capture_failed(&mut self, e: String) -> Result<(), String> {
+        let since = *self
+            .failing_since
+            .get_or_insert_with(tokio::time::Instant::now);
+        if since.elapsed() < CAPTURE_GRACE {
+            return Ok(());
+        }
+        Err(self
+            .ending(EndReason::HelperGone, format!("capture: {e}"))
+            .await)
+    }
+
     /// One video frame of the whole monitor. An encoder error goes back to tiles.
     async fn video_frame(&mut self) -> Result<(), String> {
         let max = self.video.as_ref().map_or(0, |v| u32::from(v.width));
         let frame = match self.capturer.capture_video(self.shown.monitor.id, max) {
             Ok(Changes::Whole(frame)) => frame,
             Ok(Changes::Parts(_)) => return Ok(()),
-            Err(e) => {
-                return Err(self
-                    .ending(EndReason::HelperGone, format!("capture: {e}"))
-                    .await);
-            }
+            Err(e) => return self.capture_failed(e).await,
         };
+        self.failing_since = None;
         let size = (frame.width, frame.height);
         let new_picture = self.need_screen || size != self.shown.frame;
         let Some(v) = self.video.as_mut() else {
@@ -892,6 +907,25 @@ mod tests {
         );
         assert_eq!(result, Ok(()));
         assert!(sink.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn captures_that_fail_for_a_moment_keep_the_stream() {
+        let (mut agent, io) = pair();
+        let mut screen = FakeScreen::two_monitors();
+        screen.fail_next(5);
+        let mut sink = FakeSink::default();
+        let test = async {
+            agent.start(DesktopMode::View, 1).await;
+            assert!(matches!(agent.next().await, ToViewer::Screen { .. }));
+            assert!(matches!(agent.next().await, ToViewer::Frame { .. }));
+            drop(agent);
+        };
+        let (result, ()) = tokio::join!(
+            run_stream(io, fixed(), &mut screen, &mut sink, allow_ui(), None),
+            test
+        );
+        assert_eq!(result, Ok(()));
     }
 
     #[tokio::test]
