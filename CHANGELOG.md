@@ -4,6 +4,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+### Fixed
+
+- Mini App: the keys row in control mode no longer fades the last key when it is scrolled to
+  its end.
+
 ## [0.1.25] - 2026-12-20
 
 ### Fixed
