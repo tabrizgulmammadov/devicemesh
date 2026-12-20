@@ -1,4 +1,4 @@
-<p align="center"><img src="icon.svg" alt="DeviceMesh" width="96" height="96"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/tabrizgulmammadov/devicemesh/main/assets/brand/bot-avatar.jpg" alt="DeviceMesh bot profile picture" width="112" height="112"></p>
 
 <h1 align="center">DeviceMesh Mini App</h1>
 
@@ -11,13 +11,13 @@ The page is a static user interface of the owner's own `devicemesh-bot`. It show
 ## Two modes
 
 - **Chat button (default).** Open the page with the **Open DeviceMesh** button under the message field of the bot chat. Only this launch can send actions back to the bot (Telegram `sendData`). The page closes after each action, and the answer comes in the chat.
-- **Live (optional, ADR 0021, ADR 0035).** The owner publishes the bot's local endpoint with Tailscale Funnel and sets `api_listen` and `api_url` in the bot `config.toml`. The bot then serves these same files itself, from the program, at `https://NAME.TAILNET.ts.net/app/`, and points the chat menu button there, with `?api=` and a page key `k=` in the address. That page stays open and shows the answers. The bot answers only requests from its own origin that carry the page key, checks the Telegram `initData` signature of each request and acts only for the owner. This GitHub Pages copy cannot act in live mode: it stays the page that the chat list's Open button shows.
+- **Live (optional).** The owner publishes the bot's local endpoint with Tailscale Funnel and sets `api_listen` and `api_url` in the bot `config.toml`. The bot then serves these same files itself, from the program, at `https://NAME.TAILNET.ts.net/app/`, and points the chat menu button there, with `?api=` and a page key `k=` in the address. That page stays open and shows the answers. The bot answers only requests from its own origin that carry the page key, checks the Telegram `initData` signature of each request and acts only for the owner. This GitHub Pages copy cannot act in live mode: it stays the page that the chat list's Open button shows.
 
 ## What the page does not do
 
 - It has no server code and stores no data.
 - Its Content Security Policy allows the Telegram bridge script and, for live mode, calls to `https://*.ts.net` only. The page calls only an address of the form `https://NAME.TAILNET.ts.net` from its own `?api=` value.
-- It holds no secret. The bot checks the Telegram user ID of each action, and in live mode the `initData` signature too. The page shows a warning and asks for confirmation before approve, reject, revoke, restart and shut down (ADR 0018).
+- It holds no secret. The bot checks the Telegram user ID of each action, and in live mode the `initData` signature too. The page shows a warning and asks for confirmation before approve, reject, revoke, restart and shut down.
 
 ## Files
 
@@ -26,7 +26,7 @@ The page is a static user interface of the owner's own `devicemesh-bot`. It show
 | `index.html` | Page and Content Security Policy |
 | `app.css` | Styles: design tokens on Telegram's theme colors (light and dark from Telegram's `colorScheme`), safe areas, the screen console |
 | `app.js` | Reads the snapshot, sends actions, live mode, and the per-system pair steps and commands |
-| `screen.js` | The device's screen in live mode (ADR 0031): stream, canvas, touch, mouse and keys |
+| `screen.js` | The device's screen in live mode: stream, canvas, touch, mouse and keys |
 | `icon.svg` | Logo and favicon |
 | `.nojekyll` | Serves the files as they are on GitHub Pages |
 

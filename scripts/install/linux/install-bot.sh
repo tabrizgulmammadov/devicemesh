@@ -130,7 +130,7 @@ systemctl enable --now $timers
 echo "devicemesh-bot started."
 if [ ! -e "$etc/backup-passphrase" ]; then
     echo "Daily backups are off until you make the passphrase file $etc/backup-passphrase (root, mode"
-    echo "0600, one line of 12 characters or more); see docs/TELEGRAM_INTEGRATION.md, Backups on Linux."
+    echo "0600, one line of 12 characters or more); see README.md, Run your own bot."
 fi
 if [ -n "$link" ]; then
     echo "Open this link in Telegram within 10 minutes. It works once:"

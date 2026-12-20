@@ -1,22 +1,16 @@
 # devicemesh-agent
 
-Status: Phase 0. No source code exists yet.
+The agent is the background service on each managed device. Install it from the packages in [devicemesh-releases](https://github.com/tabrizgulmammadov/devicemesh-releases/releases/latest) and pair it from the Mini App (see the [main README](../../README.md)).
 
-The agent is the background program that runs on each managed device.
-It is one of the two applications in this project. The other application is `apps/telegram-bot`.
+## What it does
 
-## Responsibility
+- Keeps the device identity: one key pair per device.
+- Sends signed boot, recovery and IP change events to the owner's mailbox, sealed to the bot's key.
+- Accepts connections from the paired bot only, checks each signed command, then runs it: status, uptime, network checks, public IP, restart, shutdown, update, remote desktop.
+- Starts the desktop helper for remote desktop sessions and relays its screen and input.
+- Installs only signed updates that are newer than its own version.
 
-- Keep the device identity (one Ed25519 key pair per device).
-- Publish signed device events to the owner mailbox by SMTP.
-- Accept authenticated connections from the controller only.
-- Verify each signed command, then run the permitted operation.
-- Keep the local state and the operation journal.
+## What it does not do
 
-## Not a responsibility
-
-- The agent does not talk to Telegram.
-- The agent does not hold the bot token.
-- The agent does not read commands from email.
-
-See `docs/ARCHITECTURE.md` for the design and `docs/adr/` for the decisions.
+- It does not talk to Telegram and does not hold the bot token.
+- It does not read commands from mail.

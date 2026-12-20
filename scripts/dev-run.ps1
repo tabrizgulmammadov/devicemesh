@@ -20,7 +20,7 @@ $bot = Join-Path $root "target\debug\devicemesh-bot.exe"
 $agent = Join-Path $root "target\debug\devicemesh-agent.exe"
 
 if (-not (Test-Path (Join-Path $BotDir "secret"))) {
-    throw "No bot in $BotDir. Run devicemesh-bot init first (docs/TELEGRAM_INTEGRATION.md)."
+    throw "No bot in $BotDir. Run devicemesh-bot init first."
 }
 
 function Start-Window([string]$Title, [string]$Exe, [string]$Dir) {

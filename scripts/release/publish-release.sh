@@ -13,7 +13,7 @@ pub=$(cd "$(dirname "$0")/../../docs" && pwd)/minisign.pub
 [ -f "$pub" ] || { echo "$pub is missing." >&2; exit 1; }
 case "$(minisign -v 2>&1)" in
   "minisign 2"*) ;;
-  *) echo "minisign 2 is needed (docs/RELEASE_KEY.md)." >&2; exit 1 ;;
+  *) echo "minisign 2 is needed (README.md, Release)." >&2; exit 1 ;;
 esac
 
 dir=$(mktemp -d)
