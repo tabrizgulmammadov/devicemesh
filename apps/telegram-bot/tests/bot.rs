@@ -581,3 +581,37 @@ async fn a_menu_press_is_answered_and_its_message_edited_with_inline_buttons() {
         "{second}"
     );
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_bot_name_is_set_only_when_telegram_has_another() {
+    let method = |r: &Vec<u8>| {
+        String::from_utf8_lossy(r)
+            .lines()
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .rsplit('/')
+            .next()
+            .unwrap()
+            .to_string()
+    };
+    const OLD: &str = r#"{"ok":true,"result":{"name":"DeviceMesh Dev"}}"#;
+    let (url, server) = fake_telegram(&[OLD, TRUE]).await;
+    let tg = Telegram::with_api(&url, "123:TOKEN").unwrap();
+    assert!(tg.ensure_name().await.unwrap());
+    let seen = server.await.unwrap();
+    assert_eq!(
+        seen.iter().map(method).collect::<Vec<_>>(),
+        ["getMyName", "setMyName"]
+    );
+    assert!(String::from_utf8_lossy(&seen[1]).ends_with(r#"{"name":"DeviceMesh"}"#));
+
+    const SAME: &str = r#"{"ok":true,"result":{"name":"DeviceMesh"}}"#;
+    let (url, server) = fake_telegram(&[SAME]).await;
+    let tg = Telegram::with_api(&url, "123:TOKEN").unwrap();
+    assert!(!tg.ensure_name().await.unwrap());
+    let seen = server.await.unwrap();
+    assert_eq!(seen.iter().map(method).collect::<Vec<_>>(), ["getMyName"]);
+}

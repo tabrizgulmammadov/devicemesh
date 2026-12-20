@@ -282,6 +282,26 @@ impl Telegram {
         Ok(())
     }
 
+    /// The bot's name as [`PROFILE_NAME`](crate::PROFILE_NAME), set only when Telegram shows
+    /// another one: `setMyName` has a tight rate limit. `true`: the name was changed.
+    pub async fn ensure_name(&self) -> Result<bool, TelegramError> {
+        #[derive(Deserialize)]
+        struct Name {
+            name: String,
+        }
+        let now: Name = self.call("getMyName", &serde_json::json!({})).await?;
+        if now.name == crate::PROFILE_NAME {
+            return Ok(false);
+        }
+        let _: bool = self
+            .call(
+                "setMyName",
+                &serde_json::json!({ "name": crate::PROFILE_NAME }),
+            )
+            .await?;
+        Ok(true)
+    }
+
     /// Name, descriptions, the command menu in the owner's chat only (none with a Mini App
     /// page, ADR 0030), and the photo. Each call adds a new photo to the bot's photo history.
     pub async fn set_profile(
