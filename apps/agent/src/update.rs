@@ -434,8 +434,13 @@ pub fn run(data_dir: &Path, work: &Path) -> Result<Version, String> {
 pub async fn offer(data_dir: &Path, version: Version) -> Result<String, String> {
     let key = RELEASE_KEY.ok_or("this build has no release key (docs/minisign.pub)")?;
     let running = Version::parse(crate::AGENT_VERSION).ok_or("running version is not X.Y.Z")?;
+    // The bot can send the same update again after the installer restarted this agent with it:
+    // that is done, not a failure.
+    if version == running {
+        return Ok(format!("already runs {version}"));
+    }
     // `accept` checks this too; asking first saves a download.
-    if version <= running {
+    if version < running {
         return Err(format!("version {version} is not newer than {running}"));
     }
     let kind = tokio::task::spawn_blocking(this_kind)

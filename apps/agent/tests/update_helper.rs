@@ -215,6 +215,25 @@ async fn a_build_without_a_release_key_offers_no_update() {
     }
 }
 
+#[tokio::test]
+async fn an_update_to_the_running_version_is_done_and_an_older_one_is_refused() {
+    // The bot can send the update again after the agent restarted with it; the new agent says
+    // it already runs that version instead of "update failed". Nothing is downloaded or staged.
+    let dir = std::env::temp_dir().join(format!("dm-update-same-{}", std::process::id()));
+    let running = v(devicemesh_agent::AGENT_VERSION);
+    assert_eq!(
+        offer(&dir, running).await,
+        Ok(format!("already runs {running}"))
+    );
+    assert!(!dir.join("update").exists());
+    let r = offer(&dir, v("0.0.1")).await.unwrap_err();
+    assert!(
+        r.contains("not newer") || r.contains("no release key"),
+        "{r}"
+    );
+    assert!(!dir.join("update").exists());
+}
+
 #[test]
 fn only_a_confirmation_of_the_new_version_keeps_it() {
     let (dir, _, _) = setup("confirm", "0.2.0\n");
