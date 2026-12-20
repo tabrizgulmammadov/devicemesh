@@ -334,6 +334,15 @@ impl Registry {
         }
     }
 
+    /// A verified answer came from the device at `at`: "seen" moves on, as with an email event.
+    pub fn seen(&mut self, device: DeviceId, at: u64) {
+        if let Some(rec) = self.devices.get_mut(&device)
+            && rec.auth == AuthState::Authorized
+        {
+            rec.last_seen_at = rec.last_seen_at.max(at);
+        }
+    }
+
     /// Keep the display report of a verified `Hello` that `now_ms` brought. A report from an
     /// older `seq` than the stored one is dropped. Returns true if it was stored.
     pub fn accept_display(

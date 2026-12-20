@@ -181,6 +181,7 @@ impl Bot {
         self.state
             .registry
             .accept_hello(device, a.seq, &a.agent_version);
+        self.state.registry.seen(device, now_ms);
         if let Some(info) = &a.display
             && self
                 .state
