@@ -132,34 +132,18 @@ Code comments name design decisions as `ADR NNNN` and older documents as `docs/.
 
 ## History
 
-Problems found from the start to 1.0.0, each with the pull request that fixed it.
+The main problems met on the way to 1.0.0, in the order they came:
 
-- 2026-12-09: CI refused the `webpki-roots` license; it is allowed for that crate only ([#2](https://github.com/tabrizgulmammadov/devicemesh/pull/2)).
-- 2026-12-11: A command cut by a bot stop was lost; the bot reports it after the next start ([#11](https://github.com/tabrizgulmammadov/devicemesh/pull/11)).
-- 2026-12-11: Replies were lost while Telegram was down; they wait in an outbox now ([#16](https://github.com/tabrizgulmammadov/devicemesh/pull/16)).
-- 2026-12-11: A command without a result showed "unreachable"; it shows "uncertain" now ([#27](https://github.com/tabrizgulmammadov/devicemesh/pull/27)).
-- 2026-12-11: No `RECOVERED` event came after a crash or a long network outage ([#28](https://github.com/tabrizgulmammadov/devicemesh/pull/28), [#30](https://github.com/tabrizgulmammadov/devicemesh/pull/30)).
-- 2026-12-13: Mail labels failed on IMAP servers that are not Gmail ([#36](https://github.com/tabrizgulmammadov/devicemesh/pull/36)); mail was read late, now with IMAP IDLE ([#42](https://github.com/tabrizgulmammadov/devicemesh/pull/42)).
-- 2026-12-13: Five security advisories in `lettre` ([#48](https://github.com/tabrizgulmammadov/devicemesh/pull/48)).
-- 2026-12-14: A security audit found 4 medium and 9 low problems, such as secret backup copies, the pairing code in answers, file modes and unpinned Actions ([#68](https://github.com/tabrizgulmammadov/devicemesh/pull/68) to [#87](https://github.com/tabrizgulmammadov/devicemesh/pull/87)).
-- 2026-12-14: Signed test files broke on Windows line endings ([#95](https://github.com/tabrizgulmammadov/devicemesh/pull/95)); the Windows upgrade install failed ([#96](https://github.com/tabrizgulmammadov/devicemesh/pull/96)); setup ran in 32-bit PowerShell ([#105](https://github.com/tabrizgulmammadov/devicemesh/pull/105)).
-- 2026-12-14: A bot token or mail password that was not pasted whole was accepted ([#101](https://github.com/tabrizgulmammadov/devicemesh/pull/101)).
-- 2026-12-14: The Windows desktop helper kept privileges it did not need ([#142](https://github.com/tabrizgulmammadov/devicemesh/pull/142)) and lost the screen at the sign-in and lock screens ([#148](https://github.com/tabrizgulmammadov/devicemesh/pull/148)).
-- 2026-12-15: The journal broke on a full disk ([#165](https://github.com/tabrizgulmammadov/devicemesh/pull/165)); an outage was forgotten across an agent restart ([#166](https://github.com/tabrizgulmammadov/devicemesh/pull/166)).
-- 2026-12-15: The Wayland helper refused RGBx frames ([#183](https://github.com/tabrizgulmammadov/devicemesh/pull/183)); windows failed on Windows without a GPU ([#184](https://github.com/tabrizgulmammadov/devicemesh/pull/184)).
-- 2026-12-16: Hidden parts of the Mini App showed ([#193](https://github.com/tabrizgulmammadov/devicemesh/pull/193)).
-- 2026-12-17: Bot updates and Telegram requests failed with no reason given ([#198](https://github.com/tabrizgulmammadov/devicemesh/pull/198), [#201](https://github.com/tabrizgulmammadov/devicemesh/pull/201)).
-- 2026-12-18: The 0.1.7 Windows setup had the wrong default ([#208](https://github.com/tabrizgulmammadov/devicemesh/pull/208)); `set-relay` changed the config owner ([#215](https://github.com/tabrizgulmammadov/devicemesh/pull/215)); macOS loaded a launchd job again too early ([#216](https://github.com/tabrizgulmammadov/devicemesh/pull/216)).
-- 2026-12-18: The screen in the Mini App was slow ([#220](https://github.com/tabrizgulmammadov/devicemesh/pull/220), [#222](https://github.com/tabrizgulmammadov/devicemesh/pull/222)); H.264 video followed ([#233](https://github.com/tabrizgulmammadov/devicemesh/pull/233) to [#237](https://github.com/tabrizgulmammadov/devicemesh/pull/237)).
-- 2026-12-19: `devicemesh-pair` ran `chown -R` as root ([#243](https://github.com/tabrizgulmammadov/devicemesh/pull/243)); update helpers could delete in their own folder ([#256](https://github.com/tabrizgulmammadov/devicemesh/pull/256)); programs that root runs sat in a folder that others could change ([#283](https://github.com/tabrizgulmammadov/devicemesh/pull/283)).
-- 2026-12-19: Event mail that was not sealed was accepted ([#268](https://github.com/tabrizgulmammadov/devicemesh/pull/268)); the agent ran system tools from `PATH` ([#277](https://github.com/tabrizgulmammadov/devicemesh/pull/277)).
-- 2026-12-19: The screen session stayed open after the page closed ([#258](https://github.com/tabrizgulmammadov/devicemesh/pull/258)); video showed nothing in some browsers ([#291](https://github.com/tabrizgulmammadov/devicemesh/pull/291)).
-- 2026-12-19: macOS asked for the screen permissions again after each update ([#292](https://github.com/tabrizgulmammadov/devicemesh/pull/292)).
-- 2026-12-20: View asked for Accessibility on the Mac ([#294](https://github.com/tabrizgulmammadov/devicemesh/pull/294)); the chat filled with "Path: relay." messages ([#295](https://github.com/tabrizgulmammadov/devicemesh/pull/295)).
-- 2026-12-20: An update to the running version counted as a failure ([#299](https://github.com/tabrizgulmammadov/devicemesh/pull/299)); the Mac helper did not start again after an update ([#300](https://github.com/tabrizgulmammadov/devicemesh/pull/300)).
-- 2026-12-20: Mac video was sent at 2x on Retina screens ([#304](https://github.com/tabrizgulmammadov/devicemesh/pull/304)); the picture was grey when Screen Recording was off ([#306](https://github.com/tabrizgulmammadov/devicemesh/pull/306)).
-- 2026-12-20: The screen stopped after 15 minutes ([#309](https://github.com/tabrizgulmammadov/devicemesh/pull/309)) and after a short capture error ([#312](https://github.com/tabrizgulmammadov/devicemesh/pull/312)); Control fell back to JPEG ([#314](https://github.com/tabrizgulmammadov/devicemesh/pull/314)).
-- 2026-12-20: On a phone turned sideways, the screen view did not turn and was cut ([#317](https://github.com/tabrizgulmammadov/devicemesh/pull/317)).
+- **Lost work:** commands cut by a bot stop, and replies sent while Telegram was down, were lost. The bot now reports cut commands after a restart and keeps unsent replies in an outbox.
+- **Device events:** no event came after a crash or a long network outage, and mail on servers that are not Gmail was read late or mislabelled.
+- **Security audit:** secret backup copies, the pairing code in answers, loose file modes, unpinned CI actions, unsealed event mail and tools run from `PATH` were found and fixed.
+- **Installers:** the Windows upgrade, 32-bit PowerShell, line endings in signed files and a half-pasted token or password broke installs.
+- **Remote desktop on Windows and Linux:** the helper lost the screen at the sign-in and lock screens, kept privileges it did not need, and failed on machines without a GPU or with some Wayland frame formats.
+- **Updates:** a failed download gave no reason, an update to the running version counted as a failure, and the Mac helper did not start again after an update.
+- **Mac permissions:** macOS asked for Screen Recording and Accessibility again after each update, View asked for Accessibility, and the picture was grey with no reason when Screen Recording was off.
+- **Screen speed:** the first picture stream was slow; H.264 video replaced it, and Mac video on Retina screens was sent at double size.
+- **Screen sessions:** the stream stopped after 15 minutes or after a short capture error, Control fell back to pictures, and sessions stayed open after the page closed.
+- **Phone view:** on a phone turned sideways, the screen view did not turn and the picture was cut.
 
 ## License
 
