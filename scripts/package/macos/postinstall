@@ -7,15 +7,15 @@ plist=/Library/LaunchDaemons/devicemesh.agent.plist
 
 # launchctl bootout returns before launchd has removed the job, and a bootstrap right after it
 # fails with "Bootstrap failed: 5: Input/output error". Wait until the job is gone, then retry.
-load_daemon() {
-    launchctl bootout "system/$1" 2>/dev/null || true
+load_job() { # DOMAIN LABEL PLIST
+    launchctl bootout "$1/$2" 2>/dev/null || true
     n=0
-    while launchctl print "system/$1" >/dev/null 2>&1 && [ $n -lt 20 ]; do
+    while launchctl print "$1/$2" >/dev/null 2>&1 && [ $n -lt 20 ]; do
         sleep 0.5
         n=$((n + 1))
     done
     n=0
-    until launchctl bootstrap system "$2"; do
+    until launchctl bootstrap "$1" "$3"; do
         n=$((n + 1))
         [ $n -lt 5 ] || return 1
         sleep 1
@@ -57,7 +57,7 @@ sh "$here/sign-helper.sh" "$bindir/devicemesh-desktop" ||
 
 if [ -f $plist ]; then
     install -m 0644 -o root -g wheel "$bindir/devicemesh.agent.plist" $plist
-    load_daemon devicemesh.agent $plist
+    load_job system devicemesh.agent $plist
 fi
 
 # Desktop helper (ADR 0027): a new LaunchAgent loads at the next sign-in. Load it now for the user at the
@@ -66,8 +66,10 @@ fi
 # that launchctl cannot reach gets it at its next sign-in.
 console=$(stat -f %u /dev/console 2>/dev/null || echo 0)
 if [ "$console" != 0 ]; then
-    launchctl bootout "gui/$console/devicemesh.desktop" 2>/dev/null || true
-    launchctl bootstrap "gui/$console" /Library/LaunchAgents/devicemesh.desktop.plist 2>/dev/null || true
+    # The helper stops slowly while it ends its streams, so the same wait as for the daemon: without it the
+    # bootstrap failed and no helper ran until the next sign-in.
+    load_job "gui/$console" devicemesh.desktop /Library/LaunchAgents/devicemesh.desktop.plist ||
+        echo "Could not load devicemesh.desktop for the user at the screen; it loads at the next sign-in." >&2
 fi
 
 # The viewer app (ADR 0026 step 7): register its devicemesh-view:// links with Launch Services for the
