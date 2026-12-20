@@ -694,19 +694,13 @@ async function flushInput() {
   }
 }
 
-// A point on the canvas in screen pixels of the device. The canvas box fills the stage and
-// shows the picture with object-fit: contain, so the picture may have bars on two sides.
+// A point on the canvas in screen pixels of the device. The canvas box is the picture itself,
+// sized by applyZoom and moved by its transform, so its box maps straight to the device's screen.
 function toScreen(ev) {
-  const c = canvas();
-  const r = c.getBoundingClientRect();
-  if (!scr.sw || !r.width || !r.height || !c.width || !c.height) return null;
-  const scale = Math.min(r.width / c.width, r.height / c.height);
-  const w = c.width * scale;
-  const h = c.height * scale;
-  const left = r.left + (r.width - w) / 2;
-  const top = r.top + (r.height - h) / 2;
-  const x = Math.floor(((ev.clientX - left) / w) * scr.sw);
-  const y = Math.floor(((ev.clientY - top) / h) * scr.sh);
+  const r = canvas().getBoundingClientRect();
+  if (!scr.sw || !r.width || !r.height) return null;
+  const x = Math.floor(((ev.clientX - r.left) / r.width) * scr.sw);
+  const y = Math.floor(((ev.clientY - r.top) / r.height) * scr.sh);
   return [Math.max(0, Math.min(scr.sw - 1, x)), Math.max(0, Math.min(scr.sh - 1, y))];
 }
 
@@ -718,17 +712,32 @@ function stage() {
   return canvas().parentElement;
 }
 
-// Keeps the zoomed picture over the whole stage and draws it there.
+// The picture's size at zoom 1: as large as the stage allows, with the device's shape. Set in
+// pixels, not with object-fit, because WebKit in Telegram for iOS let a sideways picture grow
+// past the stage and cut it.
+function fitSize(st) {
+  const c = canvas();
+  if (!c.width || !c.height || !st.width || !st.height) return [st.width, st.height];
+  const s = Math.min(st.width / c.width, st.height / c.height);
+  return [c.width * s, c.height * s];
+}
+
+// One axis: a picture smaller than the stage stays in the middle; a larger one covers it.
+function place(pan, room, size) {
+  return size <= room ? (room - size) / 2 : Math.min(0, Math.max(room - size, pan));
+}
+
+// Sizes the picture to the stage and draws it at its zoom and pan.
 function applyZoom() {
   const st = stage().getBoundingClientRect();
+  const [w, h] = fitSize(st);
+  const c = canvas();
+  c.style.width = `${w}px`;
+  c.style.height = `${h}px`;
   const z = scr.zoom;
-  scr.panX = Math.min(0, Math.max(st.width - st.width * z, scr.panX));
-  scr.panY = Math.min(0, Math.max(st.height - st.height * z, scr.panY));
-  if (z === 1) {
-    scr.panX = 0;
-    scr.panY = 0;
-  }
-  canvas().style.transform = z === 1 ? "" : `translate(${scr.panX}px, ${scr.panY}px) scale(${z})`;
+  scr.panX = place(scr.panX, st.width, w * z);
+  scr.panY = place(scr.panY, st.height, h * z);
+  c.style.transform = `translate(${scr.panX}px, ${scr.panY}px) scale(${z})`;
   const label = $("screen-zoom");
   if (label) {
     label.textContent = `${Math.round(z * 100)}%`;
@@ -1035,7 +1044,10 @@ function tapKey(code) {
     scr.drag = null;
     applyZoom();
   });
-  window.addEventListener("resize", applyZoom);
+  // The stage changes size when the phone turns, the page goes full screen or the keys row
+  // shows; the picture follows it.
+  if (typeof ResizeObserver === "function") new ResizeObserver(applyZoom).observe(stage());
+  else window.addEventListener("resize", applyZoom);
   $("screen-monitor").addEventListener("change", (e) => pickMonitor(e.target.value));
   $("screen-retry").addEventListener("click", () => {
     const d = snap && snap.d.find((x) => String(x.id) === scr.dev);
