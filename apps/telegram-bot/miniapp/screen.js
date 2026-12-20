@@ -1028,6 +1028,11 @@ function tapKey(code) {
       openScreen(d, scr.mode);
     }
   });
+  const keys = $("screen-keys");
+  const keysEnd = () => keys.classList.toggle("at-end", keys.scrollLeft + keys.clientWidth >= keys.scrollWidth - 2);
+  keys.addEventListener("scroll", keysEnd, { passive: true });
+  window.addEventListener("resize", keysEnd);
+  new MutationObserver(keysEnd).observe(keys, { attributes: true, attributeFilter: ["hidden"] });
   const type = $("screen-type");
   $("screen-kbd").addEventListener("click", () => {
     type.value = "";
