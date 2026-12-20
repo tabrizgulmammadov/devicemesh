@@ -408,7 +408,8 @@ const PAIR_NOTE =
   "for example smtp.gmail.com:465. It asks for the code and the mailbox app password.";
 const MAC_SCREEN =
   "Once on this Mac: in System Settings > Privacy & Security, turn on devicemesh-desktop under Screen Recording " +
-  "and under Accessibility. If it is missing, add /Library/Application Support/DeviceMesh/bin/devicemesh-desktop with +. Without this, the screen stays black.";
+  "and under Accessibility. If it is missing, add it with +: /Library/Application Support/DeviceMesh/bin/devicemesh-desktop " +
+  "(agent 0.1.20 and later) or /usr/local/bin/devicemesh-desktop (earlier). Without this, the screen stays black.";
 const LINUX_SIGNIN = "After turning it on, sign out and in again, so the screen helper starts.";
 const APPROVE_STEP = "Back here, the device shows as pending. Compare its fingerprint with the one the device showed, then tap Approve.";
 
@@ -626,9 +627,18 @@ async function post(op, dev, ver, extra) {
     const why = j && typeof j.error === "string" ? j.error : `the bot answered ${r.status}`;
     throw new Error(why);
   }
+  const was = snapKey(snap);
   if (j.s && j.s.v === 1 && Array.isArray(j.s.d)) snap = j.s;
-  render();
+  // The list is drawn again only when it changed, so a poll keeps focus, an open card and the
+  // scroll place; otherwise only the "Updated" chip moves.
+  if (snapKey(snap) !== was) render();
+  else renderFresh();
   return j;
+}
+
+// A snapshot without its time: two answers with the same devices give the same key.
+function snapKey(s) {
+  return s ? JSON.stringify(Object.assign({}, s, { t: 0 })) : "";
 }
 
 function lastAt(dev) {
