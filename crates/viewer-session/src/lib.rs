@@ -336,7 +336,7 @@ impl Ended {
             Ended::Device(EndReason::Idle) => "The session ended after 30 minutes without input.".into(),
             Ended::Device(EndReason::StoppedByOwner) => "The session was stopped from Telegram.".into(),
             Ended::Device(EndReason::StoppedAtDevice) => "The person at the device stopped the session.".into(),
-            Ended::Device(EndReason::HelperGone) => "Remote desktop is not running for the user signed in on the device.".into(),
+            Ended::Device(EndReason::HelperGone) => "Remote desktop is not running for the user signed in on the device, or it could not read the screen.".into(),
             Ended::Device(EndReason::DeniedAtDevice) => "The person at the device pressed Deny.".into(),
             Ended::Device(EndReason::NotAnswered) => "Nobody at the device answered within 30 seconds, so the session was denied.".into(),
             Ended::Device(EndReason::SignInNotAllowed) => "The sign-in screen, the lock screen and UAC prompts can be shared only when the device allows sessions without asking (remote_desktop_consent = \"allow\" on the device).".into(),
