@@ -592,8 +592,8 @@ body.screen-open .bar { display: none; }
 .screen .btn { opacity: 1; pointer-events: auto; }
 .screen-stage { position: relative; min-height: 0; overflow: hidden; display: grid; place-items: center; }
 #screen-canvas {
-  display: block; width: 100%; height: 100%;
-  object-fit: contain; image-rendering: auto;
+  position: absolute; left: 0; top: 0; display: block;
+  image-rendering: auto;
   touch-action: none; -webkit-user-select: none; user-select: none;
   transform-origin: 0 0; will-change: transform;
 }
