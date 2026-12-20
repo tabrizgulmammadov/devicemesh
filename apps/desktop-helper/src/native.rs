@@ -27,7 +27,7 @@ const RETRIES: u32 = 3;
 /// Without input (macOS before Accessibility is on), input is tried again at most this often, so
 /// turning it on takes effect in the running session.
 const INPUT_RETRY: Duration = Duration::from_secs(1);
-/// macOS: the system's Accessibility question opens once per helper run.
+/// macOS: the system's Accessibility question opens once per helper run, at the first input.
 static ASKED: AtomicBool = AtomicBool::new(false);
 
 fn new_enigo(prompt: bool) -> Result<Enigo, String> {
@@ -49,19 +49,12 @@ impl Backend for Native {
     }
 
     fn input(&self) -> Result<Box<dyn InputSink>, String> {
-        // macOS: only the first try of a helper run opens the system's question.
-        let prompt = cfg!(target_os = "macos") && !ASKED.swap(true, Ordering::Relaxed);
-        match new_enigo(prompt) {
-            Ok(enigo) => Ok(Box::new(EnigoInput::with(Ok(enigo)))),
-            // macOS without Accessibility: the stream runs, and input works once it is on.
-            Err(e) if cfg!(target_os = "macos") => {
-                crate::log(&format!(
-                    "{e}; turn on devicemesh-desktop under Accessibility"
-                ));
-                Ok(Box::new(EnigoInput::with(Err(e))))
-            }
-            Err(e) => Err(e),
+        // macOS: input is made at the first input event, so a View session never opens the
+        // system's Accessibility question; it shows only when someone controls the screen.
+        if cfg!(target_os = "macos") {
+            return Ok(Box::new(EnigoInput::lazy()));
         }
+        new_enigo(false).map(|enigo| Box::new(EnigoInput::with(Ok(enigo))) as Box<dyn InputSink>)
     }
 
     #[cfg(any(target_os = "macos", windows))]
@@ -158,27 +151,53 @@ impl Capturer for XcapScreen {
 
 /// Input through `enigo`, or the reason there is none yet, tried again now and then.
 struct EnigoInput {
-    enigo: Result<Enigo, String>,
+    /// `None` until the first input event (macOS).
+    enigo: Option<Result<Enigo, String>>,
     tried: Instant,
 }
 
 impl EnigoInput {
     fn with(enigo: Result<Enigo, String>) -> Self {
         Self {
-            enigo,
+            enigo: Some(enigo),
+            tried: Instant::now(),
+        }
+    }
+
+    fn lazy() -> Self {
+        Self {
+            enigo: None,
             tried: Instant::now(),
         }
     }
 
     fn get(&mut self) -> Result<&mut Enigo, String> {
-        if self.enigo.is_err() && self.tried.elapsed() >= INPUT_RETRY {
-            self.tried = Instant::now();
-            self.enigo = new_enigo(false);
-            if self.enigo.is_ok() {
-                crate::log("input is allowed now");
+        match &self.enigo {
+            None => {
+                // macOS: only the first try of a helper run opens the system's question.
+                let prompt = cfg!(target_os = "macos") && !ASKED.swap(true, Ordering::Relaxed);
+                self.tried = Instant::now();
+                let made = new_enigo(prompt);
+                if let Err(e) = &made {
+                    crate::log(&format!("{e}; turn on devicemesh-desktop under Accessibility"));
+                }
+                self.enigo = Some(made);
             }
+            Some(Err(_)) if self.tried.elapsed() >= INPUT_RETRY => {
+                self.tried = Instant::now();
+                let made = new_enigo(false);
+                if made.is_ok() {
+                    crate::log("input is allowed now");
+                }
+                self.enigo = Some(made);
+            }
+            Some(_) => {}
         }
-        self.enigo.as_mut().map_err(|e| e.clone())
+        match self.enigo.as_mut() {
+            Some(Ok(enigo)) => Ok(enigo),
+            Some(Err(e)) => Err(e.clone()),
+            None => Err("input: not made".into()),
+        }
     }
 }
 
