@@ -128,7 +128,7 @@ Report security problems to `devicemesh.app@gmail.com`, not in public issues. Gi
 
 ## Design notes
 
-Code comments name design decisions as `ADR NNNN` and older documents as `docs/....md`. These files were removed after 1.0.0. They are still in [the 1.0.0 tree](https://github.com/tabrizgulmammadov/devicemesh/tree/v1.0.0/docs).
+Code comments name design decisions as `ADR NNNN` and older documents as `docs/....md`. These files were removed after 1.0.0. They are still in the `docs` folder of the `v1.0.0` tag.
 
 ## History
 
