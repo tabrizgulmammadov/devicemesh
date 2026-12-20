@@ -163,9 +163,13 @@ impl Bot {
             });
             return Ok(lines.join("\n\n"));
         }
-        lines.insert(0, text);
-        if let Some(path) = path {
-            lines.insert(1, path.to_owned());
+        // An empty reply (a screen opened from the Mini App) stays empty: the path alone would
+        // be a chat message of its own.
+        if !text.is_empty() {
+            lines.insert(0, text);
+            if let Some(path) = path {
+                lines.insert(1, path.to_owned());
+            }
         }
         Ok(lines.join("\n\n"))
     }
