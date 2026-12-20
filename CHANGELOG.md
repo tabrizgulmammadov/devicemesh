@@ -4,11 +4,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+## [0.1.25] - 2026-12-20
+
 ### Fixed
 
 - Mini App: a screen session no longer stops with "network error" after 15 minutes; when the
   bot's time bound ends a stream, the page opens a new one for the same device and mode and keeps
-  the zoom.
+  the zoom (#309).
+- Mini App: the device sheet's checks section is titled "Checks and update" when it offers an
+  update (#308).
 
 ## [0.1.24] - 2026-12-20
 
@@ -17,6 +21,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 - macOS: when devicemesh-desktop has no Screen Recording permission, the Mini App says so and
   names the file to allow, instead of showing a grey desktop with only DeviceMesh's own window
   (#306).
+
+## [0.1.23] - 2026-12-20
+
+### Changed
+
+- macOS: video frames are taken at 1x on a Retina screen when the viewer is not wider than the
+  screen, so frames are smaller and steady at 30 fps (#304).
+- The bot sets its Telegram name to "DeviceMesh" at start when Telegram shows another (#303).
+- Mini App screen view: frames and kilobytes a second next to the mode chip (#302).
 
 ## [0.1.22] - 2026-12-20
 
@@ -481,7 +494,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 - The source repository is public since 2026-12-14. Docs no longer call it private; CI billing is no longer an owner step; `devicemesh-releases` stays the update source (ADR 0024, Update).
 - Telegram Mini App redesign: filter tiles, device cards with the OS and last seen time, a details sheet, Telegram bottom buttons, and a note when the page was not opened from the chat button.
 
-[Unreleased]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.22...HEAD
+[Unreleased]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.25...HEAD
+[0.1.25]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.24...v0.1.25
+[0.1.24]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.23...v0.1.24
+[0.1.23]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.22...v0.1.23
 [0.1.22]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.21...v0.1.22
 [0.1.21]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.20...v0.1.21
 [0.1.20]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.19...v0.1.20
