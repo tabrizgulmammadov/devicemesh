@@ -218,6 +218,10 @@ pub enum ToViewer {
     /// Accessibility). Once per stream, and again after input worked in between. Only after
     /// [`ToAgent::Video`].
     InputBlocked,
+    /// The device's OS shows the helper only its own windows and the desktop picture (macOS
+    /// without Screen Recording): the picture goes on, but other windows are missing. Once per
+    /// stream. Only after [`ToAgent::Video`].
+    ScreenBlocked,
 }
 
 /// Mouse buttons.
@@ -283,6 +287,7 @@ const T_END: u8 = 0x03;
 const T_TARGETS: u8 = 0x04;
 const T_VIDEO: u8 = 0x05;
 const T_INPUT_BLOCKED: u8 = 0x06;
+const T_SCREEN_BLOCKED: u8 = 0x07;
 const T_HELLO: u8 = 0x10;
 const T_MOVE: u8 = 0x11;
 const T_BUTTON: u8 = 0x12;
@@ -360,6 +365,7 @@ impl ToViewer {
                 out.extend(data);
             }
             ToViewer::InputBlocked => out.push(T_INPUT_BLOCKED),
+            ToViewer::ScreenBlocked => out.push(T_SCREEN_BLOCKED),
         }
         if out.len() > MAX_DESKTOP_MESSAGE {
             return Err(Error::TooLarge);
@@ -436,6 +442,7 @@ impl ToViewer {
                 }
             }
             T_INPUT_BLOCKED => ToViewer::InputBlocked,
+            T_SCREEN_BLOCKED => ToViewer::ScreenBlocked,
             _ => return Err(malformed("message tag")),
         };
         r.finish()?;

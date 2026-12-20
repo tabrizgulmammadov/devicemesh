@@ -484,6 +484,9 @@ pub struct View {
     pub video: VideoLog,
     /// The device said it dropped input: its OS does not let the helper send it (ADR 0034).
     pub input_blocked: bool,
+    /// The device said its OS shows the helper only its own windows (macOS without Screen
+    /// Recording).
+    pub screen_blocked: bool,
 }
 
 impl View {
@@ -588,6 +591,7 @@ impl Session {
                 switching_from: None,
                 video: VideoLog::new(limits.max_video_bytes),
                 input_blocked: false,
+                screen_blocked: false,
             }),
             changed: watch::channel(0).0,
             on_change: Box::new(on_change),
@@ -858,6 +862,7 @@ fn apply(shared: &Shared, msg: ToViewer) -> Result<(), Ended> {
             shared.update(|v| v.video.add(width, height, key, data));
         }
         ToViewer::InputBlocked => shared.update(|v| v.input_blocked = true),
+        ToViewer::ScreenBlocked => shared.update(|v| v.screen_blocked = true),
     }
     Ok(())
 }
@@ -1057,6 +1062,7 @@ mod tests {
                 switching_from: None,
                 video: VideoLog::new(limits.max_video_bytes),
                 input_blocked: false,
+                screen_blocked: false,
             }),
             changed: watch::channel(0).0,
             on_change: Box::new(|| {}),
@@ -1179,6 +1185,7 @@ mod tests {
             switching_from: None,
             video: VideoLog::default(),
             input_blocked: false,
+            screen_blocked: false,
         };
         v.set_targets(t.clone());
         assert_eq!(v.selected, Some((7, 1)));
@@ -1210,6 +1217,7 @@ mod tests {
             switching_from: None,
             video: VideoLog::default(),
             input_blocked: false,
+            screen_blocked: false,
         };
         v.damage.reset(1);
         v.screen_version = 2;

@@ -101,6 +101,11 @@ pub trait Capturer {
         let _ = max;
         self.changes(id, true)
     }
+    /// The OS shows this helper only its own windows and the desktop picture (macOS without
+    /// Screen Recording): the picture is not the screen the person sees.
+    fn screen_blocked(&self) -> bool {
+        false
+    }
 }
 
 #[cfg(test)]
@@ -124,6 +129,7 @@ pub(crate) mod testing {
         last: Option<u32>,
         wholes: usize,
         video_widths: Vec<u32>,
+        screen_blocked: bool,
     }
 
     impl FakeScreen {
@@ -139,6 +145,7 @@ pub(crate) mod testing {
                 last: None,
                 wholes: 0,
                 video_widths: Vec::new(),
+                screen_blocked: false,
             }
         }
 
@@ -164,6 +171,11 @@ pub(crate) mod testing {
             let mut out = self.video_widths.clone();
             out.dedup();
             out
+        }
+
+        /// [`Capturer::screen_blocked`] says yes.
+        pub fn block_screen(&mut self) {
+            self.screen_blocked = true;
         }
 
         /// [`Capturer::open`] refuses with this.
@@ -229,6 +241,10 @@ pub(crate) mod testing {
                 _ => return Err(format!("no monitor {id}")),
             };
             Frame::new(100, 70, bgra)
+        }
+
+        fn screen_blocked(&self) -> bool {
+            self.screen_blocked
         }
 
         fn capture_video(&mut self, id: u32, max: u32) -> Result<Changes, String> {

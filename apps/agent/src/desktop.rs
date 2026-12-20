@@ -452,7 +452,7 @@ impl Relay<'_> {
             Ok(ToViewer::Targets(_)) => return ControlFlow::Continue(()),
             Ok(ToViewer::Screen { .. } | ToViewer::Frame { .. }) => {}
             // Only for a viewer that reads them (ADR 0034).
-            Ok(ToViewer::Video { .. } | ToViewer::InputBlocked) => {
+            Ok(ToViewer::Video { .. } | ToViewer::InputBlocked | ToViewer::ScreenBlocked) => {
                 if self.wants.is_none() {
                     return ControlFlow::Continue(());
                 }

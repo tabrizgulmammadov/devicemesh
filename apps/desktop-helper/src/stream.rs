@@ -184,6 +184,7 @@ async fn serve<W: AsyncWrite + Unpin>(
         },
         need_screen: true,
         blocked_told: false,
+        screen_told: false,
         tick,
     };
     loop {
@@ -230,6 +231,8 @@ struct Streaming<'a, 'f, W> {
     need_screen: bool,
     /// The viewer was told that the OS drops input, and no input worked since.
     blocked_told: bool,
+    /// [`ToViewer::ScreenBlocked`] went to this stream's viewer.
+    screen_told: bool,
     tick: tokio::time::Interval,
 }
 
@@ -247,6 +250,11 @@ impl<W: AsyncWrite + Unpin> Streaming<'_, '_, W> {
         };
         if let ToAgent::Video { width } = msg {
             self.video_request(width);
+            // The viewer reads notices now. Once: the OS shows only the helper's own windows.
+            if !self.screen_told && self.capturer.screen_blocked() {
+                self.screen_told = true;
+                self.send(&ToViewer::ScreenBlocked).await?;
+            }
             return Ok(());
         }
         self.follow_desktop().await?;
@@ -680,6 +688,46 @@ mod tests {
         assert_eq!(result, Ok(()));
         // Video frames are taken for the width the viewer asked, so a capturer may take fewer pixels.
         assert_eq!(screen.video_widths(), [50]);
+    }
+
+    #[tokio::test]
+    async fn a_screen_the_os_hides_is_told_once_after_the_video_request() {
+        // macOS without Screen Recording: the viewer hears it once, and the picture goes on.
+        let (mut agent, io) = pair();
+        let mut screen = FakeScreen::two_monitors();
+        screen.block_screen();
+        let mut sink = FakeSink::default();
+        let maker = crate::video::testing::FakeMaker::default();
+        let test = async {
+            agent.start(DesktopMode::View, 1).await;
+            assert!(matches!(agent.next().await, ToViewer::Screen { .. }));
+            assert!(tile_count(&agent.next().await) > 0);
+            agent.send(&ToAgent::Video { width: 50 }.encode()).await;
+            assert_eq!(agent.next().await, ToViewer::ScreenBlocked);
+            assert!(matches!(agent.next().await, ToViewer::Screen { .. }));
+            assert!(matches!(
+                agent.next().await,
+                ToViewer::Video { key: true, .. }
+            ));
+            agent.send(&ToAgent::Video { width: 50 }.encode()).await;
+            assert!(matches!(
+                agent.next().await,
+                ToViewer::Video { key: true, .. }
+            ));
+            drop(agent);
+        };
+        let (result, ()) = tokio::join!(
+            run_stream(
+                io,
+                fixed(),
+                &mut screen,
+                &mut sink,
+                allow_ui(),
+                Some(Box::new(maker))
+            ),
+            test
+        );
+        assert_eq!(result, Ok(()));
     }
 
     #[tokio::test]
