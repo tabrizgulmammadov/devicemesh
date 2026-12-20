@@ -74,6 +74,12 @@ async fn set_menu(tg: &Telegram, config: &Config, bot: &Bot, owner: i64) {
     if let Err(e) = tg.set_chat_menu_button(owner, button).await {
         devicemesh_store::log_line!("{e}; the chat menu button is not set");
     }
+    // An older bot or a BotFather edit may have left another name ("DeviceMesh Dev").
+    match tg.ensure_name().await {
+        Ok(true) => devicemesh_store::log_line!("bot name set to {}", devicemesh_bot::PROFILE_NAME),
+        Ok(false) => {}
+        Err(e) => devicemesh_store::log_line!("{e}; the bot name is not changed"),
+    }
     let r = if commands {
         tg.set_commands(owner).await
     } else {
