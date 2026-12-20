@@ -20,7 +20,7 @@ if (-not $minisign) {
         Where-Object { $_.FullName -notmatch 'arm64|aarch64' } | Select-Object -First 1 -ExpandProperty FullName
 }
 if (-not $minisign) { throw 'minisign is not installed. Run: winget install jedisct1.minisign, then open a new PowerShell window.' }
-if (-not ((& $minisign -v 2>&1 | Out-String) -match '^minisign 2')) { throw "$minisign is not minisign 2 (docs\RELEASE_KEY.md)." }
+if (-not ((& $minisign -v 2>&1 | Out-String) -match '^minisign 2')) { throw "$minisign is not minisign 2 (README.md, Release)." }
 
 $dir = Join-Path ([IO.Path]::GetTempPath()) "dm-release-$v-$(Get-Random)"
 New-Item -ItemType Directory -Path $dir | Out-Null

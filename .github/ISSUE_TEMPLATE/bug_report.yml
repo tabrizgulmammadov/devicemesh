@@ -4,7 +4,7 @@ labels: [bug]
 body:
   - type: markdown
     attributes:
-      value: "Do not report a security problem here. Send it to devicemesh.app@gmail.com (see SECURITY.md). Do not paste tokens, passwords, pairing codes or secret files."
+      value: "Do not report a security problem here. Send it to devicemesh.app@gmail.com (see the Security part of README.md). Do not paste tokens, passwords, pairing codes or secret files."
   - type: dropdown
     id: component
     attributes:

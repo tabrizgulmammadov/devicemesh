@@ -1025,7 +1025,7 @@ jobs:
                 # got a runner, so a failure counts only after 5 minutes without a new attempt.
                 failed_at=${failed_at:-$SECONDS}
                 if [ $((SECONDS - failed_at)) -ge 300 ]; then
-                  echo "::error::ci ended with '$conclusion' on $SHA ($url). Nothing was signed or published. Fix main and raise the version again, or re-run ci and then the failed jobs of this run (docs/RELEASE_REPOSITORY.md, Fix forward)."
+                  echo "::error::ci ended with '$conclusion' on $SHA ($url). Nothing was signed or published. Fix main and raise the version again, or re-run ci and then the failed jobs of this run (README.md, Release)."
                   exit 1
                 fi
               else
@@ -1220,8 +1220,8 @@ jobs:
               echo "### $RELEASES_REPO not updated"
               echo
               echo "The secret RELEASES_TOKEN is not set, so the copy of $TAG to $RELEASES_REPO was skipped."
-              echo "The release in this repository exists. Set the secret (docs/OWNER_STEPS.md, 2.5), then"
-              echo "re-run this job, or publish by hand (docs/RELEASE_REPOSITORY.md)."
+              echo "The release in this repository exists. Set the secret (README.md, Release), then"
+              echo "re-run this job, or publish by hand with scripts/release/publish-release.sh."
             } >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi

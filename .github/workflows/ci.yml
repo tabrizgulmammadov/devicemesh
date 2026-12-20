@@ -112,7 +112,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch, 2026-12-14; the version comes from rust-toolchain.toml
         with:
           toolchain: ${{ steps.rust.outputs.toolchain }}
-      - name: Packages (docs/TESTING.md, Wayland)
+      - name: Packages (Wayland)
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends sway xdg-desktop-portal xdg-desktop-portal-wlr \
