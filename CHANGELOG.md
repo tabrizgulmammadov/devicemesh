@@ -4,6 +4,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+## [0.1.24] - 2026-12-20
+
+### Fixed
+
+- macOS: when devicemesh-desktop has no Screen Recording permission, the Mini App says so and
+  names the file to allow, instead of showing a grey desktop with only DeviceMesh's own window
+  (#306).
+
 ## [0.1.22] - 2026-12-20
 
 ### Fixed
