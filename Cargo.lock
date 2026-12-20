@@ -1320,6 +1320,7 @@ dependencies = [
  "devicemesh-winvideo",
  "eframe",
  "enigo",
+ "objc2-core-graphics",
  "openh264",
  "pipewire",
  "reis",

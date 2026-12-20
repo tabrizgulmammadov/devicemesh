@@ -50,6 +50,9 @@ openh264 = { version = "0.9.10", default-features = false, features = ["libloadi
 [target.'cfg(target_os = "macos")'.dependencies]
 # H.264 with VideoToolbox (ADR 0034): the crate is the helper's macOS video FFI.
 devicemesh-macvideo = { version = "0.1.22", path = "../../crates/macvideo" }
+# Video frames at 1x (points) on a Retina screen. Safe bindings, already in the tree through xcap
+# with these features, so no new crate.
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGDataProvider", "CGDirectDisplay", "CGImage", "CGWindow"] }
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 xcap = "0.10.1"

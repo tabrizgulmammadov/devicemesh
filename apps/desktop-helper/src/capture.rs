@@ -94,6 +94,13 @@ pub trait Capturer {
         let _ = whole;
         self.capture(id).map(Changes::Whole)
     }
+    /// One whole picture for video that the viewer shows at most `max` pixels across. A capturer
+    /// may take fewer pixels than the monitor has when that is still `max` across or more (macOS:
+    /// the monitor in points, a quarter of a Retina screen's pixels).
+    fn capture_video(&mut self, id: u32, max: u32) -> Result<Changes, String> {
+        let _ = max;
+        self.changes(id, true)
+    }
 }
 
 #[cfg(test)]
@@ -116,6 +123,7 @@ pub(crate) mod testing {
         damage: Option<Damage>,
         last: Option<u32>,
         wholes: usize,
+        video_widths: Vec<u32>,
     }
 
     impl FakeScreen {
@@ -130,6 +138,7 @@ pub(crate) mod testing {
                 damage: None,
                 last: None,
                 wholes: 0,
+                video_widths: Vec::new(),
             }
         }
 
@@ -148,6 +157,13 @@ pub(crate) mod testing {
         /// The answers [`Changes::Whole`] of [`Capturer::changes`].
         pub fn wholes(&self) -> usize {
             self.wholes
+        }
+
+        /// The widths of the calls of [`Capturer::capture_video`], a repeat counted once.
+        pub fn video_widths(&self) -> Vec<u32> {
+            let mut out = self.video_widths.clone();
+            out.dedup();
+            out
         }
 
         /// [`Capturer::open`] refuses with this.
@@ -213,6 +229,11 @@ pub(crate) mod testing {
                 _ => return Err(format!("no monitor {id}")),
             };
             Frame::new(100, 70, bgra)
+        }
+
+        fn capture_video(&mut self, id: u32, max: u32) -> Result<Changes, String> {
+            self.video_widths.push(max);
+            self.changes(id, true)
         }
 
         fn changes(&mut self, id: u32, whole: bool) -> Result<Changes, String> {

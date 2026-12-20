@@ -341,7 +341,8 @@ impl<W: AsyncWrite + Unpin> Streaming<'_, '_, W> {
 
     /// One video frame of the whole monitor. An encoder error goes back to tiles.
     async fn video_frame(&mut self) -> Result<(), String> {
-        let frame = match self.capturer.changes(self.shown.monitor.id, true) {
+        let max = self.video.as_ref().map_or(0, |v| u32::from(v.width));
+        let frame = match self.capturer.capture_video(self.shown.monitor.id, max) {
             Ok(Changes::Whole(frame)) => frame,
             Ok(Changes::Parts(_)) => return Ok(()),
             Err(e) => {
@@ -677,6 +678,8 @@ mod tests {
             test
         );
         assert_eq!(result, Ok(()));
+        // Video frames are taken for the width the viewer asked, so a capturer may take fewer pixels.
+        assert_eq!(screen.video_widths(), [50]);
     }
 
     #[tokio::test]
