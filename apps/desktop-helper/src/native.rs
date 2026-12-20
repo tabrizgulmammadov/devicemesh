@@ -131,6 +131,13 @@ impl Capturer for XcapScreen {
     /// macOS: a Retina screen has twice its size in points across. When the viewer shows no more
     /// than the points, the picture is taken at 1x: a quarter of the pixels to grab, copy, scale
     /// and encode, so more frames a second with less CPU.
+    /// macOS: without Screen Recording, captures hold only the desktop picture and this helper's
+    /// own windows.
+    #[cfg(target_os = "macos")]
+    fn screen_blocked(&self) -> bool {
+        !objc2_core_graphics::CGPreflightScreenCaptureAccess()
+    }
+
     #[cfg(target_os = "macos")]
     fn capture_video(&mut self, id: u32, max: u32) -> Result<Changes, String> {
         if !self.cache.iter().any(|(i, _)| *i == id) {

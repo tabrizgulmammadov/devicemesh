@@ -217,6 +217,9 @@ fn video_messages_round_trip_and_refuse_empty_frames() {
 
     let blocked = ToViewer::InputBlocked.encode().unwrap();
     assert_eq!(ToViewer::decode(&blocked).unwrap(), ToViewer::InputBlocked);
+    let screen = ToViewer::ScreenBlocked.encode().unwrap();
+    assert_eq!(screen, [0x07]);
+    assert_eq!(ToViewer::decode(&screen).unwrap(), ToViewer::ScreenBlocked);
     assert!(ToViewer::decode(&[0x06, 0]).is_err());
 
     let features = FromHelper::Features { video: true };

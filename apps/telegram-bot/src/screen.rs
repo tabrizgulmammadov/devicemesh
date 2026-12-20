@@ -58,6 +58,9 @@ const S_NOTICE: u8 = 3;
 /// The page's notice when the device drops input (ADR 0034).
 pub const INPUT_BLOCKED_TEXT: &str = "The device does not take the clicks and keys: its system does not let devicemesh-desktop control it. On a Mac, turn on devicemesh-desktop in System Settings > Privacy & Security > Accessibility; it works within a second, without opening the screen again.";
 
+/// The page's notice when the device shows only its own windows (macOS without Screen Recording).
+pub const SCREEN_BLOCKED_TEXT: &str = "The Mac shows only the desktop picture and DeviceMesh's own window: Screen Recording is off for devicemesh-desktop. On the Mac, turn it on in System Settings > Privacy & Security > Screen Recording (add /Library/Application Support/DeviceMesh/bin/devicemesh-desktop with + if it is missing), then open the screen again.";
+
 /// Added to the text of an ended session on a Mac when the end can come from a missing
 /// permission: without Screen Recording the helper cannot capture, and the session ends with
 /// `HelperGone`. Not for an end the person chose, such as Deny or Stop.
@@ -334,6 +337,7 @@ struct Look {
     /// JPEG patches to send; `None` while video runs or when nothing changed.
     patches: Option<Patches>,
     blocked: bool,
+    screen_blocked: bool,
     /// `None` when there is no new frame or no video asked.
     video: Option<NewVideo>,
 }
@@ -357,6 +361,7 @@ struct Feed {
     last_version: Option<u64>,
     last_targets: String,
     told_blocked: bool,
+    told_screen_blocked: bool,
     /// ADR 0034: the last video frame sent, the size the page has, and whether a key frame was
     /// asked for because the frames the page needs are gone.
     video_seq: u64,
@@ -378,6 +383,7 @@ impl Feed {
             last_version: None,
             last_targets: String::new(),
             told_blocked: false,
+            told_screen_blocked: false,
             video_seq: video.unwrap_or(0),
             video_size: None,
             asked_key: false,
@@ -409,6 +415,10 @@ impl Feed {
                 if look.blocked && !self.told_blocked {
                     self.told_blocked = true;
                     self.send(status(S_NOTICE, INPUT_BLOCKED_TEXT)).await?;
+                }
+                if look.screen_blocked && !self.told_screen_blocked {
+                    self.told_screen_blocked = true;
+                    self.send(status(S_NOTICE, SCREEN_BLOCKED_TEXT)).await?;
                 }
                 let targets_changed = look.targets != self.last_targets;
                 if targets_changed {
@@ -474,6 +484,7 @@ impl Feed {
                 targets: targets_json(v),
                 patches,
                 blocked: v.input_blocked,
+                screen_blocked: v.screen_blocked,
                 video,
             }
         })
