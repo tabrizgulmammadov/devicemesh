@@ -93,6 +93,8 @@ const scr = {
   name: "",
   os: "",
   mode: "view",
+  // The screen view asked Telegram for full screen (a phone), so closing it leaves full screen.
+  madeFullscreen: false,
   control: false,
   abort: null,
   sw: 0,
@@ -206,6 +208,15 @@ function showScreen() {
   // Telegram's header and bottom bar take the console's color (hex colors: Bot API 6.9).
   if (at("6.9")) tg.setHeaderColor(CONSOLE_BG);
   if (at("7.10")) tg.setBottomBarColor(CONSOLE_BG);
+  // A phone shows the screen full screen, where Telegram turns the Mini App with the phone, so a
+  // phone on its side shows the device's screen across (Bot API 8.0). Desktop apps keep their window.
+  if (at("8.0") && (tg.platform === "ios" || tg.platform === "android")) {
+    if (!tg.isFullscreen && typeof tg.requestFullscreen === "function") {
+      scr.madeFullscreen = true;
+      tg.requestFullscreen();
+    }
+    if (tg.isOrientationLocked && typeof tg.unlockOrientation === "function") tg.unlockOrientation();
+  }
 }
 
 function hideScreen() {
@@ -219,6 +230,11 @@ function hideScreen() {
   if (at("6.2") && typeof tg.disableClosingConfirmation === "function") tg.disableClosingConfirmation();
   if (at("6.9")) tg.setHeaderColor("secondary_bg_color");
   if (at("7.10")) tg.setBottomBarColor("secondary_bg_color");
+  // Only the full screen that the screen view asked for ends with it.
+  if (scr.madeFullscreen) {
+    scr.madeFullscreen = false;
+    if (tg.isFullscreen && typeof tg.exitFullscreen === "function") tg.exitFullscreen();
+  }
 }
 
 // End the session: the device's indicator goes away and the grant is spent.

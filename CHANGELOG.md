@@ -4,6 +4,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+### Fixed
+
+- Mini App: on a phone the screen view opens full screen, so turning the phone on its side turns the
+  picture with it instead of cutting it; on its side the keys row and the zoom share one row.
+
 ## [1.0.0] - 2026-12-20
 
 First stable release. Earlier 0.x versions were development builds and are no longer published.

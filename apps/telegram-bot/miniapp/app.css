@@ -675,6 +675,15 @@ body.screen-open .toast {
 body.screen-open .toast.ok::before { background: #4ade80; }
 body.screen-open .toast.error::before { background: #fbbf24; }
 
+/* A phone on its side: the keys and the dock share one row, so the picture keeps the height. */
+@media (orientation: landscape) and (max-height: 540px) {
+  .screen { grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: auto minmax(0, 1fr) auto; }
+  .screen-top, .screen-stage { grid-column: 1 / -1; }
+  .screen-top { padding-bottom: var(--s1); }
+  .screen-keys { grid-column: 1; align-self: center; padding-bottom: var(--s2); }
+  .screen-dock { grid-column: 2; flex-wrap: nowrap; padding: var(--s2) var(--s3); }
+}
+
 /* ---------- 16. Wide windows (Telegram Desktop, Web, tablets) ---------- */
 @media (min-width: 720px) {
   :root { --gutter: 24px; }
