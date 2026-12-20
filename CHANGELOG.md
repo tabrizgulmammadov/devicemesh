@@ -4,14 +4,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+## [0.1.26] - 2026-12-20
+
 ### Fixed
 
 - Remote desktop: captures that fail for a moment (macOS gives empty images while it switches a
   Space, a full-screen window or the lock screen) no longer end the session; it ends only when
   captures fail for 3 seconds, and then says that the screen could not be read. The 1x capture
-  on macOS is tried again like the others.
+  on macOS is tried again like the others (#312).
 - Mini App: the keys row in control mode no longer fades the last key when it is scrolled to
-  its end.
+  its end (#311).
 
 ## [0.1.25] - 2026-12-20
 
@@ -503,7 +505,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 - The source repository is public since 2026-12-14. Docs no longer call it private; CI billing is no longer an owner step; `devicemesh-releases` stays the update source (ADR 0024, Update).
 - Telegram Mini App redesign: filter tiles, device cards with the OS and last seen time, a details sheet, Telegram bottom buttons, and a note when the page was not opened from the chat button.
 
-[Unreleased]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.25...HEAD
+[Unreleased]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.26...HEAD
+[0.1.26]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.25...v0.1.26
 [0.1.25]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.24...v0.1.25
 [0.1.24]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.23...v0.1.24
 [0.1.23]: https://github.com/tabrizgulmammadov/devicemesh/compare/v0.1.22...v0.1.23
