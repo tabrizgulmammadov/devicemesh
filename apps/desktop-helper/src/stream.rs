@@ -81,8 +81,10 @@ pub async fn run_stream<S: AsyncRead + AsyncWrite>(
         let _ = send(&mut w, &ToViewer::End(EndReason::SignInNotAllowed)).await;
         return Err(why);
     }
+    // The viewer's `Video` request can come while the dialog is open or the screen opens.
+    let mut video_width = None;
     if consent == Consent::Ask {
-        match ask(ui, mode, &mut bodies, &mut monitor).await {
+        match ask(ui, mode, &mut bodies, &mut monitor, &mut video_width).await {
             Asked::Answer(Answer::Allow) => {}
             Asked::Answer(Answer::Deny) => {
                 let _ = send(&mut w, &ToViewer::End(EndReason::DeniedAtDevice)).await;
@@ -96,7 +98,14 @@ pub async fn run_stream<S: AsyncRead + AsyncWrite>(
         }
     }
     // A screen that asks the desktop (the Wayland portal dialog) opens now, after our dialog.
-    match meanwhile(capturer.open(mode, consent), &mut bodies, &mut monitor).await {
+    match meanwhile(
+        capturer.open(mode, consent),
+        &mut bodies,
+        &mut monitor,
+        &mut video_width,
+    )
+    .await
+    {
         Some(Ok(())) => {}
         Some(Err(refused)) => {
             let _ = send(&mut w, &ToViewer::End(refused.reason)).await;
@@ -142,7 +151,16 @@ pub async fn run_stream<S: AsyncRead + AsyncWrite>(
         std::future::pending::<()>().await;
     };
     let main = serve(
-        &mut w, rx, follow, capturer, sink, mode, monitor, showing, video,
+        &mut w,
+        rx,
+        follow,
+        capturer,
+        sink,
+        mode,
+        monitor,
+        showing,
+        video,
+        video_width,
     );
     tokio::select! {
         () = reader => Ok(()),
@@ -169,6 +187,7 @@ async fn serve<W: AsyncWrite + Unpin>(
     monitor: Monitor,
     mut showing: Showing,
     maker: Option<Box<dyn VideoMaker>>,
+    video_width: Option<u16>,
 ) -> Result<(), String> {
     let mut tick = tokio::time::interval(FRAME_INTERVAL);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -191,6 +210,9 @@ async fn serve<W: AsyncWrite + Unpin>(
         failing_since: None,
         tick,
     };
+    if let Some(width) = video_width {
+        s.video_wanted(width).await?;
+    }
     loop {
         // Each branch only reads; the handlers below run after the futures are gone.
         let wake = tokio::select! {
@@ -255,13 +277,7 @@ impl<W: AsyncWrite + Unpin> Streaming<'_, '_, W> {
             return Err("bad input body from the agent".into());
         };
         if let ToAgent::Video { width } = msg {
-            self.video_request(width);
-            // The viewer reads notices now. Once: the OS shows only the helper's own windows.
-            if !self.screen_told && self.capturer.screen_blocked() {
-                self.screen_told = true;
-                self.send(&ToViewer::ScreenBlocked).await?;
-            }
-            return Ok(());
+            return self.video_wanted(width).await;
         }
         self.follow_desktop().await?;
         if let Err(e) = apply(self.sink, self.mode, &self.shown, &msg) {
@@ -275,6 +291,17 @@ impl<W: AsyncWrite + Unpin> Streaming<'_, '_, W> {
                 self.send(&ToViewer::InputBlocked).await?;
             }
             self.blocked_told = !allowed;
+        }
+        Ok(())
+    }
+
+    /// The viewer's `Video` request, and the screen notice it can read now.
+    async fn video_wanted(&mut self, width: u16) -> Result<(), String> {
+        self.video_request(width);
+        // The viewer reads notices now. Once: the OS shows only the helper's own windows.
+        if !self.screen_told && self.capturer.screen_blocked() {
+            self.screen_told = true;
+            self.send(&ToViewer::ScreenBlocked).await?;
         }
         Ok(())
     }
@@ -506,16 +533,17 @@ enum Asked {
 }
 
 /// Show the dialog and wait for the answer, at most [`ASK_WAIT`]. Meanwhile input from the agent
-/// is dropped, and a monitor switch is kept for after the answer. Dropping the dialog's future
-/// closes the dialog.
+/// is dropped, and a monitor switch and a `Video` request are kept for after the answer.
+/// Dropping the dialog's future closes the dialog.
 async fn ask<R: AsyncRead + Unpin>(
     ui: &Ui,
     mode: DesktopMode,
     bodies: &mut Bodies<R>,
     monitor: &mut u32,
+    video_width: &mut Option<u16>,
 ) -> Asked {
     let answer = tokio::time::timeout(ASK_WAIT, ui.dialog.ask(mode));
-    match meanwhile(answer, bodies, monitor).await {
+    match meanwhile(answer, bodies, monitor, video_width).await {
         None => Asked::AgentLeft,
         Some(Ok(Ok(a))) => Asked::Answer(a),
         Some(Ok(Err(e))) => Asked::NoAnswer(format!("consent dialog: {e}")),
@@ -523,13 +551,14 @@ async fn ask<R: AsyncRead + Unpin>(
     }
 }
 
-/// Wait for `work` while the agent's bodies keep coming: input is dropped, and a monitor switch
-/// is kept in `monitor` for after. `None` when the agent closed the stream first; `work` is
-/// dropped then.
+/// Wait for `work` while the agent's bodies keep coming: input is dropped, a monitor switch is
+/// kept in `monitor` and the viewer's last `Video` request in `video_width`, for after. `None`
+/// when the agent closed the stream first; `work` is dropped then.
 async fn meanwhile<R: AsyncRead + Unpin, T>(
     work: impl Future<Output = T>,
     bodies: &mut Bodies<R>,
     monitor: &mut u32,
+    video_width: &mut Option<u16>,
 ) -> Option<T> {
     tokio::pin!(work);
     loop {
@@ -539,6 +568,8 @@ async fn meanwhile<R: AsyncRead + Unpin, T>(
                 Ok(Some(body)) => {
                     if let Ok(ToHelper::Monitor { id }) = ToHelper::decode(&body) {
                         *monitor = id;
+                    } else if let Ok(ToAgent::Video { width }) = ToAgent::decode(&body) {
+                        *video_width = Some(width);
                     }
                 }
                 Ok(None) | Err(_) => return None,
@@ -703,6 +734,41 @@ mod tests {
         assert_eq!(result, Ok(()));
         // Video frames are taken for the width the viewer asked, so a capturer may take fewer pixels.
         assert_eq!(screen.video_widths(), [50]);
+    }
+
+    #[tokio::test]
+    async fn a_video_request_while_the_dialog_is_open_starts_video() {
+        // The viewer asks for video as soon as it connects, often while the person at the device
+        // still reads the dialog: the request is kept and the first picture is video, not tiles.
+        let (mut agent, io) = pair();
+        let mut screen = FakeScreen::two_monitors();
+        let mut sink = FakeSink::default();
+        let maker = crate::video::testing::FakeMaker::default();
+        let (ui, _, _) = ui(Script::After(Duration::from_millis(200), Answer::Allow));
+        let test = async {
+            agent
+                .start_with(Consent::Ask, DesktopMode::Control, 1)
+                .await;
+            agent.send(&ToAgent::Video { width: 50 }.encode()).await;
+            assert!(matches!(agent.next().await, ToViewer::Screen { .. }));
+            assert!(matches!(
+                agent.next().await,
+                ToViewer::Video { key: true, .. }
+            ));
+            drop(agent);
+        };
+        let (result, ()) = tokio::join!(
+            run_stream(
+                io,
+                fixed(),
+                &mut screen,
+                &mut sink,
+                &ui,
+                Some(Box::new(maker.clone()))
+            ),
+            test
+        );
+        assert_eq!(result, Ok(()));
     }
 
     #[tokio::test]
