@@ -11,6 +11,8 @@
 //! Not covered yet: on macOS capture and input need the Screen Recording and Accessibility
 //! permissions, which the person grants in System Settings.
 
+#[cfg(target_os = "macos")]
+use crate::capture::Changes;
 use crate::capture::{Capturer, Frame};
 use crate::control::Backend;
 #[cfg(windows)]
@@ -126,6 +128,25 @@ impl Capturer for XcapScreen {
         Ok(out)
     }
 
+    /// macOS: a Retina screen has twice its size in points across. When the viewer shows no more
+    /// than the points, the picture is taken at 1x: a quarter of the pixels to grab, copy, scale
+    /// and encode, so more frames a second with less CPU.
+    #[cfg(target_os = "macos")]
+    fn capture_video(&mut self, id: u32, max: u32) -> Result<Changes, String> {
+        if !self.cache.iter().any(|(i, _)| *i == id) {
+            self.monitors()?;
+        }
+        let points = self
+            .cache
+            .iter()
+            .find(|(i, _)| *i == id)
+            .and_then(|(_, m)| m.width().ok());
+        if points.is_some_and(|w| max <= w) {
+            return capture_points(id).map(Changes::Whole);
+        }
+        self.changes(id, true)
+    }
+
     fn capture(&mut self, id: u32) -> Result<Frame, String> {
         if !self.cache.iter().any(|(i, _)| *i == id) {
             self.monitors()?;
@@ -147,6 +168,42 @@ impl Capturer for XcapScreen {
         let (w, h) = (image.width(), image.height());
         Frame::from_rgba(w, h, image.into_raw())
     }
+}
+
+/// The display `id` (a `CGDirectDisplayID`, as xcap's monitor id) at 1x. The image is BGRA (32-bit
+/// little-endian, alpha first), rows maybe padded, as xcap reads it, so no colour swap is needed.
+#[cfg(target_os = "macos")]
+#[allow(deprecated)] // CGWindowListCreateImage: the call xcap makes, with one more option.
+fn capture_points(id: u32) -> Result<Frame, String> {
+    use objc2_core_graphics::{
+        CGDataProvider, CGDisplayBounds, CGImage, CGWindowImageOption, CGWindowListCreateImage,
+        CGWindowListOption,
+    };
+    let image = CGWindowListCreateImage(
+        CGDisplayBounds(id),
+        CGWindowListOption::OptionAll,
+        0,
+        CGWindowImageOption::NominalResolution,
+    )
+    .ok_or("capture: no image")?;
+    let (w, h) = (CGImage::width(Some(&image)), CGImage::height(Some(&image)));
+    let row = CGImage::bytes_per_row(Some(&image));
+    if CGImage::bits_per_pixel(Some(&image)) != 32 || row < w * 4 {
+        return Err(format!("capture: {w}x{h} is not 32-bit BGRA"));
+    }
+    let data = CGDataProvider::data(CGImage::data_provider(Some(&image)).as_deref())
+        .ok_or("capture: no pixels")?
+        .to_vec();
+    let bgra = if row == w * 4 {
+        data
+    } else {
+        data.chunks_exact(row)
+            .flat_map(|r| &r[..w * 4])
+            .copied()
+            .collect()
+    };
+    let side = |v: usize| u32::try_from(v).map_err(|_| format!("capture: size {v}"));
+    Frame::new(side(w)?, side(h)?, bgra)
 }
 
 /// Input through `enigo`, or the reason there is none yet, tried again now and then.
