@@ -4,6 +4,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+### Fixed
+
+- Remote desktop: a viewer's video request that arrives while the consent dialog is open or the
+  screen opens is kept, so the session starts with H.264 instead of falling back to JPEG tiles
+  (seen in control mode on macOS).
+
 ## [0.1.26] - 2026-12-20
 
 ### Fixed
