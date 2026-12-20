@@ -17,6 +17,9 @@ const MAX_DECODE_QUEUE = 8;
 const VIDEO_WATCH_MS = 4000;
 // No picture this long after the device connected: on a Mac, say what usually causes it.
 const NO_PICTURE_MS = 10000;
+// The bot ends a screen stream after 15 minutes (live.rs STREAM_TIMEOUT). A stream that ran this
+// long and ends while the owner still looks at it gets a new session without a press.
+const RENEW_AFTER_MS = 14 * 60 * 1000;
 const S_CONNECTED = 1;
 const S_ENDED = 2;
 // The device dropped input (ADR 0034): a notice, the picture stays.
@@ -248,8 +251,23 @@ function streamWidth() {
   return Math.max(320, Math.min(MAX_STREAM_WIDTH, Math.round(across)));
 }
 
-async function stream() {
+// A new session for the same device and mode, in place of `tk` that the bot's time bound ended.
+async function renewScreen(tk) {
+  if (!live || document.hidden || scr.tk !== tk) return false;
+  try {
+    const j = await post("screen", scr.dev, undefined, { mode: scr.mode });
+    if (typeof j.tk !== "string" || !/^[0-9a-f]{64}$/.test(j.tk) || scr.tk !== tk) return false;
+    scr.tk = j.tk;
+    stream(true);
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+async function stream(renew = false) {
   const tk = scr.tk;
+  const began = Date.now();
   scr.ended = false;
   scr.sw = 0;
   scr.sh = 0;
@@ -257,10 +275,12 @@ async function stream() {
   scr.bytes = 0;
   scr.clicked = 0;
   scr.hinted = false;
-  scr.zoom = 1;
   scr.pinch = null;
   scr.drag = null;
-  scr.hand = false;
+  if (!renew) {
+    scr.zoom = 1;
+    scr.hand = false;
+  }
   applyZoom();
   scr.chain = Promise.resolve();
   closeDecoder();
@@ -328,6 +348,8 @@ async function stream() {
     if (e && e.name === "AbortError") return;
     reason = `The screen stopped: ${e.message || e}.`;
   }
+  if (scr.tk !== tk) return;
+  if (!scr.ended && Date.now() - began >= RENEW_AFTER_MS && (await renewScreen(tk))) return;
   if (scr.tk !== tk) return;
   if (!scr.ended) {
     scr.ended = true;
