@@ -4,6 +4,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+### Fixed
+
+- Mini App: a screen session no longer stops with "network error" after 15 minutes; when the
+  bot's time bound ends a stream, the page opens a new one for the same device and mode and keeps
+  the zoom.
+
 ## [0.1.24] - 2026-12-20
 
 ### Fixed
