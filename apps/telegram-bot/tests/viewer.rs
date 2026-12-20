@@ -860,8 +860,13 @@ async fn the_mini_app_screen_gets_the_picture_from_the_agent_without_a_chat_mess
     let mut rx = web.stream(&token, 640, false).unwrap();
     read_stream(&mut rx, |kind, body| kind == 1 && body[0] == 0).await;
     assert_eq!(t.page(&action), None);
+    // With a relay set, other replies name the path; a screen opened from the page still sends no
+    // message, not even "Path: direct.". The dial above was made without it, so it still goes
+    // straight to the agent.
+    t.bot.relay = Some("https://relay.example.com".parse().unwrap());
     let (reply, op) = dial_op(&mut t).await;
     assert_eq!(reply, "", "the chat stays quiet");
+    t.bot.relay = None;
     let Op::DesktopGrant(grant) = op else {
         panic!("{op:?}");
     };
