@@ -254,6 +254,7 @@ async function stream() {
   scr.sw = 0;
   scr.sh = 0;
   scr.frames = 0;
+  scr.bytes = 0;
   scr.clicked = 0;
   scr.hinted = false;
   scr.zoom = 1;
@@ -267,6 +268,7 @@ async function stream() {
   hideCursor();
   showMonitors([]);
   screenStatus("Asking the device…", "wait");
+  rateWatch(tk);
   const ctx = canvas().getContext("2d", { alpha: false });
   let reason = "The connection to the bot ended.";
   try {
@@ -307,6 +309,7 @@ async function stream() {
     for (;;) {
       const { value, done } = await reader.read();
       if (done) break;
+      scr.bytes += value.length;
       const joined = new Uint8Array(buf.length + value.length);
       joined.set(buf);
       joined.set(value, buf.length);
@@ -391,6 +394,34 @@ function message(ctx, m) {
       })
       .catch(() => {});
   }
+}
+
+// Frames and bytes a second, once a second, while this stream runs. Frames only for video: JPEG
+// patches are parts of a picture. Nothing new is not a stuck stream: the device sends only changes.
+function rateWatch(tk) {
+  clearInterval(scr.rateTimer);
+  const out = $("screen-rate");
+  out.hidden = true;
+  let frames = 0;
+  let bytes = 0;
+  let at = performance.now();
+  scr.rateTimer = setInterval(() => {
+    if (scr.tk !== tk || scr.ended) {
+      clearInterval(scr.rateTimer);
+      out.hidden = true;
+      return;
+    }
+    const now = performance.now();
+    const s = (now - at) / 1000;
+    const fps = Math.round((scr.frames - frames) / s);
+    const kb = Math.round((scr.bytes - bytes) / 1024 / s);
+    frames = scr.frames;
+    bytes = scr.bytes;
+    at = now;
+    if (!scr.frames) return;
+    out.textContent = fps === 0 ? "no changes" : scr.decoder ? `${fps} fps · ${kb} KB/s` : `${kb} KB/s`;
+    out.hidden = false;
+  }, 1000);
 }
 
 // --- Monitors: the device's screens the page can switch to ---

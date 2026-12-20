@@ -581,6 +581,9 @@ body.screen-open .bar { display: none; }
   display: inline-flex; align-items: center; gap: 5px; padding: 1px 8px 1px 6px; border-radius: 999px;
   background: rgb(255 255 255 / .1); color: var(--c-text-2); font-size: var(--fs-cap); font-weight: 600; line-height: 18px;
 }
+.screen-meta { display: flex; align-items: center; gap: var(--s2); }
+/* Frames and bytes a second of the picture: a slow or stuck stream shows as a number. */
+.screen-rate { color: var(--c-text-2); font-size: var(--fs-cap); font-variant-numeric: tabular-nums; }
 .screen-chip::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
 .screen[data-mode="control"] .screen-chip { background: rgb(251 191 36 / .18); color: #fcd34d; }
 .btn.stop { min-height: 40px; padding: 8px 14px; background: rgb(239 68 68 / .2); color: #fecaca; }
