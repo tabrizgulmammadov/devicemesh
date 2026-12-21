@@ -1,10 +1,11 @@
 #!/bin/sh
 # Pair this device with the owner's bot, then start the LaunchDaemon devicemesh.agent (ADR 0016, ADR 0017).
-#   sudo devicemesh-pair [--alias NAME] [--mail ADDRESS] [--smtp HOST:PORT] [--remote-desktop allow|ask|off]
+#   sudo devicemesh-pair [--reset] [--alias NAME] [--mail ADDRESS] [--smtp HOST:PORT] [--remote-desktop allow|ask|off]
 # Asks for the /pair code and the mailbox app password, so neither is in the shell history.
 # Asks how remote desktop should work (or takes --remote-desktop), also when run again on a paired device.
 # Asks for a missing mailbox; the alias defaults to the host name; --smtp only for a non-Gmail mailbox.
 # If the device is already paired, it only (re)starts the daemon; the arguments are not needed.
+# --reset pairs a paired device again, for example with another bot: the old identity moves to <data>.old-<time>.
 set -eu
 
 # A folder that only root may change (security audit O2): the .pkg and install-agent.sh put them there.
@@ -97,8 +98,9 @@ wait_mail() {
 }
 
 [ "$(id -u)" -eq 0 ] || fail "Run as root (sudo)."
-alias="" mail="" smtp="" remote_desktop=""
+alias="" mail="" smtp="" remote_desktop="" reset=no
 while [ $# -gt 0 ]; do
+    if [ "$1" = --reset ]; then reset=yes && shift && continue; fi
     [ $# -ge 2 ] || fail "missing value for $1"
     case $1 in
         --alias) alias=$2 ;;
@@ -114,6 +116,14 @@ case $remote_desktop in "" | allow | ask | off) ;; *) fail "--remote-desktop tak
 [ -f "$template" ] || fail "No daemon file at $template. Install the agent package first."
 dscl . -read /Users/$user >/dev/null 2>&1 || fail "The user $user does not exist. Install the agent package first."
 
+if [ $reset = yes ] && [ -e "$data/secret" ]; then
+    # Moved, not deleted: the old bot still knows this device until it is revoked there.
+    old="$data.old-$(date +%Y%m%d%H%M%S)"
+    launchctl bootout "system/$label" 2>/dev/null || true
+    mv "$data" "$old"
+    install -d -o $user -g $user -m 0700 "$data"
+    echo "The old identity is in $old. Revoke this device in the old bot, then delete that folder."
+fi
 if [ ! -e "$data/secret" ]; then
     echo "Pair this device. In Telegram, send /pair to your bot and copy the dm1-... or dm2-... code."
     echo "Mailbox: the address that the /pair message names, with its app password."

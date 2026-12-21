@@ -64,6 +64,8 @@ pub fn smtp_transport(
     user: &str,
     password: &str,
 ) -> Result<SmtpTransport, AgentError> {
+    // A pasted value often carries a space, and " smtp.gmail.com" fails as "No such host is known".
+    let server = server.trim();
     let bad = || AgentError::Usage(format!("smtp server must be HOST:PORT, got {server:?}"));
     let (host, port) = server.rsplit_once(':').ok_or_else(bad)?;
     let port: u16 = port.parse().map_err(|_| bad())?;

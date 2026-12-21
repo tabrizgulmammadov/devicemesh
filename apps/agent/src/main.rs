@@ -264,7 +264,7 @@ fn run(mut args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
 /// `pair CODE --alias NAME --mail ADDRESS --smtp HOST:PORT`: check the mail sign-in, then pair.
 fn pair_cmd(paths: &Paths, mut args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     let alias = take_flag(&mut args, "--alias");
-    let mail = take_flag(&mut args, "--mail");
+    let mail = take_flag(&mut args, "--mail").map(|m| m.trim().to_owned());
     let smtp =
         take_flag(&mut args, "--smtp").or_else(|| default_smtp(mail.as_deref()?).map(Into::into));
     // The code from the environment keeps it out of the process list (audit L7).

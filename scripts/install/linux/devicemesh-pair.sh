@@ -1,6 +1,6 @@
 #!/bin/sh
 # Pair this device with the owner's bot, then start the agent service (ADR 0016, ADR 0017).
-#   sudo devicemesh-pair [--alias NAME] [--mail ADDRESS] [--smtp HOST:PORT] [--remote-desktop allow|ask|off]
+#   sudo devicemesh-pair [--reset] [--alias NAME] [--mail ADDRESS] [--smtp HOST:PORT] [--remote-desktop allow|ask|off]
 #                        [--openh264 on|off]
 # Asks for the /pair code and the mailbox app password, so neither is in the shell history.
 # Asks how remote desktop should work (or takes --remote-desktop), also when run again on a paired device.
@@ -8,6 +8,7 @@
 # ADR 0036).
 # Asks for a missing mailbox; the alias defaults to the host name; --smtp only for a non-Gmail mailbox.
 # If the device is already paired, it only starts the service; the arguments are not needed.
+# --reset pairs a paired device again, for example with another bot: the old identity moves to <data>.old-<time>.
 set -eu
 
 bin=${DEVICEMESH_AGENT:-/usr/bin/devicemesh-agent}
@@ -109,8 +110,9 @@ wait_mail() {
 }
 
 [ "$(id -u)" -eq 0 ] || fail "Run as root (sudo)."
-alias="" mail="" smtp="" remote_desktop="" openh264=""
+alias="" mail="" smtp="" remote_desktop="" reset=no openh264=""
 while [ $# -gt 0 ]; do
+    if [ "$1" = --reset ]; then reset=yes && shift && continue; fi
     [ $# -ge 2 ] || fail "missing value for $1"
     case $1 in
         --alias) alias=$2 ;;
@@ -127,6 +129,14 @@ case $openh264 in "" | on | off) ;; *) fail "--openh264 takes on or off" ;; esac
 [ -x "$bin" ] || fail "No agent at $bin."
 id -u $user >/dev/null 2>&1 || fail "The user $user does not exist. Install the agent package first."
 
+if [ $reset = yes ] && [ -e "$data/secret" ]; then
+    # Moved, not deleted: the old bot still knows this device until it is revoked there.
+    old="$data.old-$(date +%Y%m%d%H%M%S)"
+    systemctl stop devicemesh-agent.service
+    mv "$data" "$old"
+    install -d -o $user -g $user -m 0700 "$data"
+    echo "The old identity is in $old. Revoke this device in the old bot, then delete that folder."
+fi
 if [ ! -e "$data/secret" ]; then
     echo "Pair this device. In Telegram, send /pair to your bot and copy the dm1-... or dm2-... code."
     echo "Mailbox: the address that the /pair message names, with its app password."

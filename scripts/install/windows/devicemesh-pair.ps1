@@ -4,11 +4,13 @@
 # Asks for the /pair code, the mailbox app password and -Mail if not given.
 # -Alias defaults to the computer name; -Smtp is asked only for a mailbox that is not Gmail.
 # If the device is already paired, it only starts the service.
+# -Reset pairs a paired device again, for example with another bot: the old identity moves to agent.old-<time>.
 # -Pause waits for Enter at the end; the setup .exe opens this script in its own window.
 param(
     [string]$Alias,
     [string]$Mail,
     [string]$Smtp,
+    [switch]$Reset,
     [switch]$Pause
 )
 $ErrorActionPreference = "Stop"
@@ -28,6 +30,13 @@ try {
     $service = Get-Service -Name $Name -ErrorAction SilentlyContinue
     if (-not $service) { throw "The service $Name does not exist. Install the agent first." }
 
+    if ($Reset -and (Test-Path (Join-Path $DataDir "secret"))) {
+        # Moved, not deleted: the old bot still knows this device until it is revoked there.
+        $old = "$DataDir.old-$(Get-Date -Format yyyyMMddHHmmss)"
+        Stop-Service -Name $Name -Force
+        Move-Item -LiteralPath $DataDir -Destination $old
+        Write-Host "The old identity is in $old. Revoke this device in the old bot, then delete that folder."
+    }
     if (-not (Test-Path $DataDir)) {
         # The folder carries the service's rights (install-agent.ps1). A removed folder needs them again,
         # or the service cannot read its identity and stops at once.
