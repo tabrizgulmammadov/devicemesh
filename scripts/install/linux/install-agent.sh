@@ -3,7 +3,7 @@
 #   sudo sh install-agent.sh BINARY [--alias NAME --mail ADDRESS --smtp HOST:PORT]
 #   sudo sh install-agent.sh --uninstall
 # If the device is not paired yet, the script asks for the /pair code and the mailbox app password;
-# --alias, --mail and --smtp are needed only for that first pairing.
+# --alias, --mail and --smtp are optional; missing values are asked or derived.
 # --uninstall keeps /var/lib/devicemesh (the device identity).
 # Safe to run again: each step converges to the same end state.
 set -eu
@@ -45,9 +45,6 @@ done
 [ -f "$binary" ] || fail "No file at $binary."
 paired=no
 [ -e "$data/secret" ] && paired=yes
-if [ $paired = no ] && { [ -z "$alias" ] || [ -z "$mail" ] || [ -z "$smtp" ]; }; then
-    fail "The device is not paired yet: give --alias, --mail and --smtp."
-fi
 
 id -u $user >/dev/null 2>&1 ||
     useradd --system --user-group --no-create-home --home-dir "$data" --shell /usr/sbin/nologin $user
@@ -61,7 +58,10 @@ systemctl daemon-reload
 
 # The pairing step and the service start are shared with the packages (ADR 0017).
 if [ $paired = no ]; then
-    set -- --alias "$alias" --mail "$mail" --smtp "$smtp"
+    set --
+    [ -z "$alias" ] || set -- "$@" --alias "$alias"
+    [ -z "$mail" ] || set -- "$@" --mail "$mail"
+    [ -z "$smtp" ] || set -- "$@" --smtp "$smtp"
 else
     set --
 fi

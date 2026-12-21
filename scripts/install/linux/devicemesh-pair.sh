@@ -1,12 +1,14 @@
 #!/bin/sh
 # Pair this device with the owner's bot, then start the agent service (ADR 0016, ADR 0017).
-#   sudo devicemesh-pair --alias NAME --mail ADDRESS --smtp HOST:PORT [--remote-desktop allow|ask|off]
+#   sudo devicemesh-pair [--reset] [--alias NAME] [--mail ADDRESS] [--smtp HOST:PORT] [--remote-desktop allow|ask|off]
 #                        [--openh264 on|off]
 # Asks for the /pair code and the mailbox app password, so neither is in the shell history.
 # Asks how remote desktop should work (or takes --remote-desktop), also when run again on a paired device.
 # With remote desktop on, asks whether to download Cisco's OpenH264 for H.264 video (or takes --openh264;
 # ADR 0036).
+# Asks for a missing mailbox; the alias defaults to the host name; --smtp only for a non-Gmail mailbox.
 # If the device is already paired, it only starts the service; the arguments are not needed.
+# --reset pairs a paired device again, for example with another bot: the old identity moves to <data>.old-<time>.
 set -eu
 
 bin=${DEVICEMESH_AGENT:-/usr/bin/devicemesh-agent}
@@ -91,9 +93,11 @@ wait_mail() {
     result="" i=0
     while [ $i -lt 45 ] && [ -z "$result" ]; do
         sleep 2
+        printf .
         result=$("$@" 2>/dev/null | grep -m1 -E '^Mail (not )?sent' || true)
         i=$((i + 1))
     done
+    echo
     case $result in
         "") echo "      No mail result after 90 seconds. Check the agent log." ;;
         "Mail not sent"*) fail "The mail was not sent: ${result#Mail not sent: }" ;;
@@ -106,8 +110,9 @@ wait_mail() {
 }
 
 [ "$(id -u)" -eq 0 ] || fail "Run as root (sudo)."
-alias="" mail="" smtp="" remote_desktop="" openh264=""
+alias="" mail="" smtp="" remote_desktop="" reset=no openh264=""
 while [ $# -gt 0 ]; do
+    if [ "$1" = --reset ]; then reset=yes && shift && continue; fi
     [ $# -ge 2 ] || fail "missing value for $1"
     case $1 in
         --alias) alias=$2 ;;
@@ -124,12 +129,36 @@ case $openh264 in "" | on | off) ;; *) fail "--openh264 takes on or off" ;; esac
 [ -x "$bin" ] || fail "No agent at $bin."
 id -u $user >/dev/null 2>&1 || fail "The user $user does not exist. Install the agent package first."
 
+if [ $reset = yes ] && [ -e "$data/secret" ]; then
+    # Moved, not deleted: the old bot still knows this device until it is revoked there.
+    old="$data.old-$(date +%Y%m%d%H%M%S)"
+    systemctl stop devicemesh-agent.service
+    mv "$data" "$old"
+    install -d -o $user -g $user -m 0700 "$data"
+    echo "The old identity is in $old. Revoke this device in the old bot, then delete that folder."
+fi
 if [ ! -e "$data/secret" ]; then
-    if [ -z "$alias" ] || [ -z "$mail" ] || [ -z "$smtp" ]; then
-        fail "usage: sudo devicemesh-pair --alias NAME --mail ADDRESS --smtp HOST:PORT [--remote-desktop allow|ask|off] [--openh264 on|off]"
-    fi
     echo "Pair this device. In Telegram, send /pair to your bot and copy the dm1-... or dm2-... code."
-    echo "Mailbox: the address that the bot reads (mail_address in its config.toml), with its app password."
+    echo "Mailbox: the address that the /pair message names, with its app password."
+    if [ -z "$alias" ]; then
+        host=$(uname -n)
+        host=${host%%.*}
+        printf "Device name (Enter for %s): " "$host"
+        read -r alias
+        [ -n "$alias" ] || alias=$host
+    fi
+    if [ -z "$mail" ]; then
+        printf "Bot mailbox address: "
+        read -r mail
+    fi
+    [ -n "$mail" ] || fail "A mailbox address is required."
+    # The agent knows the Gmail server; only another provider needs it here.
+    case $(printf %s "$mail" | tr 'A-Z' 'a-z') in
+        *@gmail.com | *@googlemail.com) ;;
+        *) if [ -z "$smtp" ]; then printf "SMTP server (HOST:PORT): "; read -r smtp; fi ;;
+    esac
+    set -- --alias "$alias" --mail "$mail"
+    [ -z "$smtp" ] || set -- "$@" --smtp "$smtp"
     printf "Pairing code: "
     read -r code
     printf "Mailbox app password: "
@@ -141,9 +170,9 @@ if [ ! -e "$data/secret" ]; then
     if [ -t 0 ]; then stty echo; fi
     echo
     umask 077
-    echo "[1/3] Checking the mail sign-in and saving the device identity..."
-    DEVICEMESH_MAIL_PASSWORD=$password DEVICEMESH_PAIR_CODE=$code "$bin" --config "$data" pair \
-        --alias "$alias" --mail "$mail" --smtp "$smtp" || fail "Pairing failed. Run devicemesh-pair again with a new code."
+    echo "[1/3] Checking the mail sign-in (up to 30 seconds) and saving the device identity..."
+    DEVICEMESH_MAIL_PASSWORD=$password DEVICEMESH_PAIR_CODE=$code "$bin" --config "$data" pair "$@" \
+        || fail "Pairing failed. Run devicemesh-pair again with a new code."
     password=""
 fi
 # Files written by root (pair) go to the service user on every run. Only root-owned folders and
@@ -166,6 +195,6 @@ if [ $was_active = yes ]; then
     echo "[3/3] devicemesh-agent was already running; no new mail. Approve the device in Telegram if it is new."
 else
     # The service sends the queued mail at start: for a new device, the signed pairing request.
-    echo "[3/3] Sending the device mail..."
+    printf "[3/3] Sending the device mail (up to 90 seconds)"
     wait_mail journalctl -u devicemesh-agent.service --since "@$since" -o cat
 fi

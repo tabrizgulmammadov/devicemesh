@@ -344,3 +344,17 @@ fn write_mail_password_keeps_the_identity() {
         "no copy of the old password stays"
     );
 }
+
+#[test]
+fn a_gmail_address_needs_no_smtp_server_and_others_do() {
+    for gmail in ["a@gmail.com", " A@GMail.com ", "a@googlemail.com"] {
+        assert_eq!(
+            mail::default_smtp(gmail),
+            Some("smtp.gmail.com:465"),
+            "{gmail}"
+        );
+    }
+    for other in ["a@fastmail.com", "a@gmail.com.evil.test", "gmail.com", ""] {
+        assert_eq!(mail::default_smtp(other), None, "{other}");
+    }
+}

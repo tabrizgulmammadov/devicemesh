@@ -22,9 +22,15 @@ Pair this computer
    "Get a pairing code". The code comes in the chat.
 2. Run:
    powershell -ExecutionPolicy Bypass -File "C:\Program Files\DeviceMesh\devicemesh-pair.ps1"
-3. Paste the code. Give a name, the bot's mailbox, its SMTP server
-   (for example smtp.gmail.com:465) and the mailbox app password.
+3. Give a name (Enter keeps the computer name) and the bot's mailbox. For
+   a mailbox that is not Gmail, also give its SMTP server as HOST:PORT.
+   Then paste the code and the mailbox app password.
 4. In the Mini App, compare the fingerprint and tap Approve.
+
+To pair an already paired computer again, for example with another bot,
+add -Reset to the command in step 2. The old identity moves to
+C:\ProgramData\DeviceMesh\agent.old-<time>. Revoke the device in the old
+bot, then delete that folder: it holds the old key and mailbox password.
 
 Remote desktop
 --------------

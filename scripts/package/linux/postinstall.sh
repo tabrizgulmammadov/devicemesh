@@ -25,4 +25,4 @@ fi
 if [ -e /usr/lib/devicemesh/libopenh264.so.8 ]; then
     /usr/bin/devicemesh-openh264 refresh || true
 fi
-[ -e $data/secret ] || echo "Next step: sudo devicemesh-pair --alias NAME --mail ADDRESS --smtp HOST:PORT"
+[ -e $data/secret ] || echo "Next step: sudo devicemesh-pair"

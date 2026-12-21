@@ -628,7 +628,7 @@ jobs:
 
           printf '%s\n\n%s\n\n%s\n\n%s\n' "Manage your own Windows, Linux and macOS devices from Telegram." \
             "This package installs the DeviceMesh agent as the LaunchDaemon devicemesh.agent, the desktop helper (it runs only when remote desktop is on) and the viewer app DeviceMesh Viewer (also the command devicemesh-view). The agent starts after you pair this device:" \
-            "sudo devicemesh-pair --alias NAME --mail ADDRESS --smtp HOST:PORT" \
+            "sudo devicemesh-pair" \
             "https://github.com/tabrizgulmammadov/devicemesh" > "$res/welcome.txt"
           cat LICENSE-MIT LICENSE-APACHE > "$res/license.txt"
           productbuild --synthesize --package target/devicemesh-agent.pkg target/distribution.xml

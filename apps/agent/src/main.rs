@@ -1,4 +1,4 @@
-use devicemesh_agent::mail::{flush, send_loop, smtp_transport};
+use devicemesh_agent::mail::{default_smtp, flush, send_loop, smtp_transport};
 use devicemesh_agent::net::{ADDR_QUIET, bind, settle};
 use devicemesh_agent::node::{Agent, serve_keys};
 use devicemesh_agent::{PairInput, Paths, default_dir, load, now_ms, pair};
@@ -9,7 +9,7 @@ use tokio::sync::Notify;
 
 const USAGE: &str = "\
 usage:
-  devicemesh-agent [--config DIR] pair [CODE] --alias NAME --mail ADDRESS --smtp HOST:PORT
+  devicemesh-agent [--config DIR] pair [CODE] --alias NAME --mail ADDRESS [--smtp HOST:PORT]
   devicemesh-agent [--config DIR] id
   devicemesh-agent [--config DIR] set-relay URL|off   (then restart the agent service)
   devicemesh-agent [--config DIR] set-mail-password   (then restart the agent service)
@@ -20,7 +20,8 @@ usage:
 
 pair and set-mail-password read the mail app password from the environment variable
 DEVICEMESH_MAIL_PASSWORD.
-Without CODE, pair reads the code from DEVICEMESH_PAIR_CODE, which keeps it out of the process list.";
+Without CODE, pair reads the code from DEVICEMESH_PAIR_CODE, which keeps it out of the process list.
+Without --smtp, a Gmail address uses smtp.gmail.com:465; other providers need --smtp.";
 
 /// The agent: listen for the controller and report the endpoint addresses by email, until `stop` ends.
 async fn run_agent(
@@ -263,8 +264,9 @@ fn run(mut args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
 /// `pair CODE --alias NAME --mail ADDRESS --smtp HOST:PORT`: check the mail sign-in, then pair.
 fn pair_cmd(paths: &Paths, mut args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     let alias = take_flag(&mut args, "--alias");
-    let mail = take_flag(&mut args, "--mail");
-    let smtp = take_flag(&mut args, "--smtp");
+    let mail = take_flag(&mut args, "--mail").map(|m| m.trim().to_owned());
+    let smtp =
+        take_flag(&mut args, "--smtp").or_else(|| default_smtp(mail.as_deref()?).map(Into::into));
     // The code from the environment keeps it out of the process list (audit L7).
     let code = args
         .get(1)
