@@ -3,7 +3,7 @@
 #   sudo sh install-agent.sh BINARY [--alias NAME --mail ADDRESS --smtp HOST:PORT]
 #   sudo sh install-agent.sh --uninstall
 # If the device is not paired yet, the script asks for the /pair code and the mailbox app password;
-# --alias, --mail and --smtp are needed only for that first pairing.
+# --alias, --mail and --smtp are optional; missing values are asked or derived.
 # --uninstall keeps the data directory (the device identity) and the _devicemesh user.
 # Safe to run again: each step converges to the same end state.
 set -eu
@@ -27,9 +27,6 @@ shift
 [ -f "$binary" ] || fail "No file at $binary."
 paired=no
 [ -e "$data/secret" ] && paired=yes
-if [ $paired = no ] && [ $# -lt 6 ]; then
-    fail "The device is not paired yet: give --alias, --mail and --smtp."
-fi
 
 # The steps below are shared with the .pkg (ADR 0017).
 sh "$here/setup.sh"

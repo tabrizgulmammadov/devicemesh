@@ -1,8 +1,9 @@
 #!/bin/sh
 # Pair this device with the owner's bot, then start the LaunchDaemon devicemesh.agent (ADR 0016, ADR 0017).
-#   sudo devicemesh-pair --alias NAME --mail ADDRESS --smtp HOST:PORT [--remote-desktop allow|ask|off]
+#   sudo devicemesh-pair [--alias NAME] [--mail ADDRESS] [--smtp HOST:PORT] [--remote-desktop allow|ask|off]
 # Asks for the /pair code and the mailbox app password, so neither is in the shell history.
 # Asks how remote desktop should work (or takes --remote-desktop), also when run again on a paired device.
+# Asks for a missing mailbox; the alias defaults to the host name; --smtp only for a non-Gmail mailbox.
 # If the device is already paired, it only (re)starts the daemon; the arguments are not needed.
 set -eu
 
@@ -78,10 +79,12 @@ wait_mail() {
     result="" i=0
     while [ $i -lt 45 ] && [ -z "$result" ]; do
         sleep 2
+        printf .
         # The agent writes each log line with a millisecond time in front (ADR 0016).
         result=$("$@" 2>/dev/null | sed -E 's/^[0-9]+ //' | grep -m1 -E '^Mail (not )?sent' || true)
         i=$((i + 1))
     done
+    echo
     case $result in
         "") echo "      No mail result after 90 seconds. Check the agent log." ;;
         "Mail not sent"*) fail "The mail was not sent: ${result#Mail not sent: }" ;;
@@ -112,11 +115,27 @@ case $remote_desktop in "" | allow | ask | off) ;; *) fail "--remote-desktop tak
 dscl . -read /Users/$user >/dev/null 2>&1 || fail "The user $user does not exist. Install the agent package first."
 
 if [ ! -e "$data/secret" ]; then
-    if [ -z "$alias" ] || [ -z "$mail" ] || [ -z "$smtp" ]; then
-        fail "usage: sudo devicemesh-pair --alias NAME --mail ADDRESS --smtp HOST:PORT [--remote-desktop allow|ask|off]"
-    fi
     echo "Pair this device. In Telegram, send /pair to your bot and copy the dm1-... or dm2-... code."
-    echo "Mailbox: the address that the bot reads (mail_address in its config.toml), with its app password."
+    echo "Mailbox: the address that the /pair message names, with its app password."
+    if [ -z "$alias" ]; then
+        host=$(uname -n)
+        host=${host%%.*}
+        printf "Device name (Enter for %s): " "$host"
+        read -r alias
+        [ -n "$alias" ] || alias=$host
+    fi
+    if [ -z "$mail" ]; then
+        printf "Bot mailbox address: "
+        read -r mail
+    fi
+    [ -n "$mail" ] || fail "A mailbox address is required."
+    # The agent knows the Gmail server; only another provider needs it here.
+    case $(printf %s "$mail" | tr 'A-Z' 'a-z') in
+        *@gmail.com | *@googlemail.com) ;;
+        *) if [ -z "$smtp" ]; then printf "SMTP server (HOST:PORT): "; read -r smtp; fi ;;
+    esac
+    set -- --alias "$alias" --mail "$mail"
+    [ -z "$smtp" ] || set -- "$@" --smtp "$smtp"
     printf "Pairing code: "
     read -r code
     printf "Mailbox app password: "
@@ -128,9 +147,9 @@ if [ ! -e "$data/secret" ]; then
     if [ -t 0 ]; then stty echo; fi
     echo
     umask 077
-    echo "[1/3] Checking the mail sign-in and saving the device identity..."
-    DEVICEMESH_MAIL_PASSWORD=$password DEVICEMESH_PAIR_CODE=$code "$bin" --config "$data" pair \
-        --alias "$alias" --mail "$mail" --smtp "$smtp" || fail "Pairing failed. Run devicemesh-pair again with a new code."
+    echo "[1/3] Checking the mail sign-in (up to 30 seconds) and saving the device identity..."
+    DEVICEMESH_MAIL_PASSWORD=$password DEVICEMESH_PAIR_CODE=$code "$bin" --config "$data" pair "$@" \
+        || fail "Pairing failed. Run devicemesh-pair again with a new code."
     password=""
 fi
 # Files written by root (pair) go to the service user on every run. Only root-owned folders and
@@ -149,7 +168,7 @@ sleep 5
 launchctl print system/$label >/dev/null 2>&1 || fail "devicemesh-agent did not start. See $log"
 echo "      devicemesh-agent is running."
 # The service sends the queued mail at start: for a new device, the signed pairing request.
-echo "[3/3] Sending the device mail..."
+printf "[3/3] Sending the device mail (up to 90 seconds)"
 wait_mail tail -n +$((seen + 1)) "$log"
 
 # Remote desktop is on after pairing (ADR 0031). macOS lets only the person at the Mac allow screen

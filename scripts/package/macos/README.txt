@@ -27,11 +27,12 @@ Pair this Mac
 1. In the bot's Mini App, tap "Pair a device", pick macOS, then tap
    "Get a pairing code". The code comes in the chat.
 2. Run:
-   sudo devicemesh-pair --alias NAME --mail ADDRESS --smtp HOST:PORT
+   sudo devicemesh-pair
+   It asks for a name for this Mac (Enter keeps the computer name) and the bot's
+   mailbox address. For a Gmail address it uses smtp.gmail.com:465; for another
+   provider it also asks for the SMTP server as HOST:PORT.
    It also asks how remote desktop should work: on with no question at the screen,
    on with the person at the screen allowing each session, or off. Run it again to change it.
-   NAME is a name for this Mac. ADDRESS is the bot's mailbox. HOST:PORT is
-   its SMTP server, for example smtp.gmail.com:465.
 3. Paste the code and the mailbox app password when it asks.
 4. In the Mini App, compare the fingerprint and tap Approve.
 

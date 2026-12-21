@@ -1,7 +1,8 @@
 # Pair this device with the owner's bot, then start the DeviceMeshAgent service (ADR 0016, ADR 0017).
 # Run in an elevated PowerShell after the setup .exe or install-agent.ps1:
 #   powershell -ExecutionPolicy Bypass -File "C:\Program Files\DeviceMesh\devicemesh-pair.ps1"
-# Asks for the /pair code and the mailbox app password, and for -Alias, -Mail and -Smtp if they are not given.
+# Asks for the /pair code, the mailbox app password and -Mail if not given.
+# -Alias defaults to the computer name; -Smtp is asked only for a mailbox that is not Gmail.
 # If the device is already paired, it only starts the service.
 # -Pause waits for Enter at the end; the setup .exe opens this script in its own window.
 param(
@@ -38,16 +39,23 @@ try {
     if (-not (Test-Path (Join-Path $DataDir "secret"))) {
         Write-Host "Pair this device. In Telegram, send /pair to your bot and copy the dm1-... or dm2-... code."
         Write-Host "Mailbox: the address that the bot reads (mail_address in its config.toml), with its app password."
-        if (-not $Alias) { $Alias = Read-Host "Device name (alias)" }
-        if (-not $Mail) { $Mail = Read-Host "Owner mailbox address" }
-        if (-not $Smtp) { $Smtp = Read-Host "SMTP server (HOST:PORT, for example smtp.gmail.com:465)" }
+        if (-not $Alias) {
+            $Alias = Read-Host "Device name (Enter for $env:COMPUTERNAME)"
+            if (-not $Alias) { $Alias = $env:COMPUTERNAME }
+        }
+        if (-not $Mail) { $Mail = Read-Host "Bot mailbox address (from the /pair message)" }
+        # The agent knows the Gmail server; only another provider needs it here.
+        if (-not $Smtp -and $Mail -notmatch '@(gmail|googlemail)\.com\s*$') {
+            $Smtp = Read-Host "SMTP server (HOST:PORT)"
+        }
+        $smtpArgs = if ($Smtp) { @("--smtp", $Smtp) } else { @() }
         $code = Read-Host "Pairing code"
         $secure = Read-Host "Mailbox app password" -AsSecureString
         $env:DEVICEMESH_MAIL_PASSWORD = [Net.NetworkCredential]::new("", $secure).Password
         $env:DEVICEMESH_PAIR_CODE = $code
-        Write-Host "[1/3] Checking the mail sign-in and saving the device identity..."
+        Write-Host "[1/3] Checking the mail sign-in (up to 30 seconds) and saving the device identity..."
         try {
-            & $Exe --config $DataDir pair --alias $Alias --mail $Mail --smtp $Smtp
+            & $Exe --config $DataDir pair --alias $Alias --mail $Mail @smtpArgs
             if ($LASTEXITCODE -ne 0) { throw "Pairing failed. Run devicemesh-pair.ps1 again with a new code." }
             $pairedNow = $true
         } finally {
@@ -84,17 +92,19 @@ try {
         Write-Host "[3/3] $Name was already running; no new mail. Approve the device in Telegram if it is new."
     } else {
         # The service sends the queued mail at start: for a new device, the signed pairing request.
-        Write-Host "[3/3] Sending the device mail..."
+        Write-Host "[3/3] Sending the device mail (up to 90 seconds)" -NoNewline
         $log = Join-Path $DataDir "service.log"
         $result = $null
         for ($i = 0; $i -lt 45 -and -not $result; $i++) {
             Start-Sleep -Seconds 2
+            Write-Host "." -NoNewline
             if (-not (Test-Path $log)) { continue }
             $result = Get-Content $log -Tail 50 | Where-Object {
                 $at = 0L
                 $_ -match '^(\d+) (Mail sent|Mail not sent)' -and [long]::TryParse($Matches[1], [ref]$at) -and $at -ge $since
             } | Select-Object -First 1
         }
+        Write-Host ""
         if (-not $result) {
             Write-Host "      No mail result after 90 seconds. Check $log." -ForegroundColor Yellow
         } elseif ($result -match 'Mail not sent: (.*)') {

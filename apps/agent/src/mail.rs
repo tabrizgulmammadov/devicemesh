@@ -49,6 +49,15 @@ pub fn message(item: &OutboxItem, config: &Config) -> Result<Message, AgentError
         .map_err(|e| AgentError::Mail(e.to_string()))
 }
 
+/// The SMTP server for a mailbox whose provider is known, so pairing need not ask for it.
+pub fn default_smtp(mail: &str) -> Option<&'static str> {
+    let (_, domain) = mail.trim().rsplit_once('@')?;
+    match domain.to_ascii_lowercase().as_str() {
+        "gmail.com" | "googlemail.com" => Some("smtp.gmail.com:465"),
+        _ => None,
+    }
+}
+
 /// TLS only: port 465 is implicit TLS, any other port must offer STARTTLS.
 pub fn smtp_transport(
     server: &str,
