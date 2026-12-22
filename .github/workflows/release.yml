@@ -824,6 +824,17 @@ jobs:
 
       - name: Build the setup .exe
         run: |
+          # The import table, read by MSVC's own dumpbin: a program that imports a VC++ runtime DLL fails here.
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $dumpbin = & $vswhere -latest -products * -find "VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe" | Select-Object -First 1
+          if (-not $dumpbin) { throw "dumpbin.exe not found." }
+          foreach ($b in "devicemesh-agent", "devicemesh-desktop", "devicemesh-view", "devicemesh-bot") {
+            $deps = & $dumpbin /nologo /dependents "target\release\$b.exe"
+            if ($LASTEXITCODE -ne 0) { throw "dumpbin failed on $b.exe ($LASTEXITCODE)." }
+            $vc = @($deps | Where-Object { $_ -match '(?i)^\s*(vcruntime|msvcp)\w*\.dll\s*$' })
+            if ($vc.Count) { throw "$b.exe needs the Visual C++ runtime: $(($vc | ForEach-Object { $_.Trim() }) -join ', ')." }
+            Write-Host "$b.exe: no Visual C++ runtime DLL."
+          }
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item target\release\devicemesh-agent.exe, target\release\devicemesh-desktop.exe, target\release\devicemesh-view.exe target\pkg\
           Get-Content LICENSE-MIT, LICENSE-APACHE | Set-Content -Encoding utf8 target\pkg\LICENSE.txt

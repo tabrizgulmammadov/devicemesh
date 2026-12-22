@@ -2,3 +2,8 @@
 # iroh 1.6 also builds as a cdylib; GNU ld fails with "export ordinal too large" (over 65535 exports).
 # No DeviceMesh binary uses that DLL, so export nothing from it.
 rustflags = ["-C", "link-arg=-Wl,--exclude-all-symbols"]
+
+[target.x86_64-pc-windows-msvc]
+# The C runtime goes into each program, so a fresh Windows without the Visual C++ Redistributable
+# runs it. Without this, the agent stops at start with STATUS_DLL_NOT_FOUND (VCRUNTIME140.dll).
+rustflags = ["-C", "target-feature=+crt-static"]
