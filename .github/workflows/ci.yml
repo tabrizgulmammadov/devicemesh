@@ -53,6 +53,17 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
+      # The Windows programs carry the C runtime (.cargo/config.toml), so a PC without the Visual C++
+      # Redistributable runs them.
+      - name: No Visual C++ runtime DLL (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cargo build --locked -p devicemesh-agent -p devicemesh-desktop -p devicemesh-view -p devicemesh-bot
+          foreach ($b in "devicemesh-agent", "devicemesh-desktop", "devicemesh-view", "devicemesh-bot") {
+            $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes("target\debug\$b.exe"))
+            if ($text -match '(?i)VCRUNTIME140|MSVCP140') { throw "$b.exe needs the Visual C++ runtime DLL." }
+          }
       # H.264 on Linux (ADR 0036): the download script's checks without the network, then Cisco's own
       # binary, downloaded by the same script with its pinned SHA-256, encodes in the helper's test.
       # Only this test reads DEVICEMESH_TEST_OPENH264; the helper loads only its fixed root-owned path.

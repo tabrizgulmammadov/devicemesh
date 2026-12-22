@@ -824,6 +824,10 @@ jobs:
 
       - name: Build the setup .exe
         run: |
+          foreach ($b in "devicemesh-agent", "devicemesh-desktop", "devicemesh-view", "devicemesh-bot") {
+            $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes("target\release\$b.exe"))
+            if ($text -match '(?i)VCRUNTIME140|MSVCP140') { throw "$b.exe needs the Visual C++ runtime DLL." }
+          }
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item target\release\devicemesh-agent.exe, target\release\devicemesh-desktop.exe, target\release\devicemesh-view.exe target\pkg\
           Get-Content LICENSE-MIT, LICENSE-APACHE | Set-Content -Encoding utf8 target\pkg\LICENSE.txt
