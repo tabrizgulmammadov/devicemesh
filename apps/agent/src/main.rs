@@ -1,4 +1,4 @@
-use devicemesh_agent::mail::{default_smtp, flush, send_loop, smtp_transport};
+use devicemesh_agent::mail::{app_password, default_smtp, flush, send_loop, smtp_transport};
 use devicemesh_agent::net::{ADDR_QUIET, bind, settle};
 use devicemesh_agent::node::{Agent, serve_keys};
 use devicemesh_agent::{PairInput, Paths, default_dir, load, now_ms, pair};
@@ -276,6 +276,7 @@ fn pair_cmd(paths: &Paths, mut args: Vec<String>) -> Result<(), Box<dyn std::err
         return Err(USAGE.into());
     };
     let password = std::env::var("DEVICEMESH_MAIL_PASSWORD")
+        .map(|p| app_password(&p))
         .map_err(|_| "set DEVICEMESH_MAIL_PASSWORD to the mailbox app password")?;
     // Sign in once now: a wrong address or app password would otherwise only show
     // as retries in service.log, and the bot would never see the device.
@@ -354,6 +355,7 @@ fn set_relay_cmd(paths: &Paths, args: &[String]) -> Result<(), Box<dyn std::erro
 /// `set-mail-password`: check the new app password with a sign-in, then store it.
 fn set_mail_password_cmd(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
     let password = std::env::var("DEVICEMESH_MAIL_PASSWORD")
+        .map(|p| app_password(&p))
         .map_err(|_| "set DEVICEMESH_MAIL_PASSWORD to the new mailbox app password")?;
     let (_, config) = load(paths)?;
     smtp_transport(&config.smtp_server, &config.mail_address, &password)?
