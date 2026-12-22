@@ -611,11 +611,15 @@ function action(op, dev, ver, extra) {
 }
 
 async function post(op, dev, ver, extra) {
+  return postAction(action(op, dev, ver, extra));
+}
+
+async function postAction(wire) {
   const r = await fetch(API + "/v1", {
     method: "POST",
     // text/plain keeps this a simple request: no preflight.
     headers: { "Content-Type": "text/plain" },
-    body: JSON.stringify({ init_data: tg.initData, key: PAGE_KEY, action: action(op, dev, ver, extra) }),
+    body: JSON.stringify({ init_data: tg.initData, key: PAGE_KEY, action: wire }),
     cache: "no-store",
     credentials: "omit",
   });
@@ -629,6 +633,12 @@ async function post(op, dev, ver, extra) {
     const why = j && typeof j.error === "string" ? j.error : `the bot answered ${r.status}`;
     throw new Error(why);
   }
+  // This Telegram account has no setup on the bot yet: the page shows the setup form.
+  if (j.setup && typeof j.setup === "object") {
+    showSetup(j.setup.open !== false);
+    return j;
+  }
+  if (document.body.classList.contains("needs-setup")) hideSetup();
   const was = snapKey(snap);
   if (j.s && j.s.v === 1 && Array.isArray(j.s.d)) snap = j.s;
   // The list is drawn again only when it changed, so a poll keeps focus, an open card and the
@@ -697,6 +707,60 @@ async function sendLive(op, dev, ver, extra) {
   } finally {
     busy = false;
     document.body.classList.remove("busy");
+  }
+}
+
+// The setup form (live mode, an account without a setup). The password goes only to the
+// bot's own endpoint and is not kept in the page.
+function showSetup(open) {
+  document.body.classList.add("needs-setup");
+  $("setup").hidden = false;
+  $("setup-form").hidden = !open;
+  $("setup-full").hidden = open;
+  nativeButtons(false);
+}
+
+function hideSetup() {
+  document.body.classList.remove("needs-setup");
+  $("setup").hidden = true;
+  nativeButtons(true);
+}
+
+async function sendSetup(e) {
+  e.preventDefault();
+  if (busy) return;
+  const mail = $("setup-mail").value.trim();
+  const pw = $("setup-pw").value;
+  const imap = $("setup-imap").value.trim();
+  const err = $("setup-error");
+  const say = (text, field) => {
+    err.textContent = text;
+    err.hidden = false;
+    if (field) field.focus();
+    haptic("error");
+  };
+  if (!mail.includes("@")) return say("Enter your Gmail address.", $("setup-mail"));
+  if (pw.replace(/\s/g, "").length < 8) return say("Paste the 16-letter app password from Google.", $("setup-pw"));
+  err.hidden = true;
+  busy = true;
+  document.body.classList.add("busy");
+  const go = $("setup-go");
+  go.disabled = true;
+  go.textContent = "Checking your mailbox…";
+  const a = { v: 2, op: "setup", mail, pw };
+  if (imap) a.imap = imap;
+  try {
+    const j = await postAction(JSON.stringify(a));
+    $("setup-pw").value = "";
+    haptic("success");
+    toast(j.text || "Your DeviceMesh is ready.", "ok");
+  } catch (x) {
+    say(`Not set up: ${x.message || x}`);
+  } finally {
+    busy = false;
+    document.body.classList.remove("busy");
+    go.disabled = false;
+    go.textContent = "Set up";
   }
 }
 
@@ -856,6 +920,8 @@ for (const t of document.querySelectorAll(".os-tile")) {
   });
 }
 $("ping").addEventListener("click", () => send("ping"));
+$("setup-form").addEventListener("submit", sendSetup);
+$("setup-howto").addEventListener("click", () => openLink("https://myaccount.google.com/apppasswords"));
 $("load-error-retry").addEventListener("click", loadList);
 $("viewers-show").addEventListener("click", () => send("viewers"));
 $("botupdate-go").addEventListener("click", () => {

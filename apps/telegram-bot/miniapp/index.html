@@ -94,6 +94,38 @@
     </div>
   </section>
 
+  <!-- Live mode, opened by a Telegram account without a setup on this bot: its own DeviceMesh
+       with its own Gmail. The app password goes only to the bot's endpoint, never to the chat. -->
+  <section id="setup" class="hero setup" hidden>
+    <img class="hero-icon" src="icon.svg" alt="" width="88" height="88">
+    <p class="eyebrow">DeviceMesh</p>
+    <h1>Set up your devices</h1>
+    <p class="hero-lead">Your computers send their mail through a Gmail account of yours. The bot reads only DeviceMesh mail in it.</p>
+    <form id="setup-form" class="setup-form" novalidate>
+      <label class="setup-field">Gmail address
+        <input id="setup-mail" type="email" inputmode="email" autocomplete="email" autocapitalize="off" spellcheck="false" maxlength="254" required>
+      </label>
+      <label class="setup-field">App password
+        <input id="setup-pw" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="80" required>
+        <span class="hint">16 letters from Google, not your Gmail password. It needs 2-Step Verification.</span>
+      </label>
+      <button id="setup-howto" class="btn tonal small" type="button"><svg class="ic" aria-hidden="true"><use href="#i-key"/></svg>Make an app password</button>
+      <details class="setup-more">
+        <summary>Not Gmail?</summary>
+        <label class="setup-field">IMAP server
+          <input id="setup-imap" type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="260" placeholder="imap.example.com:993">
+        </label>
+      </details>
+      <p id="setup-error" class="setup-error" role="alert" hidden></p>
+      <button id="setup-go" class="btn primary wide" type="submit">Set up</button>
+    </form>
+    <div class="hero-note">
+      <svg class="ic" aria-hidden="true"><use href="#i-info"/></svg>
+      <p>The password is kept on the server that runs this bot, and the person who runs it can see what the bot sees. To delete your setup, send /leave in the chat.</p>
+    </div>
+    <p id="setup-full" class="sub" hidden>This bot has no room for another setup right now.</p>
+  </section>
+
   <!-- First load in live mode (no snapshot yet). Shown with body.loading. -->
   <ul id="skeleton" class="list skeleton" aria-hidden="true" hidden>
     <li class="card"><span class="sk sk-tile"></span><span class="sk-lines"><span class="sk sk-line w60"></span><span class="sk sk-line w40"></span></span></li>
