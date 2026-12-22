@@ -648,6 +648,20 @@ pub fn input_desktop_name() -> io::Result<String> {
     desktop_name(input.0)
 }
 
+/// Locks the session of the calling process, as Windows + L on the real keyboard does. Windows
+/// takes Windows + L only from the real keyboard, so the desktop helper calls this instead.
+///
+/// # Errors
+///
+/// Fails when the process is not in an interactive session on its input desktop.
+pub fn lock_workstation() -> io::Result<()> {
+    // SAFETY: no arguments; it only asks Windows to lock the calling process's session.
+    if unsafe { windows_sys::Win32::System::Shutdown::LockWorkStation() } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 /// Keeps the calling thread on the desktop that takes input (ADR 0027
 /// Decision 2), so a screen capture (GDI) and `SendInput` from this thread act
 /// on the desktop that shows: `Default`, or `Winlogon` while the sign-in

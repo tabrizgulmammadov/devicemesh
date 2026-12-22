@@ -56,7 +56,14 @@ impl Backend for Native {
         if cfg!(target_os = "macos") {
             return Ok(Box::new(EnigoInput::lazy()));
         }
-        new_enigo(false).map(|enigo| Box::new(EnigoInput::with(Ok(enigo))) as Box<dyn InputSink>)
+        let enigo = new_enigo(false)?;
+        let input = EnigoInput::with(Ok(enigo));
+        // Windows takes Windows + L only from the real keyboard: the helper locks instead.
+        #[cfg(windows)]
+        let input = crate::winlock::WinLock::new(input, || {
+            devicemesh_winsession::lock_workstation().map_err(|e| format!("lock: {e}"))
+        });
+        Ok(Box::new(input))
     }
 
     #[cfg(any(target_os = "macos", windows))]

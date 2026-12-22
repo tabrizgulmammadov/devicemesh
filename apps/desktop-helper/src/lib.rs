@@ -32,6 +32,7 @@ pub mod ui;
 pub mod upgrade;
 pub mod video;
 pub mod wayland_consent;
+pub mod winlock;
 
 #[cfg(any(windows, target_os = "macos"))]
 pub mod native;
