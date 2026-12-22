@@ -648,6 +648,10 @@ body.screen-open .bar { display: none; }
 }
 .key:active { background: var(--c-key-down); box-shadow: none; }
 .key.key-type { background: var(--c-accent-strong); color: var(--c-on-accent); }
+/* A held modifier: on until the next key, or a second tap. */
+.key.mod[aria-pressed="true"] { background: var(--c-accent-strong); color: var(--c-on-accent); box-shadow: none; }
+/* While the phone keyboard is open, the picture takes the room of the top bar and the dock. */
+.screen.typing .screen-top, .screen.typing .screen-dock { display: none; }
 /* Dock: zoom, hand and the monitor picker, below the picture so it never covers it. */
 .screen-dock { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--s2); padding: var(--s2) var(--s3) var(--s3); }
 .screen-zoom { flex: none; display: flex; align-items: center; gap: 2px; padding: 3px; border-radius: var(--r-md); background: var(--c-panel); }

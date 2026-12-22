@@ -195,6 +195,7 @@ async function openScreen(d, mode) {
 function showScreen() {
   $("screen-title").textContent = scr.name;
   $("screen-mode").textContent = scr.mode === "control" ? "Control" : "View only";
+  keyLabels();
   // app.css colors the mode chip: control acts on the device.
   $("screen").dataset.mode = scr.mode;
   $("screen").hidden = false;
@@ -1007,21 +1008,46 @@ function onKey(ev, down) {
   queueInput(["k", code, down ? 1 : 0]);
 }
 
+// Modifiers of the keys row (Ctrl, Alt, Shift, Win or Cmd): a tap holds one for the next key or
+// typed character, and a second tap lets it go.
+function heldMods() {
+  return [...document.querySelectorAll('#screen-keys [data-mod][aria-pressed="true"]')].map((b) => Number(b.dataset.mod));
+}
+
+// Sends `keys` (HID codes) as one chord: held modifiers and `keys` down in order, then up in
+// reverse. The held modifiers are let go after it.
+function chord(keys) {
+  const all = [...heldMods(), ...keys];
+  for (const c of all) queueInput(["k", c, 1]);
+  for (const c of all.reverse()) queueInput(["k", c, 0]);
+  for (const b of document.querySelectorAll("#screen-keys [data-mod]")) b.setAttribute("aria-pressed", "false");
+}
+
 // The phone keyboard: typed characters, on a US layout.
 function typeText(text) {
   for (const ch of text) {
     const k = CHARS[ch];
     if (!k) continue;
-    if (k[1]) queueInput(["k", SHIFT, 1]);
-    queueInput(["k", k[0], 1]);
-    queueInput(["k", k[0], 0]);
-    if (k[1]) queueInput(["k", SHIFT, 0]);
+    chord(k[1] ? [SHIFT, k[0]] : [k[0]]);
   }
 }
 
 function tapKey(code) {
-  queueInput(["k", code, 1]);
-  queueInput(["k", code, 0]);
+  chord([code]);
+}
+
+// Locks the device's screen: Ctrl+Cmd+Q on a Mac, Windows+L (Super+L) elsewhere. The Windows
+// helper turns Windows+L into a lock, as Windows takes that one only from the real keyboard.
+function lockScreen() {
+  chord(scr.os === "macos" ? [0xe0, 0xe3, 0x14] : [0xe3, 0x0f]);
+}
+
+// Key names of the device's system.
+function keyLabels() {
+  const mac = scr.os === "macos";
+  $("screen-mod-gui").textContent = mac ? "Cmd" : scr.os === "windows" ? "Win" : "Super";
+  $("screen-mod-alt").textContent = mac ? "Option" : "Alt";
+  for (const b of document.querySelectorAll("#screen-keys [data-mod]")) b.setAttribute("aria-pressed", "false");
 }
 
 (() => {
@@ -1077,6 +1103,12 @@ function tapKey(code) {
       tapKey(special[e.key]);
     }
   });
+  type.addEventListener("focus", () => $("screen").classList.add("typing"));
+  type.addEventListener("blur", () => $("screen").classList.remove("typing"));
+  $("screen-lock").addEventListener("click", lockScreen);
+  for (const b of document.querySelectorAll("#screen-keys [data-mod]")) {
+    b.addEventListener("click", () => b.setAttribute("aria-pressed", String(b.getAttribute("aria-pressed") !== "true")));
+  }
   for (const b of document.querySelectorAll("#screen-keys [data-hid]")) {
     b.addEventListener("click", () => tapKey(Number(b.dataset.hid)));
   }
