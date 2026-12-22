@@ -280,23 +280,32 @@ async fn endpoint_with_screen() -> (
     let addr = listener.local_addr().unwrap();
     let (tx, mut rx) = tokio::sync::mpsc::channel::<live::Call>(4);
     let screen = devicemesh_bot::screen::WebScreen::new(tokio::runtime::Handle::current()).unwrap();
+    let users = std::sync::Arc::new(live::Users::default());
+    users.insert(OWNER, screen.clone());
+    users.insert(
+        GUEST,
+        devicemesh_bot::screen::WebScreen::new(tokio::runtime::Handle::current()).unwrap(),
+    );
     tokio::spawn(live::serve(
         listener,
         ORIGIN.into(),
         TOKEN.into(),
-        std::sync::Arc::new(live::Owner::new(Some(OWNER))),
+        users,
         tx,
-        screen.clone(),
     ));
     tokio::spawn(async move {
         while let Some(call) = rx.recv().await {
-            let body =
-                serde_json::json!({ "ok": true, "seen": call.action, "n": call.init_data.len() });
+            let body = serde_json::json!({
+                "ok": true, "seen": call.action, "n": call.init_data.len(), "user": call.user
+            });
             let _ = call.answer.send((200, body.to_string()));
         }
     });
     (addr, screen)
 }
+
+/// Another account with its own setup on the bot.
+const GUEST: i64 = 333;
 
 /// A page request body with initData that Telegram signed just now.
 fn page_body(token: &str, action: &str) -> String {
@@ -608,5 +617,73 @@ fn load_checks_the_live_settings() {
     );
     assert!(
         with("api_listen = \"127.0.0.1:8787\"\napi_url = \"https://home.tail1.ts.net\"").is_err()
+    );
+}
+
+#[tokio::test]
+async fn an_account_without_a_setup_may_only_look_and_send_the_form_in_a_small_window() {
+    let addr = endpoint().await;
+    for op in [
+        r#"{"v":2,"op":"devices"}"#,
+        r#"{"v":2,"op":"setup","mail":"a@b.c","pw":"abcdefghij"}"#,
+    ] {
+        let r = http(addr, post(ORIGIN, "/v1", &page_body_of(222, TOKEN, op))).await;
+        assert!(r.starts_with("HTTP/1.1 200"), "{op}: {r}");
+        assert!(r.contains(r#""user":222"#), "{r}");
+    }
+    let pair = http(
+        addr,
+        post(
+            ORIGIN,
+            "/v1",
+            &page_body_of(222, TOKEN, r#"{"v":2,"op":"pair"}"#),
+        ),
+    )
+    .await;
+    assert!(pair.starts_with("HTTP/1.1 403"), "{pair}");
+    // All such accounts share one small window; the owner's is their own.
+    for _ in 2..live::STRANGER_RATE_PER_MINUTE {
+        http(
+            addr,
+            post(
+                ORIGIN,
+                "/v1",
+                &page_body_of(444, TOKEN, r#"{"v":2,"op":"ping"}"#),
+            ),
+        )
+        .await;
+    }
+    let over = http(
+        addr,
+        post(
+            ORIGIN,
+            "/v1",
+            &page_body_of(555, TOKEN, r#"{"v":2,"op":"ping"}"#),
+        ),
+    )
+    .await;
+    assert!(over.starts_with("HTTP/1.1 429"), "{over}");
+    let ok = http(addr, post(ORIGIN, "/v1", &page_body(TOKEN, "x"))).await;
+    assert!(ok.starts_with("HTTP/1.1 200"), "{ok}");
+}
+
+#[tokio::test]
+async fn each_account_has_its_own_screen() {
+    let (addr, screen) = endpoint_with_screen().await;
+    let token = screen
+        .begin(devicemesh_protocol::DeviceId::new(), false)
+        .unwrap();
+    // The owner's session token means nothing on another account's screen.
+    let stop = format!(r#"{{"v":2,"op":"screenstream","tk":"{token}","w":1280}}"#);
+    let r = http(
+        addr,
+        post(ORIGIN, "/v1", &page_body_of(GUEST, TOKEN, &stop)),
+    )
+    .await;
+    assert!(r.starts_with("HTTP/1.1 410"), "{r}");
+    let r = http(addr, post(ORIGIN, "/v1", &page_body_of(GUEST, TOKEN, "x"))).await;
+    assert!(
+        r.starts_with("HTTP/1.1 200") && r.contains(r#""user":333"#),
+        "{r}"
     );
 }

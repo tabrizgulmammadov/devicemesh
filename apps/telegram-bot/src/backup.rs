@@ -204,6 +204,14 @@ pub fn create(paths: &Paths, passphrase: &str, cost: Cost) -> Result<Vec<u8>, Bo
             files.insert(name.to_owned(), text);
         }
     }
+    // The setups of other Telegram accounts: losing one's controller key strands its devices.
+    for user in crate::tenants(paths)? {
+        for name in FILES {
+            if let Some(text) = read(&paths.tenant(user).dir.join(name))? {
+                files.insert(format!("tenants/{user}/{name}"), text);
+            }
+        }
+    }
     if !files.contains_key("secret") && !files.contains_key("secret.bak") {
         return Err(BotError::Usage(format!(
             "no bot installation in {}: run `init` first",
@@ -211,6 +219,21 @@ pub fn create(paths: &Paths, passphrase: &str, cost: Cost) -> Result<Vec<u8>, Bo
         )));
     }
     Ok(seal(&Bundle { v: 1, files }, passphrase, cost)?)
+}
+
+/// An installation file, or one of another account's setup: `tenants/<user ID>/<file>`.
+fn known_file(name: &str) -> bool {
+    if FILES.contains(&name) {
+        return true;
+    }
+    let mut parts = name.split('/');
+    matches!(
+        (parts.next(), parts.next(), parts.next(), parts.next()),
+        (Some("tenants"), Some(user), Some(file), None)
+            if user.parse::<i64>().is_ok_and(|u| u > 0)
+                && user.bytes().all(|b| b.is_ascii_digit())
+                && FILES.contains(&file)
+    )
 }
 
 /// Write the installation in backup `file` into `paths`, which must not hold one.
@@ -225,12 +248,16 @@ pub fn restore(paths: &Paths, file: &[u8], passphrase: &str) -> Result<usize, Bo
         }
     }
     let bundle = open(file, passphrase)?;
-    if bundle.files.keys().any(|k| !FILES.contains(&k.as_str())) {
+    if bundle.files.keys().any(|k| !known_file(k)) {
         return Err(BackupError::NotABackup.into());
     }
     std::fs::create_dir_all(&paths.dir).map_err(StoreError::Io)?;
     for (name, text) in &bundle.files {
-        write_atomic(&paths.dir.join(name), text.as_bytes())?;
+        let path = paths.dir.join(name);
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(StoreError::Io)?;
+        }
+        write_atomic(&path, text.as_bytes())?;
     }
     Ok(bundle.files.len())
 }
@@ -238,6 +265,22 @@ pub fn restore(paths: &Paths, file: &[u8], passphrase: &str) -> Result<usize, Bo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_backup_holds_only_installation_files_and_those_of_other_setups() {
+        assert!(known_file("secret") && known_file("tenants/42/journal.jsonl"));
+        for name in [
+            "tenants/42/x",
+            "tenants/-1/secret",
+            "tenants/+1/secret",
+            "tenants/../secret",
+            "tenants/42/a/secret",
+            "../secret",
+            "tenants/42",
+        ] {
+            assert!(!known_file(name), "{name}");
+        }
+    }
 
     const FAST: Cost = Cost {
         m_kib: 64,

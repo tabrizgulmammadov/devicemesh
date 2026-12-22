@@ -4,7 +4,6 @@
 
 use std::convert::Infallible;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -27,8 +26,10 @@ pub const MAX_INIT_DATA: usize = 4096;
 pub const MAX_AGE_SECS: u64 = 3600;
 /// Request body limit: `initData` plus one action.
 pub const MAX_BODY: usize = 8192;
-/// Requests per minute for the whole endpoint. The page sends a few per action.
+/// Requests per minute for each account. The page sends a few per action.
 pub const RATE_PER_MINUTE: u32 = 60;
+/// Requests per minute from all accounts without a setup together: they can only look and set up.
+pub const STRANGER_RATE_PER_MINUTE: u32 = 30;
 /// Screen requests per minute (ADR 0031): the page posts input about 30 times a second.
 pub const SCREEN_RATE_PER_MINUTE: u32 = 2400;
 /// Connections served at the same time.
@@ -244,32 +245,57 @@ pub fn valid_api_url(url: &str) -> bool {
         })
 }
 
-/// The bound owner's Telegram user ID, shared with the endpoint. The main loop sets it at start
-/// and after each `/start` link, so the endpoint can refuse other accounts before it counts or
-/// serves a request: screen requests do not go through the main loop (threat T35).
-#[derive(Debug, Default)]
-pub struct Owner(AtomicI64);
+/// The Telegram accounts that have a setup on this bot, each with its own Mini App screen
+/// (ADR 0031): the owner and each account that set up its own DeviceMesh here. Shared with the
+/// endpoint, so it can refuse other accounts before it counts or serves a request: screen
+/// requests do not go through the main loop (threat T35).
+#[derive(Default)]
+pub struct Users(std::sync::RwLock<std::collections::HashMap<i64, Arc<WebScreen>>>);
 
-impl Owner {
-    pub fn new(user: Option<i64>) -> Self {
-        let owner = Self::default();
-        owner.set(user);
-        owner
+impl Users {
+    fn map(
+        &self,
+    ) -> std::sync::RwLockReadGuard<'_, std::collections::HashMap<i64, Arc<WebScreen>>> {
+        self.0
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// `None`: no owner, every request is refused. Telegram user IDs are positive, so 0 is free.
-    pub fn set(&self, user: Option<i64>) {
+    fn map_mut(
+        &self,
+    ) -> std::sync::RwLockWriteGuard<'_, std::collections::HashMap<i64, Arc<WebScreen>>> {
         self.0
-            .store(user.filter(|u| *u > 0).unwrap_or(0), Ordering::Relaxed);
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Serve `user` with this screen. Telegram user IDs are positive; anything else is ignored.
+    pub fn insert(&self, user: i64, screen: Arc<WebScreen>) {
+        if user > 0 {
+            self.map_mut().insert(user, screen);
+        }
+    }
+
+    /// Stop serving `user`, and end their screen session.
+    pub fn remove(&self, user: i64) {
+        if let Some(screen) = self.map_mut().remove(&user) {
+            screen.end();
+        }
     }
 
     pub fn is(&self, user: i64) -> bool {
-        user > 0 && self.0.load(Ordering::Relaxed) == user
+        user > 0 && self.map().contains_key(&user)
+    }
+
+    pub fn screen(&self, user: i64) -> Option<Arc<WebScreen>> {
+        self.map().get(&user).cloned()
     }
 }
 
 /// One page request for the main loop. The answer is the HTTP status and a JSON body.
 pub struct Call {
+    /// The Telegram account, from `initData` that the endpoint checked.
+    pub user: i64,
     pub init_data: String,
     pub action: String,
     pub answer: oneshot::Sender<(u16, String)>,
@@ -301,17 +327,23 @@ impl Window {
     }
 }
 
-/// The two windows: one for chat actions, one for screen requests.
-struct Windows {
-    calls: Mutex<Window>,
-    screen: Mutex<Window>,
-}
+/// The windows of each account: one for chat actions, one for screen requests, so one account
+/// cannot use up another's. Accounts without a setup share one small window (user 0).
+#[derive(Default)]
+struct Windows(Mutex<std::collections::HashMap<(i64, bool), Window>>);
 
 impl Windows {
-    fn allow(&self, screen: bool) -> bool {
-        let w = if screen { &self.screen } else { &self.calls };
-        w.lock()
+    fn allow(&self, user: i64, screen: bool) -> bool {
+        let limit = match (user, screen) {
+            (0, _) => STRANGER_RATE_PER_MINUTE,
+            (_, true) => SCREEN_RATE_PER_MINUTE,
+            (_, false) => RATE_PER_MINUTE,
+        };
+        self.0
+            .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry((user, screen))
+            .or_insert_with(|| Window::new(limit))
             .allow(Instant::now())
     }
 }
@@ -404,9 +436,8 @@ pub async fn serve(
     listener: TcpListener,
     origin: String,
     bot_token: String,
-    owner: Arc<Owner>,
+    users: Arc<Users>,
     calls: mpsc::Sender<Call>,
-    screen: Arc<WebScreen>,
 ) {
     let Ok(origin) = HeaderValue::from_str(&origin) else {
         return;
@@ -414,10 +445,7 @@ pub async fn serve(
     let key: Arc<str> = page_key(&bot_token).into();
     let bot_token: Arc<str> = bot_token.into();
     let gate = Arc::new(Semaphore::new(MAX_CONNECTIONS));
-    let window = Arc::new(Windows {
-        calls: Mutex::new(Window::new(RATE_PER_MINUTE)),
-        screen: Mutex::new(Window::new(SCREEN_RATE_PER_MINUTE)),
-    });
+    let window = Arc::new(Windows::default());
     loop {
         let stream = match listener.accept().await {
             Ok((s, _)) => s,
@@ -431,14 +459,13 @@ pub async fn serve(
         let Ok(permit) = gate.clone().try_acquire_owned() else {
             continue;
         };
-        let (origin, token, key, owner, calls, window, screen) = (
+        let (origin, token, key, users, calls, window) = (
             origin.clone(),
             bot_token.clone(),
             key.clone(),
-            owner.clone(),
+            users.clone(),
             calls.clone(),
             window.clone(),
-            screen.clone(),
         );
         tokio::spawn(async move {
             let service = hyper::service::service_fn(move |req| {
@@ -447,10 +474,9 @@ pub async fn serve(
                     origin.clone(),
                     token.clone(),
                     key.clone(),
-                    owner.clone(),
+                    users.clone(),
                     calls.clone(),
                     window.clone(),
-                    screen.clone(),
                 )
             });
             let conn = hyper::server::conn::http1::Builder::new()
@@ -500,10 +526,9 @@ async fn handle(
     origin: HeaderValue,
     bot_token: Arc<str>,
     key: Arc<str>,
-    owner: Arc<Owner>,
+    users: Arc<Users>,
     calls: mpsc::Sender<Call>,
     window: Arc<Windows>,
-    screen: Arc<WebScreen>,
 ) -> Result<Answer, Infallible> {
     let reply = |status: u16, body: BoxBody<Bytes, Infallible>, kind: &'static str| {
         let mut r = Response::new(body);
@@ -576,23 +601,36 @@ async fn handle(
         Ok(user) => user,
         Err(e) => return answer(401, error(&e.to_string())),
     };
-    // Any Telegram account that opens the page gets initData signed with the bot token. Only
-    // the owner's requests are counted or served: screen requests skip the main loop's owner
-    // check (threat T35), and others must not use up the owner's limit (audit L5).
-    if !owner.is(user) {
-        return answer(403, error("this Telegram account is not the owner"));
-    }
+    // Any Telegram account that opens the page gets initData signed with the bot token. An
+    // account with a setup here is served with its own screen and limits; screen requests
+    // skip the main loop's check (threat T35), and no account may use up another's (audit L5).
+    // An account without a setup may only look and send the setup form, in a small window
+    // that all such accounts share.
     let screen_call = ScreenCall::parse(&wire.action);
-    // Count only the owner's signed requests (audit L5). Bad requests cost one HMAC; the
-    // connection cap bounds them.
-    if !window.allow(screen_call.is_some()) {
+    let screen = users.screen(user);
+    let counted = match (&screen, &screen_call) {
+        (Some(_), _) => user,
+        (None, None)
+            if crate::signup::op(&wire.action)
+                .is_some_and(|op| matches!(op.as_str(), "devices" | "ping" | "setup")) =>
+        {
+            0
+        }
+        (None, _) => return answer(403, error("this Telegram account has no setup on this bot")),
+    };
+    // Count only signed requests (audit L5). Bad requests cost one HMAC; the connection cap
+    // bounds them.
+    if !window.allow(counted, screen_call.is_some()) {
         return answer(429, error("too many requests; wait a minute"));
     }
-    // Screen requests skip the main loop: the token came from an owner request (ADR 0031).
-    match screen_call {
-        None => {}
-        Some(Err(())) => return answer(400, error("bad screen request")),
-        Some(Ok(ScreenCall::Stream(token, width, video))) => {
+    // Screen requests skip the main loop: the token came from this account's request (ADR 0031).
+    match (screen_call, screen) {
+        (None, _) => {}
+        (Some(_), None) => {
+            return answer(403, error("this Telegram account has no setup on this bot"));
+        }
+        (Some(Err(())), _) => return answer(400, error("bad screen request")),
+        (Some(Ok(ScreenCall::Stream(token, width, video))), Some(screen)) => {
             let Some(rx) = screen.stream(&token, width, video) else {
                 return answer(410, error("this screen session ended; open it again"));
             };
@@ -602,19 +640,20 @@ async fn handle(
                 "application/octet-stream",
             );
         }
-        Some(Ok(ScreenCall::Input(token, events))) => {
+        (Some(Ok(ScreenCall::Input(token, events))), Some(screen)) => {
             return match screen.input(&token, &events) {
                 Ok(()) => answer(200, serde_json::json!({ "ok": true }).to_string()),
                 Err(why) => answer(409, error(why)),
             };
         }
-        Some(Ok(ScreenCall::Stop(token))) => {
+        (Some(Ok(ScreenCall::Stop(token))), Some(screen)) => {
             screen.stop(&token);
             return answer(200, serde_json::json!({ "ok": true }).to_string());
         }
     }
     let (tx, rx) = oneshot::channel();
     let call = Call {
+        user,
         init_data: wire.init_data,
         action: wire.action,
         answer: tx,
@@ -783,16 +822,19 @@ mod tests {
     }
 
     #[test]
-    fn owner_matches_only_the_bound_positive_id() {
-        let owner = Owner::new(Some(111));
-        assert!(owner.is(111));
-        assert!(!owner.is(222));
-        owner.set(Some(222));
-        assert!(owner.is(222) && !owner.is(111));
-        owner.set(None);
-        assert!(!owner.is(0) && !owner.is(222));
-        assert!(!Owner::new(Some(0)).is(0));
-        assert!(!Owner::new(Some(-5)).is(-5));
+    fn users_match_only_their_positive_ids() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let users = Users::default();
+        let screen = WebScreen::new(rt.handle().clone()).unwrap();
+        users.insert(111, screen.clone());
+        users.insert(-5, screen.clone());
+        users.insert(0, screen);
+        assert!(users.is(111) && users.screen(111).is_some());
+        assert!(!users.is(222) && !users.is(0) && !users.is(-5));
+        users.remove(111);
+        assert!(!users.is(111) && users.screen(111).is_none());
     }
 
     #[test]

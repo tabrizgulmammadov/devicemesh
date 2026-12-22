@@ -279,6 +279,20 @@ pub async fn watch<T: Stream>(
 }
 
 /// Read DeviceMesh messages after `pos`. Read-only: `EXAMINE` and `BODY.PEEK` change no flags.
+/// Sign in and find the folder that holds all mail, as each read does, then sign out. For a
+/// new setup: the address and app password must work before they are saved.
+pub async fn check_login(server: &str, user: &str, password: &str) -> Result<(), MailError> {
+    // The page waits for the answer, up to 30 s.
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let mut session = connect(server, user, password).await?;
+        all_mail_folder(&mut session).await?;
+        let _ = session.logout().await;
+        Ok(())
+    })
+    .await
+    .map_err(|_| MailError("timed out".into()))?
+}
+
 pub async fn fetch_new(
     server: &str,
     user: &str,

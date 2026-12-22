@@ -20,6 +20,7 @@ mod results;
 pub mod screen;
 pub mod selfupdate;
 mod setup;
+pub mod signup;
 mod state;
 pub mod telegram;
 mod text;
@@ -267,6 +268,9 @@ pub struct Bot {
     /// The mailbox that the bot reads, from the config. The pairing code message names it,
     /// because a device that sends to another mailbox is never seen.
     pub mailbox: Option<String>,
+    /// Another Telegram account's setup on this host, not the host owner's own bot. It
+    /// cannot update the bot; the host does.
+    pub guest: bool,
     /// When the bot last read the mailbox without an error. In memory; the page shows it.
     pub mail_checked_at: Option<u64>,
     /// A Mini App page is set (`miniapp_url`): the chat shows only its button (ADR 0030).
@@ -333,6 +337,7 @@ impl Bot {
             mail_checked_at: None,
             app: false,
             live_page: None,
+            guest: false,
         };
         bot.rotate_if_full()?;
         Ok(bot)

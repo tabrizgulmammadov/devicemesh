@@ -93,6 +93,14 @@ pub struct Config {
     /// default; `false` leaves only `/updatebot` and the menu button.
     #[serde(default = "yes")]
     pub auto_update: bool,
+    /// How many other Telegram accounts may set up their own DeviceMesh on this bot, each with
+    /// its own mailbox, devices and controller key. 0: only the owner uses the bot.
+    #[serde(default = "max_users")]
+    pub max_users: u32,
+}
+
+fn max_users() -> u32 {
+    20
 }
 
 fn gmail_imap() -> String {
@@ -155,6 +163,114 @@ impl Paths {
     }
     pub fn state(&self) -> PathBuf {
         self.dir.join("state.json")
+    }
+    /// The setups of other Telegram accounts, one folder each, named by the Telegram user ID.
+    pub fn tenants(&self) -> PathBuf {
+        self.dir.join("tenants")
+    }
+    pub fn tenant(&self, user: i64) -> Paths {
+        Paths::new(self.tenants().join(user.to_string()))
+    }
+}
+
+/// The setups of other Telegram accounts on this host, by Telegram user ID.
+pub fn tenants(paths: &Paths) -> Result<Vec<i64>, BotError> {
+    let entries = match std::fs::read_dir(paths.tenants()) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(StoreError::Io(e).into()),
+    };
+    let mut users = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(StoreError::Io)?;
+        let Some(user) = entry
+            .file_name()
+            .to_str()
+            .and_then(|n| n.parse::<i64>().ok())
+            .filter(|u| *u > 0)
+        else {
+            continue;
+        };
+        if paths.tenant(user).journal().exists() {
+            users.push(user);
+        }
+    }
+    users.sort_unstable();
+    Ok(users)
+}
+
+/// One Telegram account's own setup on this host (see [`tenant_init`]).
+pub struct TenantInput<'a> {
+    pub user: i64,
+    pub bot_username: &'a str,
+    pub mail_address: &'a str,
+    pub imap_server: &'a str,
+    pub mail_password: String,
+    pub now_ms: u64,
+}
+
+/// Set up DeviceMesh for another Telegram account on this host: its own owner ID, controller
+/// key, journal and mailbox, in its own folder. Its devices trust only its controller key, so
+/// they never take a command from the owner's setup or another account's. The account is bound
+/// at once: it proved itself with the page's signed `initData`.
+pub fn tenant_init(host: &Paths, input: TenantInput<'_>) -> Result<Paths, BotError> {
+    if input.user <= 0 {
+        return Err(BotError::Usage("not a Telegram user ID".into()));
+    }
+    check_mail_password(&input.mail_password)?;
+    let paths = host.tenant(input.user);
+    std::fs::create_dir_all(&paths.dir).map_err(StoreError::Io)?;
+    let (mut journal, records) = Journal::open::<Record>(&paths.journal())?;
+    if !records.is_empty() || !matches!(load_json::<Secret>(&paths.secret())?, Loaded::Missing) {
+        return Err(BotError::Usage(
+            "this Telegram account already has a setup on this bot".into(),
+        ));
+    }
+    let key = generate_signing_key()?;
+    let owner_id = OwnerId::new();
+    save_secret_json(
+        &paths.secret(),
+        &Secret {
+            controller_key: secret_key_to_text(&key),
+            new_controller_key: None,
+            bot_token: String::new(),
+            mail_password: input.mail_password,
+        },
+    )?;
+    let config = Config {
+        owner_id,
+        bot_username: input.bot_username.to_owned(),
+        mail_address: input.mail_address.to_owned(),
+        imap_server: input.imap_server.to_owned(),
+        miniapp_url: None,
+        api_listen: None,
+        api_url: None,
+        relay_url: None,
+        relay_access_listen: None,
+        auto_update: false,
+        max_users: 0,
+    };
+    let toml = toml::to_string(&config).map_err(|e| BotError::Usage(e.to_string()))?;
+    write_atomic(&paths.config(), toml.as_bytes())?;
+    journal.append(&Record::Init {
+        owner_id,
+        controller_public_key: key_to_text(&key.verifying_key()),
+    })?;
+    journal.append(&Record::OwnerBound {
+        telegram_user_id: input.user,
+        at: input.now_ms,
+    })?;
+    Ok(paths)
+}
+
+/// Delete one account's setup on this host: its mailbox password, its controller key and its
+/// devices. Those devices no longer take commands from anyone.
+pub fn tenant_remove(host: &Paths, user: i64) -> Result<(), BotError> {
+    let paths = host.tenant(user);
+    match std::fs::remove_dir_all(&paths.dir) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(StoreError::Io(e).into()),
     }
 }
 
@@ -270,6 +386,7 @@ pub fn init(paths: &Paths, input: InitInput<'_>) -> Result<InitOutput, BotError>
         relay_url: None,
         relay_access_listen: None,
         auto_update: true,
+        max_users: max_users(),
     };
     let toml = toml::to_string(&config).map_err(|e| BotError::Usage(e.to_string()))?;
     write_atomic(&paths.config(), toml.as_bytes())?;

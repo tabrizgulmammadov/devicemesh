@@ -88,3 +88,84 @@ fn a_wrong_passphrase_writes_nothing() {
 fn an_empty_folder_has_nothing_to_back_up() {
     assert!(backup::create(&dir(), PASS, FAST).is_err());
 }
+
+fn guest(host: &Paths, user: i64, mail: &str) -> Paths {
+    tenant_init(
+        host,
+        TenantInput {
+            user,
+            bot_username: "devicemesh_test_bot",
+            mail_address: mail,
+            imap_server: "imap.example.com:993",
+            mail_password: "guest-app-password".into(),
+            now_ms: NOW,
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+fn another_account_gets_its_own_setup_bound_to_it() {
+    let host = installed();
+    let paths = guest(&host, 42, "guest@example.com");
+    assert_eq!(tenants(&host).unwrap(), vec![42]);
+    let bot = Bot::open(&paths).unwrap();
+    assert_eq!(bot.owner_user, Some(42));
+    let (secret, config) = load(&paths).unwrap();
+    let (host_secret, host_config) = load(&host).unwrap();
+    assert_eq!(config.mail_address, "guest@example.com");
+    assert_eq!(config.imap_server, "imap.example.com:993");
+    assert_eq!(secret.mail_password, "guest-app-password");
+    assert!(
+        secret.bot_token.is_empty(),
+        "the bot token stays in the owner's setup only"
+    );
+    assert_ne!(config.owner_id, host_config.owner_id);
+    assert_ne!(
+        secret.controller_key().unwrap().to_bytes(),
+        host_secret.controller_key().unwrap().to_bytes(),
+        "its devices trust only its own key"
+    );
+    assert_eq!(config.max_users, 0);
+    // Only the owner's setup offers to update the bot.
+    let mut bot = bot;
+    bot.latest_release = devicemesh_release::Version::parse("999.0.0");
+    assert!(bot.bot_update_offer().is_some());
+    bot.guest = true;
+    assert!(bot.bot_update_offer().is_none());
+    // A second setup for the same account is refused.
+    assert!(
+        tenant_init(
+            &host,
+            TenantInput {
+                user: 42,
+                bot_username: "devicemesh_test_bot",
+                mail_address: "other@example.com",
+                imap_server: "imap.example.com:993",
+                mail_password: "guest-app-password".into(),
+                now_ms: NOW,
+            },
+        )
+        .is_err()
+    );
+    tenant_remove(&host, 42).unwrap();
+    assert!(tenants(&host).unwrap().is_empty());
+    assert!(!paths.dir.exists());
+}
+
+#[test]
+fn a_backup_carries_the_setups_of_other_accounts() {
+    let host = installed();
+    guest(&host, 42, "guest@example.com");
+    let file = backup::create(&host, PASS, FAST).unwrap();
+    let new = dir();
+    backup::restore(&new, &file, PASS).unwrap();
+    assert_eq!(tenants(&new).unwrap(), vec![42]);
+    let (a, _) = load(&host.tenant(42)).unwrap();
+    let (b, _) = load(&new.tenant(42)).unwrap();
+    assert_eq!(
+        a.controller_key().unwrap().to_bytes(),
+        b.controller_key().unwrap().to_bytes()
+    );
+    assert_eq!(Bot::open(&new.tenant(42)).unwrap().owner_user, Some(42));
+}

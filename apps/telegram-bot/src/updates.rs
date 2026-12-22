@@ -6,6 +6,9 @@ use devicemesh_protocol::{DeviceId, Op};
 impl Bot {
     /// The newest release, if it is newer than this bot.
     pub fn bot_update_offer(&self) -> Option<devicemesh_release::Version> {
+        if self.guest {
+            return None;
+        }
         let running = devicemesh_release::Version::parse(selfupdate::BOT_VERSION)?;
         self.latest_release.filter(|v| *v > running)
     }
@@ -13,6 +16,9 @@ impl Bot {
     /// `/updatebot` and the menu button: ask the caller to update the bot to the newest release.
     /// `None`: asked; the caller says "Updating the bot to X". Otherwise the reply says why not.
     pub(crate) fn ask_self_update(&mut self) -> Option<String> {
+        if self.guest {
+            return Some("The person who runs this bot keeps it up to date.".into());
+        }
         if let Some(v) = self.bot_update_offer() {
             self.self_update = Some(v);
             return None;

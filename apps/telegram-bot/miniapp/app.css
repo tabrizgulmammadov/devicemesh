@@ -747,3 +747,18 @@ body.load-failed #empty, body.load-failed #stats { display: none; }
   .card.pending { box-shadow: inset 0 0 0 1.5px var(--dm-warn); }
   .bar { background: var(--dm-bg); }
 }
+
+/* Setup for a Telegram account without one on this bot: the page shows only the form. */
+body.needs-setup #main > :not(#setup), body.needs-setup #bar, body.needs-setup #fresh { display: none; }
+.setup-form { display: grid; gap: var(--s3); width: 100%; max-width: 420px; text-align: left; }
+.setup-field { display: grid; gap: 6px; font-weight: 600; font-size: var(--fs-meta); color: var(--dm-text); }
+.setup-field input {
+  width: 100%; min-height: var(--tap); padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--dm-text) 32%, var(--dm-surface));
+  border-radius: var(--r-md); background: var(--dm-surface); color: var(--dm-text);
+  font: inherit; font-weight: 400; font-size: 16px;
+}
+.setup-field input:focus-visible { outline: 2px solid var(--dm-link); outline-offset: 1px; }
+.setup-field .hint { font-weight: 400; }
+.setup-form > .btn.small { justify-self: start; }
+.setup-more summary { min-height: var(--tap); display: flex; align-items: center; color: var(--dm-link); font-weight: 600; cursor: pointer; }
+.setup-error { color: var(--dm-danger-strong); font-size: var(--fs-meta); line-height: 1.45; }
