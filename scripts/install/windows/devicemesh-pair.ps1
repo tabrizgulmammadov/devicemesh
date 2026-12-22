@@ -64,8 +64,14 @@ try {
         $env:DEVICEMESH_PAIR_CODE = $code
         Write-Host "[1/3] Checking the mail sign-in (up to 30 seconds) and saving the device identity..."
         try {
-            & $Exe --config $DataDir pair --alias $Alias --mail $Mail @smtpArgs
-            if ($LASTEXITCODE -ne 0) { throw "Pairing failed. Run devicemesh-pair.ps1 again with a new code." }
+            # The agent writes why it failed to stderr, which a console can lose. Catch it and show it
+            # here; "Stop" would turn the first stderr line into an error instead.
+            $ErrorActionPreference = "Continue"
+            $out = & $Exe --config $DataDir pair --alias $Alias --mail $Mail @smtpArgs 2>&1
+            $exit = $LASTEXITCODE
+            $ErrorActionPreference = "Stop"
+            $out | ForEach-Object { Write-Host "      $_" }
+            if ($exit -ne 0) { throw "Pairing failed. Run devicemesh-pair.ps1 again with a new code." }
             $pairedNow = $true
         } finally {
             Remove-Item Env:DEVICEMESH_MAIL_PASSWORD -ErrorAction SilentlyContinue
