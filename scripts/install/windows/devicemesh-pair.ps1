@@ -71,6 +71,13 @@ try {
             $exit = $LASTEXITCODE
             $ErrorActionPreference = "Stop"
             $out | ForEach-Object { Write-Host "      $_" }
+            # 0xC0000135, STATUS_DLL_NOT_FOUND: Windows could not start the program at all. Releases before
+            # 1.1.2 needed the Visual C++ runtime DLL; the code is still unused.
+            if ($exit -eq -1073741515) {
+                throw ("devicemesh-agent.exe could not start: Windows is missing a DLL that it needs (0xC0000135). " +
+                    "Install the newest DeviceMesh setup, or the Microsoft Visual C++ Redistributable (x64), " +
+                    "then run devicemesh-pair.ps1 again (with a new code if this one expired).")
+            }
             if ($exit -ne 0) { throw "Pairing failed. Run devicemesh-pair.ps1 again with a new code." }
             $pairedNow = $true
         } finally {
@@ -93,6 +100,12 @@ try {
         & (Join-Path $PSHOME "powershell.exe") -NoProfile -ExecutionPolicy Bypass `
             -File (Join-Path $PSScriptRoot "install-agent.ps1") -NoPair -RemoteDesktop on
         if ($LASTEXITCODE -ne 0) { throw "install-agent.ps1 -NoPair failed ($LASTEXITCODE)." }
+    } elseif (-not $pairedNow -and $account -ne "LocalSystem" -and (Test-Path $config) -and
+        [bool](Select-String -CaseSensitive -Path $config -Pattern '^\s*remote_desktop\s*=\s*true\s*(#.*)?$')) {
+        # Paired before this run, for example by hand: the file is not trusted (above), so only say what to run.
+        Write-Host ("      Remote desktop is on in config.toml, but the service cannot show the screen yet. " +
+            "To allow it, run: powershell -ExecutionPolicy Bypass -File `"$PSScriptRoot\devicemesh-remote-desktop.ps1`" on") `
+            -ForegroundColor Yellow
     }
     & sc.exe config $Name start= auto | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "sc.exe config failed ($LASTEXITCODE)." }

@@ -53,6 +53,18 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
+      # Every PowerShell script parses, so a syntax error shows here and not on a user's PC.
+      - name: PowerShell scripts parse (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $bad = 0
+          Get-ChildItem -Recurse -Filter *.ps1 scripts | ForEach-Object {
+            $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$null, [ref]$errors)
+            foreach ($e in $errors) { Write-Host "$($_.FullName):$($e.Extent.StartLineNumber): $($e.Message)"; $bad++ }
+          }
+          if ($bad) { throw "$bad PowerShell parse errors." }
       # The Windows programs carry the C runtime (.cargo/config.toml), so a PC without the Visual C++
       # Redistributable runs them.
       - name: No Visual C++ runtime DLL (Windows)
