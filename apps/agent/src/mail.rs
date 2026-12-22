@@ -58,6 +58,12 @@ pub fn default_smtp(mail: &str) -> Option<&'static str> {
     }
 }
 
+/// An app password as typed: Google shows one in groups of four with spaces, and a mailbox
+/// refuses it with the spaces in it. App passwords hold no spaces of their own.
+pub fn app_password(typed: &str) -> String {
+    typed.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
 /// TLS only: port 465 is implicit TLS, any other port must offer STARTTLS.
 pub fn smtp_transport(
     server: &str,
@@ -209,6 +215,12 @@ pub async fn send_loop(
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_app_password_loses_the_spaces_that_google_shows() {
+        assert_eq!(app_password(" abcd efgh\tijkl mnop\n"), "abcdefghijklmnop");
+        assert_eq!(app_password("abcdefghijklmnop"), "abcdefghijklmnop");
+    }
     use crate::{pending, queue};
     use devicemesh_protocol::{
         DeviceId, Envelope, EventId, Kind, OwnerId, generate_signing_key, key_to_text,
