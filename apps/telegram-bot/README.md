@@ -4,7 +4,8 @@ The bot is the owner's own control program and Telegram bot. It runs on one host
 
 ## What it does
 
-- Answers only the bound owner (Telegram user ID) and shows everything in the Mini App.
+- Answers the bound owner (Telegram user ID) and shows everything in the Mini App.
+- In live mode, lets other Telegram accounts set up their own DeviceMesh on it, each with its own mailbox, controller key and devices ([Other people on your bot](../../README.md#other-people-on-your-bot)).
 - Keeps the controller key and the device list.
 - Reads the sealed, signed device events from the owner's mailbox by IMAP.
 - Connects to a device and sends signed commands, directly or through the owner's relay.
@@ -14,4 +15,4 @@ The bot is the owner's own control program and Telegram bot. It runs on one host
 ## What it does not do
 
 - It does not run device operations itself.
-- It is not a shared server: each owner runs their own bot.
+- It does not mix setups: an account sees and commands only its own devices, and its devices trust only its own key.

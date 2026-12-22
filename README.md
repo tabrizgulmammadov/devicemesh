@@ -43,6 +43,16 @@ flowchart LR
 - Event mail is sealed to the controller key, so the mail provider cannot read it.
 - Commands go to the device over QUIC (iroh). When there is no direct path, they go through an iroh relay that you run on the bot host.
 
+## Other people on your bot
+
+In live mode, anyone who opens your bot can set up their own DeviceMesh on it. The bot answers them with a **Set up** button. In the Mini App, they enter a Gmail address and an app password for it. The bot signs in to the mailbox to check it, then gives them their own setup:
+
+- their own controller key, device list and mailbox, in `tenants/<Telegram user ID>/` in the bot's data folder;
+- their devices trust only their key, so they never take a command from your setup or another person's;
+- the app password goes only from the page to the bot, never into the chat.
+
+They pair devices with their own mailbox, the same way you do. `/leave` deletes their setup, its password and its keys. Your host keeps the keys and the passwords, so the people who use your bot must trust you. `max_users` in `config.toml` sets how many may set up (20 by default; 0 turns it off). Backups carry their setups too.
+
 ## Limits
 
 - The bot host must be on for you to send commands.
@@ -93,6 +103,7 @@ Setup asks how remote desktop works: on with no question at the screen (the defa
    - `relay_url = "https://relay.example.org/"` and `relay_access_listen = "127.0.0.1:8789"`: devices reach the bot through an `iroh-relay` on the bot host (open TCP 80, TCP 443 and UDP 7842).
    - `api_listen = "127.0.0.1:8787"` and `api_url = "https://NAME.TAILNET.ts.net"`: the live Mini App and the device's screen, published with `tailscale funnel --bg 8787`.
    - `auto_update = false`: the bot stops updating itself from the latest signed release, which it checks every 15 minutes.
+   - `max_users = 20`: how many other Telegram accounts may set up their own DeviceMesh on this bot. 0: only you.
 
 Other bot commands: `set-mail-password`, `rebind-owner`, `rotate-controller-key`, `backup`, `restore`. Stop the service before you run one with `--config <data folder>`.
 
