@@ -938,11 +938,16 @@ $("launch-close").addEventListener("click", () => tg.close());
 document.addEventListener("keydown", (e) => e.key === "Escape" && $("screen").hidden && (closeGuide() || closeSheet()));
 // The relative times ("5 min ago") move on while the page is open.
 setInterval(() => snap && render(), 30000);
-// Live: a fresh list every minute while the page is in view.
+// Live: a fresh list every 10 seconds while the page is in view, and at once when it comes back
+// into view, so a device that asks to pair shows without Refresh. Not while the screen is open.
+// Six a minute stay well under the bot's limit of 60 calls a minute.
+function pollList() {
+  if (!document.hidden && !busy && $("screen").hidden) post("devices").catch(() => {});
+}
 if (live) {
-  setInterval(() => {
-    if (!document.hidden && !busy) post("devices").catch(() => {});
-  }, 60000);
+  setInterval(pollList, 10000);
+  document.addEventListener("visibilitychange", pollList);
+  if (tg && typeof tg.onEvent === "function") tg.onEvent("activated", pollList);
 }
 
 check("launch", canSend ? "keyboard button" : inTelegram ? "other (sendData off)" : "outside Telegram");
