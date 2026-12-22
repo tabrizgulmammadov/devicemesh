@@ -34,6 +34,16 @@ impl Bot {
         Ok(reply)
     }
 
+    /// Journal an update that another setup on this host answered, so the read position moves on.
+    pub fn pass(&mut self, update_id: i64) -> Result<(), BotError> {
+        if self.last_update_id.is_some_and(|l| update_id <= l) {
+            return Ok(());
+        }
+        self.journal.append(&Record::Update { update_id })?;
+        self.last_update_id = Some(update_id);
+        self.rotate_if_full()
+    }
+
     fn decide(&mut self, update: &Update, now_ms: u64) -> Result<Option<(i64, String)>, BotError> {
         if let Some(q) = &update.callback_query {
             return self.tap(update.update_id, q, now_ms);

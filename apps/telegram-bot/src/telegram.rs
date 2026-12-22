@@ -17,6 +17,24 @@ pub struct Update {
     pub callback_query: Option<CallbackQuery>,
 }
 
+impl Update {
+    /// Who sent it: the presser of a menu button, or the sender of a message in their own
+    /// private chat with the bot (ADR 0009). None for anything else.
+    pub fn sender(&self) -> Option<i64> {
+        if let Some(q) = &self.callback_query {
+            return Some(q.from.id);
+        }
+        let m = self.message.as_ref()?;
+        let from = m.from.as_ref()?;
+        (m.chat.kind == "private" && m.chat.id == from.id).then_some(from.id)
+    }
+
+    /// The text of a message, if it has one.
+    pub fn text(&self) -> Option<&str> {
+        self.message.as_ref()?.text.as_deref()
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub struct CallbackQuery {
     pub id: String,
@@ -412,6 +430,11 @@ pub fn chat_menu<'a>(page: bool, live: Option<&'a str>) -> (MenuButton<'a>, bool
 /// and take one that an earlier reply left off the screen.
 pub fn live_markup(keys: &Keys) -> serde_json::Value {
     markup(keys, None).unwrap_or_else(|| serde_json::json!({ "remove_keyboard": true }))
+}
+
+/// One inline button that opens the bot's own page, for someone who has no setup yet.
+pub fn setup_markup(page: &str) -> serde_json::Value {
+    serde_json::json!({ "inline_keyboard": [[{ "text": "Set up", "web_app": { "url": page } }]] })
 }
 
 /// The buttons for one reply. `app_url`: the Mini App button (ADR 0011), on a reply keyboard.

@@ -191,6 +191,12 @@ impl WebScreen {
         if !self.token_ok(token) {
             return false;
         }
+        self.end();
+        true
+    }
+
+    /// End any session, for example when its account's setup is deleted.
+    pub fn end(&self) {
         let mut inner = self.inner();
         if let Some(s) = inner.session.take() {
             s.disconnect();
@@ -198,7 +204,6 @@ impl WebScreen {
         *inner = Inner::default();
         drop(inner);
         bump(&self.changed);
-        true
     }
 
     /// Input from the page, already in screen pixels. A monitor pick works in both modes; the
