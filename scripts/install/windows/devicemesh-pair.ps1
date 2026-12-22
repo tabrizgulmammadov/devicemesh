@@ -81,6 +81,7 @@ try {
             if ($exit -ne 0) { throw "Pairing failed. Run devicemesh-pair.ps1 again with a new code." }
             $pairedNow = $true
         } finally {
+            $ErrorActionPreference = "Stop"
             Remove-Item Env:DEVICEMESH_MAIL_PASSWORD -ErrorAction SilentlyContinue
             Remove-Item Env:DEVICEMESH_PAIR_CODE -ErrorAction SilentlyContinue
         }
