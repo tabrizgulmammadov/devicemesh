@@ -15,6 +15,7 @@ pub mod mail;
 pub mod menu;
 pub mod outbox;
 mod pairing;
+pub use pairing::unmatched_pair;
 pub mod registry;
 mod relay;
 pub mod relay_access;
@@ -179,11 +180,17 @@ pub fn mac_screen_note(l: Lang) -> &'static str {
     ts!(
         l,
         "\n\nFor the screen on this Mac: once, in System Settings > Privacy & Security, turn on \
-         devicemesh-desktop under Screen Recording and under Accessibility.",
+         devicemesh-desktop under Screen Recording and under Accessibility. If it is not in the \
+         list, press +, then Cmd+Shift+G, and open \
+         /Library/Application Support/DeviceMesh/bin/devicemesh-desktop",
         "\n\nBu Mac-in ekranı üçün: bir dəfə System Settings > Privacy & Security bölməsində \
-         Screen Recording və Accessibility altında devicemesh-desktop-u yandırın.",
+         Screen Recording və Accessibility altında devicemesh-desktop-u yandırın. Siyahıda \
+         yoxdursa, + düyməsinə, sonra Cmd+Shift+G basın və bunu açın: \
+         /Library/Application Support/DeviceMesh/bin/devicemesh-desktop",
         "\n\nДля экрана этого Mac: один раз в System Settings > Privacy & Security включите \
-         devicemesh-desktop в разделах Screen Recording и Accessibility.",
+         devicemesh-desktop в разделах Screen Recording и Accessibility. Если его нет в списке, \
+         нажмите +, затем Cmd+Shift+G и откройте \
+         /Library/Application Support/DeviceMesh/bin/devicemesh-desktop",
     )
 }
 
