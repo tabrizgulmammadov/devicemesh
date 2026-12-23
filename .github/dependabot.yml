@@ -5,6 +5,11 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    ignore:
+      # wgpu must match the version eframe's egui-wgpu uses (0.38 uses wgpu 30). A new
+      # major wgpu comes with the eframe release that moves to it.
+      - dependency-name: wgpu
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: github-actions
     directory: /
     schedule:
