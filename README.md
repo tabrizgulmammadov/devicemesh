@@ -65,7 +65,17 @@ They pair devices with their own mailbox, the same way you do. `/leave` deletes 
 1. Download the package for your system from [devicemesh-releases](https://github.com/tabrizgulmammadov/devicemesh-releases/releases/latest): `.exe` (Windows), `.deb` or `.rpm` (Linux), `.pkg` (macOS, one per CPU).
 2. Check it with minisign 2 and the release key under [Release](#release).
    - **macOS:** the `.pkg` is not notarized by Apple, so the first open shows "Not Opened". Press **Done**, then in **System Settings > Privacy & Security** press **Open Anyway**, enter your password and press **Open Anyway** again.
-3. In the Mini App, tap **Pair a device**. It shows the steps and the one-line pair command for each system.
+3. Install it and start pairing:
+   - **Windows:** run the setup. On its last page keep **Pair this device now** ticked and click **Finish**.
+   - **Linux:** `sudo apt install ./devicemesh-agent_*.deb` or `sudo dnf install ./devicemesh-agent-*.rpm`, then `sudo devicemesh-pair`.
+   - **macOS:** open the `.pkg`, then run `sudo devicemesh-pair` in Terminal.
+4. The device shows a QR code. Scan it with your phone camera: Telegram opens your bot and shows a 6-digit code.
+5. Type the code on the device. It pairs and starts, and the chat says "Paired".
+
+In the Mini App, **Pair a device** shows these steps and the exact command for your bot.
+
+- **Your own bot:** pass its `api_url`: `sudo devicemesh-pair --bot https://NAME.TAILNET.ts.net`. On Windows, after the setup, run as administrator: `powershell -ExecutionPolicy Bypass -File "C:\Program Files\DeviceMesh\devicemesh-pair.ps1" -Bot https://NAME.TAILNET.ts.net`.
+- **Code pairing:** `--code` (Windows `-Code`) keeps the old way, for agents before QR pairing and for a bot without `api_url`. Get a code with `/pair` in the chat. The device asks for it, the Gmail address and its app password, and you approve the device in the chat.
 
 From source, the install scripts are in `scripts/install/<os>/`.
 
@@ -103,7 +113,7 @@ Setup asks how remote desktop works: on with no question at the screen (the defa
    Keep a copy of the passphrase and of the newest backup off the host. Restore on a new host with `devicemesh-bot restore --from FILE`. Never run two bots with the same token.
 5. Optional lines in the bot's `config.toml`:
    - `relay_url = "https://relay.example.org/"` and `relay_access_listen = "127.0.0.1:8789"`: devices reach the bot through an `iroh-relay` on the bot host (open TCP 80, TCP 443 and UDP 7842).
-   - `api_listen = "127.0.0.1:8787"` and `api_url = "https://NAME.TAILNET.ts.net"`: the live Mini App and the device's screen, published with `tailscale funnel --bg 8787`.
+   - `api_listen = "127.0.0.1:8787"` and `api_url = "https://NAME.TAILNET.ts.net"`: the live Mini App, QR pairing and the device's screen, published with `tailscale funnel --bg 8787`.
    - `auto_update = false`: the bot stops updating itself from the latest signed release, which it checks every 15 minutes.
    - `max_users = 20`: how many other Telegram accounts may set up their own DeviceMesh on this bot. 0: only you.
 

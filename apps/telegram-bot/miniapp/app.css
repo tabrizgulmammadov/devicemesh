@@ -349,6 +349,9 @@ body.loading #empty, body.loading #stats { display: none; }
 .btn.tonal { background: var(--dm-accent-fill); color: var(--dm-link-strong); }
 .btn.neutral { background: var(--dm-fill); color: var(--dm-text); }
 .btn.danger { background: var(--dm-danger-fill); color: var(--dm-danger-strong); }
+/* A quiet button that reads as a link, for a second way. */
+.btn.text { background: none; color: var(--dm-link-strong); font-weight: 500; font-size: var(--fs-meta); }
+.btn.text .ic { display: none; }
 .btn.small { min-height: 36px; padding: 6px 12px; font-size: 14px; }
 /* A 36 px button keeps a 44 px hit area. */
 .btn.small { position: relative; }
