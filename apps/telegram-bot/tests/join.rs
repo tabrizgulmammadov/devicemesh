@@ -268,7 +268,8 @@ fn pair_and_help_lead_with_the_qr_way_only_in_live_mode() {
         plain.starts_with("Pairing code for one new device."),
         "{plain}"
     );
-    assert!(!plain.contains("QR"), "{plain}");
+    // The code itself is random base64url and may hold the letters QR.
+    assert!(!plain.contains("A QR code shows"), "{plain}");
     let help = bot.handle(&msg(3, "/help"), NOW).unwrap().unwrap().1;
     assert!(help.contains("/pair: create a code"), "{help}");
     assert!(bot.app_snapshot(NOW).get("jp").is_none());
