@@ -129,10 +129,11 @@ function clock(ms) {
 }
 
 function ago(ms) {
-  const min = Math.round((Date.now() - ms) / 60000);
+  // Whole minutes and hours, rounded down, as the chat counts them.
+  const min = Math.floor((Date.now() - ms) / 60000);
   if (min < 1) return t("justNow");
   if (min < 60) return t("minAgo", { n: min });
-  if (min < 24 * 60) return t("hAgo", { n: Math.round(min / 60) });
+  if (min < 24 * 60) return t("hAgo", { n: Math.floor(min / 60) });
   return new Date(ms).toLocaleDateString(locale(), { day: "numeric", month: "short" });
 }
 
