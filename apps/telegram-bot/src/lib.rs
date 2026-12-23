@@ -77,7 +77,7 @@ pub fn help(live: bool, join: bool, l: Lang) -> String {
             "/pair: how to pair a new device: run devicemesh-pair on it, scan the QR code with \
              your phone camera, type the code from this chat on the computer; also a code for \
              older agents",
-            "/pair: yeni cihazı necə qoşmaq: onda devicemesh-pair işlədin, QR kodu telefon \
+            "/pair: yeni cihazı necə qoşmaq: cihazda devicemesh-pair işlədin, QR kodu telefon \
              kamerası ilə skan edin, bu çatdakı kodu kompüterdə yazın; köhnə agentlər üçün kod da",
             "/pair: как подключить новое устройство: запустите на нём devicemesh-pair, \
              отсканируйте QR-код камерой телефона, введите код из этого чата на компьютере; \
