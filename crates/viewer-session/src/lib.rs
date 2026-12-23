@@ -171,10 +171,12 @@ pub fn target_label(t: &Target) -> String {
 /// A monitor as the picker shows it: "DP-1 2560×1440 (primary)". A monitor of size 0×0 has no
 /// known size and shows none: the Wayland helper's "Chosen at the device" (ADR 0028, Decision 4).
 pub fn monitor_label(m: &Monitor) -> String {
-    let name = if m.name.is_empty() {
+    // Windows names a monitor by its device path, "\\.\DISPLAY1": the "DISPLAY1" part says it.
+    let name = m.name.strip_prefix(r"\\.\").unwrap_or(&m.name);
+    let name = if name.is_empty() {
         format!("Monitor {}", m.id)
     } else {
-        m.name.clone()
+        name.to_owned()
     };
     let primary = if m.primary { " (primary)" } else { "" };
     if m.width == 0 || m.height == 0 {
@@ -1034,6 +1036,11 @@ mod tests {
             "eve (other)"
         );
         assert_eq!(monitor_label(&t[1].monitors[1]), "DP-1 1920×1080 (primary)");
+        let windows = Monitor {
+            name: r"\\.\DISPLAY2".into(),
+            ..t[1].monitors[1].clone()
+        };
+        assert_eq!(monitor_label(&windows), "DISPLAY2 1920×1080 (primary)");
         assert_eq!(monitor_label(&t[1].monitors[0]), "DP-0 1920×1080");
         let chosen = Monitor {
             id: 0,

@@ -42,6 +42,7 @@ flowchart LR
 - The bot signs each command with its controller key. A device refuses anything else.
 - Event mail is sealed to the controller key, so the mail provider cannot read it.
 - Commands go to the device over QUIC (iroh). When there is no direct path, they go through an iroh relay that you run on the bot host.
+- The chat and the Mini App speak English, Azerbaijani and Russian. They start in the language of your Telegram app; `/lang` in the chat or the AZ/RU/EN choice in the Mini App changes both.
 
 ## Other people on your bot
 
@@ -63,6 +64,7 @@ They pair devices with their own mailbox, the same way you do. `/leave` deletes 
 
 1. Download the package for your system from [devicemesh-releases](https://github.com/tabrizgulmammadov/devicemesh-releases/releases/latest): `.exe` (Windows), `.deb` or `.rpm` (Linux), `.pkg` (macOS, one per CPU).
 2. Check it with minisign 2 and the release key under [Release](#release).
+   - **macOS:** the `.pkg` is not notarized by Apple, so the first open shows "Not Opened". Press **Done**, then in **System Settings > Privacy & Security** press **Open Anyway**, enter your password and press **Open Anyway** again.
 3. In the Mini App, tap **Pair a device**. It shows the steps and the one-line pair command for each system.
 
 From source, the install scripts are in `scripts/install/<os>/`.

@@ -2,8 +2,10 @@
 //! the owner's viewer apps, and `/desktop` sends a grant for one stored viewer and answers with the
 //! viewer link. A grant only ever names a viewer key that the owner added with a Yes.
 
-use crate::menu::{Tap, ago};
+use crate::i18n::Lang;
+use crate::menu::Tap;
 use crate::registry::AuthState;
+use crate::text::ago;
 use crate::text::shown_text;
 use crate::{Bot, BotError, CONFIRM_TTL_MS, Dial, Keys};
 pub use devicemesh_protocol::DesktopMode;
@@ -31,21 +33,72 @@ impl Viewer {
     }
 }
 
-pub const VIEWER_USAGE: &str = "Send /viewer to list your viewers, \
-/viewer add CODE with the code that DeviceMesh Viewer shows, \
-or /viewer revoke FINGERPRINT to remove one.";
+fn viewer_usage(l: Lang) -> &'static str {
+    ts!(
+        l,
+        "Send /viewer to list your viewers, /viewer add CODE with the code that DeviceMesh \
+         Viewer shows, or /viewer revoke FINGERPRINT to remove one.",
+        "Viewer-lərin siyahısı üçün /viewer, DeviceMesh Viewer-in göstərdiyi kodla \
+         /viewer add KOD, birini silmək üçün /viewer revoke BARMAQ-İZİ göndərin.",
+        "Отправьте /viewer для списка программ просмотра, /viewer add КОД с кодом, который \
+         показывает DeviceMesh Viewer, или /viewer revoke ОТПЕЧАТОК, чтобы удалить одну.",
+    )
+}
 
-pub const DESKTOP_USAGE: &str = "Send /desktop NAME to view the screen of a device, \
-/desktop NAME control to also use its mouse and keyboard, \
-or /desktop NAME stop to end a session.";
+fn desktop_usage(l: Lang) -> &'static str {
+    ts!(
+        l,
+        "Send /desktop NAME to view the screen of a device, /desktop NAME control to also use \
+         its mouse and keyboard, or /desktop NAME stop to end a session.",
+        "Cihazın ekranına baxmaq üçün /desktop AD, siçan və klaviaturasını da işlətmək üçün \
+         /desktop AD control, sessiyanı bitirmək üçün /desktop AD stop göndərin.",
+        "Отправьте /desktop ИМЯ, чтобы смотреть экран устройства, /desktop ИМЯ control, чтобы \
+         также управлять мышью и клавиатурой, или /desktop ИМЯ stop, чтобы завершить сеанс.",
+    )
+}
 
-const NO_VIEWER: &str = "No viewer is added yet. Open DeviceMesh Viewer on the computer \
-you want to use, then send /viewer add CODE with the code it shows.";
+fn no_viewer(l: Lang) -> &'static str {
+    ts!(
+        l,
+        "No viewer is added yet. Open DeviceMesh Viewer on the computer you want to use, then \
+         send /viewer add CODE with the code it shows.",
+        "Hələ viewer əlavə edilməyib. İstifadə etmək istədiyiniz kompüterdə DeviceMesh Viewer-i \
+         açın, sonra onun göstərdiyi kodla /viewer add KOD göndərin.",
+        "Программа просмотра ещё не добавлена. Откройте DeviceMesh Viewer на компьютере, \
+         которым хотите пользоваться, и отправьте /viewer add КОД с показанным кодом.",
+    )
+}
 
-/// ADR 0026, Decision 9.
-const NOT_COVERED: &str = "Not covered: the sign-in and lock screens, input to programs \
-that run as administrator on Windows, macOS before Screen Recording and Accessibility are \
-allowed, and Wayland before its prompt is accepted.";
+/// What a session needs at the device (ADR 0026, Decision 9).
+fn needs_at_device(l: Lang) -> &'static str {
+    ts!(
+        l,
+        "On macOS the screen needs Screen Recording and Accessibility; on Wayland the prompt at \
+         the device must be accepted.",
+        "macOS-da ekran üçün Screen Recording və Accessibility icazəsi lazımdır; Wayland-də \
+         cihazdakı sorğu qəbul edilməlidir.",
+        "На macOS для экрана нужны разрешения Screen Recording и Accessibility; на Wayland \
+         запрос на устройстве нужно принять.",
+    )
+}
+
+fn only_approved(l: Lang) -> &'static str {
+    ts!(
+        l,
+        "Only an approved device gets commands.",
+        "Əmrləri yalnız təsdiqlənmiş cihaz alır.",
+        "Команды получает только одобренное устройство.",
+    )
+}
+
+fn no_such_viewer(l: Lang) -> &'static str {
+    ts!(
+        l,
+        "No viewer has this fingerprint. Send /viewer to list them.",
+        "Bu barmaq izi ilə viewer yoxdur. Siyahı üçün /viewer göndərin.",
+        "Нет программы просмотра с таким отпечатком. Отправьте /viewer для списка.",
+    )
+}
 
 /// The fingerprint as a number, for button data: 16 hex digits, dashes left out.
 pub fn fingerprint_tag(print: &str) -> Option<u64> {
@@ -114,24 +167,38 @@ impl Bot {
             "" => Ok(self.viewer_list(now_ms)),
             "add" if !rest.is_empty() => Ok(self.ask_viewer(rest, now_ms)),
             "revoke" | "remove" if !rest.is_empty() => self.revoke_viewer(rest, now_ms),
-            _ => Ok(VIEWER_USAGE.into()),
+            _ => Ok(viewer_usage(self.lang()).into()),
         }
     }
 
     pub(crate) fn viewer_list(&self, now_ms: u64) -> String {
         let bot_key = self.bot_key_line();
+        let l = self.lang();
         if self.state.viewers.is_empty() {
-            return format!("{NO_VIEWER}\n\n{bot_key}");
+            return format!("{}\n\n{bot_key}", no_viewer(l));
         }
-        let mut text = format!("Viewers: {}", self.state.viewers.len());
+        let n = self.state.viewers.len();
+        let mut text = t!(
+            l,
+            "Viewers: {n}",
+            "Viewer-lər: {n}",
+            "Программы просмотра: {n}"
+        );
         for v in &self.state.viewers {
-            text.push_str(&format!(
-                "\n{}   added {}",
-                v.fingerprint(),
-                ago(now_ms, v.added_at)
+            let (print, at) = (v.fingerprint(), ago(now_ms, v.added_at, l));
+            text.push_str(&t!(
+                l,
+                "\n{print}   added {at}",
+                "\n{print}   əlavə edilib {at}",
+                "\n{print}   добавлена {at}",
             ));
         }
-        text.push_str("\n\nTo remove one, send /viewer revoke FINGERPRINT.\n\n");
+        text.push_str(ts!(
+            l,
+            "\n\nTo remove one, send /viewer revoke FINGERPRINT.\n\n",
+            "\n\nBirini silmək üçün /viewer revoke BARMAQ-İZİ göndərin.\n\n",
+            "\n\nЧтобы удалить одну, отправьте /viewer revoke ОТПЕЧАТОК.\n\n",
+        ));
         text.push_str(&bot_key);
         text
     }
@@ -140,35 +207,69 @@ impl Bot {
     /// the viewer shows the first time (threat T31).
     fn bot_key_line(&self) -> String {
         let (current, _) = self.controller_keys();
-        format!(
-            "Bot key: {}. The first time DeviceMesh Viewer opens a link from this bot, it shows \
+        let key = fingerprint(&current);
+        t!(
+            self.lang(),
+            "Bot key: {key}. The first time DeviceMesh Viewer opens a link from this bot, it shows \
              a bot key: trust it only if it is the same.",
-            fingerprint(&current)
+            "Bot açarı: {key}. DeviceMesh Viewer bu botdan ilk linki açanda bot açarını göstərir: \
+             yalnız eynidirsə ona etibar edin.",
+            "Ключ бота: {key}. Когда DeviceMesh Viewer впервые открывает ссылку от этого бота, \
+             он показывает ключ бота: доверяйте ему, только если он совпадает.",
         )
     }
 
     /// Show the fingerprint and ask. Only Yes stores the key (ADR 0026, Decision 3).
     fn ask_viewer(&mut self, code: &str, now_ms: u64) -> String {
+        let l = self.lang();
         let Ok(key) = key_from_text(code) else {
-            return "This is not a viewer code. DeviceMesh Viewer shows a code of 43 letters, \
-                    digits, - and _. Copy all of it, then send /viewer add CODE."
-                .into();
+            return ts!(
+                l,
+                "This is not a viewer code. DeviceMesh Viewer shows a code of 43 letters, \
+                 digits, - and _. Copy all of it, then send /viewer add CODE.",
+                "Bu viewer kodu deyil. DeviceMesh Viewer 43 hərf, rəqəm, - və _ işarəsindən \
+                 ibarət kod göstərir. Hamısını kopyalayın, sonra /viewer add KOD göndərin.",
+                "Это не код программы просмотра. DeviceMesh Viewer показывает код из 43 букв, \
+                 цифр, - и _. Скопируйте его целиком и отправьте /viewer add КОД.",
+            )
+            .into();
         };
         let text = key_to_text(&key);
         let print = fingerprint(&key);
         if self.state.viewers.iter().any(|v| v.key == text) {
-            return format!("This viewer is already added. Fingerprint: {print}");
+            return already_added(&print, l);
         }
         self.viewer_ask = Some((text, now_ms + CONFIRM_TTL_MS));
         self.keys = Keys::Inline(vec![
-            vec![("Yes, add viewer".into(), Tap::ViewerYes(key).data())],
-            vec![("Cancel".into(), Tap::ViewerNo.data())],
+            vec![(
+                ts!(
+                    l,
+                    "Yes, add viewer",
+                    "Bəli, viewer-i əlavə et",
+                    "Да, добавить"
+                )
+                .into(),
+                Tap::ViewerYes(key).data(),
+            )],
+            vec![(
+                ts!(l, "Cancel", "Ləğv", "Отмена").into(),
+                Tap::ViewerNo.data(),
+            )],
         ]);
-        format!(
+        t!(
+            l,
             "Add this viewer?\nFingerprint: {print}\n\n\
              Compare it with the fingerprint that DeviceMesh Viewer shows. Add it only if they \
              are the same. A viewer opens a session only after you send /desktop. \
-             This question works for 2 minutes."
+             This question works for 2 minutes.",
+            "Bu viewer əlavə edilsin?\nBarmaq izi: {print}\n\n\
+             Onu DeviceMesh Viewer-in göstərdiyi barmaq izi ilə müqayisə edin. Yalnız eynidirsə \
+             əlavə edin. Viewer sessiyanı yalnız siz /desktop göndərəndən sonra açır. \
+             Bu sual 2 dəqiqə qüvvədədir.",
+            "Добавить эту программу просмотра?\nОтпечаток: {print}\n\n\
+             Сравните его с отпечатком, который показывает DeviceMesh Viewer. Добавляйте, только \
+             если они совпадают. Сеанс открывается только после того, как вы отправите /desktop. \
+             Этот вопрос действует 2 минуты.",
         )
     }
 
@@ -190,7 +291,7 @@ impl Bot {
             .find(|v| v.fingerprint() == print)
             .cloned()
         else {
-            return Ok("No viewer has this fingerprint. Send /viewer to list them.".into());
+            return Ok(no_such_viewer(self.lang()).into());
         };
         self.journal.append(&crate::Record::ViewerRevoked {
             key: v.key.clone(),
@@ -198,9 +299,14 @@ impl Bot {
         })?;
         self.state.remove_viewer(&v.key);
         self.state.save(&self.paths)?;
-        Ok(format!(
+        Ok(t!(
+            self.lang(),
             "Removed viewer {print}. New grants never name it. A link sent in the last \
-             10 minutes can still open one session: send /desktop NAME stop to end it."
+             10 minutes can still open one session: send /desktop NAME stop to end it.",
+            "{print} viewer-i silindi. Yeni icazələr onu daxil etmir. Son 10 dəqiqədə göndərilən \
+             link hələ bir sessiya aça bilər: bitirmək üçün /desktop AD stop göndərin.",
+            "Программа просмотра {print} удалена. Новые разрешения её не называют. Ссылка за \
+             последние 10 минут ещё может открыть один сеанс: отправьте /desktop ИМЯ stop.",
         ))
     }
 
@@ -215,7 +321,7 @@ impl Bot {
     ) -> Result<Option<String>, BotError> {
         let (name, want, print) = desktop_args(arg);
         if name.is_empty() {
-            return Ok(Some(DESKTOP_USAGE.into()));
+            return Ok(Some(desktop_usage(self.lang()).into()));
         }
         let id = match self.resolve("/desktop", &name) {
             Ok(id) => id,
@@ -247,21 +353,22 @@ impl Bot {
                 .iter()
                 .find(|v| v.fingerprint() == print)
                 .cloned()
-                .ok_or_else(|| {
-                    "No viewer has this fingerprint. Send /viewer to list them.".into()
-                });
+                .ok_or_else(|| no_such_viewer(self.lang()).into());
         }
         match self.state.viewers.as_slice() {
-            [] => Err(NO_VIEWER.into()),
+            [] => Err(no_viewer(self.lang()).into()),
             [one] => Ok(one.clone()),
             many => {
                 let lines: Vec<String> = many
                     .iter()
                     .map(|v| format!("/desktop {id} {} {}", mode_word(mode), v.fingerprint()))
                     .collect();
-                let text = format!(
-                    "Which viewer should open the session? Send one of:\n{}",
-                    lines.join("\n")
+                let list = lines.join("\n");
+                let text = t!(
+                    self.lang(),
+                    "Which viewer should open the session? Send one of:\n{list}",
+                    "Sessiyanı hansı viewer açsın? Bunlardan birini göndərin:\n{list}",
+                    "Какая программа просмотра откроет сеанс? Отправьте одно из:\n{list}",
                 );
                 self.keys = Keys::Commands(lines);
                 Err(text)
@@ -289,22 +396,48 @@ impl Bot {
                 Ok(None)
             }
             DesktopMode::Control => {
+                let l = self.lang();
                 let print = viewer.fingerprint();
                 let Some(tag) = fingerprint_tag(&print) else {
                     return Ok(Some(
-                        "This viewer key is damaged. Add the viewer again.".into(),
+                        ts!(
+                            l,
+                            "This viewer key is damaged. Add the viewer again.",
+                            "Bu viewer açarı zədələnib. Viewer-i yenidən əlavə edin.",
+                            "Ключ программы просмотра повреждён. Добавьте её заново.",
+                        )
+                        .into(),
                     ));
                 };
                 self.desktop_ask = Some((id, viewer.key, now_ms + CONFIRM_TTL_MS));
                 self.keys = Keys::Inline(vec![
-                    vec![("Yes, allow control".into(), Tap::DesktopYes(id, tag).data())],
-                    vec![("Cancel".into(), Tap::DesktopNo.data())],
+                    vec![(
+                        ts!(
+                            l,
+                            "Yes, allow control",
+                            "Bəli, idarəyə icazə ver",
+                            "Да, разрешить управление"
+                        )
+                        .into(),
+                        Tap::DesktopYes(id, tag).data(),
+                    )],
+                    vec![(
+                        ts!(l, "Cancel", "Ləğv", "Отмена").into(),
+                        Tap::DesktopNo.data(),
+                    )],
                 ]);
-                Ok(Some(format!(
-                    "Open a control session on {}?\nDevice ID: {id}\nViewer: {print}\n\n\
+                let name = self.name(id);
+                Ok(Some(t!(
+                    l,
+                    "Open a control session on {name}?\nDevice ID: {id}\nViewer: {print}\n\n\
                      The viewer can use the mouse and keyboard of this device. The person at \
                      the device may be asked to allow it. This question works for 2 minutes.",
-                    self.name(id)
+                    "{name} üzərində idarə sessiyası açılsın?\nDevice ID: {id}\nViewer: {print}\n\n\
+                     Viewer bu cihazın siçanını və klaviaturasını işlədə bilər. Cihazın yanındakı \
+                     şəxsdən icazə soruşula bilər. Bu sual 2 dəqiqə qüvvədədir.",
+                    "Открыть сеанс управления на {name}?\nDevice ID: {id}\nПрограмма: {print}\n\n\
+                     Она сможет управлять мышью и клавиатурой этого устройства. У человека у \
+                     устройства могут спросить разрешение. Этот вопрос действует 2 минуты.",
                 )))
             }
         }
@@ -324,7 +457,7 @@ impl Bot {
         now_ms: u64,
     ) -> Result<Option<String>, BotError> {
         if self.auth(id) != Some(AuthState::Authorized) {
-            return Ok(Some("Only an approved device gets commands.".into()));
+            return Ok(Some(only_approved(self.lang()).into()));
         }
         let viewer = match self.pick_viewer(id, mode, print) {
             Ok(v) => v,
@@ -345,11 +478,17 @@ impl Bot {
         now_ms: u64,
     ) -> Result<Option<String>, BotError> {
         if self.auth(id) != Some(AuthState::Authorized) {
-            return Ok(Some("Only an approved device gets commands.".into()));
+            return Ok(Some(only_approved(self.lang()).into()));
         }
         let Some(key) = self.web_viewer.clone() else {
             return Ok(Some(
-                "The screen needs the live link (api_url in the bot config, ADR 0021).".into(),
+                ts!(
+                    self.lang(),
+                    "The screen needs the live link (api_url in the bot config).",
+                    "Ekran üçün canlı link lazımdır (bot config-də api_url).",
+                    "Для экрана нужна живая ссылка (api_url в config бота).",
+                )
+                .into(),
             ));
         };
         let viewer = Viewer {
@@ -412,6 +551,15 @@ impl Bot {
         now_ms: u64,
     ) -> Result<TapOutcome, BotError> {
         let done = |text: String| Some((text, Keys::Inline(Vec::new())));
+        let l = self.lang();
+        let expired = |again: &str| {
+            t!(
+                l,
+                "This question expired or was replaced. Send {again} again.",
+                "Bu sualın vaxtı bitib və ya yenisi verilib. {again} yenidən göndərin.",
+                "Этот вопрос истёк или заменён. Отправьте {again} ещё раз.",
+            )
+        };
         Ok(match tap {
             Tap::ViewerYes(key) => {
                 let key = key_to_text(&key);
@@ -420,27 +568,55 @@ impl Bot {
                 let fresh = asked.is_some_and(|(k, exp)| k == key && now_ms <= exp);
                 let print = key_from_text(&key).map_or_else(|_| "?".into(), |k| fingerprint(&k));
                 let text = if !fresh {
-                    "This question expired or was replaced. Send /viewer add CODE again.".into()
+                    expired(ts!(
+                        l,
+                        "/viewer add CODE",
+                        "/viewer add KOD",
+                        "/viewer add КОД"
+                    ))
                 } else if self.state.viewers.iter().any(|v| v.key == key) {
-                    format!("This viewer is already added. Fingerprint: {print}")
+                    already_added(&print, l)
                 } else {
                     self.add_viewer(&key, now_ms)?;
-                    format!(
-                        "Viewer added. Fingerprint: {print}\nSend /desktop NAME to open a session."
+                    t!(
+                        l,
+                        "Viewer added. Fingerprint: {print}\nSend /desktop NAME to open a session.",
+                        "Viewer əlavə edildi. Barmaq izi: {print}\nSessiya açmaq üçün /desktop AD göndərin.",
+                        "Программа просмотра добавлена. Отпечаток: {print}\nОтправьте /desktop ИМЯ, чтобы открыть сеанс.",
                     )
                 };
                 (None, None, done(text))
             }
             Tap::ViewerNo => {
                 self.viewer_ask = None;
-                (None, None, done("Cancelled. No viewer was added.".into()))
+                (
+                    None,
+                    None,
+                    done(
+                        ts!(
+                            l,
+                            "Cancelled. No viewer was added.",
+                            "Ləğv edildi. Viewer əlavə edilmədi.",
+                            "Отменено. Программа просмотра не добавлена.",
+                        )
+                        .into(),
+                    ),
+                )
             }
             Tap::DesktopNo => {
                 self.desktop_ask = None;
                 (
                     None,
                     None,
-                    done("Cancelled. No session was asked for.".into()),
+                    done(
+                        ts!(
+                            l,
+                            "Cancelled. No session was asked for.",
+                            "Ləğv edildi. Sessiya istənilmədi.",
+                            "Отменено. Сеанс не запрошен.",
+                        )
+                        .into(),
+                    ),
                 )
             }
             Tap::DesktopYes(id, tag) => {
@@ -459,41 +635,56 @@ impl Bot {
                 let text = match viewer {
                     Some(v) if approved => {
                         self.queue_grant(update_id, chat, id, &v, DesktopMode::Control, now_ms)?;
-                        format!(
-                            "Sent to {}. The link comes as a new message.",
-                            self.name(id)
+                        let name = self.name(id);
+                        t!(
+                            l,
+                            "Sent to {name}. The link comes as a new message.",
+                            "{name} cihazına göndərildi. Link yeni mesajla gələcək.",
+                            "Отправлено на {name}. Ссылка придёт новым сообщением.",
                         )
                     }
-                    Some(_) => "Only an approved device gets commands.".into(),
-                    None => "This question expired or was replaced. Send /desktop NAME control \
-                             again."
-                        .into(),
+                    Some(_) => only_approved(l).into(),
+                    None => expired(ts!(
+                        l,
+                        "/desktop NAME control",
+                        "/desktop AD control",
+                        "/desktop ИМЯ control",
+                    )),
                 };
                 (None, None, done(text))
             }
             Tap::Desktop(id) => {
                 if self.auth(id) != Some(AuthState::Authorized) {
-                    let view = self.menu_device(
-                        id,
-                        Some("Only an approved device gets commands.".into()),
-                        now_ms,
-                    );
+                    let view = self.menu_device(id, Some(only_approved(l).into()), now_ms);
                     return Ok((None, None, Some(view)));
                 }
                 match self.desktop_start(update_id, chat, id, DesktopMode::View, None, now_ms)? {
                     Some(reply) => (
                         Some(reply),
-                        Some("The answer is in a new message.".into()),
+                        Some(
+                            ts!(
+                                l,
+                                "The answer is in a new message.",
+                                "Cavab yeni mesajdadır.",
+                                "Ответ — в новом сообщении.",
+                            )
+                            .into(),
+                        ),
                         None,
                     ),
-                    None => (
-                        None,
-                        Some(format!(
-                            "Asking {}. The link comes as a new message.",
-                            self.name(id)
-                        )),
-                        None,
-                    ),
+                    None => {
+                        let name = self.name(id);
+                        (
+                            None,
+                            Some(t!(
+                                l,
+                                "Asking {name}. The link comes as a new message.",
+                                "{name} soruşulur. Link yeni mesajla gələcək.",
+                                "Запрос к {name}. Ссылка придёт новым сообщением.",
+                            )),
+                            None,
+                        )
+                    }
                 }
             }
             _ => (None, None, None),
@@ -506,13 +697,21 @@ impl Bot {
         if self.is_web_grant(dial.op) {
             return Some(self.web_answer(dial, r));
         }
+        let l = self.lang();
         match (dial.op, &r.state) {
             (Op::DesktopGrant(g), OpState::Completed { .. }) => {
                 let Some(signer) = self.link_key() else {
-                    return Some(format!(
+                    return Some(t!(
+                        l,
                         "{name} is ready for remote desktop, but the bot could not sign the \
                          viewer link: its controller key is not loaded. Restart the bot, then \
-                         send /desktop again."
+                         send /desktop again.",
+                        "{name} uzaq masaüstü üçün hazırdır, amma bot viewer linkini imzalaya \
+                         bilmədi: idarəçi açarı yüklənməyib. Botu yenidən başladın, sonra \
+                         /desktop-u yenidən göndərin.",
+                        "{name} готово к удалённому рабочему столу, но бот не смог подписать \
+                         ссылку: ключ контроллера не загружен. Перезапустите бота и снова \
+                         отправьте /desktop.",
                     ));
                 };
                 let link = ViewerLink {
@@ -530,37 +729,75 @@ impl Bot {
                 let viewer = VerifyingKey::from_bytes(&g.viewer_key.0)
                     .map_or_else(|_| "?".into(), |k| fingerprint(&k));
                 let mode = match g.mode {
-                    DesktopMode::View => "view only",
-                    DesktopMode::Control => "view and control",
+                    DesktopMode::View => ts!(l, "view only", "yalnız baxış", "только просмотр"),
+                    DesktopMode::Control => {
+                        ts!(
+                            l,
+                            "view and control",
+                            "baxış və idarə",
+                            "просмотр и управление"
+                        )
+                    }
                 };
-                Some(format!(
+                let (url, needs) = (link.to_url(), needs_at_device(l));
+                Some(t!(
+                    l,
                     "{name} is ready for remote desktop, {mode}. Open this link in DeviceMesh \
-                     Viewer {viewer}. It works once, within 10 minutes:\n\n{}\n\n\
+                     Viewer {viewer}. It works once, within 10 minutes:\n\n{url}\n\n\
                      The viewer names the device and the mode and asks before it connects. \
                      Bot key: {bot_key}. The first time, the viewer shows a bot key: trust it \
                      only if it is the same.\n\n\
-                     The device may ask the person there to allow it. {NOT_COVERED}",
-                    link.to_url()
+                     The device may ask the person there to allow it. {needs}",
+                    "{name} uzaq masaüstü üçün hazırdır, {mode}. Bu linki DeviceMesh Viewer-də açın \
+                     (viewer: {viewer}). Bir dəfə, 10 dəqiqə ərzində işləyir:\n\n{url}\n\n\
+                     Viewer cihazı və rejimi göstərir və qoşulmazdan əvvəl soruşur. \
+                     Bot açarı: {bot_key}. İlk dəfə viewer bot açarını göstərir: yalnız eynidirsə \
+                     ona etibar edin.\n\n\
+                     Cihaz yanındakı şəxsdən icazə soruşa bilər. {needs}",
+                    "{name} готово к удалённому рабочему столу: {mode}. Откройте эту ссылку в \
+                     DeviceMesh Viewer {viewer}. Она работает один раз, в течение 10 минут:\n\n{url}\n\n\
+                     Программа показывает устройство и режим и спрашивает перед подключением. \
+                     Ключ бота: {bot_key}. В первый раз программа покажет ключ бота: доверяйте \
+                     ему, только если он совпадает.\n\n\
+                     Устройство может спросить разрешение у человека рядом. {needs}",
                 ))
             }
-            (Op::DesktopGrant(_), OpState::Failed { reason }) => Some(format!(
-                "{name} did not open remote desktop: {}.",
-                shown_text(reason).trim_end_matches('.')
-            )),
+            (Op::DesktopGrant(_), OpState::Failed { reason }) => {
+                let why = shown_text(reason);
+                let why = why.trim_end_matches('.');
+                Some(t!(
+                    l,
+                    "{name} did not open remote desktop: {why}.",
+                    "{name} uzaq masaüstünü açmadı: {why}.",
+                    "{name} не открыло удалённый рабочий стол: {why}.",
+                ))
+            }
             (Op::DesktopStop, OpState::Completed { output: Some(out) }) if out == "stopped" => {
-                Some(format!("Stopped the remote desktop session on {name}."))
+                Some(t!(
+                    l,
+                    "Stopped the remote desktop session on {name}.",
+                    "{name} üzərində uzaq masaüstü sessiyası dayandırıldı.",
+                    "Сеанс удалённого рабочего стола на {name} завершён.",
+                ))
             }
             (Op::DesktopStop, OpState::Completed { output: Some(out) }) if out == "no session" => {
-                Some(format!("{name} has no remote desktop session."))
+                Some(t!(
+                    l,
+                    "{name} has no remote desktop session.",
+                    "{name} üzərində uzaq masaüstü sessiyası yoxdur.",
+                    "На {name} нет сеанса удалённого рабочего стола.",
+                ))
             }
             (
                 Op::DesktopGrant(_) | Op::DesktopStop,
                 OpState::Rejected {
                     reason: Reject::Malformed,
                 },
-            ) => Some(format!(
-                "{name} does not know remote desktop. Its agent is older than this bot: \
-                 update it, then try again."
+            ) => Some(t!(
+                l,
+                "{name} did not take the remote desktop command. Update its agent, then try again.",
+                "{name} uzaq masaüstü əmrini qəbul etmədi. Onun agentini yeniləyin, sonra yenidən yoxlayın.",
+                "{name} не приняло команду удалённого рабочего стола. Обновите его агент и попробуйте снова.",
             )),
             _ => None,
         }
@@ -572,6 +809,7 @@ impl Bot {
     /// quiet; the page shows the screen or why not.
     fn web_answer(&mut self, dial: &Dial, r: &OpResult) -> String {
         let id = dial.target.device_id;
+        let l = self.lang();
         let event = match (dial.op, &r.state) {
             (Op::DesktopGrant(g), OpState::Completed { .. }) => {
                 let knows_video = self.agent_at_least(id, crate::screen::VIDEO_AGENT_VERSION);
@@ -596,20 +834,49 @@ impl Bot {
                 },
             ) => crate::WebEvent::Failed(
                 id,
-                "The agent on this device is too old for remote desktop. Update it first.".into(),
+                ts!(
+                    l,
+                    "The device did not take the screen command. Update its agent first.",
+                    "Cihaz ekran əmrini qəbul etmədi. Əvvəlcə onun agentini yeniləyin.",
+                    "Устройство не приняло команду экрана. Сначала обновите его агент.",
+                )
+                .into(),
             ),
-            (_, OpState::Failed { reason }) => crate::WebEvent::Failed(
+            (_, OpState::Failed { reason }) => {
+                let why = shown_text(reason);
+                let why = why.trim_end_matches('.');
+                crate::WebEvent::Failed(
+                    id,
+                    t!(
+                        l,
+                        "The device did not open the screen: {why}.",
+                        "Cihaz ekranı açmadı: {why}.",
+                        "Устройство не открыло экран: {why}.",
+                    ),
+                )
+            }
+            (_, other) => crate::WebEvent::Failed(
                 id,
-                format!(
-                    "The device did not open the screen: {}.",
-                    shown_text(reason).trim_end_matches('.')
+                t!(
+                    l,
+                    "The device answered {other:?}.",
+                    "Cihaz belə cavab verdi: {other:?}.",
+                    "Устройство ответило: {other:?}.",
                 ),
             ),
-            (_, other) => crate::WebEvent::Failed(id, format!("The device answered {other:?}.")),
         };
         self.web_events.push(event);
         String::new()
     }
+}
+
+fn already_added(print: &str, l: Lang) -> String {
+    t!(
+        l,
+        "This viewer is already added. Fingerprint: {print}",
+        "Bu viewer artıq əlavə edilib. Barmaq izi: {print}",
+        "Эта программа просмотра уже добавлена. Отпечаток: {print}",
+    )
 }
 
 impl crate::State {

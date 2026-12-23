@@ -2,10 +2,8 @@
 
 use crate::registry::{AuthState, DeviceRecord};
 use crate::telegram::Update;
-use crate::text::{UPDATE_USAGE, alias, shown, update_arg};
-use crate::{
-    APP_ONLY, Bot, BotError, CONFIRM_TTL_MS, Dial, HELP, Keys, LIVE_ONLY, Record, dial, hash_token,
-};
+use crate::text::{alias, shown, update_arg, update_usage};
+use crate::{Bot, BotError, CONFIRM_TTL_MS, Dial, Keys, Record, dial, hash_token};
 use devicemesh_protocol::{CommandId, DeviceId, Op, key_from_text};
 
 impl Bot {
@@ -58,6 +56,12 @@ impl Bot {
         if msg.chat.kind != "private" || msg.chat.id != from.id {
             return Ok(self.ignore());
         }
+        // Until the owner picks one, the chat speaks the language of their Telegram app.
+        if self.owner_user == Some(from.id)
+            && let Some(code) = &from.language_code
+        {
+            self.set_lang(crate::i18n::Lang::from_code(code), false)?;
+        }
         if let Some(app) = &msg.web_app_data {
             if self.owner_user != Some(from.id) {
                 return Ok(self.ignore());
@@ -65,7 +69,7 @@ impl Bot {
             // Live mode: only the bot's own page acts, through the endpoint (ADR 0035). A
             // keyboard button left from before opens another copy of the page, which must not.
             if self.live_page.is_some() {
-                return Ok(Some((msg.chat.id, LIVE_ONLY.into())));
+                return Ok(Some((msg.chat.id, crate::live_only(self.lang()).into())));
             }
             return self.app_action(update.update_id, msg.chat.id, &app.data, now_ms);
         }
@@ -81,11 +85,21 @@ impl Bot {
             })?;
             self.owner_user = Some(from.id);
             self.start = None;
-            let text = if self.app {
-                format!("This Telegram account now controls this DeviceMesh bot. {APP_ONLY}")
+            if let Some(code) = &from.language_code {
+                self.set_lang(crate::i18n::Lang::from_code(code), false)?;
+            }
+            let l = self.lang();
+            let next = if self.app {
+                crate::app_only(self.live_page.is_some(), l)
             } else {
-                "This Telegram account now controls this DeviceMesh bot. Send /help.".into()
+                ts!(l, "Send /help.", "/help göndərin.", "Отправьте /help.").into()
             };
+            let text = t!(
+                l,
+                "This Telegram account now controls this DeviceMesh bot. {next}",
+                "Bu Telegram hesabı indi bu DeviceMesh botunu idarə edir. {next}",
+                "Теперь этот аккаунт Telegram управляет этим ботом DeviceMesh. {next}",
+            );
             return Ok(Some((msg.chat.id, text)));
         }
         if self.owner_user != Some(from.id) {
@@ -114,7 +128,7 @@ impl Bot {
             "/rotatekey" => Some((Op::RotateKey, arg.trim().to_owned())),
             "/update" => match update_arg(arg) {
                 Some(pair) => Some(pair),
-                None => return Ok(Some((msg.chat.id, UPDATE_USAGE.into()))),
+                None => return Ok(Some((msg.chat.id, update_usage(self.lang()).into()))),
             },
             _ => None,
         };
@@ -137,6 +151,10 @@ impl Bot {
             "/approve" => self.approve_command(arg.trim(), now_ms)?,
             "/revoke" => self.revoke_command(arg.trim(), now_ms)?,
             "/devices" => self.device_list(),
+            "/lang" => {
+                self.keys = self.lang_keys();
+                self.lang_text()
+            }
             "/updatebot" => match self.ask_self_update() {
                 Some(text) => text,
                 None => return Ok(None),
@@ -149,16 +167,16 @@ impl Bot {
                 }
             }
             // The Start button sends /start. With a page, only its button (ADR 0030).
-            "/start" if self.app => APP_ONLY.into(),
+            "/start" if self.app => crate::app_only(self.live_page.is_some(), self.lang()),
             // `/menu` stays as the typed fallback for when the page is down (ADR 0030).
             "/menu" | "/start" => {
                 let (text, keys) = self.menu_home(now_ms);
                 self.keys = keys;
                 text
             }
-            "/help" => HELP.into(),
-            _ if self.app => APP_ONLY.into(),
-            _ => HELP.into(),
+            "/help" => crate::help(self.live_page.is_some(), self.lang()),
+            _ if self.app => crate::app_only(self.live_page.is_some(), self.lang()),
+            _ => crate::help(self.live_page.is_some(), self.lang()),
         };
         Ok(Some((msg.chat.id, reply)))
     }
@@ -195,13 +213,22 @@ impl Bot {
             .filter_map(|id| self.state.registry.get(id))
             .filter(|d| d.auth == AuthState::Authorized)
             .collect();
+        let l = self.lang();
         match found.as_slice() {
-            [] => Err(format!(
-                "No approved device matches. Send {cmd} NAME; /devices lists the names."
+            [] => Err(t!(
+                l,
+                "No approved device matches. Send {cmd} NAME; /devices lists the names.",
+                "Uyğun təsdiqlənmiş cihaz yoxdur. {cmd} AD göndərin; adlar /devices-dədir.",
+                "Подходящих одобренных устройств нет. Отправьте {cmd} ИМЯ; имена — в /devices.",
             )),
             [rec] => Ok(rec.device_id),
             many => {
-                let mut text = String::from("More than one device has this name. Send one of:");
+                let mut text = String::from(ts!(
+                    l,
+                    "More than one device has this name. Send one of:",
+                    "Bu adda birdən çox cihaz var. Bunlardan birini göndərin:",
+                    "Это имя у нескольких устройств. Отправьте одно из:",
+                ));
                 for d in many {
                     text.push_str(&format!("\n{cmd} {}   {}", d.device_id, alias(d)));
                 }
@@ -223,47 +250,81 @@ impl Bot {
             _ => format!("{cmd} {id} confirm"),
         };
         self.keys = Keys::Commands(vec![confirm.clone()]);
-        format!(
-            "{}To confirm in the next 2 minutes, tap or send:\n{confirm}",
-            self.power_question(op, id)
+        let question = self.power_question(op, id);
+        t!(
+            self.lang(),
+            "{question}To confirm in the next 2 minutes, tap or send:\n{confirm}",
+            "{question}Növbəti 2 dəqiqədə təsdiqləmək üçün basın və ya göndərin:\n{confirm}",
+            "{question}Чтобы подтвердить в течение 2 минут, нажмите или отправьте:\n{confirm}",
         )
     }
 
     /// The question before a restart, shutdown or key rotation, up to the confirm line.
     pub(crate) fn power_question(&self, op: Op, id: DeviceId) -> String {
+        let l = self.lang();
+        let name = self.name(id);
         if let Op::Update(version) = op {
             let running = self
                 .state
                 .registry
                 .get(id)
                 .and_then(|r| r.agent_version.as_ref())
-                .map_or("an unknown version".into(), |f| shown(&f.value));
-            return format!(
-                "Update {} to {version}?\nDevice ID: {id}\n\n\
+                .map_or_else(
+                    || {
+                        ts!(
+                            l,
+                            "an unknown version",
+                            "naməlum versiya",
+                            "неизвестная версия"
+                        )
+                        .into()
+                    },
+                    |f| shown(&f.value),
+                );
+            return t!(
+                l,
+                "Update {name} to {version}?\nDevice ID: {id}\n\n\
                  It runs {running} now and must be online. It downloads the signed release, \
                  checks it and installs it; the agent restarts. Open apps keep running.\n",
-                self.name(id),
+                "{name} {version} versiyasına yenilənsin?\nDevice ID: {id}\n\n\
+                 İndi {running} işləyir və şəbəkədə olmalıdır. İmzalı buraxılışı yükləyir, \
+                 yoxlayır və qurur; agent yenidən başlayır. Açıq proqramlar işləməyə davam edir.\n",
+                "Обновить {name} до {version}?\nDevice ID: {id}\n\n\
+                 Сейчас там {running}, устройство должно быть в сети. Оно скачает подписанный \
+                 выпуск, проверит и установит его; агент перезапустится. Открытые программы \
+                 продолжат работать.\n",
             );
         }
         if op == Op::RotateKey {
-            return format!(
-                "Give {} a new device key?\nDevice ID: {id}\n\n\
+            return t!(
+                l,
+                "Give {name} a new device key?\nDevice ID: {id}\n\n\
                  The device must be online now. Its Device ID and history stay; its fingerprint changes.\n",
-                self.name(id),
+                "{name} cihazına yeni açar verilsin?\nDevice ID: {id}\n\n\
+                 Cihaz indi şəbəkədə olmalıdır. Device ID və tarixçə qalır; barmaq izi dəyişir.\n",
+                "Выдать {name} новый ключ устройства?\nDevice ID: {id}\n\n\
+                 Устройство должно быть в сети. Device ID и история сохранятся; отпечаток изменится.\n",
             );
         }
-        let effect = match op {
-            Op::Shutdown => "It stays off until someone turns it on.",
-            _ => "I report the result after it starts again.",
-        };
-        format!(
-            "{} {}?\nDevice ID: {id}\n\nOpen apps on it close without saving. {effect}\n",
-            if op == Op::Shutdown {
-                "Shut down"
-            } else {
-                "Restart"
-            },
-            self.name(id),
+        if op == Op::Shutdown {
+            return t!(
+                l,
+                "Shut down {name}?\nDevice ID: {id}\n\nOpen apps on it close without saving. \
+                 It stays off until someone turns it on.\n",
+                "{name} söndürülsün?\nDevice ID: {id}\n\nAçıq proqramlar yadda saxlanmadan \
+                 bağlanır. Kimsə yandırana qədər sönülü qalır.\n",
+                "Выключить {name}?\nDevice ID: {id}\n\nОткрытые программы закроются без \
+                 сохранения. Оно останется выключенным, пока его не включат.\n",
+            );
+        }
+        t!(
+            l,
+            "Restart {name}?\nDevice ID: {id}\n\nOpen apps on it close without saving. \
+             I report the result after it starts again.\n",
+            "{name} yenidən başladılsın?\nDevice ID: {id}\n\nAçıq proqramlar yadda saxlanmadan \
+             bağlanır. Yenidən açılandan sonra nəticəni yazacağam.\n",
+            "Перезагрузить {name}?\nDevice ID: {id}\n\nОткрытые программы закроются без \
+             сохранения. Я сообщу результат после запуска.\n",
         )
     }
 
@@ -348,18 +409,24 @@ impl Bot {
             .map(|d| {
                 let id = d.device_id.to_string();
                 let os = d.os.as_ref().map_or("?".into(), |f| shown(&f.value));
-                let auth = format!("{:?}", d.auth).to_lowercase();
+                let auth = crate::menu::auth_word(d.auth, self.lang());
                 let screen = d
                     .display
                     .as_ref()
-                    .and_then(|s| s.info.marker())
+                    .and_then(|s| crate::text::screen_marker(&s.info, self.lang()))
                     .map(|m| format!("  {m}"))
                     .unwrap_or_default();
                 format!("{}  {}  {os}  {auth}{screen}", alias(d), &id[..8])
             })
             .collect();
         if lines.is_empty() {
-            "No devices. Send /pair to add one.".into()
+            ts!(
+                self.lang(),
+                "No devices. Send /pair to add one.",
+                "Cihaz yoxdur. Əlavə etmək üçün /pair göndərin.",
+                "Устройств нет. Отправьте /pair, чтобы добавить.",
+            )
+            .into()
         } else {
             lines.join("\n")
         }

@@ -1,16 +1,44 @@
 //! Pairing codes, pairing requests, approve and revoke (ADR 0004).
 
+use crate::i18n::Lang;
 use crate::registry::AuthState;
 use crate::text::shown;
-use crate::{Bot, BotError, Keys, MAC_SCREEN_NOTE, PAIRING_TTL_MS, Record};
+use crate::{Bot, BotError, Keys, PAIRING_TTL_MS, Record, mac_screen_note};
 use devicemesh_protocol::Error as ProtocolError;
 use devicemesh_protocol::{
     DeviceId, Envelope, PairingCode, PairingId, fingerprint, key_from_text, random_bytes,
 };
 
 /// The reply when an approve finds no pending device with that Device ID.
-pub(crate) const NO_PENDING: &str =
-    "No pending device has this Device ID. Send /devices to see them.";
+pub(crate) fn no_pending(l: Lang) -> &'static str {
+    ts!(
+        l,
+        "No pending device has this Device ID. Send /devices to see them.",
+        "Bu Device ID ilə təsdiq gözləyən cihaz yoxdur. Görmək üçün /devices göndərin.",
+        "Нет ожидающего устройства с таким Device ID. Отправьте /devices, чтобы увидеть их.",
+    )
+}
+
+/// The note when a pairing request reaches this mailbox but no open code of this chat matches
+/// it. The request came from the mailbox itself (the search reads only mail from it), so whoever
+/// sent it has the mailbox; the note names nothing from the request.
+pub fn unmatched_pair(l: Lang) -> &'static str {
+    ts!(
+        l,
+        "A pairing request reached this mailbox, but no open code of this chat matches it. \
+         Its code may come from another Telegram account or chat, be used already, or be older \
+         than the bot's last restart. Send /pair here, then run the pair command on the device \
+         again with this chat's Gmail.",
+        "Bu poçt qutusuna qoşulma sorğusu gəldi, amma bu çatın açıq kodlarından heç biri ona \
+         uyğun gəlmir. Kod başqa Telegram hesabından və ya çatdan ola, artıq işlədilə və ya \
+         botun son yenidən başlamasından köhnə ola bilər. Burada /pair göndərin, sonra cihazda \
+         qoşulma əmrini bu çatın Gmail-i ilə yenidən işlədin.",
+        "В этот почтовый ящик пришёл запрос на подключение, но ни один открытый код этого чата \
+         ему не подходит. Код может быть из другого аккаунта Telegram или чата, уже \
+         использован или старше последнего перезапуска бота. Отправьте здесь /pair и снова \
+         запустите команду подключения на устройстве с Gmail этого чата.",
+    )
+}
 
 impl Bot {
     /// The reply with the newest pairing code went out as this message.
@@ -50,21 +78,45 @@ impl Bot {
             relay_url: self.relay_text(),
         };
         let encoded = code.encode();
-        let mail = self.mailbox.as_deref().unwrap_or("ADDRESS");
-        let mailbox = self
-            .mailbox
-            .as_deref()
-            .unwrap_or("the mailbox that this bot reads");
-        let text = format!(
+        let l = self.lang();
+        let mailbox = self.mailbox.as_deref().unwrap_or(ts!(
+            l,
+            "the Gmail address of this bot",
+            "bu botun Gmail ünvanı",
+            "адрес Gmail этого бота",
+        ));
+        let text = t!(
+            l,
             "Pairing code for one new device. It works once, for 10 minutes:\n\n{encoded}\n\n\
-             Tap Copy code. On the new device, as an administrator:\n\
-             1. Windows: tick the box on the last setup page, or run devicemesh-pair.ps1.\n\
-             macOS, Linux: sudo devicemesh-pair --alias NAME --mail {mail} --smtp HOST:PORT\n\
-             Paste the code when it asks.\n\
-             2. Mailbox: {mailbox}, with its app password.\n\
-             3. The script shows each step and says when the device mail went out.\n\n\
-             I read the mailbox about every 2 minutes. Then I send the device fingerprint: \
-             compare it with the one the script showed, then approve."
+             Tap Copy code. Then, on the new device:\n\
+             Windows: on the last page of the setup, keep \"Pair this device now\" ticked and \
+             click Finish.\n\
+             macOS, Linux: in Terminal, run sudo devicemesh-pair\n\
+             If macOS does not open the .pkg (\"Not Opened\"): press Done, then in System \
+             Settings > Privacy & Security press Open Anyway.\n\n\
+             Paste the code when it asks. It also asks for {mailbox} and its app password.\n\n\
+             The device shows up here in about 2 minutes. Compare its fingerprint with the one \
+             on the device, then approve it.",
+            "Bir yeni cihaz üçün qoşulma kodu. Bir dəfə, 10 dəqiqə işləyir:\n\n{encoded}\n\n\
+             Kodu kopyala düyməsinə basın. Sonra yeni cihazda:\n\
+             Windows: quraşdırmanın son səhifəsində \"Pair this device now\" işarəli qalsın və \
+             Finish-ə basın.\n\
+             macOS, Linux: Terminal-da sudo devicemesh-pair işlədin\n\
+             macOS .pkg-ni açmasa (\"Not Opened\"): Done-a basın, sonra System Settings > \
+             Privacy & Security-də Open Anyway-ə basın.\n\n\
+             Soruşanda kodu yapışdırın. O, həmçinin {mailbox} və onun tətbiq şifrəsini soruşacaq.\n\n\
+             Cihaz təxminən 2 dəqiqəyə burada görünəcək. Barmaq izini cihazdakı ilə müqayisə \
+             edin, sonra təsdiqləyin.",
+            "Код подключения одного нового устройства. Работает один раз, 10 минут:\n\n{encoded}\n\n\
+             Нажмите Копировать код. Затем на новом устройстве:\n\
+             Windows: на последней странице установки оставьте отмеченным \"Pair this device now\" \
+             и нажмите Finish.\n\
+             macOS, Linux: в Терминале выполните sudo devicemesh-pair\n\
+             Если macOS не открывает .pkg (\"Not Opened\"): нажмите Done, затем в System \
+             Settings > Privacy & Security нажмите Open Anyway.\n\n\
+             Вставьте код, когда он спросит. Также он спросит {mailbox} и пароль приложения.\n\n\
+             Примерно через 2 минуты устройство появится здесь. Сравните его отпечаток с тем, \
+             что на устройстве, и одобрите его.",
         );
         self.pairing.push(code);
         self.keys = Keys::Copy(encoded);
@@ -94,17 +146,26 @@ impl Bot {
         };
         let code_key = self.pairing.remove(i).controller_key;
         self.keys = Keys::App;
+        let l = self.lang();
         let Some(req) = checked else {
-            return Ok(Ok(
+            return Ok(Ok(ts!(
+                l,
                 "A pairing request came after its code expired. I read mail every 2 minutes. \
-                 Send /pair for a new code, then run the pair command on the device again."
-                    .into(),
-            ));
+                 Get a new code, then run the pair command on the device again.",
+                "Qoşulma sorğusu kodun vaxtı bitəndən sonra gəldi. Poçtu hər 2 dəqiqədən bir oxuyuram. \
+                 Yeni kod alın, sonra cihazda qoşulma əmrini yenidən işlədin.",
+                "Запрос на подключение пришёл после истечения кода. Я читаю почту каждые 2 минуты. \
+                 Получите новый код и снова запустите команду подключения на устройстве.",
+            )
+            .into()));
         };
+        let alias = shown(&req.alias);
         let refused = |why: String| {
-            Ok(Ok(format!(
-                "Pairing request from {} refused: {why}. Send /devices to see the known devices.",
-                shown(&req.alias)
+            Ok(Ok(t!(
+                l,
+                "Pairing request from {alias} refused: {why}. Send /devices to see the known devices.",
+                "{alias} cihazının qoşulma sorğusu rədd edildi: {why}. Məlum cihazlar üçün /devices göndərin.",
+                "Запрос на подключение от {alias} отклонён: {why}. Отправьте /devices, чтобы увидеть известные устройства.",
             )))
         };
         let print = match key_from_text(&req.device_public_key) {
@@ -122,13 +183,22 @@ impl Bot {
             self.controller_switched_to(req.device_id, &code_key, now_ms)?;
         }
         let id = req.device_id;
-        Ok(Ok(format!(
-            "Pairing request\nDevice: {} ({})\nDevice ID: {id}\nFingerprint: {print}\n\n\
-             Tap Open DeviceMesh. Compare the fingerprint with the one on the device screen, \
+        let (alias, os) = (shown(&req.alias), shown(&req.os));
+        let open = crate::open_app(self.live_page.is_some(), l);
+        Ok(Ok(t!(
+            l,
+            "Pairing request\nDevice: {alias} ({os})\nDevice ID: {id}\nFingerprint: {print}\n\n\
+             To check it, {open}. Compare the fingerprint with the one on the device screen, \
              then tap Approve, or Reject if they differ.\n\
              Without the app, send:\n/approve {id}\nor\n/revoke {id}",
-            shown(&req.alias),
-            shown(&req.os),
+            "Qoşulma sorğusu\nCihaz: {alias} ({os})\nDevice ID: {id}\nBarmaq izi: {print}\n\n\
+             Yoxlamaq üçün {open}. Barmaq izini cihazın ekranındakı ilə müqayisə edin, \
+             sonra Təsdiqlə, fərqlidirsə Rədd et düyməsinə basın.\n\
+             Tətbiqsiz bunu göndərin:\n/approve {id}\nvə ya\n/revoke {id}",
+            "Запрос на подключение\nУстройство: {alias} ({os})\nDevice ID: {id}\nОтпечаток: {print}\n\n\
+             Чтобы проверить, {open}. Сравните отпечаток с тем, что на экране устройства, \
+             затем нажмите Одобрить, или Отклонить, если они различаются.\n\
+             Без приложения отправьте:\n/approve {id}\nили\n/revoke {id}",
         )))
     }
 
@@ -147,7 +217,7 @@ impl Bot {
         let id = self.find(arg, |a| a == AuthState::Pending);
         match id.map(|id| self.approve(id, now_ms)).transpose()? {
             Some(Some(reply)) => Ok(reply),
-            _ => Ok(NO_PENDING.into()),
+            _ => Ok(no_pending(self.lang()).into()),
         }
     }
 
@@ -169,8 +239,19 @@ impl Bot {
             .approve(id, now_ms)
             .map_err(BotError::Usage)?;
         self.state.save(&self.paths)?;
-        let note = if self.on_mac(id) { MAC_SCREEN_NOTE } else { "" };
-        Ok(Some(format!("Approved {}.{note}", self.name(id))))
+        let l = self.lang();
+        let note = if self.on_mac(id) {
+            mac_screen_note(l)
+        } else {
+            ""
+        };
+        let name = self.name(id);
+        Ok(Some(t!(
+            l,
+            "Approved {name}.{note}",
+            "{name} təsdiqləndi.{note}",
+            "{name} одобрено.{note}",
+        )))
     }
 
     /// `/revoke`, two steps: a name gives the full Device ID to send; the full Device ID revokes.
@@ -181,10 +262,22 @@ impl Bot {
             return Ok(reply);
         }
         let found = self.state.registry.resolve(arg);
+        let l = self.lang();
         if found.is_empty() {
-            return Ok("No device matches. Send /devices to see them.".into());
+            return Ok(ts!(
+                l,
+                "No device matches. Send /devices to see them.",
+                "Uyğun cihaz yoxdur. Görmək üçün /devices göndərin.",
+                "Подходящих устройств нет. Отправьте /devices, чтобы увидеть их.",
+            )
+            .into());
         }
-        let mut text = String::from("To revoke, send the full Device ID:");
+        let mut text = String::from(ts!(
+            l,
+            "To revoke, send the full Device ID:",
+            "Ləğv etmək üçün tam Device ID göndərin:",
+            "Чтобы отозвать, отправьте полный Device ID:",
+        ));
         for id in found {
             text.push_str(&format!("\n/revoke {id}   {}", self.name(id)));
         }
@@ -202,10 +295,15 @@ impl Bot {
         })?;
         self.state.registry.revoke(id).map_err(BotError::Usage)?;
         self.state.save(&self.paths)?;
-        Ok(Some(format!(
-            "Revoked {}. Its events are now rejected. If the device is lost, \
+        let name = self.name(id);
+        Ok(Some(t!(
+            self.lang(),
+            "Revoked {name}. Its events are now rejected. If the device is lost, \
              also change the mailbox app password.",
-            self.name(id)
+            "{name} ləğv edildi. Onun hadisələri artıq rədd edilir. Cihaz itibsə, \
+             poçt qutusunun tətbiq şifrəsini də dəyişin.",
+            "{name} отозвано. Его события теперь отклоняются. Если устройство потеряно, \
+             смените также пароль приложения почтового ящика.",
         )))
     }
 }

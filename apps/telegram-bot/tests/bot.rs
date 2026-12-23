@@ -192,7 +192,10 @@ fn only_the_owner_in_the_private_chat_gets_an_answer() {
         .handle(&private(5, OWNER, "/help"), NOW)
         .unwrap()
         .unwrap();
-    assert_eq!((chat, text.as_str()), (OWNER, HELP));
+    assert_eq!(
+        (chat, text.as_str()),
+        (OWNER, help(false, devicemesh_bot::i18n::Lang::En).as_str())
+    );
 }
 
 #[test]
@@ -282,13 +285,22 @@ async fn telegram_error_text_never_contains_the_token() {
 #[test]
 fn command_menu_fits_the_bot_api_and_every_entry_is_handled() {
     assert!(PROFILE_NAME.chars().count() <= 64);
-    assert!(PROFILE_SHORT.chars().count() <= 120);
-    assert!(PROFILE_DESCRIPTION.chars().count() <= 512);
     let (paths, token) = setup();
     let mut bot = Bot::open(&paths).unwrap();
     bot.handle(&private(1, OWNER, &format!("/start {token}")), NOW)
         .unwrap();
-    for (i, (cmd, desc)) in COMMANDS.iter().enumerate() {
+    for lang in devicemesh_bot::i18n::Lang::ALL {
+        assert!(profile_short(lang).chars().count() <= 120, "{lang:?}");
+        assert!(profile_description(lang).chars().count() <= 512, "{lang:?}");
+        for (cmd, desc) in commands(lang) {
+            assert!((1..=256).contains(&desc.chars().count()), "{cmd}");
+            assert!(
+                help(false, lang).contains(&format!("/{cmd}")),
+                "/{cmd} missing in the help"
+            );
+        }
+    }
+    for (i, (cmd, desc)) in commands(devicemesh_bot::i18n::Lang::En).iter().enumerate() {
         assert!(
             (1..=32).contains(&cmd.len())
                 && cmd
@@ -297,13 +309,16 @@ fn command_menu_fits_the_bot_api_and_every_entry_is_handled() {
             "{cmd}"
         );
         assert!((1..=256).contains(&desc.chars().count()), "{cmd}");
-        assert!(HELP.contains(&format!("/{cmd}")), "/{cmd} missing in HELP");
+        assert!(
+            help(false, devicemesh_bot::i18n::Lang::En).contains(&format!("/{cmd}")),
+            "/{cmd} missing in the help"
+        );
         // A command that only falls through to HELP would answer with HELP itself.
         if *cmd != "help" {
             let reply = bot.handle(&private(10 + i as i64, OWNER, &format!("/{cmd}")), NOW);
             assert_ne!(
                 reply.unwrap().map(|(_, t)| t),
-                Some(HELP.to_string()),
+                Some(help(false, devicemesh_bot::i18n::Lang::En)),
                 "/{cmd}"
             );
         }
@@ -356,11 +371,15 @@ async fn fake_telegram(
 
 #[tokio::test(flavor = "current_thread")]
 async fn profile_sets_texts_owner_menu_and_photo() {
-    let (url, server) = fake_telegram(&[TRUE; 5]).await;
+    let (url, server) = fake_telegram(&[TRUE; 9]).await;
     let tg = Telegram::with_api(&url, "123:TOKEN").unwrap();
-    tg.set_profile(OWNER, true, b"\xFF\xD8fake-jpeg\xFF\xD9")
-        .await
-        .unwrap();
+    tg.set_profile(
+        OWNER,
+        Some(devicemesh_bot::i18n::Lang::En),
+        b"\xFF\xD8fake-jpeg\xFF\xD9",
+    )
+    .await
+    .unwrap();
     let seen = server.await.unwrap();
     let method = |r: &Vec<u8>| {
         let line = String::from_utf8_lossy(r)
@@ -386,19 +405,34 @@ async fn profile_sets_texts_owner_menu_and_photo() {
             "setMyName",
             "setMyShortDescription",
             "setMyDescription",
+            "setMyShortDescription",
+            "setMyDescription",
+            "setMyShortDescription",
+            "setMyDescription",
             "setMyCommands",
             "setMyProfilePhoto"
         ]
     );
     assert_eq!(json(&seen[0])["name"], "DeviceMesh");
-    let menu = json(&seen[3]);
+    // Azerbaijani and Russian texts for those languages; English for every other one.
+    assert_eq!(json(&seen[1])["language_code"], "az");
+    assert_eq!(json(&seen[4])["language_code"], "ru");
+    assert_eq!(json(&seen[6])["language_code"], "");
+    assert_eq!(
+        json(&seen[6])["description"],
+        profile_description(devicemesh_bot::i18n::Lang::En)
+    );
+    let menu = json(&seen[7]);
     assert_eq!(
         menu["scope"],
         serde_json::json!({ "type": "chat", "chat_id": OWNER })
     );
-    assert_eq!(menu["commands"].as_array().unwrap().len(), COMMANDS.len());
+    assert_eq!(
+        menu["commands"].as_array().unwrap().len(),
+        commands(devicemesh_bot::i18n::Lang::En).len()
+    );
     assert_eq!(menu["commands"][0]["command"], "menu");
-    let photo = String::from_utf8_lossy(&seen[4]);
+    let photo = String::from_utf8_lossy(&seen[8]);
     assert!(photo.contains("multipart/form-data; boundary=devicemesh-form-boundary-"));
     assert!(
         photo.contains(
@@ -406,19 +440,19 @@ async fn profile_sets_texts_owner_menu_and_photo() {
         )
     );
     assert!(photo.contains("filename=\"avatar.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n"));
-    assert!(seen[4].windows(9).any(|w| w == b"fake-jpeg"));
+    assert!(seen[8].windows(9).any(|w| w == b"fake-jpeg"));
 }
 
 /// ADR 0030: with a Mini App page the profile removes the owner's command list.
 #[tokio::test(flavor = "current_thread")]
 async fn profile_with_a_page_deletes_the_owner_command_list() {
-    let (url, server) = fake_telegram(&[TRUE; 5]).await;
+    let (url, server) = fake_telegram(&[TRUE; 9]).await;
     let tg = Telegram::with_api(&url, "123:TOKEN").unwrap();
-    tg.set_profile(OWNER, false, b"\xFF\xD8fake-jpeg\xFF\xD9")
+    tg.set_profile(OWNER, None, b"\xFF\xD8fake-jpeg\xFF\xD9")
         .await
         .unwrap();
     let seen = server.await.unwrap();
-    let r = String::from_utf8_lossy(&seen[3]);
+    let r = String::from_utf8_lossy(&seen[7]);
     assert!(r.contains("/deleteMyCommands "), "{r}");
     assert!(
         r.contains(&format!(
@@ -561,7 +595,11 @@ async fn a_menu_press_is_answered_and_its_message_edited_with_inline_buttons() {
         .await
         .unwrap();
     let keys = Keys::Inline(vec![vec![("Refresh".into(), "m".into())]]);
-    let markup = devicemesh_bot::telegram::markup(&keys, Some("https://example.com/app"));
+    let markup = devicemesh_bot::telegram::markup(
+        &keys,
+        Some("https://example.com/app"),
+        devicemesh_bot::i18n::Lang::En,
+    );
     tg.edit_message_text(OWNER, 7, "menu", markup.as_ref())
         .await
         .unwrap();

@@ -1,5 +1,6 @@
 use devicemesh_bot::backup;
 use devicemesh_bot::dial;
+use devicemesh_bot::i18n::Lang;
 use devicemesh_bot::live;
 use devicemesh_bot::mail::{self, MailOutcome};
 use devicemesh_bot::outbox::{self, Outbox};
@@ -56,13 +57,13 @@ fn now_ms() -> u64 {
 /// is never older than the last reply.
 fn buttons(config: &Config, bot: &Bot, keys: &Keys) -> Option<serde_json::Value> {
     if bot.live_page.is_some() {
-        return Some(telegram::live_markup(keys));
+        return Some(telegram::live_markup(keys, bot.lang()));
     }
     let url = config
         .miniapp_url
         .as_deref()
         .map(|base| bot.app_url(base, now_ms()));
-    telegram::markup(keys, url.as_deref())
+    telegram::markup(keys, url.as_deref(), bot.lang())
 }
 
 /// The owner's chat menu button and command list (ADR 0030): with a Mini App page the chat
@@ -81,7 +82,7 @@ async fn set_menu(tg: &Telegram, config: &Config, bot: &Bot, owner: i64) {
         Err(e) => devicemesh_store::log_line!("{e}; the bot name is not changed"),
     }
     let r = if commands {
-        tg.set_commands(owner).await
+        tg.set_commands(owner, bot.lang()).await
     } else {
         tg.delete_commands(owner).await
     };
@@ -297,7 +298,7 @@ async fn answer_live(
             }
             // The grant went out: the page streams the screen with this token (ADR 0031).
             let token = match (screen, t.screen.as_ref()) {
-                (Some(id), Some(web)) => Some(web.begin(id, bot.on_mac(id))?),
+                (Some(id), Some(web)) => Some(web.begin(id, bot.on_mac(id), bot.lang())?),
                 _ => None,
             };
             (
@@ -307,6 +308,7 @@ async fn answer_live(
         }
     };
     let _ = call.answer.send((status, body.to_string()));
+    lang_menu(tg, config, &mut t.bot).await;
     Ok(())
 }
 
@@ -450,6 +452,7 @@ fn apply_mail(
     };
     let mut applied = 0;
     let mut notes = Vec::new();
+    let mut unmatched = false;
     let mut new_labels = mail::Labels::new();
     let keys = t.secret.controller_keys()?;
     let keys: Vec<_> = keys.iter().collect();
@@ -477,7 +480,12 @@ fn apply_mail(
             }
             MailOutcome::Event(Outcome::Security { device, reason }) => {
                 notes.push((
-                    format!("Security note: device {device}: {reason}"),
+                    devicemesh_bot::t!(
+                        bot.lang(),
+                        "Security note: device {device}: {reason}",
+                        "Təhlükəsizlik qeydi: cihaz {device}: {reason}",
+                        "Замечание о безопасности: устройство {device}: {reason}",
+                    ),
                     Keys::App,
                 ));
             }
@@ -487,7 +495,15 @@ fn apply_mail(
             MailOutcome::Pair(env) => match bot.accept_pair(&env, now_ms())? {
                 Ok(ask) => notes.push((ask, bot.take_keys())),
                 Err(r) => {
-                    devicemesh_store::log_line!("Mail UID {uid}: pairing request rejected: {r}")
+                    devicemesh_store::log_line!("Mail UID {uid}: pairing request rejected: {r}");
+                    // Once per read, so a device that sends again does not fill the chat.
+                    if !unmatched {
+                        unmatched = true;
+                        notes.push((
+                            devicemesh_bot::unmatched_pair(bot.lang()).to_owned(),
+                            Keys::App,
+                        ));
+                    }
                 }
             },
             MailOutcome::Event(Outcome::Duplicate | Outcome::Held) => {}
@@ -642,7 +658,7 @@ async fn self_update_step(
     {
         upd.checked = Some(now);
         if let Some(outcome) = selfupdate::take_new_result(&paths.dir, work) {
-            let note = selfupdate::note(&outcome);
+            let note = selfupdate::note(&outcome, bot.lang());
             devicemesh_store::log_line!("{note}");
             if let Some(chat) = bot.owner_user {
                 outbox.push(chat, note, Keys::App);
@@ -692,13 +708,24 @@ async fn self_update_step(
     };
     if upd.busy_since.is_some() {
         if asked && let Some(chat) = bot.owner_user {
-            outbox.push(chat, "A bot update is already running.".into(), Keys::App);
+            let note = devicemesh_bot::ts!(
+                bot.lang(),
+                "A bot update is already running.",
+                "Botun yenilənməsi artıq gedir.",
+                "Обновление бота уже идёт.",
+            );
+            outbox.push(chat, note.into(), Keys::App);
         }
         return Ok(());
     }
     upd.tried = Some(v);
     upd.busy_since = Some(now);
-    let note = format!("Updating the bot to {v}.");
+    let note = devicemesh_bot::t!(
+        bot.lang(),
+        "Updating the bot to {v}.",
+        "Bot {v} versiyasına yenilənir.",
+        "Бот обновляется до {v}.",
+    );
     devicemesh_store::log_line!("{note}");
     if let Some(chat) = bot.owner_user {
         outbox.push(chat, note, Keys::App);
@@ -753,11 +780,13 @@ fn dial_finished(
         finish_controller_key_in_run(paths, bot, now_ms())?;
         drop_old_controller(bot, controllers);
         devicemesh_store::log_line!("Controller key change finished: the old key is deleted.");
-        outbox.push(
-            d.chat_id,
-            "Every device has the new controller key. I deleted the old key.".into(),
-            Keys::App,
+        let note = devicemesh_bot::ts!(
+            bot.lang(),
+            "Every device has the new controller key. I deleted the old key.",
+            "Bütün cihazlarda yeni idarəçi açarı var. Köhnə açarı sildim.",
+            "У всех устройств новый ключ контроллера. Старый ключ я удалил.",
         );
+        outbox.push(d.chat_id, note.into(), Keys::App);
     }
     Ok(())
 }
@@ -805,21 +834,36 @@ async fn handle_update(
         // Tell the old owner, so a leaked link cannot take the bot without a sign (audit L6).
         // A private chat ID is the user ID (ADR 0009).
         if let Some(old) = owner {
-            t.outbox.push(
-                old,
+            let note = devicemesh_bot::ts!(
+                bot.lang(),
                 "This Telegram account no longer controls this DeviceMesh bot: \
                  another account opened a /start link. If you did not make that link, \
-                 run `rebind-owner` on the controller host."
-                    .into(),
-                Keys::Inline(Vec::new()),
+                 run `rebind-owner` on the controller host.",
+                "Bu Telegram hesabı artıq bu DeviceMesh botunu idarə etmir: başqa hesab \
+                 /start linkini açdı. Həmin linki siz yaratmamısınızsa, idarəçi serverdə \
+                 `rebind-owner` işlədin.",
+                "Этот аккаунт Telegram больше не управляет этим ботом DeviceMesh: другой \
+                 аккаунт открыл ссылку /start. Если вы её не создавали, выполните \
+                 `rebind-owner` на сервере контроллера.",
             );
+            t.outbox.push(old, note.into(), Keys::Inline(Vec::new()));
         }
     }
     let keys = t.bot.take_keys();
     if let Some(reply) = reply {
         queue_reply(tg, config, &mut t.bot, &mut t.outbox, reply, keys).await;
     }
+    lang_menu(tg, config, &mut t.bot).await;
     Ok(())
+}
+
+/// The owner picked another language: the chat's command list follows it.
+async fn lang_menu(tg: &Telegram, config: &Config, bot: &mut Bot) {
+    if std::mem::take(&mut bot.lang_changed)
+        && let Some(owner) = bot.owner_user
+    {
+        set_menu(tg, config, bot, owner).await;
+    }
 }
 
 /// Who answers a Telegram update.
@@ -869,7 +913,14 @@ const STRANGER_EVERY_MS: u64 = 10 * 60 * 1000;
 
 /// Tell an account without a setup how to set one up, with a button that opens the page. Once
 /// in a while only, so the bot cannot be used to flood a chat.
-async fn welcome(tg: &Telegram, config: &Config, tenants: &[Tenant], s: &mut Strangers, user: i64) {
+async fn welcome(
+    tg: &Telegram,
+    config: &Config,
+    tenants: &[Tenant],
+    s: &mut Strangers,
+    user: i64,
+    l: Lang,
+) {
     let Some(page) = tenants[0].bot.live_page.as_deref() else {
         return;
     };
@@ -886,9 +937,9 @@ async fn welcome(tg: &Telegram, config: &Config, tenants: &[Tenant], s: &mut Str
     }
     s.told.insert(user, now);
     let (text, markup) = if guests(tenants) < config.max_users as usize {
-        (signup::WELCOME, Some(telegram::setup_markup(page)))
+        (signup::welcome(l), Some(telegram::setup_markup(page, l)))
     } else {
-        (signup::FULL, None)
+        (signup::full(l), None)
     };
     if markup.is_some()
         && let Err(e) = tg
@@ -924,7 +975,7 @@ async fn leave(
     if text == Some("/leave") {
         t.outbox.push(
             user,
-            signup::LEAVE_ASK.into(),
+            signup::leave_ask(t.bot.lang()).into(),
             Keys::Commands(vec![signup::LEAVE_YES.into()]),
         );
         return Ok(true);
@@ -938,10 +989,11 @@ async fn leave(
             ep.close().await;
         }
     });
+    let l = t.bot.lang();
     tenant_remove(paths, user)?;
     devicemesh_store::log_line!("Telegram user ID {user} deleted their setup.");
     let markup = serde_json::json!({ "remove_keyboard": true });
-    if let Err(e) = outbox::deliver(tg, user, signup::LEFT, Some(markup)).await {
+    if let Err(e) = outbox::deliver(tg, user, signup::left(l), Some(markup)).await {
         devicemesh_store::log_line!("{e}; the note on the deleted setup is not sent");
     }
     if let Err(e) = tg.delete_commands(user).await {
@@ -954,6 +1006,8 @@ async fn leave(
 struct Checked {
     user: i64,
     form: signup::Form,
+    /// The page's language: the new setup's chat starts in it.
+    lang: Lang,
     answer: tokio::sync::oneshot::Sender<(u16, String)>,
     result: Result<(), mail::MailError>,
 }
@@ -980,21 +1034,32 @@ fn setup_refused(
     tenants: &[Tenant],
     user: i64,
     mail: &str,
+    l: Lang,
 ) -> Option<&'static str> {
     if tenants
         .iter()
         .any(|t| !t.gone && t.bot.owner_user == Some(user))
     {
-        return Some("this Telegram account already has a setup on this bot");
+        return Some(devicemesh_bot::ts!(
+            l,
+            "this Telegram account already has a setup on this bot",
+            "bu Telegram hesabının bu botda artıq quraşdırması var",
+            "у этого аккаунта Telegram уже есть настройка в этом боте",
+        ));
     }
     if guests(tenants) >= config.max_users as usize {
-        return Some(signup::FULL);
+        return Some(signup::full(l));
     }
     if tenants
         .iter()
         .any(|t| !t.gone && t.config.mail_address.eq_ignore_ascii_case(mail))
     {
-        return Some("this mailbox already has a setup on this bot");
+        return Some(devicemesh_bot::ts!(
+            l,
+            "this mailbox already has a setup on this bot",
+            "bu poçt qutusunun bu botda artıq quraşdırması var",
+            "у этого почтового ящика уже есть настройка в этом боте",
+        ));
     }
     None
 }
@@ -1009,20 +1074,27 @@ fn stranger_call(
     call: live::Call,
 ) {
     let room = guests(tenants) < config.max_users as usize;
-    match signup::parse(&call.action) {
+    let l = call.lang;
+    match signup::parse(&call.action, l) {
         PageCall::Look => page_answer(
             call.answer,
             200,
             serde_json::json!({ "ok": true, "setup": { "open": room } }),
         ),
-        PageCall::Other => page_error(call.answer, 403, signup::SET_UP_FIRST),
+        PageCall::Other => page_error(call.answer, 403, signup::set_up_first(l)),
         PageCall::Bad(why) => page_error(call.answer, 400, why),
         PageCall::Setup(form) => {
-            if let Some(why) = setup_refused(config, tenants, call.user, &form.mail) {
+            if let Some(why) = setup_refused(config, tenants, call.user, &form.mail, l) {
                 return page_error(call.answer, 409, why);
             }
             if !s.checking.insert(call.user) {
-                return page_error(call.answer, 409, "the mailbox check is under way");
+                let why = devicemesh_bot::ts!(
+                    l,
+                    "the mailbox check is under way",
+                    "poçt qutusu yoxlanılır",
+                    "почтовый ящик проверяется",
+                );
+                return page_error(call.answer, 409, why);
             }
             let (user, answer, tx) = (call.user, call.answer, checked.clone());
             tokio::spawn(async move {
@@ -1030,6 +1102,7 @@ fn stranger_call(
                 let _ = tx.send(Checked {
                     user,
                     form,
+                    lang: l,
                     answer,
                     result,
                 });
@@ -1052,13 +1125,15 @@ async fn finish_setup(
     s.checking.remove(&c.user);
     if let Err(e) = c.result {
         devicemesh_store::log_line!("Setup of Telegram user ID {}: mailbox refused: {e}", c.user);
-        return page_error(
-            c.answer,
-            400,
-            &format!("The mailbox did not accept this address and app password: {e}"),
+        let why = devicemesh_bot::t!(
+            c.lang,
+            "The mailbox did not accept this address and app password: {e}",
+            "Poçt qutusu bu ünvanı və tətbiq şifrəsini qəbul etmədi: {e}",
+            "Почтовый ящик не принял этот адрес и пароль приложения: {e}",
         );
+        return page_error(c.answer, 400, &why);
     }
-    if let Some(why) = setup_refused(host.config, tenants, c.user, &c.form.mail) {
+    if let Some(why) = setup_refused(host.config, tenants, c.user, &c.form.mail, c.lang) {
         return page_error(c.answer, 409, why);
     }
     let made = tenant_init(
@@ -1081,22 +1156,31 @@ async fn finish_setup(
         Err(e) => {
             devicemesh_store::log_line!("Setup of Telegram user ID {} failed: {e}", c.user);
             let _ = tenant_remove(paths, c.user);
-            return page_error(c.answer, 500, "the setup could not be saved; try again");
+            let why = devicemesh_bot::ts!(
+                c.lang,
+                "the setup could not be saved; try again",
+                "quraşdırma saxlanmadı; yenidən cəhd edin",
+                "настройку не удалось сохранить; попробуйте ещё раз",
+            );
+            return page_error(c.answer, 500, why);
         }
     };
     devicemesh_store::log_line!("Telegram user ID {} set up their own DeviceMesh.", c.user);
     if let Some(screen) = &t.screen {
         users.insert(c.user, screen.clone());
     }
+    if let Err(e) = t.bot.set_lang(c.lang, true) {
+        devicemesh_store::log_line!("{e}; the language of the new setup is not kept");
+    }
     set_menu(tg, host.config, &t.bot, c.user).await;
     t.outbox
-        .push(c.user, signup::ready(&c.form.mail), Keys::App);
+        .push(c.user, signup::ready(&c.form.mail, c.lang), Keys::App);
     let snapshot = t.bot.app_snapshot(now_ms());
     tenants.push(t);
     page_answer(
         c.answer,
         200,
-        serde_json::json!({ "ok": true, "text": "Your DeviceMesh is ready.", "s": snapshot }),
+        serde_json::json!({ "ok": true, "text": signup::ready_short(c.lang), "s": snapshot }),
     );
 }
 
@@ -1152,6 +1236,11 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
     while let Err(e) = tg.delete_webhook().await {
         devicemesh_store::log_line!("{e}; retry in {backoff} s");
         back_off(&mut backoff, 60).await;
+    }
+    match tg.ensure_descriptions().await {
+        Ok(true) => devicemesh_store::log_line!("bot descriptions updated"),
+        Ok(false) => {}
+        Err(e) => devicemesh_store::log_line!("{e}; the bot descriptions are not changed"),
     }
     let page = live_page(&config, &secret);
     let (mail_tx, mut mail_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -1368,7 +1457,7 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
                         .sender()
                         .filter(|u| owner.is_some() && Some(*u) != tenants[0].bot.owner_user)
                     {
-                        welcome(&tg, &config, &tenants, &mut strangers, user).await;
+                        welcome(&tg, &config, &tenants, &mut strangers, user, update.lang()).await;
                     }
                 }
                 Route::Tenant(i) => {
@@ -1380,7 +1469,7 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
                 }
                 Route::Stranger(user) => {
                     tenants[0].bot.pass(update.update_id)?;
-                    welcome(&tg, &config, &tenants, &mut strangers, user).await;
+                    welcome(&tg, &config, &tenants, &mut strangers, user, update.lang()).await;
                 }
             }
         }
@@ -1549,13 +1638,14 @@ fn restore_cmd(paths: &Paths, mut args: Vec<String>) -> Result<(), Box<dyn std::
 /// `profile`: the bot's name, descriptions, owner command menu and photo in Telegram.
 async fn profile_cmd(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
     let (secret, config) = load(paths)?;
-    let owner = Bot::open(paths)?
+    let bot = Bot::open(paths)?;
+    let owner = bot
         .owner_user
         .ok_or("No owner bound yet. Open the start link from `init` first.")?;
     Telegram::new(&secret.bot_token)?
         .set_profile(
             owner,
-            config.miniapp_url.is_none(),
+            config.miniapp_url.is_none().then(|| bot.lang()),
             include_bytes!("../../../assets/brand/bot-avatar.jpg"),
         )
         .await?;

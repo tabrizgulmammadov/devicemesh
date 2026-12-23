@@ -238,7 +238,11 @@ fn with_a_page_start_and_other_text_show_only_the_app_button() {
     t.bot.app = true;
     t.approved("OFFICE-PC");
     for text in ["/start", "hello", "/nosuchcommand"] {
-        assert_eq!(t.say(text), APP_ONLY, "{text}");
+        assert_eq!(
+            t.say(text),
+            app_only(false, devicemesh_bot::i18n::Lang::En),
+            "{text}"
+        );
         assert_eq!(t.bot.take_keys(), Keys::App, "{text}");
     }
     assert!(t.say("/help").starts_with("DeviceMesh bot."));
@@ -524,7 +528,7 @@ fn the_device_page_shows_the_display_from_hello_and_refresh_redraws_it() {
     let page = t.tap(Tap::Device(id));
     assert!(
         page.text
-            .contains("Display: not reported yet. Tap Refresh; older agents do not report it."),
+            .contains("Display: not reported yet. Tap Refresh."),
         "{}",
         page.text
     );
@@ -596,7 +600,7 @@ fn the_device_page_shows_the_display_from_hello_and_refresh_redraws_it() {
         "{:?}",
         home.keys
     );
-    assert!(t.say("/devices").ends_with("authorized  screen"));
+    assert!(t.say("/devices").ends_with("approved  screen"));
 }
 
 #[test]

@@ -2,10 +2,13 @@
 //! action works by taps without the Mini App, a public endpoint or a typed Device ID.
 //! A button press is a `callback_query`; its data is untrusted and parsed strictly.
 
-use crate::pairing::NO_PENDING;
+use crate::i18n::Lang;
+use crate::pairing::no_pending;
 use crate::registry::{AuthState, DeviceRecord};
 use crate::telegram::CallbackQuery;
-use crate::text::{alias, op_name, shown};
+use crate::text::{
+    ago, alias, display_summary, op_label, outcome_label, remote_desktop_line, screen_marker, shown,
+};
 use crate::{Bot, BotError, CONFIRM_TTL_MS, Keys};
 use devicemesh_protocol::{DeviceId, Op, VerifyingKey, fingerprint, key_from_text, key_to_text};
 use devicemesh_release::Version;
@@ -46,6 +49,8 @@ pub enum Tap {
     /// Update the bot itself to this release (ADR 0024, bot self-update). The button carries the
     /// version, so a press runs exactly what the button showed.
     BotUpdate(Version),
+    /// The chat and page language (`/lang`).
+    Lang(Lang),
 }
 
 const READS: [(&str, Op, bool); 5] = [
@@ -95,6 +100,7 @@ impl Tap {
             Self::ViewerYes(key) => format!("vy:{}", key_to_text(&key)),
             Self::ViewerNo => "vn".into(),
             Self::BotUpdate(v) => format!("b:{v}"),
+            Self::Lang(l) => format!("l:{}", l.code()),
         }
     }
 
@@ -122,6 +128,7 @@ impl Tap {
             }
             ("vn", None, None) => Self::ViewerNo,
             ("b", Some(v), None) => Self::BotUpdate(Version::parse(v)?),
+            ("l", Some(l), None) => Self::Lang(Lang::parse(l)?),
             ("d", Some(id), None) => Self::Device(device(id)?),
             ("f", Some(id), None) => Self::Refresh(device(id)?),
             ("r", Some(code), Some(id)) => {
@@ -167,38 +174,51 @@ fn button(text: &str, tap: Tap) -> (String, String) {
     (text.into(), tap.data())
 }
 
-/// "5 min ago". 0 is "never".
-pub(crate) fn ago(now_ms: u64, at: u64) -> String {
-    if at == 0 {
-        return "never".into();
-    }
-    let s = now_ms.saturating_sub(at) / 1000;
-    match s {
-        0..60 => "just now".into(),
-        60..3600 => format!("{} min ago", s / 60),
-        3600..86_400 => format!("{} h ago", s / 3600),
-        _ => format!("{} days ago", s / 86_400),
-    }
-}
-
-fn state_line(d: &DeviceRecord, now_ms: u64) -> String {
+fn state_line(d: &DeviceRecord, now_ms: u64, l: Lang) -> String {
     match d.auth {
         AuthState::Authorized => {
             let screen = d
                 .display
                 .as_ref()
-                .and_then(|s| s.info.marker())
+                .and_then(|s| screen_marker(&s.info, l))
                 .map(|m| format!(" · {m}"))
                 .unwrap_or_default();
-            format!("seen {}{screen}", ago(now_ms, d.last_seen_at))
+            let seen = ago(now_ms, d.last_seen_at, l);
+            t!(
+                l,
+                "seen {seen}{screen}",
+                "görüldü {seen}{screen}",
+                "был {seen}{screen}"
+            )
         }
-        AuthState::Pending => "waiting for approval".into(),
-        AuthState::Revoked => "revoked".into(),
+        AuthState::Pending => auth_word(d.auth, l).into(),
+        AuthState::Revoked => auth_word(d.auth, l).into(),
+    }
+}
+
+/// The device state in a text.
+pub(crate) fn auth_word(auth: AuthState, l: Lang) -> &'static str {
+    match auth {
+        AuthState::Authorized => ts!(l, "approved", "təsdiqlənib", "одобрено"),
+        AuthState::Pending => ts!(
+            l,
+            "waiting for approval",
+            "təsdiq gözləyir",
+            "ждёт одобрения"
+        ),
+        AuthState::Revoked => ts!(l, "revoked", "ləğv edilib", "отозвано"),
     }
 }
 
 /// The notice for a button this bot no longer offers.
-const OLDER_MENU: &str = "This button is from an older menu.";
+fn older_menu(l: Lang) -> &'static str {
+    ts!(
+        l,
+        "This button is from an older menu.",
+        "Bu düymə köhnə menyudandır.",
+        "Эта кнопка из старого меню.",
+    )
+}
 
 /// What one press gives: a new chat message, a short notice on the press, and the menu's new
 /// page. Each is optional.
@@ -224,7 +244,14 @@ impl Press {
 }
 
 /// The reply when a confirmed step no longer fits the device's state.
-const NOT_NOW: &str = "This step does not fit the device now.";
+fn not_now(l: Lang) -> &'static str {
+    ts!(
+        l,
+        "This step does not fit the device now.",
+        "Bu addım indi cihaza uyğun deyil.",
+        "Этот шаг сейчас не подходит устройству.",
+    )
+}
 
 fn allowed(act: Act, auth: AuthState) -> bool {
     match act {
@@ -242,35 +269,64 @@ impl Bot {
             .iter()
             .filter(|d| d.auth == AuthState::Pending)
             .count();
+        let l = self.lang();
         let mut text = match devices.len() {
-            0 => "No devices yet. Tap Pair a device.".to_string(),
-            n => format!("DeviceMesh: {n} devices, {pending} waiting for approval. Tap a device."),
+            0 => ts!(
+                l,
+                "No devices yet. Tap Pair a device.",
+                "Hələ cihaz yoxdur. Cihaz qoş düyməsinə basın.",
+                "Устройств пока нет. Нажмите Подключить устройство.",
+            )
+            .to_string(),
+            n => t!(
+                l,
+                "DeviceMesh: {n} devices, {pending} waiting for approval. Tap a device.",
+                "DeviceMesh: {n} cihaz, {pending} təsdiq gözləyir. Cihaza basın.",
+                "DeviceMesh: устройств {n}, ждут одобрения {pending}. Нажмите на устройство.",
+            ),
         };
         if devices.len() > MAX_DEVICE_BUTTONS {
-            text.push_str(&format!(
-                "\nThe first {MAX_DEVICE_BUTTONS} are shown; /devices lists all."
+            text.push_str(&t!(
+                l,
+                "\nThe first {MAX_DEVICE_BUTTONS} are shown; /devices lists all.",
+                "\nİlk {MAX_DEVICE_BUTTONS} göstərilir; hamısı üçün /devices.",
+                "\nПоказаны первые {MAX_DEVICE_BUTTONS}; все — в /devices.",
             ));
         }
         let mut rows: Rows = devices
             .iter()
             .take(MAX_DEVICE_BUTTONS)
             .map(|d| {
-                let label = format!("{} · {}", alias(d), state_line(d, now_ms));
+                let label = format!("{} · {}", alias(d), state_line(d, now_ms, l));
                 vec![button(&label, Tap::Device(d.device_id))]
             })
             .collect();
-        rows.push(vec![button("Pair a device", Tap::Pair)]);
+        rows.push(vec![button(
+            ts!(l, "Pair a device", "Cihaz qoş", "Подключить устройство"),
+            Tap::Pair,
+        )]);
         if let Some(v) = self.bot_update_offer() {
-            text.push_str(&format!(
-                "\nThe bot runs {}; release {v} is out.",
-                crate::selfupdate::BOT_VERSION
+            let running = crate::selfupdate::BOT_VERSION;
+            text.push_str(&t!(
+                l,
+                "\nThe bot runs {running}; release {v} is out.",
+                "\nBot {running} versiyasındadır; {v} buraxılışı çıxıb.",
+                "\nБот работает на {running}; вышел выпуск {v}.",
             ));
             rows.push(vec![button(
-                &format!("Update the bot to {v}"),
+                &t!(
+                    l,
+                    "Update the bot to {v}",
+                    "Botu {v} versiyasına yenilə",
+                    "Обновить бота до {v}"
+                ),
                 Tap::BotUpdate(v),
             )]);
         }
-        rows.push(vec![button("Refresh", Tap::Home)]);
+        rows.push(vec![button(
+            ts!(l, "Refresh", "Yenilə", "Обновить"),
+            Tap::Home,
+        )]);
         (text, Keys::Inline(rows))
     }
 
@@ -281,10 +337,16 @@ impl Bot {
         head: Option<String>,
         now_ms: u64,
     ) -> (String, Keys) {
+        let l = self.lang();
         let Some(d) = self.state.registry.get(id) else {
             let (text, keys) = self.menu_home(now_ms);
             return (
-                format!("This device is no longer in the list.\n\n{text}"),
+                t!(
+                    l,
+                    "This device is no longer in the list.\n\n{text}",
+                    "Bu cihaz artıq siyahıda yoxdur.\n\n{text}",
+                    "Этого устройства больше нет в списке.\n\n{text}",
+                ),
                 keys,
             );
         };
@@ -292,72 +354,124 @@ impl Bot {
             f.as_ref().map_or("?".into(), |f| shown(&f.value))
         };
         let mut text = head.map(|h| format!("{h}\n\n")).unwrap_or_default();
-        text.push_str(&format!(
-            "{}\nOS: {} {}\nAgent: {}\nState: {}\nLast seen: {}",
+        let (name, os, os_version, agent) = (
             alias(d),
             field(&d.os),
             field(&d.os_version),
             field(&d.agent_version),
-            match d.auth {
-                AuthState::Authorized => "approved",
-                AuthState::Pending => "waiting for approval",
-                AuthState::Revoked => "revoked",
-            },
-            ago(now_ms, d.last_seen_at),
+        );
+        let (state, seen) = (auth_word(d.auth, l), ago(now_ms, d.last_seen_at, l));
+        // The version already names the system ("Windows 11 Pro", "macOS 27.0.1").
+        let os = if os_version == "?" || os_version.is_empty() {
+            os
+        } else {
+            os_version
+        };
+        text.push_str(&t!(
+            l,
+            "{name}\nOS: {os}\nAgent: {agent}\nState: {state}\nLast seen: {seen}",
+            "{name}\nƏS: {os}\nAgent: {agent}\nVəziyyət: {state}\nSon görülmə: {seen}",
+            "{name}\nОС: {os}\nАгент: {agent}\nСостояние: {state}\nПоследний раз: {seen}",
         ));
-        if let Some(l) = self.last.get(&id) {
-            text.push_str(&format!(
-                "\nLast command: {} {}, {}",
-                op_name(l.op),
-                l.outcome,
-                ago(now_ms, l.at)
+        if let Some(last) = self.last.get(&id) {
+            let (op, outcome, at) = (
+                op_label(last.op, l),
+                outcome_label(last.outcome, l),
+                ago(now_ms, last.at, l),
+            );
+            text.push_str(&t!(
+                l,
+                "\nLast command: {op}: {outcome}, {at}",
+                "\nSon əmr: {op}: {outcome}, {at}",
+                "\nПоследняя команда: {op}: {outcome}, {at}",
             ));
         }
         if d.auth == AuthState::Authorized {
             text.push_str(&match &d.display {
-                Some(s) => format!(
-                    "\nDisplay: {}, seen {}\n{}",
-                    s.info.summary(),
-                    ago(now_ms, s.at),
-                    s.info.remote_desktop_line()
-                ),
-                None => "\nDisplay: not reported yet. Tap Refresh; older agents do not report it."
-                    .into(),
+                Some(s) => {
+                    let (summary, at, desk) = (
+                        display_summary(&s.info, l),
+                        ago(now_ms, s.at, l),
+                        remote_desktop_line(&s.info, l),
+                    );
+                    t!(
+                        l,
+                        "\nDisplay: {summary}, seen {at}\n{desk}",
+                        "\nEkran: {summary}, görüldü {at}\n{desk}",
+                        "\nЭкран: {summary}, данные {at}\n{desk}",
+                    )
+                }
+                None => ts!(
+                    l,
+                    "\nDisplay: not reported yet. Tap Refresh.",
+                    "\nEkran: hələ bildirilməyib. Yenilə düyməsinə basın.",
+                    "\nЭкран: пока не сообщён. Нажмите Обновить.",
+                )
+                .into(),
             });
         }
         text.push_str(&format!("\nDevice ID: {id}"));
         if d.auth == AuthState::Pending {
             let fp = key_from_text(&d.public_key).map_or_else(|_| "?".into(), |k| fingerprint(&k));
-            text.push_str(&format!("\nFingerprint: {fp}"));
+            text.push_str(&t!(
+                l,
+                "\nFingerprint: {fp}",
+                "\nBarmaq izi: {fp}",
+                "\nОтпечаток: {fp}"
+            ));
         }
         let read = |label, op, probe| button(label, Tap::Read(op, probe, id));
         let ask = |label, act| button(label, Tap::Ask(act, id));
         let mut rows: Rows = match d.auth {
             AuthState::Authorized => vec![
                 vec![
-                    read("Status", Op::Status, false),
-                    read("Uptime", Op::Uptime, false),
+                    read(ts!(l, "Status", "Vəziyyət", "Состояние"), Op::Status, false),
+                    read(
+                        ts!(l, "Uptime", "İşləmə müddəti", "Время работы"),
+                        Op::Uptime,
+                        false,
+                    ),
                 ],
                 vec![
-                    read("Net diag", Op::NetDiag, false),
-                    read("Public IP", Op::PublicIp, false),
+                    read(ts!(l, "Network", "Şəbəkə", "Сеть"), Op::NetDiag, false),
+                    read(
+                        ts!(l, "Public IP", "Açıq IP", "Публичный IP"),
+                        Op::PublicIp,
+                        false,
+                    ),
                 ],
                 vec![
-                    read("Connection test", Op::Uptime, true),
-                    button("Remote desktop", Tap::Desktop(id)),
+                    read(
+                        ts!(l, "Connection test", "Bağlantı testi", "Проверка связи"),
+                        Op::Uptime,
+                        true,
+                    ),
+                    button(
+                        ts!(l, "Remote desktop", "Uzaq masaüstü", "Удалённый стол"),
+                        Tap::Desktop(id),
+                    ),
                 ],
                 vec![
-                    ask("Restart", Act::Power(Op::Restart)),
-                    ask("Shut down", Act::Power(Op::Shutdown)),
+                    ask(
+                        ts!(l, "Restart", "Yenidən başlat", "Перезагрузить"),
+                        Act::Power(Op::Restart),
+                    ),
+                    ask(
+                        ts!(l, "Shut down", "Söndür", "Выключить"),
+                        Act::Power(Op::Shutdown),
+                    ),
                 ],
                 vec![
-                    ask("New key", Act::Power(Op::RotateKey)),
-                    ask("Revoke", Act::Revoke),
+                    ask(
+                        ts!(l, "New key", "Yeni açar", "Новый ключ"),
+                        Act::Power(Op::RotateKey),
+                    ),
+                    ask(ts!(l, "Revoke", "Ləğv et", "Отозвать"), Act::Revoke),
                 ],
             ],
             AuthState::Pending => vec![vec![
-                ask("Approve", Act::Approve),
-                ask("Reject", Act::Revoke),
+                ask(ts!(l, "Approve", "Təsdiqlə", "Одобрить"), Act::Approve),
+                ask(ts!(l, "Reject", "Rədd et", "Отклонить"), Act::Revoke),
             ]],
             AuthState::Revoked => Vec::new(),
         };
@@ -365,13 +479,24 @@ impl Bot {
             && let Some(v) = self.update_offer(d)
         {
             rows.push(vec![button(
-                &format!("Update to {v}"),
+                &t!(
+                    l,
+                    "Update to {v}",
+                    "{v} versiyasına yenilə",
+                    "Обновить до {v}"
+                ),
                 Tap::Ask(Act::Power(Op::Update(v)), id),
             )]);
         }
-        let mut last = vec![button("« All devices", Tap::Home)];
+        let mut last = vec![button(
+            ts!(l, "« All devices", "« Bütün cihazlar", "« Все устройства"),
+            Tap::Home,
+        )];
         if d.auth == AuthState::Authorized {
-            last.insert(0, button("Refresh", Tap::Refresh(id)));
+            last.insert(
+                0,
+                button(ts!(l, "Refresh", "Yenilə", "Обновить"), Tap::Refresh(id)),
+            );
         }
         rows.push(last);
         (text, Keys::Inline(rows))
@@ -392,17 +517,29 @@ impl Bot {
     /// The question before a step that needs a second tap.
     fn menu_confirm(&self, act: Act, id: DeviceId) -> (String, Keys) {
         let name = self.name(id);
+        let l = self.lang();
         let (text, yes) = match act {
             Act::Power(op) => (
                 format!(
-                    "{}This question works for 2 minutes.",
-                    self.power_question(op, id)
+                    "{}{}",
+                    self.power_question(op, id),
+                    ts!(
+                        l,
+                        "This question works for 2 minutes.",
+                        "Bu sual 2 dəqiqə qüvvədədir.",
+                        "Этот вопрос действует 2 минуты.",
+                    )
                 ),
                 match op {
-                    Op::Shutdown => "Yes, shut down",
-                    Op::RotateKey => "Yes, new key",
-                    Op::Update(_) => "Yes, update",
-                    _ => "Yes, restart",
+                    Op::Shutdown => ts!(l, "Yes, shut down", "Bəli, söndür", "Да, выключить"),
+                    Op::RotateKey => ts!(l, "Yes, new key", "Bəli, yeni açar", "Да, новый ключ"),
+                    Op::Update(_) => ts!(l, "Yes, update", "Bəli, yenilə", "Да, обновить"),
+                    _ => ts!(
+                        l,
+                        "Yes, restart",
+                        "Bəli, yenidən başlat",
+                        "Да, перезагрузить"
+                    ),
                 },
             ),
             Act::Approve => {
@@ -413,24 +550,34 @@ impl Bot {
                     .and_then(|d| key_from_text(&d.public_key).ok())
                     .map_or_else(|| "?".into(), |k| fingerprint(&k));
                 (
-                    format!(
+                    t!(
+                        l,
                         "Approve {name}?\nDevice ID: {id}\n\nCompare this fingerprint with the \
-                         one the device printed:\n{fp}\nApprove only if they are the same."
+                         one the device printed:\n{fp}\nApprove only if they are the same.",
+                        "{name} təsdiqlənsin?\nDevice ID: {id}\n\nBu barmaq izini cihazın \
+                         göstərdiyi ilə müqayisə edin:\n{fp}\nYalnız eynidirsə təsdiqləyin.",
+                        "Одобрить {name}?\nDevice ID: {id}\n\nСравните этот отпечаток с тем, \
+                         что показало устройство:\n{fp}\nОдобряйте, только если они совпадают.",
                     ),
-                    "Yes, approve",
+                    ts!(l, "Yes, approve", "Bəli, təsdiqlə", "Да, одобрить"),
                 )
             }
             Act::Revoke => (
-                format!(
+                t!(
+                    l,
                     "Revoke {name}?\nDevice ID: {id}\n\nIts events are rejected from now on. \
-                     To use it again, pair it again."
+                     To use it again, pair it again.",
+                    "{name} ləğv edilsin?\nDevice ID: {id}\n\nBundan sonra onun hadisələri \
+                     rədd ediləcək. Yenidən istifadə üçün onu yenidən qoşun.",
+                    "Отозвать {name}?\nDevice ID: {id}\n\nС этого момента его события \
+                     отклоняются. Чтобы снова пользоваться им, подключите его заново.",
                 ),
-                "Yes, revoke",
+                ts!(l, "Yes, revoke", "Bəli, ləğv et", "Да, отозвать"),
             ),
         };
         let rows = vec![
             vec![button(yes, Tap::Yes(act, id))],
-            vec![button("Cancel", Tap::Device(id))],
+            vec![button(ts!(l, "Cancel", "Ləğv", "Отмена"), Tap::Device(id))],
         ];
         (text, Keys::Inline(rows))
     }
@@ -455,7 +602,7 @@ impl Bot {
         }
         let chat = msg.chat.id;
         let press = match q.data.as_deref().and_then(Tap::parse) {
-            None => Press::page(self.menu_home(now_ms)).with_notice(OLDER_MENU),
+            None => Press::page(self.menu_home(now_ms)).with_notice(older_menu(self.lang())),
             Some(tap) => self.press(update_id, (chat, msg.message_id), tap, now_ms)?,
         };
         self.taps.push(TapAnswer {
@@ -480,21 +627,43 @@ impl Bot {
         now_ms: u64,
     ) -> Result<Press, BotError> {
         let chat = menu.0;
+        let l = self.lang();
         Ok(match tap {
             Tap::Home => Press::page(self.menu_home(now_ms)),
+            Tap::Lang(lang) => {
+                self.set_lang(lang, true)?;
+                self.lang_changed = true;
+                Press {
+                    view: Some((self.lang_text(), self.lang_keys())),
+                    ..Press::default()
+                }
+            }
             Tap::BotUpdate(v) => {
                 let notice = if self.bot_update_offer() == Some(v) {
                     self.self_update = Some(v);
-                    format!("Updating the bot to {v}. It restarts and tells you here.")
+                    t!(
+                        l,
+                        "Updating the bot to {v}. It restarts and tells you here.",
+                        "Bot {v} versiyasına yenilənir. Yenidən başlayıb burada xəbər verəcək.",
+                        "Бот обновляется до {v}. Он перезапустится и сообщит здесь.",
+                    )
                 } else {
-                    OLDER_MENU.into()
+                    older_menu(l).into()
                 };
                 // After the choice: the home page shows the update that runs now.
                 Press::page(self.menu_home(now_ms)).with_notice(notice)
             }
             Tap::Pair => Press {
                 reply: Some(self.open_pairing(now_ms)?),
-                notice: Some("The pairing code is in a new message.".into()),
+                notice: Some(
+                    ts!(
+                        l,
+                        "The pairing code is in a new message.",
+                        "Qoşulma kodu yeni mesajdadır.",
+                        "Код подключения — в новом сообщении.",
+                    )
+                    .into(),
+                ),
                 view: None,
             },
             Tap::Device(id) => Press::page(self.menu_device(id, None, now_ms)),
@@ -514,16 +683,29 @@ impl Bot {
             Tap::Read(op, probe, id) => {
                 if self.auth(id) == Some(AuthState::Authorized) {
                     self.queue_dial(update_id, chat, op, id, now_ms, probe)?;
-                    Press::default().with_notice(format!(
-                        "Asking {}. The answer comes as a new message.",
-                        self.name(id)
+                    let name = self.name(id);
+                    Press::default().with_notice(t!(
+                        l,
+                        "Asking {name}. The answer comes as a new message.",
+                        "{name} soruşulur. Cavab yeni mesajla gələcək.",
+                        "Запрос к {name}. Ответ придёт новым сообщением.",
                     ))
                 } else {
-                    Press::page(self.menu_device(
-                        id,
-                        Some("Only an approved device gets commands.".into()),
-                        now_ms,
-                    ))
+                    Press::page(
+                        self.menu_device(
+                            id,
+                            Some(
+                                ts!(
+                                    l,
+                                    "Only an approved device gets commands.",
+                                    "Əmrləri yalnız təsdiqlənmiş cihaz alır.",
+                                    "Команды получает только одобренное устройство.",
+                                )
+                                .into(),
+                            ),
+                            now_ms,
+                        ),
+                    )
                 }
             }
             Tap::Ask(act, id) => Press::page(match self.auth(id) {
@@ -531,7 +713,7 @@ impl Bot {
                     self.tap_confirm = Some((act, id, now_ms + CONFIRM_TTL_MS));
                     self.menu_confirm(act, id)
                 }
-                _ => self.menu_device(id, Some(NOT_NOW.into()), now_ms),
+                _ => self.menu_device(id, Some(not_now(l).into()), now_ms),
             }),
             Tap::Yes(act, id) => {
                 let head = self.confirmed(update_id, chat, act, id, now_ms)?;
@@ -556,9 +738,15 @@ impl Bot {
             d.menu = Some((chat, message_id));
         }
         let name = self.name(id);
-        let page = self.menu_device(id, Some(format!("Asking {name}…")), now_ms);
-        Ok(Press::page(page)
-            .with_notice(format!("Asking {name}. This page updates when it answers.")))
+        let l = self.lang();
+        let head = t!(l, "Asking {name}…", "{name} soruşulur…", "Запрос к {name}…");
+        let page = self.menu_device(id, Some(head), now_ms);
+        Ok(Press::page(page).with_notice(t!(
+            l,
+            "Asking {name}. This page updates when it answers.",
+            "{name} soruşulur. Cavab verəndə bu səhifə yenilənəcək.",
+            "Запрос к {name}. Страница обновится, когда придёт ответ.",
+        )))
     }
 
     /// The owner pressed Yes: run the step only for the last question, for this device and step,
@@ -573,23 +761,58 @@ impl Bot {
     ) -> Result<String, BotError> {
         let asked = self.tap_confirm.take();
         let fresh = asked.is_some_and(|(a, d, exp)| a == act && d == id && now_ms <= exp);
+        let l = self.lang();
         Ok(match self.auth(id) {
             Some(a) if fresh && allowed(act, a) => match act {
                 Act::Power(op) => {
                     self.queue_dial(update_id, chat, op, id, now_ms, false)?;
-                    format!(
-                        "Sent to {}. The result comes as a new message.",
-                        self.name(id)
+                    let name = self.name(id);
+                    t!(
+                        l,
+                        "Sent to {name}. The result comes as a new message.",
+                        "{name} cihazına göndərildi. Nəticə yeni mesajla gələcək.",
+                        "Отправлено на {name}. Результат придёт новым сообщением.",
                     )
                 }
                 Act::Approve => self
                     .approve(id, now_ms)?
-                    .unwrap_or_else(|| NO_PENDING.into()),
-                Act::Revoke => self.revoke(id, now_ms)?.unwrap_or_else(|| NOT_NOW.into()),
+                    .unwrap_or_else(|| no_pending(l).into()),
+                Act::Revoke => self
+                    .revoke(id, now_ms)?
+                    .unwrap_or_else(|| not_now(l).into()),
             },
-            _ if fresh => NOT_NOW.into(),
-            _ => "This question expired or was replaced. Tap the step again.".into(),
+            _ if fresh => not_now(l).into(),
+            _ => ts!(
+                l,
+                "This question expired or was replaced. Tap the step again.",
+                "Bu sualın vaxtı bitib və ya yenisi verilib. Addıma yenidən basın.",
+                "Этот вопрос истёк или заменён. Нажмите шаг ещё раз.",
+            )
+            .into(),
         })
+    }
+
+    /// The `/lang` question and its answer after a press.
+    pub(crate) fn lang_text(&self) -> String {
+        let name = self.lang().name();
+        t!(
+            self.lang(),
+            "Language: {name}. Pick the language of this chat and of the DeviceMesh app.",
+            "Dil: {name}. Bu çatın və DeviceMesh tətbiqinin dilini seçin.",
+            "Язык: {name}. Выберите язык этого чата и приложения DeviceMesh.",
+        )
+    }
+
+    /// One button per language; the current one has a mark.
+    pub(crate) fn lang_keys(&self) -> Keys {
+        let row = Lang::ALL
+            .iter()
+            .map(|&l| {
+                let mark = if l == self.lang() { "✓ " } else { "" };
+                button(&format!("{mark}{}", l.name()), Tap::Lang(l))
+            })
+            .collect();
+        Keys::Inline(vec![row])
     }
 
     /// Menu edits and press answers for the caller to send.

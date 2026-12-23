@@ -18,6 +18,10 @@ pub struct State {
     /// The viewer apps the owner added (ADR 0026). Absent in files of older bots.
     #[serde(default)]
     pub viewers: Vec<desktop::Viewer>,
+    /// The chat and page language. None until the owner writes or picks one: then the
+    /// language of their Telegram app.
+    #[serde(default)]
+    pub lang: Option<crate::i18n::Lang>,
 }
 
 impl State {
@@ -30,6 +34,7 @@ impl State {
             mail: None,
             registry: registry::Registry::new(owner_id),
             viewers: Vec::new(),
+            lang: None,
         };
         match load_json::<Self>(&paths.state())? {
             Loaded::Primary(s) | Loaded::Backup(s) if s.schema_version > STATE_SCHEMA_VERSION => {

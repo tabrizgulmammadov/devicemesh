@@ -171,7 +171,7 @@ async function openScreen(d, mode) {
   try {
     const j = await post("screen", String(d.id), undefined, { mode });
     if (typeof j.tk !== "string" || !/^[0-9a-f]{64}$/.test(j.tk)) {
-      throw new Error(j.text || "the bot gave no screen session");
+      throw new Error(j.text || t("noScreenSession"));
     }
     closeSheet();
     scr.tk = j.tk;
@@ -185,7 +185,7 @@ async function openScreen(d, mode) {
     haptic("success");
   } catch (e) {
     haptic("error");
-    toast(`Not done: ${e.message || e}`, "error");
+    toast(t("notDone", { why: e.message || e }), "error");
   } finally {
     busy = false;
     document.body.classList.remove("busy");
@@ -194,7 +194,7 @@ async function openScreen(d, mode) {
 
 function showScreen() {
   $("screen-title").textContent = scr.name;
-  $("screen-mode").textContent = scr.mode === "control" ? "Control" : "View only";
+  $("screen-mode").textContent = t(scr.mode === "control" ? "modeControl" : "modeView");
   keyLabels();
   // app.css colors the mode chip: control acts on the device.
   $("screen").dataset.mode = scr.mode;
@@ -304,10 +304,10 @@ async function stream(renew = false) {
   scr.abort = new AbortController();
   hideCursor();
   showMonitors([]);
-  screenStatus("Asking the device…", "wait");
+  screenStatus(t("askingDevice"), "wait");
   rateWatch(tk);
   const ctx = canvas().getContext("2d", { alpha: false });
-  let reason = "The connection to the bot ended.";
+  let reason = t("botConnEnded");
   try {
     const r = await fetch(API + "/v1", {
       method: "POST",
@@ -332,7 +332,7 @@ async function stream(renew = false) {
       return;
     }
     if (!r.ok || !r.body) {
-      let why = `the bot answered ${r.status}`;
+      let why = t("botAnswered", { status: r.status });
       try {
         const j = await r.json();
         if (j && typeof j.error === "string") why = j.error;
@@ -363,7 +363,7 @@ async function stream(renew = false) {
     }
   } catch (e) {
     if (e && e.name === "AbortError") return;
-    reason = `The screen stopped: ${e.message || e}.`;
+    reason = t("screenStopped", { why: e.message || e });
   }
   if (scr.tk !== tk) return;
   if (!scr.ended && Date.now() - began >= RENEW_AFTER_MS && (await renewScreen(tk))) return;
@@ -384,7 +384,7 @@ function message(ctx, m) {
     if (code === S_ENDED) {
       scr.ended = true;
       // The bot adds the Mac permission hint when the end can come from a missing permission.
-      screenStatus(text || "The session ended.", "bad");
+      screenStatus(text || t("sessionEnded"), "bad");
       $("screen-retry").hidden = false;
       haptic("error");
     } else if (code === S_NOTICE) {
@@ -392,10 +392,10 @@ function message(ctx, m) {
       toast(text, "error");
       haptic("error");
     } else if (code === S_CONNECTED) {
-      screenStatus(scr.frames ? "" : "Connected. Waiting for the picture…", "wait");
+      screenStatus(scr.frames ? "" : t("waitingPicture"), "wait");
       noPictureWatch(scr.tk);
     } else {
-      screenStatus(text || "Connecting…", "wait");
+      screenStatus(text || t("connecting"), "wait");
     }
   } else if (kind === M_SIZE && m.length >= 10) {
     const c = canvas();
@@ -458,7 +458,7 @@ function rateWatch(tk) {
     bytes = scr.bytes;
     at = now;
     if (!scr.frames) return;
-    out.textContent = fps === 0 ? "no changes" : scr.decoder ? `${fps} fps · ${kb} KB/s` : `${kb} KB/s`;
+    out.textContent = fps === 0 ? t("noChanges") : scr.decoder ? `${fps} fps · ${kb} KB/s` : `${kb} KB/s`;
     out.hidden = false;
   }, 1000);
 }
@@ -470,7 +470,7 @@ function showMonitors(list) {
   const ok = list.filter((t) => Number.isInteger(t.s) && Number.isInteger(t.m) && typeof t.l === "string");
   pick.replaceChildren();
   ok.forEach((t, i) => {
-    const o = el("option", "", `${i + 1}. ${t.l}`);
+    const o = el("option", "", monitorText(t, i + 1));
     o.value = `${t.s}:${t.m}`;
     o.selected = t.on === true;
     pick.append(o);
@@ -479,11 +479,21 @@ function showMonitors(list) {
   pick.hidden = ok.length < 2;
 }
 
+// "Screen 2 · 2560×1440 · main". A bot before 1.1.5 sends only the English label `l`.
+function monitorText(m, n) {
+  if (!Number.isInteger(m.w) || !Number.isInteger(m.h)) return `${n}. ${m.l}`;
+  const parts = [t("screenN", { n })];
+  parts.push(m.w > 0 && m.h > 0 ? `${m.w}×${m.h}` : t("screenChosen"));
+  if (m.p === true) parts.push(t("screenMain"));
+  const text = parts.join(" · ");
+  return typeof m.g === "string" && m.g ? `${m.g} · ${text}` : text;
+}
+
 // Works in view mode too: choosing a screen is not input to the device.
 function pickMonitor(value) {
   const [s, m] = value.split(":").map(Number);
   if (scr.ended || !scr.tk || !Number.isInteger(s) || !Number.isInteger(m)) return;
-  screenStatus("Switching the screen…", "wait");
+  screenStatus(t("switching"), "wait");
   scr.frames = 0;
   scr.queue.push(["t", s, m]);
   clearTimeout(scr.timer);
@@ -503,7 +513,7 @@ function noPictureWatch(tk) {
     if (scr.tk !== tk || scr.ended || scr.frames) return;
     if (String(scr.os).toLowerCase() !== "macos") return;
     screenStatus(
-      "No picture from the Mac yet. On the Mac, turn on devicemesh-desktop in System Settings, Privacy & Security, Screen Recording, then press Stop and open the screen again.",
+      t("macNoPicture"),
       "wait",
     );
   }, NO_PICTURE_MS);
@@ -686,7 +696,7 @@ async function flushInput() {
       cache: "no-store",
       credentials: "omit",
     });
-    if (r.status === 429) toast("Too much input at once; slow down a little.", "error");
+    if (r.status === 429) toast(t("tooMuchInput"), "error");
   } catch (_) {
     // The stream shows when the connection is gone.
   } finally {
@@ -862,7 +872,7 @@ function noteClick() {
   setTimeout(() => {
     if (scr.clicked !== at || scr.ended || scr.hinted) return;
     scr.hinted = true;
-    toast("Nothing changed after the click. If clicks do nothing, turn on devicemesh-desktop under Accessibility in System Settings > Privacy & Security on the Mac.", "error");
+    toast(t("clickNothing"), "error");
   }, NO_CHANGE_MS);
 }
 
@@ -1113,3 +1123,9 @@ function keyLabels() {
     b.addEventListener("click", () => tapKey(Number(b.dataset.hid)));
   }
 })();
+
+// A new language while the screen is open: its own texts follow.
+function relangScreen() {
+  if ($("screen").hidden) return;
+  $("screen-mode").textContent = t(scr.mode === "control" ? "modeControl" : "modeView");
+}

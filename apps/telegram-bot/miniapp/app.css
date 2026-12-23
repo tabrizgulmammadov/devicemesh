@@ -189,8 +189,10 @@ button { cursor: pointer; }
 :focus-visible { outline: 2px solid var(--dm-accent); outline-offset: 2px; border-radius: 4px; }
 
 /* ---------- 3. Header ---------- */
-.top { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); min-height: 48px; margin-bottom: var(--s4); }
-/* Narrow phones: the freshness chip goes under the title instead of squeezing it. */
+/* When the title and the chips do not fit on one line (a long word such as "Устройства" beside
+   "Обновлено только что"), the chips go to the next line instead of covering the title. */
+.top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2) var(--s3); min-height: 48px; margin-bottom: var(--s4); }
+/* Narrow phones: the language and freshness chips go under the title instead of squeezing it. */
 @media (max-width: 359px) {
   .top { flex-direction: column; align-items: flex-start; gap: var(--s2); }
 }
@@ -207,6 +209,16 @@ button { cursor: pointer; }
 .chip.old { color: var(--dm-warn); }
 .chip.old::before { background: transparent; box-shadow: inset 0 0 0 1.5px var(--dm-warn); }
 .chip.loading::before { background: var(--dm-accent); animation: blink 1.2s var(--ease-out) infinite; }
+.top-end { display: flex; align-items: center; gap: var(--s2); flex: none; }
+/* The language: a small chip-like choice beside the freshness chip, 44 px tall to tap. */
+.lang-pick {
+  appearance: none; -webkit-appearance: none; min-height: 44px; min-width: 52px; padding: 0 22px 0 12px;
+  border: 0; border-radius: 999px; background-color: var(--dm-surface); color: var(--dm-text); box-shadow: var(--dm-shadow);
+  font: inherit; font-size: var(--fs-cap); font-weight: 700; letter-spacing: .02em; cursor: pointer;
+  background-image: linear-gradient(45deg, transparent 50%, currentColor 50%), linear-gradient(135deg, currentColor 50%, transparent 50%);
+  background-position: right 11px center, right 7px center; background-size: 4px 4px; background-repeat: no-repeat;
+}
+.lang-pick:focus-visible { outline: 2px solid var(--dm-accent); outline-offset: 2px; }
 
 /* ---------- 4. Banners ---------- */
 .banner {
@@ -241,6 +253,12 @@ button { cursor: pointer; }
 /* Below 400 px a label and its count do not fit side by side ("Pending 12" needs about 90 px
    per segment): the count goes under the label, still in its pill. */
 @media (max-width: 399px) {
+  .stat { flex-direction: column; gap: 2px; min-height: 52px; padding: 4px 2px; }
+}
+/* The same by the control's own width, so longer words (Russian, Azerbaijani) are not cut
+   in a Telegram window that is wider than a phone but still narrow. */
+.stats { container: stats / inline-size; }
+@container stats (max-width: 479px) {
   .stat { flex-direction: column; gap: 2px; min-height: 52px; padding: 4px 2px; }
 }
 
@@ -473,6 +491,13 @@ details[open] > summary::after { transform: rotate(-135deg) translate(-2px, -2px
 .steps > li:last-child { padding-bottom: 0; }
 .steps p { margin: 2px 0 var(--s2); }
 .steps .btn { min-height: var(--tap); }
+.callout { display: flex; gap: var(--s2); margin-top: var(--s3); padding: var(--s3); border-radius: 12px; background: var(--dm-fill); font-size: var(--fs-meta); line-height: 1.45; min-width: 0; }
+.callout.warn { background: var(--dm-warn-fill); }
+.callout > .ic { flex: none; margin-top: 1px; color: var(--dm-warn); }
+.callout-body { min-width: 0; overflow-wrap: anywhere; }
+.callout-body p { margin: 0 0 var(--s1); }
+.callout-title { font-weight: 600; }
+.callout-steps { margin: 0; padding-left: 1.3em; display: grid; gap: 2px; }
 .guide-go {
   position: sticky; bottom: 0; display: grid; gap: 6px;
   margin-top: var(--s5); padding-top: var(--s3);
@@ -529,14 +554,13 @@ body.cannot-act .more { margin-top: var(--s8); }
 .hero-icon { width: 88px; height: 88px; border-radius: 22px; box-shadow: 0 12px 32px rgb(15 118 110 / .3); margin-bottom: var(--s2); }
 .hero h1 { font-size: var(--fs-hero); line-height: 1.15; max-width: 15ch; letter-spacing: -.02em; }
 .hero-lead { max-width: 34ch; color: var(--dm-text-2); font-size: var(--fs-lead); line-height: 1.5; }
-/* A drawing of the chat's keyboard button, so the owner knows what to look for. */
+/* A drawing of the chat's menu button beside the message field, so the owner knows what to look for. */
 .hero-demo {
-  display: grid; gap: var(--s2); width: 100%; max-width: 320px; margin-top: var(--s3); padding: var(--s3);
+  display: grid; grid-template-columns: auto 1fr; align-items: center; gap: var(--s2); width: 100%; max-width: 320px; margin-top: var(--s3); padding: var(--s3);
   border-radius: var(--r-lg); background: var(--dm-surface); box-shadow: var(--dm-shadow), inset 0 0 0 1px var(--dm-line);
 }
 .demo-field { display: flex; align-items: center; justify-content: space-between; height: 40px; padding: 0 var(--s3); border-radius: 20px; background: var(--dm-fill); color: var(--dm-text-2); font-size: 14px; }
-.demo-field .ic { width: 18px; height: 18px; }
-.demo-key { display: flex; align-items: center; justify-content: center; gap: var(--s2); height: 44px; border-radius: 10px; background: var(--dm-fill-strong); color: var(--dm-text); font-weight: 600; box-shadow: 0 0 0 2px var(--dm-accent); }
+.demo-key { display: flex; align-items: center; justify-content: center; gap: var(--s2); height: 40px; padding: 0 var(--s3); border-radius: 20px; background: var(--dm-fill-strong); color: var(--dm-text); font-weight: 600; box-shadow: 0 0 0 2px var(--dm-accent); }
 .demo-key .ic { color: var(--dm-link); }
 .hero-steps {
   width: 100%; max-width: 420px; margin: var(--s2) 0 0; padding: var(--s4) var(--s4) var(--s4) 40px;

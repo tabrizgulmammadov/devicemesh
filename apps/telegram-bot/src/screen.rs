@@ -13,6 +13,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use crate::i18n::Lang;
 use devicemesh_protocol::{
     Button, DesktopMode, DeviceId, EndReason, SigningKey, ToAgent, ViewerLink,
     generate_signing_key, key_to_text,
@@ -78,6 +79,8 @@ pub struct WebScreen {
 struct Inner {
     token: Option<String>,
     device: Option<DeviceId>,
+    /// The language of the texts for the page: the owner's.
+    lang: Lang,
     /// Shared with the stream, which scales the picture without holding [`WebScreen::inner`],
     /// so input never waits for it.
     session: Option<Arc<Session>>,
@@ -120,7 +123,12 @@ impl WebScreen {
 
     /// The owner asked for the screen of `device`; the grant is on its way. Ends a running
     /// session and gives the page a new token. `mac`: the device reports macOS.
-    pub fn begin(&self, device: DeviceId, mac: bool) -> Result<String, devicemesh_protocol::Error> {
+    pub fn begin(
+        &self,
+        device: DeviceId,
+        mac: bool,
+        lang: Lang,
+    ) -> Result<String, devicemesh_protocol::Error> {
         let mut seed = [0u8; 32];
         getrandom::fill(&mut seed).map_err(|_| devicemesh_protocol::Error::Rng)?;
         let token: String = seed.iter().map(|b| format!("{b:02x}")).collect();
@@ -132,6 +140,7 @@ impl WebScreen {
             token: Some(token.clone()),
             device: Some(device),
             mac,
+            lang,
             ..Inner::default()
         };
         drop(inner);
@@ -300,17 +309,27 @@ impl WebScreen {
         let min_gap = Duration::from_millis(1000 / MAX_FPS);
         loop {
             if !self.token_ok(token) {
-                let _ = feed
-                    .send(status(S_ENDED, "The screen session ended."))
-                    .await;
+                let l = self.inner().lang;
+                let ended = ts!(
+                    l,
+                    "The screen session ended.",
+                    "Ekran sessiyası bitdi.",
+                    "Сеанс экрана завершён.",
+                );
+                let _ = feed.send(status(S_ENDED, ended)).await;
                 return;
             }
             // Only the session is taken under the lock; scaling and JPEG happen after it.
-            let (note, session, mac) = {
+            let (note, session, mac, lang) = {
                 let inner = self.inner();
-                (inner.note.clone(), inner.session.clone(), inner.mac)
+                (
+                    inner.note.clone(),
+                    inner.session.clone(),
+                    inner.mac,
+                    inner.lang,
+                )
             };
-            match feed.step(note, session.as_deref(), mac).await {
+            match feed.step(note, session.as_deref(), mac, lang).await {
                 // The page keeps the last picture and offers to open the screen again.
                 Ok(Step::Ended) | Err(Gone) => break,
                 Ok(Step::Goes) => {}
@@ -407,23 +426,32 @@ impl Feed {
         note: Option<String>,
         session: Option<&Session>,
         mac: bool,
+        l: Lang,
     ) -> Result<Step, Gone> {
         let (st, patches, targets_changed) = match (session, note) {
             (None, Some(note)) => ((S_ENDED, note), None, false),
-            (None, None) => ((S_CONNECTING, "Asking the device.".into()), None, false),
+            (None, None) => {
+                let asking = ts!(
+                    l,
+                    "Asking the device.",
+                    "Cihaz soruşulur.",
+                    "Запрос к устройству."
+                );
+                ((S_CONNECTING, asking.into()), None, false)
+            }
             (Some(s), _) => {
-                let st = session_status(s, mac);
+                let st = session_status(s, mac, l);
                 let look = self.look(s);
                 if let Some(new) = look.video {
                     self.send_video(s, new).await?;
                 }
                 if look.blocked && !self.told_blocked {
                     self.told_blocked = true;
-                    self.send(status(S_NOTICE, INPUT_BLOCKED_TEXT)).await?;
+                    self.send(status(S_NOTICE, input_blocked_text(l))).await?;
                 }
                 if look.screen_blocked && !self.told_screen_blocked {
                     self.told_screen_blocked = true;
-                    self.send(status(S_NOTICE, SCREEN_BLOCKED_TEXT)).await?;
+                    self.send(status(S_NOTICE, screen_blocked_text(l))).await?;
                 }
                 let targets_changed = look.targets != self.last_targets;
                 if targets_changed {
@@ -552,12 +580,119 @@ impl Feed {
 }
 
 /// The status line for the page while a session object exists.
-fn session_status(s: &Session, mac: bool) -> (u8, String) {
+fn session_status(s: &Session, mac: bool, l: Lang) -> (u8, String) {
     match s.status() {
-        Status::Connecting => (S_CONNECTING, "Connecting to the device.".into()),
+        Status::Connecting => (
+            S_CONNECTING,
+            ts!(
+                l,
+                "Connecting to the device.",
+                "Cihaza qoşulur.",
+                "Подключение к устройству.",
+            )
+            .into(),
+        ),
         Status::Connected => (S_CONNECTED, String::new()),
-        Status::Ended(e) => (S_ENDED, ended_text(&e, mac)),
+        Status::Ended(e) => (S_ENDED, ended_text(&e, mac, l)),
     }
+}
+
+fn input_blocked_text(l: Lang) -> &'static str {
+    ts!(
+        l,
+        INPUT_BLOCKED_TEXT,
+        "Cihaz klik və düymələri qəbul etmir: onun sistemi devicemesh-desktop-a idarəyə icazə \
+         vermir. Mac-də System Settings > Privacy & Security > Accessibility bölməsində \
+         devicemesh-desktop-u yandırın; ekranı yenidən açmadan bir saniyəyə işləyir.",
+        "Устройство не принимает клики и клавиши: система не даёт devicemesh-desktop управлять \
+         им. На Mac включите devicemesh-desktop в System Settings > Privacy & Security > \
+         Accessibility; это заработает через секунду, без повторного открытия экрана.",
+    )
+}
+
+fn screen_blocked_text(l: Lang) -> &'static str {
+    ts!(
+        l,
+        SCREEN_BLOCKED_TEXT,
+        "Mac yalnız masaüstü şəklini və DeviceMesh-in öz pəncərəsini göstərir: devicemesh-desktop \
+         üçün Screen Recording bağlıdır. Mac-də onu System Settings > Privacy & Security > Screen \
+         Recording bölməsində yandırın (yoxdursa, + ilə /Library/Application Support/DeviceMesh/bin/devicemesh-desktop \
+         əlavə edin), sonra ekranı yenidən açın.",
+        "Mac показывает только картинку рабочего стола и окно DeviceMesh: для devicemesh-desktop \
+         выключен Screen Recording. На Mac включите его в System Settings > Privacy & Security > \
+         Screen Recording (если его нет, добавьте через + /Library/Application Support/DeviceMesh/bin/devicemesh-desktop), \
+         затем откройте экран снова.",
+    )
+}
+
+/// Why a session ended, in the page's language. English is the viewer's own text.
+fn ended_message(e: &Ended, l: Lang) -> String {
+    let (az, ru) = match e {
+        Ended::Device(EndReason::Denied) => (
+            "Cihaz sessiyanı rədd etdi. Link bir dəfə və 10 dəqiqə işləyir, eyni anda yalnız bir sessiya olur.",
+            "Устройство отклонило сеанс. Ссылка работает один раз и 10 минут, одновременно идёт только один сеанс.",
+        ),
+        Ended::Device(EndReason::Idle) => (
+            "Sessiya 30 dəqiqə hərəkətsizlikdən sonra bitdi.",
+            "Сеанс завершён после 30 минут без ввода.",
+        ),
+        Ended::Device(EndReason::StoppedByOwner) => (
+            "Sessiya Telegram-dan dayandırıldı.",
+            "Сеанс остановлен из Telegram.",
+        ),
+        Ended::Device(EndReason::StoppedAtDevice) => (
+            "Cihazın yanındakı şəxs sessiyanı dayandırdı.",
+            "Человек у устройства остановил сеанс.",
+        ),
+        Ended::Device(EndReason::HelperGone) => (
+            "Cihazda daxil olmuş istifadəçi üçün uzaq masaüstü işləmir və ya ekranı oxuya bilmədi.",
+            "Удалённый рабочий стол не запущен для пользователя на устройстве или не смог прочитать экран.",
+        ),
+        Ended::Device(EndReason::DeniedAtDevice) => (
+            "Cihazın yanındakı şəxs Deny düyməsinə basdı.",
+            "Человек у устройства нажал Deny.",
+        ),
+        Ended::Device(EndReason::NotAnswered) => (
+            "Cihazda 30 saniyə ərzində heç kim cavab vermədi, sessiya rədd edildi.",
+            "На устройстве никто не ответил за 30 секунд, поэтому сеанс отклонён.",
+        ),
+        Ended::Device(EndReason::SignInNotAllowed) => (
+            "Giriş ekranı, kilid ekranı və UAC sorğuları yalnız cihaz sessiyalara soruşmadan icazə verəndə \
+             paylaşılır (cihazda remote_desktop_consent = \"allow\").",
+            "Экран входа, экран блокировки и запросы UAC можно показать, только если устройство разрешает \
+             сеансы без вопроса (remote_desktop_consent = \"allow\" на устройстве).",
+        ),
+        Ended::Device(EndReason::NoPortal) => (
+            "Cihazdakı Wayland masaüstü bu rejim üçün ekran paylaşma portalı təqdim etmir və ya o başlamadı. \
+             İdarə üçün RemoteDesktop portalı lazımdır (GNOME, KDE Plasma); sway və digər wlroots \
+             masaüstüləri yalnız baxışa icazə verir.",
+            "Рабочий стол Wayland на устройстве не даёт портал показа экрана для этого режима, или он не \
+             запустился. Для управления нужен портал RemoteDesktop (GNOME, KDE Plasma); sway и другие \
+             рабочие столы wlroots позволяют только просмотр.",
+        ),
+        Ended::Closed => (
+            "Cihazla bağlantı bağlandı.",
+            "Соединение с устройством закрылось.",
+        ),
+        Ended::Disconnected => ("Bağlantını siz kəsdiniz.", "Вы отключились."),
+        _ => return e.message(),
+    };
+    match l {
+        Lang::En => e.message(),
+        Lang::Az => az.into(),
+        Lang::Ru => ru.into(),
+    }
+}
+
+fn mac_permission_hint(l: Lang) -> &'static str {
+    ts!(
+        l,
+        MAC_PERMISSION_HINT,
+        " Mac-də System Settings > Privacy & Security bölməsində Screen Recording və Accessibility \
+         altında devicemesh-desktop-u yandırın.",
+        " На Mac включите devicemesh-desktop в разделах Screen Recording и Accessibility в \
+         System Settings > Privacy & Security.",
+    )
 }
 
 /// One input event from the page.
@@ -571,9 +706,10 @@ pub enum Event {
     Pick(u32, u32),
 }
 
-/// `[{"s":session,"m":monitor,"l":"label","on":true|false}]`: every monitor of every session
-/// with monitors, the one shown marked `on`. The session's name goes in front of the label when
-/// the device has more than one session to show.
+/// `[{"s":session,"m":monitor,"l":"label","w":width,"h":height,"p":primary,"g":session|null,
+/// "on":true|false}]`: every monitor of every session with monitors, the one shown marked `on`.
+/// `l` is the English label; the page words its own from `w`, `h` and `p`. The session's name
+/// goes in `g`, and in front of `l`, when the device has more than one session to show.
 pub fn targets_json(v: &View) -> String {
     let with: Vec<_> = v
         .targets
@@ -590,10 +726,16 @@ pub fn targets_json(v: &View) -> String {
                     label = format!("{} · {label}", target_label(t));
                 }
                 let label: String = label.chars().take(MAX_LABEL).collect();
+                let group: Option<String> =
+                    several.then(|| target_label(t).chars().take(MAX_LABEL).collect());
                 serde_json::json!({
                     "s": t.session,
                     "m": m.id,
                     "l": label,
+                    "w": m.width,
+                    "h": m.height,
+                    "p": m.primary,
+                    "g": group,
                     "on": v.selected == Some((t.session, m.id)),
                 })
             })
@@ -653,10 +795,10 @@ fn flag(n: i64) -> Option<bool> {
 /// Why the session ended, for the page. On a Mac, an end that a missing Screen Recording or
 /// Accessibility permission can cause gets [`MAC_PERMISSION_HINT`]; an end the person chose
 /// (Deny, Stop, no answer) or a network end does not.
-fn ended_text(e: &Ended, mac: bool) -> String {
-    let mut text = e.message();
+fn ended_text(e: &Ended, mac: bool, l: Lang) -> String {
+    let mut text = ended_message(e, l);
     if mac && matches!(e, Ended::Device(EndReason::HelperGone)) {
-        text.push_str(MAC_PERMISSION_HINT);
+        text.push_str(mac_permission_hint(l));
     }
     text
 }
@@ -914,8 +1056,8 @@ mod tests {
     #[test]
     fn the_mac_hint_comes_only_with_an_end_a_permission_can_cause() {
         let gone = Ended::Device(EndReason::HelperGone);
-        assert!(ended_text(&gone, true).ends_with(MAC_PERMISSION_HINT));
-        assert_eq!(ended_text(&gone, false), gone.message());
+        assert!(ended_text(&gone, true, Lang::En).ends_with(MAC_PERMISSION_HINT));
+        assert_eq!(ended_text(&gone, false, Lang::En), gone.message());
         for chosen in [
             Ended::Device(EndReason::DeniedAtDevice),
             Ended::Device(EndReason::StoppedAtDevice),
@@ -927,7 +1069,11 @@ mod tests {
             Ended::Disconnected,
             Ended::Failed("x".into()),
         ] {
-            assert_eq!(ended_text(&chosen, true), chosen.message(), "{chosen:?}");
+            assert_eq!(
+                ended_text(&chosen, true, Lang::En),
+                chosen.message(),
+                "{chosen:?}"
+            );
         }
     }
 

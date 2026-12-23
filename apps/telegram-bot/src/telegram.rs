@@ -2,6 +2,7 @@
 //! Unknown fields in responses are ignored, so new Bot API versions do not break it.
 
 use crate::Keys;
+use crate::i18n::Lang;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -27,6 +28,17 @@ impl Update {
         let m = self.message.as_ref()?;
         let from = m.from.as_ref()?;
         (m.chat.kind == "private" && m.chat.id == from.id).then_some(from.id)
+    }
+
+    /// The sender's Telegram app language, as English, Azerbaijani or Russian.
+    pub fn lang(&self) -> Lang {
+        let from = match (&self.callback_query, &self.message) {
+            (Some(q), _) => Some(&q.from),
+            (None, Some(m)) => m.from.as_ref(),
+            _ => None,
+        };
+        from.and_then(|u| u.language_code.as_deref())
+            .map_or(Lang::En, Lang::from_code)
     }
 
     /// The text of a message, if it has one.
@@ -63,6 +75,9 @@ pub struct WebAppData {
 #[derive(Debug, Deserialize)]
 pub struct User {
     pub id: i64,
+    /// The language of the person's Telegram app, such as "az" or "ru-RU". May be absent.
+    #[serde(default)]
+    pub language_code: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -274,9 +289,9 @@ impl Telegram {
         Ok(())
     }
 
-    /// The command list in the owner's chat only ([`crate::COMMANDS`]).
-    pub async fn set_commands(&self, owner_chat: i64) -> Result<(), TelegramError> {
-        let commands: Vec<_> = crate::COMMANDS
+    /// The command list in the owner's chat only ([`crate::commands`]), in the chat's language.
+    pub async fn set_commands(&self, owner_chat: i64, lang: Lang) -> Result<(), TelegramError> {
+        let commands: Vec<_> = crate::commands(lang)
             .iter()
             .map(|(c, d)| serde_json::json!({ "command": c, "description": d }))
             .collect();
@@ -320,34 +335,85 @@ impl Telegram {
         Ok(true)
     }
 
-    /// Name, descriptions, the command menu in the owner's chat only (none with a Mini App
-    /// page, ADR 0030), and the photo. Each call adds a new photo to the bot's photo history.
+    /// The short and long descriptions in each language, set only when Telegram shows others,
+    /// so a new release brings its texts without `devicemesh-bot profile`. English is the
+    /// default for every other language. `true`: a text was changed.
+    pub async fn ensure_descriptions(&self) -> Result<bool, TelegramError> {
+        #[derive(Deserialize)]
+        struct Short {
+            short_description: String,
+        }
+        #[derive(Deserialize)]
+        struct Long {
+            description: String,
+        }
+        let mut changed = false;
+        for lang in Lang::ALL {
+            let code = language_code(lang);
+            let now: Short = self
+                .call(
+                    "getMyShortDescription",
+                    &serde_json::json!({ "language_code": code }),
+                )
+                .await?;
+            if now.short_description != crate::profile_short(lang) {
+                self.set_short(lang).await?;
+                changed = true;
+            }
+            let now: Long = self
+                .call(
+                    "getMyDescription",
+                    &serde_json::json!({ "language_code": code }),
+                )
+                .await?;
+            if now.description != crate::profile_description(lang) {
+                self.set_description(lang).await?;
+                changed = true;
+            }
+        }
+        Ok(changed)
+    }
+
+    async fn set_short(&self, lang: Lang) -> Result<(), TelegramError> {
+        let req = serde_json::json!({
+            "short_description": crate::profile_short(lang),
+            "language_code": language_code(lang),
+        });
+        let _: bool = self.call("setMyShortDescription", &req).await?;
+        Ok(())
+    }
+
+    async fn set_description(&self, lang: Lang) -> Result<(), TelegramError> {
+        let req = serde_json::json!({
+            "description": crate::profile_description(lang),
+            "language_code": language_code(lang),
+        });
+        let _: bool = self.call("setMyDescription", &req).await?;
+        Ok(())
+    }
+
+    /// Name, descriptions in each language, the command menu in the owner's chat only (none
+    /// with a Mini App page, ADR 0030), and the photo. Each call adds a new photo to the bot's
+    /// photo history.
     pub async fn set_profile(
         &self,
         owner_chat: i64,
-        commands: bool,
+        commands: Option<Lang>,
         photo_jpg: &[u8],
     ) -> Result<(), TelegramError> {
-        use crate::{PROFILE_DESCRIPTION, PROFILE_NAME, PROFILE_SHORT};
-        let _: bool = self
-            .call("setMyName", &serde_json::json!({ "name": PROFILE_NAME }))
-            .await?;
         let _: bool = self
             .call(
-                "setMyShortDescription",
-                &serde_json::json!({ "short_description": PROFILE_SHORT }),
+                "setMyName",
+                &serde_json::json!({ "name": crate::PROFILE_NAME }),
             )
             .await?;
-        let _: bool = self
-            .call(
-                "setMyDescription",
-                &serde_json::json!({ "description": PROFILE_DESCRIPTION }),
-            )
-            .await?;
-        if commands {
-            self.set_commands(owner_chat).await?;
-        } else {
-            self.delete_commands(owner_chat).await?;
+        for lang in Lang::ALL {
+            self.set_short(lang).await?;
+            self.set_description(lang).await?;
+        }
+        match commands {
+            Some(lang) => self.set_commands(owner_chat, lang).await?,
+            None => self.delete_commands(owner_chat).await?,
         }
         self.set_photo(photo_jpg).await
     }
@@ -428,25 +494,29 @@ pub fn chat_menu<'a>(page: bool, live: Option<&'a str>) -> (MenuButton<'a>, bool
 /// its live link. A keyboard button would open the same page without initData, so it could only
 /// use sendData, with Telegram's "Data from ..." note in the chat. Replies carry no such button
 /// and take one that an earlier reply left off the screen.
-pub fn live_markup(keys: &Keys) -> serde_json::Value {
-    markup(keys, None).unwrap_or_else(|| serde_json::json!({ "remove_keyboard": true }))
+pub fn live_markup(keys: &Keys, lang: Lang) -> serde_json::Value {
+    markup(keys, None, lang).unwrap_or_else(|| serde_json::json!({ "remove_keyboard": true }))
 }
 
 /// One inline button that opens the bot's own page, for someone who has no setup yet.
-pub fn setup_markup(page: &str) -> serde_json::Value {
-    serde_json::json!({ "inline_keyboard": [[{ "text": "Set up", "web_app": { "url": page } }]] })
+pub fn setup_markup(page: &str, lang: Lang) -> serde_json::Value {
+    let text = crate::ts!(lang, "Set up", "Quraşdır", "Настроить");
+    serde_json::json!({ "inline_keyboard": [[{ "text": text, "web_app": { "url": page } }]] })
 }
 
 /// The buttons for one reply. `app_url`: the Mini App button (ADR 0011), on a reply keyboard.
 /// A message has one `reply_markup`, so the inline Copy button replaces the keyboard
 /// for that message; the keyboard from the earlier message stays on screen.
-pub fn markup(keys: &Keys, app_url: Option<&str>) -> Option<serde_json::Value> {
+pub fn markup(keys: &Keys, app_url: Option<&str>, lang: Lang) -> Option<serde_json::Value> {
     let open = app_url
         .map(|url| serde_json::json!([{ "text": "Open DeviceMesh", "web_app": { "url": url } }]));
     let rows: Vec<serde_json::Value> = match keys {
         Keys::Copy(code) => {
             return Some(serde_json::json!({
-                "inline_keyboard": [[{ "text": "Copy code", "copy_text": { "text": code } }]]
+                "inline_keyboard": [[{
+                    "text": crate::ts!(lang, "Copy code", "Kodu kopyala", "Копировать код"),
+                    "copy_text": { "text": code },
+                }]]
             }));
         }
         Keys::Inline(rows) => {
@@ -470,4 +540,12 @@ pub fn markup(keys: &Keys, app_url: Option<&str>) -> Option<serde_json::Value> {
     (!rows.is_empty()).then(
         || serde_json::json!({ "keyboard": rows, "resize_keyboard": true, "is_persistent": true }),
     )
+}
+
+/// English texts are the default for every language without its own: an empty code.
+fn language_code(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "",
+        l => l.code(),
+    }
 }
