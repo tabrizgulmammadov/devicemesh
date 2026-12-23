@@ -18,13 +18,16 @@ Run the commands below in PowerShell as administrator.
 
 Pair this computer
 ------------------
-1. In the bot's Mini App, tap "Pair a device", pick Windows, then tap
-   "Get a pairing code". The code comes in the chat.
+The setup pairs it on its last page: keep "Pair this device now" ticked,
+get a code in the bot's Mini App ("Pair a device", then "Get a pairing
+code"), click Finish and paste the code. To pair later:
+
+1. In the Mini App, tap "Get a pairing code". The code comes in the chat.
 2. Run:
    powershell -ExecutionPolicy Bypass -File "C:\Program Files\DeviceMesh\devicemesh-pair.ps1"
-3. Give a name (Enter keeps the computer name) and the bot's mailbox. For
-   a mailbox that is not Gmail, also give its SMTP server as HOST:PORT.
-   Then paste the code and the mailbox app password.
+3. Give a name (Enter keeps the computer name), the Gmail address of your
+   DeviceMesh, the code and the app password. For a mailbox that is not
+   Gmail, it also asks for its SMTP server as HOST:PORT.
 4. In the Mini App, compare the fingerprint and tap Approve.
 
 To pair an already paired computer again, for example with another bot,

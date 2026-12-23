@@ -238,7 +238,7 @@ fn with_a_page_start_and_other_text_show_only_the_app_button() {
     t.bot.app = true;
     t.approved("OFFICE-PC");
     for text in ["/start", "hello", "/nosuchcommand"] {
-        assert_eq!(t.say(text), APP_ONLY, "{text}");
+        assert_eq!(t.say(text), app_only(false), "{text}");
         assert_eq!(t.bot.take_keys(), Keys::App, "{text}");
     }
     assert!(t.say("/help").starts_with("DeviceMesh bot."));

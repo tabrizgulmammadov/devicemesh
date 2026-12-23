@@ -48,9 +48,8 @@ VIAddVersionKey "LegalCopyright" "MIT OR Apache-2.0"
 !define MUI_FINISHPAGE_RUN
 !define MUI_FINISHPAGE_RUN_FUNCTION PairNow
 ; The check box has room for one line, so the label stays short and the page text says what it needs.
-!define MUI_FINISHPAGE_TEXT "DeviceMesh Agent is installed on this computer.$\r$\n$\r$\nTo pair it now, send /pair to your bot in Telegram, then tick the box below and click Finish. A window asks for the code.$\r$\n$\r$\nTo pair later, run devicemesh-pair.ps1 from the DeviceMesh folder in Program Files as an administrator."
+!define MUI_FINISHPAGE_TEXT "DeviceMesh Agent is installed on this computer.$\r$\n$\r$\nTo pair it, get a pairing code in Telegram: tap Get a pairing code in DeviceMesh, or send /pair to the bot. Then click Finish. A window asks for the code.$\r$\n$\r$\nTo pair later, open PowerShell as administrator and run devicemesh-pair.ps1 from the DeviceMesh folder in Program Files."
 !define MUI_FINISHPAGE_RUN_TEXT "Pair this device now"
-!define MUI_FINISHPAGE_RUN_NOTCHECKED
 
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_LICENSE "${ROOT}\target\pkg\LICENSE.txt"
@@ -58,10 +57,19 @@ VIAddVersionKey "LegalCopyright" "MIT OR Apache-2.0"
 !define MUI_COMPONENTSPAGE_TEXT_TOP "Allow remote desktop lets the owner view and control this computer from the Telegram bot, also the lock and sign-in screens. With No question at the screen ticked, sessions start without anyone at this computer; untick it to have each session allowed here. A notice with Stop shows during a session."
 !insertmacro MUI_PAGE_COMPONENTS
 !insertmacro MUI_PAGE_INSTFILES
+; Ticked, so a new device pairs in the same go; FinishShow unticks it on a paired device (an update).
+; A page's custom function goes right above that page: the next page macro takes it.
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW FinishShow
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
+
+Function FinishShow
+    ${If} ${FileExists} "$APPDATA\DeviceMesh\agent\secret"
+        SendMessage $mui.FinishPage.Run ${BM_SETCHECK} ${BST_UNCHECKED} 0
+    ${EndIf}
+FunctionEnd
 
 Function PairNow
     ${DisableX64FSRedirection}

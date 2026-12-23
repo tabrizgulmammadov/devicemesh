@@ -529,14 +529,13 @@ body.cannot-act .more { margin-top: var(--s8); }
 .hero-icon { width: 88px; height: 88px; border-radius: 22px; box-shadow: 0 12px 32px rgb(15 118 110 / .3); margin-bottom: var(--s2); }
 .hero h1 { font-size: var(--fs-hero); line-height: 1.15; max-width: 15ch; letter-spacing: -.02em; }
 .hero-lead { max-width: 34ch; color: var(--dm-text-2); font-size: var(--fs-lead); line-height: 1.5; }
-/* A drawing of the chat's keyboard button, so the owner knows what to look for. */
+/* A drawing of the chat's menu button beside the message field, so the owner knows what to look for. */
 .hero-demo {
-  display: grid; gap: var(--s2); width: 100%; max-width: 320px; margin-top: var(--s3); padding: var(--s3);
+  display: grid; grid-template-columns: auto 1fr; align-items: center; gap: var(--s2); width: 100%; max-width: 320px; margin-top: var(--s3); padding: var(--s3);
   border-radius: var(--r-lg); background: var(--dm-surface); box-shadow: var(--dm-shadow), inset 0 0 0 1px var(--dm-line);
 }
 .demo-field { display: flex; align-items: center; justify-content: space-between; height: 40px; padding: 0 var(--s3); border-radius: 20px; background: var(--dm-fill); color: var(--dm-text-2); font-size: 14px; }
-.demo-field .ic { width: 18px; height: 18px; }
-.demo-key { display: flex; align-items: center; justify-content: center; gap: var(--s2); height: 44px; border-radius: 10px; background: var(--dm-fill-strong); color: var(--dm-text); font-weight: 600; box-shadow: 0 0 0 2px var(--dm-accent); }
+.demo-key { display: flex; align-items: center; justify-content: center; gap: var(--s2); height: 40px; padding: 0 var(--s3); border-radius: 20px; background: var(--dm-fill-strong); color: var(--dm-text); font-weight: 600; box-shadow: 0 0 0 2px var(--dm-accent); }
 .demo-key .ic { color: var(--dm-link); }
 .hero-steps {
   width: 100%; max-width: 420px; margin: var(--s2) 0 0; padding: var(--s4) var(--s4) var(--s4) 40px;

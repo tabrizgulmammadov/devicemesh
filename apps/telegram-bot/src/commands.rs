@@ -3,9 +3,7 @@
 use crate::registry::{AuthState, DeviceRecord};
 use crate::telegram::Update;
 use crate::text::{UPDATE_USAGE, alias, shown, update_arg};
-use crate::{
-    APP_ONLY, Bot, BotError, CONFIRM_TTL_MS, Dial, HELP, Keys, LIVE_ONLY, Record, dial, hash_token,
-};
+use crate::{Bot, BotError, CONFIRM_TTL_MS, Dial, Keys, LIVE_ONLY, Record, dial, hash_token};
 use devicemesh_protocol::{CommandId, DeviceId, Op, key_from_text};
 
 impl Bot {
@@ -82,7 +80,10 @@ impl Bot {
             self.owner_user = Some(from.id);
             self.start = None;
             let text = if self.app {
-                format!("This Telegram account now controls this DeviceMesh bot. {APP_ONLY}")
+                format!(
+                    "This Telegram account now controls this DeviceMesh bot. {}",
+                    crate::app_only(self.live_page.is_some())
+                )
             } else {
                 "This Telegram account now controls this DeviceMesh bot. Send /help.".into()
             };
@@ -149,16 +150,16 @@ impl Bot {
                 }
             }
             // The Start button sends /start. With a page, only its button (ADR 0030).
-            "/start" if self.app => APP_ONLY.into(),
+            "/start" if self.app => crate::app_only(self.live_page.is_some()),
             // `/menu` stays as the typed fallback for when the page is down (ADR 0030).
             "/menu" | "/start" => {
                 let (text, keys) = self.menu_home(now_ms);
                 self.keys = keys;
                 text
             }
-            "/help" => HELP.into(),
-            _ if self.app => APP_ONLY.into(),
-            _ => HELP.into(),
+            "/help" => crate::help(self.live_page.is_some()),
+            _ if self.app => crate::app_only(self.live_page.is_some()),
+            _ => crate::help(self.live_page.is_some()),
         };
         Ok(Some((msg.chat.id, reply)))
     }

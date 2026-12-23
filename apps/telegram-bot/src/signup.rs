@@ -28,8 +28,8 @@ pub const SET_UP_FIRST: &str = "Set up DeviceMesh first.";
 pub fn ready(mail: &str) -> String {
     format!(
         "Your DeviceMesh is ready. It reads {mail} for mail from your computers.\n\n\
-         To add a computer, open DeviceMesh and tap Pair. To delete this setup and its \
-         password from the bot, send /leave."
+         To add a computer, open DeviceMesh and tap Pair a device. To delete this setup and \
+         its password from the bot, send /leave."
     )
 }
 

@@ -60,29 +60,48 @@ pub const UPDATE_CHECK_MS: u64 = 3 * 60 * 1000;
 /// No `Hello` with the new version this long after the update: the bot says so (ADR 0024).
 pub const UPDATE_WAIT_MS: u64 = 20 * 60 * 1000;
 
-pub const HELP: &str = "DeviceMesh bot. Everything is in the app: tap Open DeviceMesh \
-under the message field. If the page is down, send /menu: every action is a button there.\n\
-Text commands also work:\n\
-/menu: buttons for every device and action, in this chat\n\
-/pair: create a code that pairs one new device\n\
-/approve DEVICE-ID: approve a paired device after you compare the fingerprint\n\
-/devices: list the devices\n\
-/status NAME, /uptime NAME, /netdiag NAME, /publicip NAME: ask the device directly\n\
-/connect NAME: open a connection and show its path and round-trip time\n\
-/restart NAME, /shutdown NAME: the bot asks first, then you tap the confirm button\n\
-/rotatekey NAME: give a device a new key; the bot asks first\n\
-/update NAME X.Y.Z: install a signed release on a device; the bot asks first\n\
-/updatebot: update this bot to the newest release now\n\
-/revoke NAME: revoke a device\n\
-/viewer: list your remote desktop viewers; /viewer add CODE, /viewer revoke FINGERPRINT\n\
-/desktop NAME: view the screen in DeviceMesh Viewer; /desktop NAME control asks first, \
-/desktop NAME stop ends a session\n\
-/help: show this text";
+/// The help text. `live`: the chat menu button opens the page (ADR 0035); otherwise the keyboard
+/// button under the message field does.
+pub fn help(live: bool) -> String {
+    format!(
+        "DeviceMesh bot. Everything is in the app: {}. If the page is down, send /menu: every \
+         action is a button there.\n\
+         Text commands also work:\n\
+         /menu: buttons for every device and action, in this chat\n\
+         /pair: create a code that pairs one new device\n\
+         /approve DEVICE-ID: approve a paired device after you compare the fingerprint\n\
+         /devices: list the devices\n\
+         /status NAME, /uptime NAME, /netdiag NAME, /publicip NAME: ask the device directly\n\
+         /connect NAME: open a connection and show its path and round-trip time\n\
+         /restart NAME, /shutdown NAME: the bot asks first, then you tap the confirm button\n\
+         /rotatekey NAME: give a device a new key; the bot asks first\n\
+         /update NAME X.Y.Z: install a signed release on a device; the bot asks first\n\
+         /updatebot: update this bot to the newest release now\n\
+         /revoke NAME: revoke a device\n\
+         /viewer: list your remote desktop viewers; /viewer add CODE, /viewer revoke FINGERPRINT\n\
+         /desktop NAME: view the screen in DeviceMesh Viewer; /desktop NAME control asks first, \
+         /desktop NAME stop ends a session\n\
+         /help: show this text",
+        open_app(live)
+    )
+}
+
+/// Where the page opens: the menu button in live mode, the keyboard button otherwise.
+pub fn open_app(live: bool) -> &'static str {
+    if live {
+        "tap DeviceMesh next to the message field"
+    } else {
+        "tap Open DeviceMesh under the message field"
+    }
+}
 
 /// The answer to `/start` and to any text that is not a command, when a Mini App page is set
 /// (ADR 0030). Telegram cannot open the page without a tap, so the text points to the button.
-pub const APP_ONLY: &str = "Everything is in the DeviceMesh app. Tap Open DeviceMesh \
-under the message field.";
+pub fn app_only(live: bool) -> String {
+    let mut open = open_app(live).to_owned();
+    open[..1].make_ascii_uppercase();
+    format!("Everything is in the DeviceMesh app. {open}.")
+}
 
 /// The answer to page data sent with a keyboard button while live mode is on (ADR 0035).
 pub const LIVE_ONLY: &str = "Nothing was done. Open DeviceMesh from the menu button next to \
@@ -94,12 +113,12 @@ pub const MAC_SCREEN_NOTE: &str = "\n\nFor the screen on this Mac: once, in Syst
 Privacy & Security, turn on devicemesh-desktop under Screen Recording and under Accessibility.";
 
 pub const PROFILE_NAME: &str = "DeviceMesh";
-pub const PROFILE_SHORT: &str = "Manage your own Windows, Linux and macOS devices from Telegram. Private: answers only its owner.";
+pub const PROFILE_SHORT: &str = "Manage your own Windows, macOS and Linux computers from Telegram: checks, restart, updates and the screen.";
 pub const PROFILE_DESCRIPTION: &str = "DeviceMesh. Connect. Control. Anywhere.\n\n\
-This bot controls the devices of one owner: list, status, uptime, network diagnostics, \
-public IP, restart and shutdown. Each device runs devicemesh-agent. Commands are signed \
-and go directly to the device.\n\n\
-This is a private bot. It answers only the Telegram account that set it up and ignores everyone else.";
+Manage your own Windows, macOS and Linux computers from this chat: status, uptime, network \
+checks, public IP, restart, shutdown, updates and the screen. Each computer runs the DeviceMesh \
+agent. Commands are signed and go straight to the computer.\n\n\
+Tap Start to set up your own DeviceMesh with your Gmail. Your devices and mail stay yours.";
 
 /// Command menu, shown only in the owner's chat. Every entry is a command that `handle` knows.
 pub const COMMANDS: [(&str, &str); 18] = [
