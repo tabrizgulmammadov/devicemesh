@@ -10,6 +10,10 @@ updates:
       # major wgpu comes with the eframe release that moves to it.
       - dependency-name: wgpu
         update-types: ["version-update:semver-major"]
+      # winvideo's windows must stay in the range that wmi (through iroh's netwatch) accepts,
+      # windows <0.63 for wmi 0.18. Move it when wmi does.
+      - dependency-name: windows
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
   - package-ecosystem: github-actions
     directory: /
     schedule:
