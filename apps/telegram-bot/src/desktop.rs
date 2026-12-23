@@ -748,8 +748,8 @@ impl Bot {
                      Bot key: {bot_key}. The first time, the viewer shows a bot key: trust it \
                      only if it is the same.\n\n\
                      The device may ask the person there to allow it. {needs}",
-                    "{name} uzaq masaüstü üçün hazırdır, {mode}. Bu linki DeviceMesh Viewer \
-                     {viewer}-də açın. Bir dəfə, 10 dəqiqə ərzində işləyir:\n\n{url}\n\n\
+                    "{name} uzaq masaüstü üçün hazırdır, {mode}. Bu linki DeviceMesh Viewer-də açın \
+                     (viewer: {viewer}). Bir dəfə, 10 dəqiqə ərzində işləyir:\n\n{url}\n\n\
                      Viewer cihazı və rejimi göstərir və qoşulmazdan əvvəl soruşur. \
                      Bot açarı: {bot_key}. İlk dəfə viewer bot açarını göstərir: yalnız eynidirsə \
                      ona etibar edin.\n\n\

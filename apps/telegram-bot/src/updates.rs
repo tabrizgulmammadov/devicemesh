@@ -37,7 +37,7 @@ impl Bot {
             Some(v) => t!(
                 l,
                 "The bot runs {running}. The newest release is {v}, so there is nothing to update.",
-                "Bot {running} versiyasındadır. Ən yeni buraxılış {v}-dir, yeniləməyə ehtiyac yoxdur.",
+                "Bot {running} versiyasındadır. Ən yeni buraxılış: {v}. Yeniləməyə ehtiyac yoxdur.",
                 "Бот работает на {running}. Новейший выпуск — {v}, обновлять нечего.",
             ),
             None => t!(

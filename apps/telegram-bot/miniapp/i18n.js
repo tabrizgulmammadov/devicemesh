@@ -89,7 +89,7 @@ const S = {
     "Onu yeni cihazda {until}-dək daxil edin ({left} dəq qalıb). Cihaz təxminən 2 dəqiqəyə burada görünəcək.",
     "Введите его на новом устройстве до {until} (осталось {left} мин). Устройство появится здесь примерно через 2 минуты.",
   ],
-  pairingMail: [" Mail checked at {at}.", " Poçt {at}-da yoxlanıb.", " Почта проверена в {at}."],
+  pairingMail: [" Mail checked at {at}.", " Son poçt yoxlanışı: {at}.", " Почта проверена в {at}."],
 
   // List
   filter: ["Filter devices", "Cihazları süz", "Фильтр устройств"],
