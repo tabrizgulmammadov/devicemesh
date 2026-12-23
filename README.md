@@ -69,12 +69,12 @@ They pair devices with their own mailbox, the same way you do. `/leave` deletes 
    - **Windows:** run the setup. On its last page keep **Pair this device now** ticked and click **Finish**.
    - **Linux:** `sudo apt install ./devicemesh-agent_*.deb` or `sudo dnf install ./devicemesh-agent-*.rpm`, then `sudo devicemesh-pair`.
    - **macOS:** open the `.pkg`, then run `sudo devicemesh-pair` in Terminal.
-4. The device shows a QR code. Scan it with your phone camera: Telegram opens your bot and shows a 6-digit code.
+4. The device shows a QR code. Scan it with your phone camera: Telegram opens the bot ([@devicemesh_dev_bot](https://t.me/devicemesh_dev_bot) unless you pass `--bot`) and shows a 6-digit code. No setup there yet? The bot asks for your Gmail first.
 5. Type the code on the device. It pairs and starts, and the chat says "Paired".
 
 In the Mini App, **Pair a device** shows these steps and the exact command for your bot.
 
-- **Your own bot:** pass its `api_url`: `sudo devicemesh-pair --bot https://NAME.TAILNET.ts.net`. On Windows, after the setup, run as administrator: `powershell -ExecutionPolicy Bypass -File "C:\Program Files\DeviceMesh\devicemesh-pair.ps1" -Bot https://NAME.TAILNET.ts.net`.
+- **Your own bot:** without `--bot` the device pairs with the public bot. Pass your bot's `api_url`: `sudo devicemesh-pair --bot https://NAME.TAILNET.ts.net`. On Windows, after the setup, run as administrator: `powershell -ExecutionPolicy Bypass -File "C:\Program Files\DeviceMesh\devicemesh-pair.ps1" -Bot https://NAME.TAILNET.ts.net`.
 - **Code pairing:** `--code` (Windows `-Code`) keeps the old way, for agents before QR pairing and for a bot without `api_url`. Get a code with `/pair` in the chat. The device asks for it, the Gmail address and its app password, and you approve the device in the chat.
 
 From source, the install scripts are in `scripts/install/<os>/`.

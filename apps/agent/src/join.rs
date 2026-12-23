@@ -64,6 +64,9 @@ fn fail(message: impl Into<String>) -> Failed {
 }
 
 /// A usage error: exit code 2.
+/// Exit code when no bot address is known: the pair scripts then pair with a /pair code.
+pub const NO_BOT: u8 = 3;
+
 pub fn usage(message: impl Into<String>) -> Failed {
     Failed {
         code: 2,
@@ -153,11 +156,12 @@ pub fn choose_bot(flag: Option<String>, env: Option<String>) -> Result<String, F
     let url = flag
         .or(env.filter(|v| !v.trim().is_empty()))
         .or(DEFAULT_BOT_URL.map(Into::into))
-        .ok_or_else(|| {
-            usage(
-                "No bot address. Pass --bot with the address that the bot shows \
-                 (https://NAME.TAILNET.ts.net), or set DEVICEMESH_BOT_URL.",
-            )
+        .ok_or_else(|| Failed {
+            // 3: the pair scripts fall back to code pairing.
+            code: NO_BOT,
+            message: "No bot address. Pass --bot with the address that the bot shows \
+                      (https://NAME.TAILNET.ts.net), or set DEVICEMESH_BOT_URL."
+                .into(),
         })?;
     let url = url.trim().trim_end_matches('/');
     if !valid_api_url(url) {
@@ -1301,7 +1305,10 @@ mod tests {
             2
         );
         if DEFAULT_BOT_URL.is_none() {
-            assert_eq!(choose_bot(None, Some(" ".into())).err().unwrap().code, 2);
+            assert_eq!(
+                choose_bot(None, Some(" ".into())).err().unwrap().code,
+                NO_BOT
+            );
         }
     }
 

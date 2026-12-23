@@ -157,9 +157,14 @@ if [ ! -e "$data/secret" ] && [ $with_code = no ]; then
     [ -z "$bot" ] || set -- "$@" --bot "$bot"
     umask 077
     echo "[1/2] Pairing this device with a QR code..."
-    "$bin" --config "$data" join "$@" ||
-        fail "Pairing did not finish. Run devicemesh-pair again, or pair with a /pair code: devicemesh-pair --code"
-    joined=yes
+    rc=0
+    "$bin" --config "$data" join "$@" || rc=$?
+    case $rc in
+        0) joined=yes ;;
+        # 3: this agent knows no bot address; pair with a /pair code below.
+        3) echo "No bot address for QR pairing: pairing with a /pair code instead (--bot URL pairs with a QR code)." ;;
+        *) fail "Pairing did not finish. Run devicemesh-pair again, or pair with a /pair code: devicemesh-pair --code" ;;
+    esac
 fi
 if [ ! -e "$data/secret" ]; then
     echo "Pair this device. In Telegram, send /pair to your bot and copy the dm1-... or dm2-... code."
