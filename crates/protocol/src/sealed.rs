@@ -7,7 +7,7 @@
 //! which device wrote it.
 
 use crate::{Envelope, Error, MAX_ENVELOPE_BYTES, b64, random_bytes};
-use aes_gcm::aead::{Aead, KeyInit as _, Payload};
+use aes_gcm::aead::{Aead, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
 use curve25519_dalek::montgomery::MontgomeryPoint;
 use ed25519_dalek::{SigningKey, VerifyingKey};
