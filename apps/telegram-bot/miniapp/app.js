@@ -12,9 +12,10 @@ const at = (v) => Boolean(tg && tg.isVersionAtLeast && tg.isVersionAtLeast(v));
 // sendData works only for that launch, so any other launch (menu, profile, link) cannot act.
 const canSend = inTelegram && tg.initData === "" && typeof tg.sendData === "function";
 // The live endpoint: only a Tailscale Funnel address, the same form the bot accepts.
+const FUNNEL = /^https:\/\/[a-z0-9-]{1,63}\.[a-z0-9-]{1,63}\.ts\.net(:(443|8443|10000))?$/;
 const API = (() => {
   const api = new URLSearchParams(location.search).get("api");
-  return api && /^https:\/\/[a-z0-9-]{1,63}\.[a-z0-9-]{1,63}\.ts\.net(:(443|8443|10000))?$/.test(api) ? api : null;
+  return api && FUNNEL.test(api) ? api : null;
 })();
 // ADR 0035: the page key from the address that the bot gave its menu button. The bot serves
 // this page itself in live mode and answers only requests that carry the key.
@@ -242,6 +243,7 @@ function render() {
   renderPairing();
   renderBotUpdate();
   renderViewers();
+  if (!$("guide").hidden && guideState(guideOs()) !== guideDrawn) pickOs(guideOs());
   // A list came after a failed first load (Refresh, a later answer): the error panel goes.
   if (snap) {
     document.body.classList.remove("load-failed");
@@ -408,10 +410,33 @@ function deskCommands(os) {
   ];
 }
 
+// QR pairing: the bot sends `jp`, the pair command per system, only when its live API takes joins.
+// Only the exact forms below are shown, with an optional bot address in the Funnel form, so a
+// snapshot can never put another command in front of someone about to run it as administrator.
+const JOIN_BASE = { windows: `${WIN_PS}"${WIN_DIR}devicemesh-pair.ps1"`, macos: "sudo devicemesh-pair", linux: "sudo devicemesh-pair" };
+const JOIN_FLAG = { windows: " -Bot ", macos: " --bot ", linux: " --bot " };
+function joinCmds() {
+  const jp = live && snap && snap.jp;
+  if (!jp || typeof jp !== "object") return null;
+  const out = {};
+  for (const os of Object.keys(JOIN_BASE)) {
+    const c = jp[os];
+    const base = JOIN_BASE[os];
+    const flag = base + JOIN_FLAG[os];
+    const ok = typeof c === "string" && (c === base || (c.startsWith(flag) && FUNNEL.test(c.slice(flag.length))));
+    if (!ok) return null;
+    out[os] = c;
+  }
+  return out;
+}
+
 // The steps of "Pair a device" for one system: [text, commands, note, link, warning]. A warning is
 // [title, lead, steps] and shows as a callout under the step. The setup .exe asks
 // Windows for administrator rights itself and pairs on its last page; sudo does it on macOS and Linux.
+// With `jp` the device shows a QR code and the person types the code that Telegram shows.
 function pairSteps(os) {
+  const jp = joinCmds();
+  if (jp) return joinSteps(os, jp);
   if (os === "windows") {
     return [
       [t("winStep1"), [], "", RELEASES],
@@ -437,6 +462,35 @@ function pairSteps(os) {
     ],
     [t("linuxStep3"), [["", "sudo devicemesh-pair"]], `${t("pairAsks")} ${t("linuxSignin")}`],
     [t("approveStep"), [], ""],
+  ];
+}
+
+function joinSteps(os, jp) {
+  if (os === "windows") {
+    return [
+      [t("winStep1"), [], "", RELEASES],
+      [t("qrWin2"), [], ""],
+      [t("qrCodeWin"), [], ""],
+      [t("winLater"), [["", jp.windows]], ""],
+    ];
+  }
+  if (os === "macos") {
+    return [
+      [t("macStep1"), [], "", RELEASES, macBlocked()],
+      [t("qrMacRun"), [["", jp.macos]], ""],
+      [t("qrCodeTerm"), [], ""],
+      [t("macScreen"), [], ""],
+    ];
+  }
+  return [
+    [t("linuxStep1"), [], "", RELEASES],
+    [
+      t("linuxStep2"),
+      [["Ubuntu, Debian:", "sudo apt install ./devicemesh-agent_*.deb"], ["Fedora, RHEL:", "sudo dnf install ./devicemesh-agent-*.rpm"]],
+      "",
+    ],
+    [t("qrLinuxRun"), [["", jp.linux]], ""],
+    [t("qrCodeTerm"), [], t("linuxSignin")],
   ];
 }
 
@@ -497,6 +551,9 @@ function renderCommands(d) {
 }
 
 const GUIDE_KEY = "devicemesh.pair-os";
+// What the open guide shows: drawn again when a new snapshot changes the commands.
+let guideDrawn = "";
+const guideState = (os) => JSON.stringify([os, LANG, joinCmds()]);
 function guideOs() {
   try {
     return localStorage.getItem(GUIDE_KEY) || "";
@@ -516,6 +573,12 @@ function pickOs(os) {
     t.setAttribute("aria-checked", String(on));
     t.tabIndex = on || !os ? 0 : -1;
   }
+  // With QR pairing the code button stays for agents before it, as a quiet text button.
+  const join = !!joinCmds();
+  $("guide-pair").className = join ? "btn text" : "btn primary";
+  $("guide-pair-label").textContent = t(join ? "guideOlder" : "guideGo");
+  $("guide-note").hidden = join;
+  guideDrawn = guideState(os);
   const known = !!os;
   $("guide-none").hidden = known;
   $("guide-steps").hidden = !known;

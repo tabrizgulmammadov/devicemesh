@@ -252,6 +252,7 @@ const S = {
   guideNone: ["Pick a system to see its steps.", "Addımları görmək üçün sistemi seçin.", "Выберите систему, чтобы увидеть шаги."],
   guideGo: ["Get a pairing code", "Qoşulma kodu al", "Получить код подключения"],
   guideNote: ["The code comes in the chat. It works once, for 10 minutes.", "Kod çata gəlir. Bir dəfə, 10 dəqiqə işləyir.", "Код придёт в чат. Он работает один раз, 10 минут."],
+  guideOlder: ["Older agent? Get a pairing code", "Köhnə agent? Qoşulma kodu al", "Старый агент? Получить код подключения"],
   openReleases: ["Open releases", "Buraxılışları aç", "Открыть выпуски"],
   pairAsks: [
     "It asks for the code, the Gmail address of your DeviceMesh and its app password.",
@@ -319,6 +320,32 @@ const S = {
   linuxStep1: ["Download the .deb (Ubuntu, Debian) or .rpm (Fedora, RHEL) for your processor.", "Prosessorunuz üçün .deb (Ubuntu, Debian) və ya .rpm (Fedora, RHEL) faylını yükləyin.", "Скачайте .deb (Ubuntu, Debian) или .rpm (Fedora, RHEL) для вашего процессора."],
   linuxStep2: ["Install it from the folder you downloaded it to:", "Yüklədiyiniz qovluqdan qurun:", "Установите его из папки, куда скачали:"],
   linuxStep3: ["Tap Get a pairing code below, then run:", "Aşağıdakı Qoşulma kodu al düyməsinə basın, sonra işlədin:", "Нажмите Получить код подключения ниже и выполните:"],
+  // Pair guide with QR pairing (the snapshot has `jp`)
+  qrWin2: [
+    "On the last page, keep Pair this device now ticked and click Finish. A window shows a QR code: scan it with your phone camera.",
+    "Son səhifədə Pair this device now işarəli qalsın və Finish-ə basın. Pəncərədə QR kod görünəcək: onu telefonun kamerası ilə skan edin.",
+    "На последней странице оставьте отмеченным Pair this device now и нажмите Finish. В окне появится QR-код: отсканируйте его камерой телефона.",
+  ],
+  qrCodeWin: [
+    "Telegram shows a 6-digit code. Type it in that window and press Enter.",
+    "Telegram 6 rəqəmli kod göstərəcək. Onu həmin pəncərədə yazıb Enter basın.",
+    "Telegram покажет код из 6 цифр. Введите его в этом окне и нажмите Enter.",
+  ],
+  qrMacRun: [
+    "Run this in Terminal. A QR code appears: scan it with your phone camera.",
+    "Terminal-da bunu işlədin. QR kod görünəcək: onu telefonun kamerası ilə skan edin.",
+    "Выполните это в Терминале. Появится QR-код: отсканируйте его камерой телефона.",
+  ],
+  qrLinuxRun: [
+    "Run this. A QR code appears: scan it with your phone camera.",
+    "Bunu işlədin. QR kod görünəcək: onu telefonun kamerası ilə skan edin.",
+    "Выполните это. Появится QR-код: отсканируйте его камерой телефона.",
+  ],
+  qrCodeTerm: [
+    "Telegram shows a 6-digit code. Type it in the terminal and press Enter.",
+    "Telegram 6 rəqəmli kod göstərəcək. Onu terminalda yazıb Enter basın.",
+    "Telegram покажет код из 6 цифр. Введите его в терминале и нажмите Enter.",
+  ],
 
   // Copy and toasts
   copy: ["Copy", "Kopyala", "Копировать"],
