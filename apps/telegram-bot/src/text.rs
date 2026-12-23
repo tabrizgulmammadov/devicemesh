@@ -379,11 +379,13 @@ pub(crate) fn display_summary(info: &DisplayInfo, l: Lang) -> String {
     if !info.sessions.is_empty() {
         let list: Vec<String> = info.sessions.iter().map(|s| session_text(s, az)).collect();
         let n = info.sessions.len();
-        return format!(
-            "{} {n} ({})",
-            pick("ekranlı sessiya:", "сеансов с экраном:"),
-            list.join("; ")
-        );
+        let what = if az {
+            "ekranlı sessiya"
+        } else {
+            ru_plural(n, "сеанс", "сеанса", "сеансов")
+        };
+        let tail = if az { "" } else { " с экраном" };
+        return format!("{n} {what}{tail} ({})", list.join("; "));
     }
     if info.headless {
         return pick(
@@ -437,13 +439,36 @@ fn session_text(s: &DisplaySession, az: bool) -> String {
             pick("monitor bildirilməyib", "монитор не указан")
         ),
         (n, Some(z)) => format!(
-            "{kind}: {} {n}, {} {}x{}",
-            pick("monitor:", "мониторов:"),
+            "{kind}: {n} {}, {} {}x{}",
+            monitors(n, az),
             pick("ən böyüyü", "крупнейший"),
             z.width,
             z.height
         ),
-        (n, None) => format!("{kind}: {} {n}", pick("monitor:", "мониторов:")),
+        (n, None) => format!("{kind}: {n} {}", monitors(n, az)),
+    }
+}
+
+/// "monitor" after a count, in Azerbaijani (`az`) or Russian.
+fn monitors(n: u32, az: bool) -> &'static str {
+    if az {
+        "monitor"
+    } else {
+        ru_plural(n as usize, "монитор", "монитора", "мониторов")
+    }
+}
+
+/// The Russian noun form for a count: 1 сеанс, 2 сеанса, 5 сеансов, 11 сеансов, 21 сеанс.
+pub(crate) fn ru_plural(
+    n: usize,
+    one: &'static str,
+    few: &'static str,
+    many: &'static str,
+) -> &'static str {
+    match (n % 10, n % 100) {
+        (1, r) if r != 11 => one,
+        (2..=4, r) if !(12..=14).contains(&r) => few,
+        _ => many,
     }
 }
 
@@ -488,7 +513,19 @@ pub(crate) fn alias(d: &DeviceRecord) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::shown;
+    use super::{ru_plural, shown};
+
+    #[test]
+    fn russian_counts_take_the_right_noun_form() {
+        let form = |n| ru_plural(n, "сеанс", "сеанса", "сеансов");
+        assert_eq!(form(1), "сеанс");
+        assert_eq!(form(2), "сеанса");
+        assert_eq!(form(5), "сеансов");
+        assert_eq!(form(11), "сеансов");
+        assert_eq!(form(12), "сеансов");
+        assert_eq!(form(21), "сеанс");
+        assert_eq!(form(24), "сеанса");
+    }
 
     #[test]
     fn a_slash_inside_a_name_is_kept_but_not_first() {
