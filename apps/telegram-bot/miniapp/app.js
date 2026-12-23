@@ -154,7 +154,7 @@ function lastLine(d) {
   const p = el("span", "last");
   const r = icon(ok ? "i-check" : "i-alert");
   r.classList.add(ok ? "r-ok" : "r-bad");
-  p.append(r, `${opText(d.l.op)} ${resultText(d.l.r)} · ${clock(d.l.t)}`);
+  p.append(r, `${opText(d.l.op)}: ${resultText(d.l.r)} · ${clock(d.l.t)}`);
   return p;
 }
 
