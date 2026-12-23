@@ -2,7 +2,8 @@
 //!
 //! The agent uses this crate to create the helper pipe, to list the sessions of
 //! the device, to find the session and process of a pipe client, and to start
-//! the helper in a session; the helper uses it to follow the input desktop.
+//! the helper in a session, and to switch the console to UTF-8 for the QR code of
+//! `devicemesh-agent join`; the helper uses it to follow the input desktop.
 //! Every call into Windows is here, behind a safe API.
 //! On other systems the crate is empty.
 
@@ -16,5 +17,6 @@ mod win;
 #[cfg(windows)]
 pub use win::{
     Child, InputDesktop, Job, SessionInfo, check_admin_folder, client_session_and_pid,
-    input_desktop_name, lock_workstation, pipe_server, sessions, spawn_in_session,
+    input_desktop_name, lock_workstation, pipe_server, sessions, set_console_utf8,
+    spawn_in_session,
 };

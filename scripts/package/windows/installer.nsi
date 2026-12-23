@@ -48,7 +48,7 @@ VIAddVersionKey "LegalCopyright" "MIT OR Apache-2.0"
 !define MUI_FINISHPAGE_RUN
 !define MUI_FINISHPAGE_RUN_FUNCTION PairNow
 ; The check box has room for one line, so the label stays short and the page text says what it needs.
-!define MUI_FINISHPAGE_TEXT "DeviceMesh Agent is installed on this computer.$\r$\n$\r$\nTo pair it, get a pairing code in Telegram: tap Get a pairing code in DeviceMesh, or send /pair to the bot. Then click Finish. A window asks for the code.$\r$\n$\r$\nTo pair later, open PowerShell as administrator and run devicemesh-pair.ps1 from the DeviceMesh folder in Program Files."
+!define MUI_FINISHPAGE_TEXT "DeviceMesh Agent is installed on this computer.$\r$\n$\r$\nClick Finish. A window shows a QR code: scan it with your phone camera, then type the 6-digit code from Telegram in that window.$\r$\n$\r$\nTo pair later, open PowerShell as administrator and run devicemesh-pair.ps1 from the DeviceMesh folder in Program Files (with -Bot and the bot's address for a self-hosted bot, or -Code to pair with a /pair code)."
 !define MUI_FINISHPAGE_RUN_TEXT "Pair this device now"
 
 !insertmacro MUI_PAGE_WELCOME

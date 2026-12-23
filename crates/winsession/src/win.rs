@@ -662,6 +662,14 @@ pub fn lock_workstation() -> io::Result<()> {
     Ok(())
 }
 
+/// Switch the console's output code page to UTF-8 (65001), so the agent can print the QR code of
+/// QR pairing with block characters. `false`: the process has no console or Windows refused; the
+/// caller then prints the QR code with ASCII characters.
+pub fn set_console_utf8() -> bool {
+    // SAFETY: no pointers; it only changes the output code page of the calling process's console.
+    unsafe { windows_sys::Win32::System::Console::SetConsoleOutputCP(65001) != 0 }
+}
+
 /// Keeps the calling thread on the desktop that takes input (ADR 0027
 /// Decision 2), so a screen capture (GDI) and `SendInput` from this thread act
 /// on the desktop that shows: `Default`, or `Winlogon` while the sign-in

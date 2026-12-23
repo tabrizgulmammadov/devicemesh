@@ -1,15 +1,21 @@
 # Pair this device with the owner's bot, then start the DeviceMeshAgent service (ADR 0016, ADR 0017).
 # Run in an elevated PowerShell after the setup .exe or install-agent.ps1:
-#   powershell -ExecutionPolicy Bypass -File "C:\Program Files\DeviceMesh\devicemesh-pair.ps1"
-# Asks for the /pair code, the mailbox app password and -Mail if not given.
-# -Alias defaults to the computer name; -Smtp is asked only for a mailbox that is not Gmail.
+#   powershell -ExecutionPolicy Bypass -File "C:\Program Files\DeviceMesh\devicemesh-pair.ps1" [-Bot URL] [-Alias NAME]
+# QR pairing (the default): shows a QR code; scan it with the phone camera, then type the 6-digit code that
+# Telegram shows in this window. -Bot names a self-hosted bot (the address that its /pair message shows).
+# -Alias defaults to the computer name.
+# -Code pairs with a /pair code instead (agents and bots before QR pairing): asks for the code, the mailbox
+# app password and -Mail if not given; -Smtp is asked only for a mailbox that is not Gmail. -Mail or -Smtp
+# also choose -Code.
 # If the device is already paired, it only starts the service.
 # -Reset pairs a paired device again, for example with another bot: the old identity moves to agent.old-<time>.
 # -Pause waits for Enter at the end; the setup .exe opens this script in its own window.
 param(
+    [string]$Bot,
     [string]$Alias,
     [string]$Mail,
     [string]$Smtp,
+    [switch]$Code,
     [switch]$Reset,
     [switch]$Pause
 )
@@ -45,6 +51,29 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "install-agent.ps1 -NoPair failed ($LASTEXITCODE)." }
     }
     $pairedNow = $false
+    $joined = $false
+    # A mailbox is part of code pairing only.
+    $withCode = $Code -or $Mail -or $Smtp
+    if (-not $withCode -and -not (Test-Path (Join-Path $DataDir "secret"))) {
+        # QR pairing: the agent shows the QR code and asks for the code in this window, and sends no mail.
+        # It runs with this console attached and nothing captured, so the QR code and the prompt show.
+        if (-not $Alias) { $Alias = $env:COMPUTERNAME }
+        $joinArgs = @("--config", $DataDir, "join", "--alias", $Alias)
+        if ($Bot) { $joinArgs += @("--bot", $Bot) }
+        Write-Host "[1/2] Pairing this device with a QR code..."
+        & $Exe @joinArgs
+        $exit = $LASTEXITCODE
+        # 0xC0000135, STATUS_DLL_NOT_FOUND: see the code pairing below.
+        if ($exit -eq -1073741515) {
+            throw ("devicemesh-agent.exe could not start: Windows is missing a DLL that it needs (0xC0000135). " +
+                "Install the newest DeviceMesh setup, then run devicemesh-pair.ps1 again.")
+        }
+        if ($exit -ne 0) {
+            throw "Pairing did not finish. Run devicemesh-pair.ps1 again, or pair with a /pair code: devicemesh-pair.ps1 -Code"
+        }
+        $pairedNow = $true
+        $joined = $true
+    }
     if (-not (Test-Path (Join-Path $DataDir "secret"))) {
         Write-Host "Pair this device. In Telegram, send /pair to your bot and copy the dm1-... or dm2-... code."
         Write-Host "Mailbox: the address that the bot reads (mail_address in its config.toml), with its app password."
@@ -86,7 +115,8 @@ try {
             Remove-Item Env:DEVICEMESH_PAIR_CODE -ErrorAction SilentlyContinue
         }
     }
-    Write-Host "[2/3] Starting $Name..."
+    $step = if ($joined) { "[2/2]" } else { "[2/3]" }
+    Write-Host "$step Starting $Name..."
     $since = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     $wasRunning = (Get-Service -Name $Name).Status -eq "Running"
     # Pairing turns remote desktop on (ADR 0031), which needs the service as LocalSystem (ADR 0027). Only the
@@ -110,14 +140,21 @@ try {
     }
     & sc.exe config $Name start= auto | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "sc.exe config failed ($LASTEXITCODE)." }
-    if (-not $wasRunning) { Start-Service -Name $Name }
+    if (-not $wasRunning) {
+        Start-Service -Name $Name
+    } elseif ($joined) {
+        # The service reads the identity at start.
+        Restart-Service -Name $Name -Force
+    }
     Start-Sleep -Seconds 5
     if ((Get-Service -Name $Name).Status -eq "Stopped") {
         throw "$Name stopped right after it started. Run install-agent.ps1 -NoPair in this folder, then this script again."
     }
     Write-Host "      $Name is running."
 
-    if ($wasRunning) {
+    if ($joined) {
+        # QR pairing sends no mail: the bot paired the device already.
+    } elseif ($wasRunning) {
         Write-Host "[3/3] $Name was already running; no new mail. Approve the device in Telegram if it is new."
     } else {
         # The service sends the queued mail at start: for a new device, the signed pairing request.

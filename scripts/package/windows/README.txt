@@ -18,20 +18,24 @@ Run the commands below in PowerShell as administrator.
 
 Pair this computer
 ------------------
-The setup pairs it on its last page: keep "Pair this device now" ticked,
-get a code in the bot's Mini App ("Pair a device", then "Get a pairing
-code"), click Finish and paste the code. To pair later:
-
-1. In the Mini App, tap "Get a pairing code". The code comes in the chat.
-2. Run:
+The setup pairs it on its last page: keep "Pair this device now" ticked
+and click Finish. A window shows a QR code: scan it with your phone camera,
+Telegram opens your bot and shows a 6-digit code, and you type that code
+in the window. To pair later, run:
    powershell -ExecutionPolicy Bypass -File "C:\Program Files\DeviceMesh\devicemesh-pair.ps1"
+For a self-hosted bot, add -Bot and the address that the bot's /pair
+message shows. -Alias NAME names the computer (default: its computer name).
+
+A bot from before QR pairing gives a pairing code instead:
+1. In the Mini App, tap "Get a pairing code". The code comes in the chat.
+2. Run the command above with -Code.
 3. Give a name (Enter keeps the computer name), the Gmail address of your
    DeviceMesh, the code and the app password. For a mailbox that is not
    Gmail, it also asks for its SMTP server as HOST:PORT.
 4. In the Mini App, compare the fingerprint and tap Approve.
 
 To pair an already paired computer again, for example with another bot,
-add -Reset to the command in step 2. The old identity moves to
+add -Reset to the command above. The old identity moves to
 C:\ProgramData\DeviceMesh\agent.old-<time>. Revoke the device in the old
 bot, then delete that folder: it holds the old key and mailbox password.
 

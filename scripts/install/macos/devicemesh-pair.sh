@@ -1,9 +1,14 @@
 #!/bin/sh
 # Pair this device with the owner's bot, then start the LaunchDaemon devicemesh.agent (ADR 0016, ADR 0017).
-#   sudo devicemesh-pair [--reset] [--alias NAME] [--mail ADDRESS] [--smtp HOST:PORT] [--remote-desktop allow|ask|off]
-# Asks for the /pair code and the mailbox app password, so neither is in the shell history.
+#   sudo devicemesh-pair [--reset] [--bot URL] [--alias NAME] [--remote-desktop allow|ask|off]
+#   sudo devicemesh-pair --code [--reset] [--alias NAME] [--mail ADDRESS] [--smtp HOST:PORT] [--remote-desktop allow|ask|off]
+# QR pairing (the default): shows a QR code; scan it with the phone camera, then type the 6-digit code that
+# Telegram shows. --bot names a self-hosted bot (the address that its /pair message shows). The alias is the
+# host name unless --alias names another.
+# --code pairs with a /pair code instead (agents and bots before QR pairing): asks for the code and the mailbox
+# app password, so neither is in the shell history, and for a missing mailbox; --smtp only for a non-Gmail
+# mailbox. --mail or --smtp also choose --code.
 # Asks how remote desktop should work (or takes --remote-desktop), also when run again on a paired device.
-# Asks for a missing mailbox; the alias defaults to the host name; --smtp only for a non-Gmail mailbox.
 # If the device is already paired, it only (re)starts the daemon; the arguments are not needed.
 # --reset pairs a paired device again, for example with another bot: the old identity moves to <data>.old-<time>.
 set -eu
@@ -98,12 +103,14 @@ wait_mail() {
 }
 
 [ "$(id -u)" -eq 0 ] || fail "Run as root (sudo)."
-alias="" mail="" smtp="" remote_desktop="" reset=no
+alias="" mail="" smtp="" remote_desktop="" reset=no bot="" with_code=no
 while [ $# -gt 0 ]; do
     if [ "$1" = --reset ]; then reset=yes && shift && continue; fi
+    if [ "$1" = --code ]; then with_code=yes && shift && continue; fi
     [ $# -ge 2 ] || fail "missing value for $1"
     case $1 in
         --alias) alias=$2 ;;
+        --bot) bot=$2 ;;
         --mail) mail=$2 ;;
         --smtp) smtp=$2 ;;
         --remote-desktop) remote_desktop=$2 ;;
@@ -112,6 +119,8 @@ while [ $# -gt 0 ]; do
     shift 2
 done
 case $remote_desktop in "" | allow | ask | off) ;; *) fail "--remote-desktop takes allow, ask or off" ;; esac
+# A mailbox is part of code pairing only.
+if [ -n "$mail" ] || [ -n "$smtp" ]; then with_code=yes; fi
 [ -x "$bin" ] || fail "No agent at $bin."
 [ -f "$template" ] || fail "No daemon file at $template. Install the agent package first."
 dscl . -read /Users/$user >/dev/null 2>&1 || fail "The user $user does not exist. Install the agent package first."
@@ -123,6 +132,21 @@ if [ $reset = yes ] && [ -e "$data/secret" ]; then
     mv "$data" "$old"
     install -d -o $user -g $user -m 0700 "$data"
     echo "The old identity is in $old. Revoke this device in the old bot, then delete that folder."
+fi
+joined=no
+if [ ! -e "$data/secret" ] && [ $with_code = no ]; then
+    # QR pairing: the agent shows the QR code and asks for the code in this terminal, and sends no mail.
+    if [ -z "$alias" ]; then
+        host=$(uname -n)
+        alias=${host%%.*}
+    fi
+    set -- --alias "$alias"
+    [ -z "$bot" ] || set -- "$@" --bot "$bot"
+    umask 077
+    echo "[1/2] Pairing this device with a QR code..."
+    "$bin" --config "$data" join "$@" ||
+        fail "Pairing did not finish. Run devicemesh-pair again, or pair with a /pair code: devicemesh-pair --code"
+    joined=yes
 fi
 if [ ! -e "$data/secret" ]; then
     echo "Pair this device. In Telegram, send /pair to your bot and copy the dm1-... or dm2-... code."
@@ -172,14 +196,18 @@ choose_remote_desktop
 install -m 0644 -o root -g wheel "$template" "$plist"
 log=/Library/Logs/DeviceMesh/agent.log
 seen=$(wc -l < "$log" 2>/dev/null || echo 0)
-echo "[2/3] Starting devicemesh-agent..."
+if [ $joined = yes ]; then step="[2/2]"; else step="[2/3]"; fi
+echo "$step Starting devicemesh-agent..."
 load_daemon $label "$plist" || fail "launchd did not load $plist."
 sleep 5
 launchctl print system/$label >/dev/null 2>&1 || fail "devicemesh-agent did not start. See $log"
 echo "      devicemesh-agent is running."
-# The service sends the queued mail at start: for a new device, the signed pairing request.
-printf "[3/3] Sending the device mail (up to 90 seconds)"
-wait_mail tail -n +$((seen + 1)) "$log"
+# QR pairing sends no mail: the bot paired the device already.
+if [ $joined = no ]; then
+    # The service sends the queued mail at start: for a new device, the signed pairing request.
+    printf "[3/3] Sending the device mail (up to 90 seconds)"
+    wait_mail tail -n +$((seen + 1)) "$log"
+fi
 
 # Remote desktop is on after pairing (ADR 0031). macOS lets only the person at the Mac allow screen
 # capture and input, so open the page where they do it.
