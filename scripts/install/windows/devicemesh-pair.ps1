@@ -68,11 +68,15 @@ try {
             throw ("devicemesh-agent.exe could not start: Windows is missing a DLL that it needs (0xC0000135). " +
                 "Install the newest DeviceMesh setup, then run devicemesh-pair.ps1 again.")
         }
-        if ($exit -ne 0) {
+        if ($exit -eq 3) {
+            # This agent knows no bot address: pair with a /pair code below.
+            Write-Host "No bot address for QR pairing: pairing with a /pair code instead (-Bot URL pairs with a QR code)."
+        } elseif ($exit -ne 0) {
             throw "Pairing did not finish. Run devicemesh-pair.ps1 again, or pair with a /pair code: devicemesh-pair.ps1 -Code"
+        } else {
+            $pairedNow = $true
+            $joined = $true
         }
-        $pairedNow = $true
-        $joined = $true
     }
     if (-not (Test-Path (Join-Path $DataDir "secret"))) {
         Write-Host "Pair this device. In Telegram, send /pair to your bot and copy the dm1-... or dm2-... code."
