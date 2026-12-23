@@ -8,9 +8,9 @@ use crate::{DeviceId, Error, OwnerId, SigningKey, VerifyingKey, b64, key_from_te
 use ed25519_dalek::{Signature, Signer, Verifier};
 use serde::{Deserialize, Serialize};
 
-/// The live API address of the public bot, used when no `--bot` is given. `None`: there is
-/// no default, and the device needs `--bot`.
-pub const DEFAULT_BOT_URL: Option<&str> = None;
+/// The live API address of the public DeviceMesh bot (@devicemesh_dev_bot), used when no
+/// `--bot` is given. A self-hosted bot passes its own `api_url` with `--bot`.
+pub const DEFAULT_BOT_URL: Option<&str> = Some("https://devicemesh-relay.tail3f4e7f.ts.net");
 
 /// How long the device's and the bot's clocks may differ for a signed call.
 pub const JOIN_SKEW_MS: u64 = 10 * 60 * 1000;
