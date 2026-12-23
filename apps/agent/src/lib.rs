@@ -245,7 +245,8 @@ pub struct PairOutput {
 }
 
 /// `devicemesh-agent pair`: create the device identity, pin the controller key,
-/// and queue a signed `PAIR_REQUEST` for the owner mailbox (ADR 0004).
+/// and queue a signed `PAIR_REQUEST` for the owner mailbox (ADR 0004). QR pairing (`join`) writes
+/// the identity with [`write_identity`] too, and queues no request.
 pub fn pair(paths: &Paths, input: PairInput<'_>) -> Result<PairOutput, AgentError> {
     let code = PairingCode::decode(input.code).map_err(|_| {
         AgentError::Usage(
@@ -257,56 +258,29 @@ pub fn pair(paths: &Paths, input: PairInput<'_>) -> Result<PairOutput, AgentErro
             "the pairing code expired; create a new one with /pair".into(),
         ));
     }
-    if input.alias.trim().is_empty() || input.mail_password.is_empty() {
-        return Err(AgentError::Usage(
-            "alias and mail password are required".into(),
-        ));
-    }
-    if !matches!(load_json::<Secret>(&paths.secret())?, Loaded::Missing) {
-        return Err(AgentError::Usage(format!(
-            "{} already holds a device identity. Pairing again needs a new identity: \
-             revoke the old device, then remove that directory.",
-            paths.dir.display()
-        )));
-    }
-    let preset = remote_desktop_before_pairing(paths)?;
-    std::fs::create_dir_all(&paths.dir).map_err(StoreError::Io)?;
-
+    // A dm2- code carries the bot's relay (ADR 0032).
+    let bot_relay = code
+        .relay_url
+        .as_ref()
+        .map(|u| u.as_str().parse())
+        .transpose()
+        .map_err(|e| AgentError::Usage(format!("pairing code relay: {e}")))?;
     let key = generate_signing_key()?;
     let device_id = DeviceId::new();
-    save_secret_json(
-        &paths.secret(),
-        &Secret {
-            device_id,
-            device_key: secret_key_to_text(&key),
+    let config = write_identity(
+        paths,
+        &key,
+        device_id,
+        Identity {
+            owner_id: code.owner_id,
+            controller_key: code.controller_key,
+            alias: input.alias,
+            mail_address: input.mail_address,
+            smtp_server: input.smtp_server,
             mail_password: input.mail_password,
-            rotating: None,
+            relay_url: bot_relay,
         },
     )?;
-
-    let config = Config {
-        owner_id: code.owner_id,
-        controller_key: key_to_text(&code.controller_key),
-        alias: input.alias.trim().to_owned(),
-        mail_address: input.mail_address.to_owned(),
-        smtp_server: input.smtp_server.to_owned(),
-        send_budget_per_day: 20,
-        listen_port: default_port(),
-        stun_servers: default_stun(),
-        // A dm2- code carries the bot's relay (ADR 0032); a line written before pairing wins.
-        relay_url: match preset.relay_url {
-            Some(url) => Some(url),
-            None => code
-                .relay_url
-                .map(|u| u.as_str().parse())
-                .transpose()
-                .map_err(|e| AgentError::Usage(format!("pairing code relay: {e}")))?,
-        },
-        remote_desktop: preset.remote_desktop,
-        remote_desktop_consent: preset.remote_desktop_consent,
-    };
-    let toml = toml::to_string(&config).map_err(|e| AgentError::Usage(e.to_string()))?;
-    write_atomic(&paths.config(), toml.as_bytes())?;
 
     let public = key.verifying_key();
     let request = PairRequest {
@@ -339,6 +313,68 @@ pub fn pair(paths: &Paths, input: PairInput<'_>) -> Result<PairOutput, AgentErro
         fingerprint: fingerprint(&public),
         controller_fingerprint: fingerprint(&code.controller_key),
     })
+}
+
+/// What the bot gives a new device: by a pairing code and the person (`pair`) or by a join.
+pub struct Identity<'a> {
+    pub owner_id: OwnerId,
+    pub controller_key: devicemesh_protocol::VerifyingKey,
+    pub alias: &'a str,
+    pub mail_address: &'a str,
+    pub smtp_server: &'a str,
+    pub mail_password: String,
+    /// The bot's relay. A relay line written before pairing wins over it (ADR 0032).
+    pub relay_url: Option<iroh::RelayUrl>,
+}
+
+/// Write the device identity (`secret`) and `config.toml` of a new device. The remote desktop lines
+/// and the relay line of a `config.toml` written before pairing stay (ADR 0031, ADR 0032). Refused
+/// when the directory already holds an identity.
+pub fn write_identity(
+    paths: &Paths,
+    key: &SigningKey,
+    device_id: DeviceId,
+    identity: Identity<'_>,
+) -> Result<Config, AgentError> {
+    if identity.alias.trim().is_empty() || identity.mail_password.is_empty() {
+        return Err(AgentError::Usage(
+            "alias and mail password are required".into(),
+        ));
+    }
+    if !matches!(load_json::<Secret>(&paths.secret())?, Loaded::Missing) {
+        return Err(AgentError::Usage(format!(
+            "{} already holds a device identity. Pairing again needs a new identity: \
+             revoke the old device, then remove that directory.",
+            paths.dir.display()
+        )));
+    }
+    let preset = remote_desktop_before_pairing(paths)?;
+    std::fs::create_dir_all(&paths.dir).map_err(StoreError::Io)?;
+    save_secret_json(
+        &paths.secret(),
+        &Secret {
+            device_id,
+            device_key: secret_key_to_text(key),
+            mail_password: identity.mail_password,
+            rotating: None,
+        },
+    )?;
+    let config = Config {
+        owner_id: identity.owner_id,
+        controller_key: key_to_text(&identity.controller_key),
+        alias: identity.alias.trim().to_owned(),
+        mail_address: identity.mail_address.to_owned(),
+        smtp_server: identity.smtp_server.to_owned(),
+        send_budget_per_day: 20,
+        listen_port: default_port(),
+        stun_servers: default_stun(),
+        relay_url: preset.relay_url.or(identity.relay_url),
+        remote_desktop: preset.remote_desktop,
+        remote_desktop_consent: preset.remote_desktop_consent,
+    };
+    let toml = toml::to_string(&config).map_err(|e| AgentError::Usage(e.to_string()))?;
+    write_atomic(&paths.config(), toml.as_bytes())?;
+    Ok(config)
 }
 
 /// The remote desktop lines of a `config.toml` written before pairing (`devicemesh-remote-desktop` or the
