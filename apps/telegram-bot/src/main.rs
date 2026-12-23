@@ -452,6 +452,7 @@ fn apply_mail(
     };
     let mut applied = 0;
     let mut notes = Vec::new();
+    let mut unmatched = false;
     let mut new_labels = mail::Labels::new();
     let keys = t.secret.controller_keys()?;
     let keys: Vec<_> = keys.iter().collect();
@@ -494,7 +495,15 @@ fn apply_mail(
             MailOutcome::Pair(env) => match bot.accept_pair(&env, now_ms())? {
                 Ok(ask) => notes.push((ask, bot.take_keys())),
                 Err(r) => {
-                    devicemesh_store::log_line!("Mail UID {uid}: pairing request rejected: {r}")
+                    devicemesh_store::log_line!("Mail UID {uid}: pairing request rejected: {r}");
+                    // Once per read, so a device that sends again does not fill the chat.
+                    if !unmatched {
+                        unmatched = true;
+                        notes.push((
+                            devicemesh_bot::unmatched_pair(bot.lang()).to_owned(),
+                            Keys::App,
+                        ));
+                    }
                 }
             },
             MailOutcome::Event(Outcome::Duplicate | Outcome::Held) => {}

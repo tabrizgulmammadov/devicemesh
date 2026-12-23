@@ -157,7 +157,8 @@
 * { box-sizing: border-box; }
 /* The hidden attribute wins over every display rule below. */
 [hidden] { display: none !important; }
-html { -webkit-text-size-adjust: 100%; background: var(--dm-bg); }
+/* manipulation: no double-tap zoom on taps; pinch zoom stays. */
+html { -webkit-text-size-adjust: 100%; background: var(--dm-bg); touch-action: manipulation; }
 body {
   margin: 0;
   min-height: var(--vh);
@@ -177,6 +178,8 @@ h3 { font-size: var(--fs-meta); font-weight: 600; }
 p { margin: 0; }
 b { font-weight: 600; }
 button, select, input { font: inherit; }
+/* iOS zooms into a field or a select under 16px when it gets focus. */
+select, input, textarea { font-size: max(16px, 1em); }
 button { cursor: pointer; }
 .sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
 .ic {
@@ -214,7 +217,7 @@ button { cursor: pointer; }
 .lang-pick {
   appearance: none; -webkit-appearance: none; min-height: 44px; min-width: 52px; padding: 0 22px 0 12px;
   border: 0; border-radius: 999px; background-color: var(--dm-surface); color: var(--dm-text); box-shadow: var(--dm-shadow);
-  font: inherit; font-size: var(--fs-cap); font-weight: 700; letter-spacing: .02em; cursor: pointer;
+  font: inherit; font-size: 16px; font-weight: 700; letter-spacing: .02em; cursor: pointer;
   background-image: linear-gradient(45deg, transparent 50%, currentColor 50%), linear-gradient(135deg, currentColor 50%, transparent 50%);
   background-position: right 11px center, right 7px center; background-size: 4px 4px; background-repeat: no-repeat;
 }

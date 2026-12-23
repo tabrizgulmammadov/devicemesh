@@ -19,6 +19,27 @@ pub(crate) fn no_pending(l: Lang) -> &'static str {
     )
 }
 
+/// The note when a pairing request reaches this mailbox but no open code of this chat matches
+/// it. The request came from the mailbox itself (the search reads only mail from it), so whoever
+/// sent it has the mailbox; the note names nothing from the request.
+pub fn unmatched_pair(l: Lang) -> &'static str {
+    ts!(
+        l,
+        "A pairing request reached this mailbox, but no open code of this chat matches it. \
+         Its code may come from another Telegram account or chat, be used already, or be older \
+         than the bot's last restart. Send /pair here, then run the pair command on the device \
+         again with this chat's Gmail.",
+        "Bu poçt qutusuna qoşulma sorğusu gəldi, amma bu çatın açıq kodlarından heç biri ona \
+         uyğun gəlmir. Kod başqa Telegram hesabından və ya çatdan ola, artıq işlədilə və ya \
+         botun son yenidən başlamasından köhnə ola bilər. Burada /pair göndərin, sonra cihazda \
+         qoşulma əmrini bu çatın Gmail-i ilə yenidən işlədin.",
+        "В этот почтовый ящик пришёл запрос на подключение, но ни один открытый код этого чата \
+         ему не подходит. Код может быть из другого аккаунта Telegram или чата, уже \
+         использован или старше последнего перезапуска бота. Отправьте здесь /pair и снова \
+         запустите команду подключения на устройстве с Gmail этого чата.",
+    )
+}
+
 impl Bot {
     /// The reply with the newest pairing code went out as this message.
     pub fn code_sent(&mut self, chat: i64, message_id: i64) {
