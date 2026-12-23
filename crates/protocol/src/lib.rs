@@ -8,6 +8,7 @@ mod desktop_pipe;
 mod display;
 mod envelope;
 mod ids;
+mod join;
 mod msg;
 mod pairing;
 mod relay;
@@ -28,6 +29,12 @@ pub use envelope::{
     ARMOR_BEGIN, ARMOR_END, Envelope, FromDevice, Kind, MAX_ENVELOPE_BYTES, SCHEMA_VERSION,
 };
 pub use ids::{CommandId, DeviceId, EventId, OwnerId, PairingId};
+pub use join::{
+    DEFAULT_BOT_URL, JOIN_CLAIMED_MS, JOIN_DONE_KEEP_MS, JOIN_MAX_WRONG, JOIN_SKEW_MS,
+    JOIN_UNCLAIMED_MS, JoinConfig, JoinHello, JoinState, JoinTicket, JoinWait, MAX_ALIAS,
+    join_link, join_token_of_start, new_join_code, new_join_token, normalize_code, token_valid,
+    valid_api_url,
+};
 pub use msg::{
     Ack, Addresses, Command, Event, EventData, Hello, Op, OpResult, OpState, PairRequest,
     RECOVERED_AGENT_CRASH, RECOVERED_NETWORK_OUTAGE, Reject, SECURITY_STATE_RESET,
