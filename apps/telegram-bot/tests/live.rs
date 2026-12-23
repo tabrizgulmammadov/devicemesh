@@ -286,12 +286,19 @@ async fn endpoint_with_screen() -> (
         GUEST,
         devicemesh_bot::screen::WebScreen::new(tokio::runtime::Handle::current()).unwrap(),
     );
+    // No main loop for joins here: a right code waits as pending.
+    let (join_tx, _) = tokio::sync::mpsc::channel(1);
+    let join = live::JoinApi {
+        joins: devicemesh_bot::join::JoinStore::shared("devicemesh_test_bot"),
+        calls: join_tx,
+    };
     tokio::spawn(live::serve(
         listener,
         ORIGIN.into(),
         TOKEN.into(),
         users,
         tx,
+        join,
     ));
     tokio::spawn(async move {
         while let Some(call) = rx.recv().await {
@@ -695,5 +702,163 @@ async fn each_account_has_its_own_screen() {
     assert!(
         r.starts_with("HTTP/1.1 200") && r.contains(r#""user":333"#),
         "{r}"
+    );
+}
+
+/// An endpoint whose join main loop answers every right code with `done`.
+async fn join_endpoint() -> (std::net::SocketAddr, devicemesh_bot::join::Joins) {
+    use devicemesh_bot::join::{JoinCall, JoinStore};
+    let listener = live::bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (tx, _rx) = tokio::sync::mpsc::channel::<live::Call>(4);
+    let joins = JoinStore::shared("devicemesh_test_bot");
+    let (join_tx, mut join_rx) = tokio::sync::mpsc::channel::<JoinCall>(4);
+    let api = live::JoinApi {
+        joins: joins.clone(),
+        calls: join_tx,
+    };
+    tokio::spawn(live::serve(
+        listener,
+        ORIGIN.into(),
+        TOKEN.into(),
+        std::sync::Arc::new(live::Users::default()),
+        tx,
+        api,
+    ));
+    tokio::spawn(async move {
+        // Keep the page channel open for the endpoint.
+        let _rx = _rx;
+        while let Some(JoinCall::Code { reply, .. }) = join_rx.recv().await {
+            let _ = reply.send(devicemesh_protocol::JoinState::Refused {
+                reason: "paired in the test".into(),
+            });
+        }
+    });
+    (addr, joins)
+}
+
+fn wall_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+}
+
+/// A device POST without Origin, as `devicemesh-agent join` sends it.
+fn device_post(path: &str, body: &str) -> String {
+    format!(
+        "POST {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n\
+         Content-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+fn body_of(answer: &str) -> &str {
+    answer.split_once("\r\n\r\n").map_or("", |(_, b)| b)
+}
+
+#[tokio::test]
+async fn join_calls_skip_origin_and_init_data_but_keep_their_body_limit() {
+    use devicemesh_protocol::*;
+    let (addr, joins) = join_endpoint().await;
+    let key = generate_signing_key().unwrap();
+    let id = DeviceId::new();
+    let hello =
+        JoinHello::sign(&key, id, "OFFICE-PC", "windows", "11", "1.2.0", wall_ms()).unwrap();
+    let hello = serde_json::to_string(&hello).unwrap();
+    // No Origin, and another site's Origin: both reach the join API.
+    let first = http(addr, device_post("/v1/join", &hello)).await;
+    assert!(first.starts_with("HTTP/1.1 200"), "{first}");
+    let ticket: JoinTicket = serde_json::from_str(body_of(&first)).unwrap();
+    assert_eq!(ticket.bot_username, "devicemesh_test_bot");
+    let other = http(addr, post("https://evil.example", "/v1/join", &hello)).await;
+    assert!(other.starts_with("HTTP/1.1 200"), "{other}");
+    // The same key: the same join.
+    let again: JoinTicket = serde_json::from_str(body_of(&other)).unwrap();
+    assert_eq!(again.token, ticket.token);
+
+    // The body limit of join calls is 4 KB, less than the page's.
+    let big = format!(
+        r#"{{"x":"{}"}}"#,
+        "a".repeat(devicemesh_bot::join::MAX_JOIN_BODY)
+    );
+    let too_big = http(addr, device_post("/v1/join", &big)).await;
+    assert!(too_big.starts_with("HTTP/1.1 413"), "{too_big}");
+    let bad = http(addr, device_post("/v1/join", "{}")).await;
+    assert!(bad.starts_with("HTTP/1.1 400"), "{bad}");
+    // Other paths still need the page's Origin.
+    let page = http(addr, device_post("/v1", "{}")).await;
+    assert!(page.starts_with("HTTP/1.1 403"), "{page}");
+
+    // Nobody opened the link yet.
+    let w = JoinWait::sign(&key, &ticket.token, None, wall_ms()).unwrap();
+    let pending = http(
+        addr,
+        device_post("/v1/join/wait", &serde_json::to_string(&w).unwrap()),
+    )
+    .await;
+    assert!(pending.starts_with("HTTP/1.1 200"), "{pending}");
+    assert_eq!(body_of(&pending), r#"{"state":"pending","claimed":false}"#);
+
+    // The owner opens the link; the device sends the code from the card.
+    let code = match devicemesh_bot::join::lock(&joins)
+        .claim(&ticket.token, OWNER, Some(0), "Tabriz", wall_ms())
+        .unwrap()
+    {
+        devicemesh_bot::join::Claimed::Card { code, .. } => code,
+        other => panic!("{other:?}"),
+    };
+    let w = JoinWait::sign(&key, &ticket.token, Some(&code), wall_ms()).unwrap();
+    let done = http(
+        addr,
+        device_post("/v1/join/wait", &serde_json::to_string(&w).unwrap()),
+    )
+    .await;
+    assert_eq!(
+        body_of(&done),
+        r#"{"state":"refused","reason":"paired in the test"}"#
+    );
+
+    let unknown = JoinWait::sign(&key, &new_join_token().unwrap(), None, wall_ms()).unwrap();
+    let unknown = http(
+        addr,
+        device_post("/v1/join/wait", &serde_json::to_string(&unknown).unwrap()),
+    )
+    .await;
+    assert!(unknown.starts_with("HTTP/1.1 404"), "{unknown}");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(body_of(&unknown)).unwrap(),
+        serde_json::json!({ "ok": false, "error": "unknown token" })
+    );
+}
+
+#[tokio::test]
+async fn a_hello_from_a_key_that_a_setup_knows_is_refused() {
+    use devicemesh_bot::join::KnownKey;
+    use devicemesh_protocol::*;
+    let (addr, joins) = join_endpoint().await;
+    let key = generate_signing_key().unwrap();
+    let id = DeviceId::new();
+    devicemesh_bot::join::lock(&joins).set_known(
+        [(
+            key_to_text(&key.verifying_key()),
+            KnownKey {
+                tenant: 0,
+                device_id: id,
+                rejoin: false,
+            },
+        )]
+        .into(),
+    );
+    let hello = JoinHello::sign(&key, id, "PC", "linux", "", "1.2.0", wall_ms()).unwrap();
+    let r = http(
+        addr,
+        device_post("/v1/join", &serde_json::to_string(&hello).unwrap()),
+    )
+    .await;
+    assert!(r.starts_with("HTTP/1.1 400"), "{r}");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(body_of(&r)).unwrap(),
+        serde_json::json!({ "ok": false, "error": "known device key" })
     );
 }

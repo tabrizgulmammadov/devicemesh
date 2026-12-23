@@ -1,6 +1,7 @@
 use devicemesh_bot::backup;
 use devicemesh_bot::dial;
 use devicemesh_bot::i18n::Lang;
+use devicemesh_bot::join::{self, Claimed, JoinCall, JoinStore, Joins};
 use devicemesh_bot::live;
 use devicemesh_bot::mail::{self, MailOutcome};
 use devicemesh_bot::outbox::{self, Outbox};
@@ -181,6 +182,11 @@ async fn open_tenant(
     bot.mailbox = Some(config.mail_address.clone());
     bot.app = host.config.miniapp_url.is_some();
     bot.live_page = host.live_page.map(str::to_owned);
+    // QR pairing goes through the live API (`api_url`).
+    bot.join_url = host
+        .live_page
+        .and(host.config.api_url.as_deref())
+        .map(str::to_owned);
     let controllers = bind_controllers(&bot, &secret, host.config.relay_url.as_ref()).await?;
     // Viewer links are signed with the current controller key (threat T31). While a change is
     // open the bot holds both keys, so it can sign with the new one once the change ends.
@@ -867,25 +873,45 @@ async fn lang_menu(tg: &Telegram, config: &Config, bot: &mut Bot) {
 }
 
 /// Who answers a Telegram update.
+#[derive(Debug, PartialEq, Eq)]
 enum Route {
     /// This setup: the owner's (0) or another account's.
     Tenant(usize),
     /// An account without a setup here.
     Stranger(i64),
+    /// A QR pairing link (`/start j…`) from this account, with the join token.
+    Join(i64, String),
 }
 
 fn route(tenants: &[Tenant], update: &telegram::Update) -> Route {
+    let owners: Vec<_> = tenants
+        .iter()
+        .map(|t| t.bot.owner_user.filter(|_| !t.gone))
+        .collect();
+    route_by(&owners, update)
+}
+
+/// `owners`: the Telegram account of each setup, None for one that is gone (and for an owner
+/// not bound yet, first).
+fn route_by(owners: &[Option<i64>], update: &telegram::Update) -> Route {
     let Some(user) = update.sender() else {
         return Route::Tenant(0);
     };
-    if let Some(i) = tenants
-        .iter()
-        .position(|t| !t.gone && t.bot.owner_user == Some(user))
+    // A join link: exactly `/start j` and a 22-character token, in a private chat. An owner
+    // `/start` token has 43 characters.
+    if let Some(token) = update
+        .text()
+        .and_then(|t| t.strip_prefix("/start "))
+        .and_then(devicemesh_protocol::join_token_of_start)
+        .filter(|_| update.callback_query.is_none())
     {
+        return Route::Join(user, token.to_owned());
+    }
+    if let Some(i) = owners.iter().position(|o| *o == Some(user)) {
         return Route::Tenant(i);
     }
     // A `/start` link binds the owner (ADR 0004).
-    if tenants[0].bot.owner_user.is_none()
+    if owners.first().is_none_or(Option::is_none)
         || update
             .text()
             .is_some_and(|t| t.starts_with("/start ") && t.len() > 7)
@@ -906,13 +932,18 @@ struct Strangers {
     told: std::collections::HashMap<i64, u64>,
     /// Setups whose mailbox check is under way.
     checking: std::collections::HashSet<i64>,
+    /// A join link that each account opened before it had a setup: the token. The code card
+    /// goes out once its setup is made.
+    joins: std::collections::HashMap<i64, String>,
 }
 
 /// One answer to the same account at most this often.
 const STRANGER_EVERY_MS: u64 = 10 * 60 * 1000;
 
 /// Tell an account without a setup how to set one up, with a button that opens the page. Once
-/// in a while only, so the bot cannot be used to flood a chat.
+/// in a while only, so the bot cannot be used to flood a chat; `join`: the account opened a
+/// join link, so it is told every time, after a note on the device. False: no setup is offered
+/// (the bot is full, or not live).
 async fn welcome(
     tg: &Telegram,
     config: &Config,
@@ -920,27 +951,35 @@ async fn welcome(
     s: &mut Strangers,
     user: i64,
     l: Lang,
-) {
+    join: bool,
+) -> bool {
     let Some(page) = tenants[0].bot.live_page.as_deref() else {
-        return;
+        return false;
     };
     let now = now_ms();
     if s.told.len() > 1000 {
         s.told
             .retain(|_, at| now.saturating_sub(*at) < STRANGER_EVERY_MS);
     }
-    if s.told
-        .get(&user)
-        .is_some_and(|at| now.saturating_sub(*at) < STRANGER_EVERY_MS)
+    if !join
+        && s.told
+            .get(&user)
+            .is_some_and(|at| now.saturating_sub(*at) < STRANGER_EVERY_MS)
     {
-        return;
+        return true;
     }
     s.told.insert(user, now);
     let (text, markup) = if guests(tenants) < config.max_users as usize {
-        (signup::welcome(l), Some(telegram::setup_markup(page, l)))
+        let text = if join {
+            format!("{}\n\n{}", join::set_up_first(l), signup::welcome(l))
+        } else {
+            signup::welcome(l).to_owned()
+        };
+        (text, Some(telegram::setup_markup(page, l)))
     } else {
-        (signup::full(l), None)
+        (signup::full(l).to_owned(), None)
     };
+    let offered = markup.is_some();
     if markup.is_some()
         && let Err(e) = tg
             .set_chat_menu_button(user, telegram::MenuButton::App(page))
@@ -948,8 +987,157 @@ async fn welcome(
     {
         devicemesh_store::log_line!("{e}; the chat menu button is not set");
     }
-    if let Err(e) = outbox::deliver(tg, user, text, markup).await {
+    if let Err(e) = outbox::deliver(tg, user, &text, markup).await {
         devicemesh_store::log_line!("{e}; the setup note is not sent");
+    }
+    offered
+}
+
+/// Send one text at once, without buttons. For join texts: a code card must not wait in the
+/// outbox, and the others answer a tap on a link.
+async fn tell(tg: &Telegram, chat: i64, text: &str) {
+    if let Err(e) = outbox::deliver(tg, chat, text, None).await {
+        devicemesh_store::log_line!("{e}; a pairing note is not sent");
+    }
+}
+
+/// The Telegram account that opened a join link.
+struct Opener {
+    user: i64,
+    /// As the device shows it: plain characters only.
+    name: String,
+    /// Its Telegram app's language, for an account without a setup.
+    lang: Lang,
+}
+
+/// A join link (`/start j…`) was opened: claim the join for that account and show the code card
+/// in its chat, or set the account up first.
+async fn join_start(
+    tg: &Telegram,
+    config: &Config,
+    tenants: &[Tenant],
+    joins: &Joins,
+    s: &mut Strangers,
+    o: Opener,
+    token: &str,
+) {
+    if tenants[0].bot.owner_user.is_none() {
+        return tell(tg, o.user, join::not_set_up(o.lang)).await;
+    }
+    let tenant = tenants
+        .iter()
+        .position(|t| !t.gone && t.bot.owner_user == Some(o.user));
+    let l = tenant.map_or(o.lang, |i| tenants[i].bot.lang());
+    let claimed = join::lock(joins).claim(token, o.user, tenant, &o.name, now_ms());
+    match (claimed, tenant) {
+        (Ok(Claimed::Card { code, alias, os }), Some(i)) => {
+            show_card(tg, &tenants[i], joins, token, (&code, &alias, &os)).await;
+        }
+        (Ok(Claimed::Setup), _) => {
+            if s.joins.len() > 1000 {
+                let store = join::lock(joins);
+                s.joins.retain(|_, t| store.has(t));
+            }
+            s.joins.insert(o.user, token.to_owned());
+            if !welcome(tg, config, tenants, s, o.user, o.lang, true).await {
+                s.joins.remove(&o.user);
+                join::lock(joins).refuse(token, signup::full(Lang::En), now_ms());
+            }
+        }
+        (Ok(Claimed::Taken), _) => tell(tg, o.user, join::taken(l)).await,
+        (Ok(Claimed::Gone | Claimed::Card { .. }), _) => tell(tg, o.user, join::gone(l)).await,
+        (Err(e), _) => devicemesh_store::log_line!("Join link not claimed: {e}"),
+    }
+}
+
+/// The code card of a join claimed by setup `t`, in its chat. A mailbox other than Gmail
+/// cannot give a device its settings: the join is refused, and the chat says so.
+async fn show_card(
+    tg: &Telegram,
+    t: &Tenant,
+    joins: &Joins,
+    token: &str,
+    (code, alias, os): (&str, &str, &str),
+) {
+    let Some(chat) = t.bot.owner_user else {
+        return;
+    };
+    let l = t.bot.lang();
+    if join::smtp_for(&t.config.imap_server).is_none() {
+        join::lock(joins).refuse(token, join::NOT_GMAIL, now_ms());
+        return tell(tg, chat, join::not_gmail(l)).await;
+    }
+    devicemesh_store::log_line!(
+        "Join link opened by Telegram user ID {chat}; the code card goes out."
+    );
+    tell(tg, chat, &join::card(alias, os, code, l)).await;
+}
+
+/// The right code of a join came from the device: pair it in the setup that claimed it, and
+/// answer the device. A device that lost its answer gets its settings again.
+fn join_code(tenants: &mut [Tenant], joins: &Joins, call: JoinCall) -> Result<(), BotError> {
+    let JoinCall::Code { token, reply } = call;
+    let now = now_ms();
+    let Some(view) = join::lock(joins).view(&token) else {
+        return Ok(());
+    };
+    let state = join_state(tenants, &view, now)?;
+    join::lock(joins).finish(&token, state.clone(), now);
+    let _ = reply.send(state);
+    Ok(())
+}
+
+fn join_state(
+    tenants: &mut [Tenant],
+    view: &join::JoinView,
+    now: u64,
+) -> Result<devicemesh_protocol::JoinState, BotError> {
+    use devicemesh_protocol::JoinState;
+    let refused = |why: &str| JoinState::Refused { reason: why.into() };
+    let (i, user) = match view.claim {
+        Some(join::Claim::Tenant { tenant, user, .. }) => (tenant, Some(user)),
+        Some(join::Claim::Rejoin { tenant }) => (tenant, None),
+        _ => return Ok(refused("nobody opened the link")),
+    };
+    let Some(t) = tenants
+        .get_mut(i)
+        .filter(|t| !t.gone && user.is_none_or(|u| t.bot.owner_user == Some(u)))
+    else {
+        return Ok(refused(join::SETUP_REMOVED));
+    };
+    let mailbox = join::Mailbox {
+        address: &t.config.mail_address,
+        imap_server: &t.config.imap_server,
+        password: &t.secret.mail_password,
+    };
+    if user.is_none() {
+        return Ok(match t.bot.rejoin_config(&view.hello, &mailbox) {
+            Ok(config) => JoinState::Done {
+                config,
+                owner_name: t.config.mail_address.clone(),
+            },
+            Err(why) => refused(&why),
+        });
+    }
+    match t.bot.join_device(&view.hello, &mailbox, now)? {
+        Ok(joined) => {
+            devicemesh_store::log_line!(
+                "Device {} paired with a QR code in the setup of Telegram user ID {}.",
+                joined.device_id,
+                t.bot.owner_user.unwrap_or_default()
+            );
+            if let Some(chat) = t.bot.owner_user {
+                t.outbox.push(chat, joined.note, Keys::App);
+            }
+            Ok(JoinState::Done {
+                config: joined.config,
+                owner_name: view.by.clone().unwrap_or_default(),
+            })
+        }
+        Err(why) => {
+            devicemesh_store::log_line!("A QR pairing was refused: {why}");
+            Ok(refused(&why))
+        }
     }
 }
 
@@ -958,7 +1146,7 @@ async fn leave(
     tg: &Telegram,
     paths: &Paths,
     tenants: &mut [Tenant],
-    users: &live::Users,
+    (users, joins): (&live::Users, &Joins),
     i: usize,
     update: &telegram::Update,
 ) -> Result<bool, BotError> {
@@ -982,6 +1170,8 @@ async fn leave(
     }
     t.gone = true;
     t.watch.abort();
+    // A device whose link this account opened can no longer pair here.
+    join::lock(joins).refuse_tenant(i, now_ms());
     users.remove(user);
     let endpoints: Vec<_> = t.controllers.iter().map(|(_, ep)| ep.clone()).collect();
     tokio::spawn(async move {
@@ -1069,7 +1259,7 @@ fn setup_refused(
 fn stranger_call(
     config: &Config,
     tenants: &[Tenant],
-    s: &mut Strangers,
+    (s, joins): (&mut Strangers, &Joins),
     checked: &tokio::sync::mpsc::UnboundedSender<Checked>,
     call: live::Call,
 ) {
@@ -1085,6 +1275,7 @@ fn stranger_call(
         PageCall::Bad(why) => page_error(call.answer, 400, why),
         PageCall::Setup(form) => {
             if let Some(why) = setup_refused(config, tenants, call.user, &form.mail, l) {
+                refuse_stranger_join(config, tenants, (s, joins), call.user, &form.mail);
                 return page_error(call.answer, 409, why);
             }
             if !s.checking.insert(call.user) {
@@ -1111,6 +1302,21 @@ fn stranger_call(
     }
 }
 
+/// The setup of an account that opened a join link was refused: so is the join, in English
+/// for the device.
+fn refuse_stranger_join(
+    config: &Config,
+    tenants: &[Tenant],
+    (s, joins): (&mut Strangers, &Joins),
+    user: i64,
+    mail: &str,
+) {
+    if let Some(token) = s.joins.remove(&user) {
+        let why = setup_refused(config, tenants, user, mail, Lang::En).unwrap_or("setup refused");
+        join::lock(joins).refuse(&token, why, now_ms());
+    }
+}
+
 /// The mailbox check of a setup form ended: make the setup, or tell the page why not.
 #[allow(clippy::too_many_arguments)]
 async fn finish_setup(
@@ -1118,7 +1324,7 @@ async fn finish_setup(
     paths: &Paths,
     host: &Host<'_>,
     tenants: &mut Vec<Tenant>,
-    users: &live::Users,
+    (users, joins): (&live::Users, &Joins),
     s: &mut Strangers,
     c: Checked,
 ) {
@@ -1134,6 +1340,7 @@ async fn finish_setup(
         return page_error(c.answer, 400, &why);
     }
     if let Some(why) = setup_refused(host.config, tenants, c.user, &c.form.mail, c.lang) {
+        refuse_stranger_join(host.config, tenants, (s, joins), c.user, &c.form.mail);
         return page_error(c.answer, 409, why);
     }
     let made = tenant_init(
@@ -1182,6 +1389,22 @@ async fn finish_setup(
         200,
         serde_json::json!({ "ok": true, "text": signup::ready_short(c.lang), "s": snapshot }),
     );
+    // This account opened a join link before it had a setup: its code card follows "ready".
+    if let Some(token) = s.joins.remove(&c.user) {
+        let i = tenants.len() - 1;
+        let t = &mut tenants[i];
+        if let Err(e) = send_all(tg, host.config, &mut t.bot, &mut t.outbox).await {
+            devicemesh_store::log_line!("{e}; the setup note waits");
+        }
+        let claimed = join::lock(joins).claim(&token, c.user, Some(i), "", now_ms());
+        match claimed {
+            Ok(Claimed::Card { code, alias, os }) => {
+                show_card(tg, &tenants[i], joins, &token, (&code, &alias, &os)).await;
+            }
+            Ok(_) => tell(tg, c.user, join::gone(c.lang)).await,
+            Err(e) => devicemesh_store::log_line!("Join link not claimed: {e}"),
+        }
+    }
 }
 
 /// Sleep `secs` seconds, then double it, up to `max`, for the next try.
@@ -1204,6 +1427,7 @@ async fn start_live(
     secret: &Secret,
     users: &Arc<live::Users>,
     api_tx: &tokio::sync::mpsc::Sender<live::Call>,
+    join: live::JoinApi,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (Some(addr), Some(api_url)) = (config.api_listen, config.api_url.as_deref()) else {
         return Ok(());
@@ -1220,6 +1444,7 @@ async fn start_live(
         secret.bot_token.clone(),
         users.clone(),
         api_tx.clone(),
+        join,
     ));
     devicemesh_store::log_line!(
         "Live Mini App endpoint on http://{addr}; Tailscale Funnel publishes it."
@@ -1300,7 +1525,14 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
     let (done_tx, mut done_rx) = tokio::sync::mpsc::unbounded_channel();
     let done_tx: Done = done_tx;
     let (api_tx, mut api_rx) = tokio::sync::mpsc::channel::<live::Call>(16);
-    start_live(&config, &secret, &users, &api_tx).await?;
+    // QR pairing: the live API keeps the joins; the main loop claims and pairs them.
+    let joins = JoinStore::shared(&config.bot_username);
+    let (join_tx, mut join_rx) = tokio::sync::mpsc::channel::<JoinCall>(16);
+    let join_api = live::JoinApi {
+        joins: joins.clone(),
+        calls: join_tx,
+    };
+    start_live(&config, &secret, &users, &api_tx, join_api).await?;
     let relay_keys = |tenants: &[Tenant]| {
         let mut keys = std::collections::HashSet::new();
         for t in tenants.iter().filter(|t| !t.gone) {
@@ -1341,6 +1573,16 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
         // A device paired or revoked in the last turn changes what the relay serves.
         if config.relay_access_listen.is_some() {
             relay_allowed.set(relay_keys(&tenants));
+        }
+        // And which device keys a join hello may come from.
+        if page.is_some() {
+            let known = tenants
+                .iter()
+                .enumerate()
+                .filter(|(_, t)| !t.gone)
+                .flat_map(|(i, t)| t.bot.join_keys(i))
+                .collect();
+            join::lock(&joins).set_known(known);
         }
         {
             let host = &mut tenants[0];
@@ -1411,13 +1653,18 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
                         answer_live(&tg, &config, &secret.bot_token, &mut tenants[i], call).await?;
                         start_dials(&mut tenants[i], i, &done_tx);
                     }
-                    None => stranger_call(&config, &tenants, &mut strangers, &checked_tx, call),
+                    None => stranger_call(&config, &tenants, (&mut strangers, &joins), &checked_tx, call),
                 }
                 flush(&tg, &config, &mut tenants).await?;
                 continue;
             }
+            Some(call) = join_rx.recv() => {
+                join_code(&mut tenants, &joins, call)?;
+                flush(&tg, &config, &mut tenants).await?;
+                continue;
+            }
             Some(c) = checked_rx.recv() => {
-                finish_setup(&tg, paths, &host, &mut tenants, &users, &mut strangers, c).await;
+                finish_setup(&tg, paths, &host, &mut tenants, (&users, &joins), &mut strangers, c).await;
                 flush(&tg, &config, &mut tenants).await?;
                 continue;
             }
@@ -1457,11 +1704,20 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
                         .sender()
                         .filter(|u| owner.is_some() && Some(*u) != tenants[0].bot.owner_user)
                     {
-                        welcome(&tg, &config, &tenants, &mut strangers, user, update.lang()).await;
+                        welcome(
+                            &tg,
+                            &config,
+                            &tenants,
+                            &mut strangers,
+                            user,
+                            update.lang(),
+                            false,
+                        )
+                        .await;
                     }
                 }
                 Route::Tenant(i) => {
-                    if !leave(&tg, paths, &mut tenants, &users, i, update).await? {
+                    if !leave(&tg, paths, &mut tenants, (&users, &joins), i, update).await? {
                         handle_update(&tg, &config, &mut tenants[i], &users, update).await?;
                         tenants[0].bot.pass(update.update_id)?;
                     }
@@ -1469,7 +1725,34 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
                 }
                 Route::Stranger(user) => {
                     tenants[0].bot.pass(update.update_id)?;
-                    welcome(&tg, &config, &tenants, &mut strangers, user, update.lang()).await;
+                    welcome(
+                        &tg,
+                        &config,
+                        &tenants,
+                        &mut strangers,
+                        user,
+                        update.lang(),
+                        false,
+                    )
+                    .await;
+                }
+                Route::Join(user, token) => {
+                    tenants[0].bot.pass(update.update_id)?;
+                    let opener = Opener {
+                        user,
+                        name: update.sender_name(),
+                        lang: update.lang(),
+                    };
+                    join_start(
+                        &tg,
+                        &config,
+                        &tenants,
+                        &joins,
+                        &mut strangers,
+                        opener,
+                        &token,
+                    )
+                    .await;
                 }
             }
         }
@@ -1775,5 +2058,83 @@ async fn main() -> ExitCode {
             devicemesh_store::log_line!("{e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn text(from: i64, chat: i64, kind: &str, text: &str) -> telegram::Update {
+        serde_json::from_value(serde_json::json!({
+            "update_id": 5,
+            "message": {
+                "message_id": 1,
+                "from": { "id": from, "first_name": "Temir", "username": "temir_k" },
+                "chat": { "id": chat, "type": kind },
+                "text": text
+            }
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_join_link_is_routed_first_and_an_owner_token_is_not() {
+        let token = devicemesh_protocol::new_join_token().unwrap();
+        let link = format!("/start j{token}");
+        let owners = [Some(111), Some(222)];
+        // Any private sender, with a setup or not.
+        for user in [111, 222, 333] {
+            assert_eq!(
+                route_by(&owners, &text(user, user, "private", &link)),
+                Route::Join(user, token.clone())
+            );
+        }
+        // Before the owner is bound too: the main loop answers that the bot is not set up.
+        assert_eq!(
+            route_by(&[None], &text(333, 333, "private", &link)),
+            Route::Join(333, token.clone())
+        );
+        // An owner `/start` token has 43 characters, even when it starts with j.
+        let owner = format!("/start j{}", "A".repeat(42));
+        assert_eq!(
+            route_by(&owners, &text(333, 333, "private", &owner)),
+            Route::Tenant(0)
+        );
+        assert_eq!(
+            route_by(&owners, &text(222, 222, "private", &owner)),
+            Route::Tenant(1)
+        );
+        // Not exactly the link: a longer text, or a group chat.
+        assert_eq!(
+            route_by(&owners, &text(333, 333, "private", &format!("{link} x"))),
+            Route::Tenant(0)
+        );
+        assert_eq!(
+            route_by(&owners, &text(333, -100, "group", &link)),
+            Route::Tenant(0)
+        );
+        assert_eq!(
+            route_by(&owners, &text(333, 333, "private", "hello")),
+            Route::Stranger(333)
+        );
+    }
+
+    #[test]
+    fn the_device_sees_the_telegram_name_in_plain_characters() {
+        let u = text(1, 1, "private", "x");
+        assert_eq!(u.sender_name(), "Temir @temir_k");
+        let odd: telegram::Update = serde_json::from_value(serde_json::json!({
+            "update_id": 5,
+            "message": {
+                "message_id": 1,
+                "from": { "id": 7, "first_name": "A\nB\u{202e}" },
+                "chat": { "id": 7, "type": "private" },
+                "text": "x"
+            }
+        }))
+        .unwrap();
+        assert_eq!(odd.sender_name(), "A?B?");
     }
 }

@@ -9,6 +9,7 @@ mod commands;
 mod controller_key;
 pub mod desktop;
 pub mod dial;
+pub mod join;
 mod journal;
 pub mod live;
 pub mod mail;
@@ -473,6 +474,8 @@ pub struct Bot {
     /// Live mode (ADR 0021): the address of the page that the bot serves itself, with its key
     /// (ADR 0035). The chat menu button opens it. Holds the page key: never log it.
     pub live_page: Option<String>,
+    /// The live API address (`api_url`) in live mode: devices pair with a QR code there.
+    pub join_url: Option<String>,
     /// The controller signing keys, to sign viewer links (threat T31). In memory only: the caller
     /// sets them from the secret file with [`Bot::set_link_keys`].
     link_keys: Vec<SigningKey>,
@@ -549,6 +552,7 @@ impl Bot {
             mail_checked_at: None,
             app: false,
             live_page: None,
+            join_url: None,
             guest: false,
         };
         bot.rotate_if_full()?;
