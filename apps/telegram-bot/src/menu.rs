@@ -361,11 +361,17 @@ impl Bot {
             field(&d.agent_version),
         );
         let (state, seen) = (auth_word(d.auth, l), ago(now_ms, d.last_seen_at, l));
+        // The version already names the system ("Windows 11 Pro", "macOS 27.0.1").
+        let os = if os_version == "?" || os_version.is_empty() {
+            os
+        } else {
+            os_version
+        };
         text.push_str(&t!(
             l,
-            "{name}\nOS: {os} {os_version}\nAgent: {agent}\nState: {state}\nLast seen: {seen}",
-            "{name}\nƏS: {os} {os_version}\nAgent: {agent}\nVəziyyət: {state}\nSon görülmə: {seen}",
-            "{name}\nОС: {os} {os_version}\nАгент: {agent}\nСостояние: {state}\nПоследний раз: {seen}",
+            "{name}\nOS: {os}\nAgent: {agent}\nState: {state}\nLast seen: {seen}",
+            "{name}\nƏS: {os}\nAgent: {agent}\nVəziyyət: {state}\nSon görülmə: {seen}",
+            "{name}\nОС: {os}\nАгент: {agent}\nСостояние: {state}\nПоследний раз: {seen}",
         ));
         if let Some(last) = self.last.get(&id) {
             let (op, outcome, at) = (
