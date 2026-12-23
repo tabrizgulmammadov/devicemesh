@@ -470,13 +470,23 @@ function showMonitors(list) {
   const ok = list.filter((t) => Number.isInteger(t.s) && Number.isInteger(t.m) && typeof t.l === "string");
   pick.replaceChildren();
   ok.forEach((t, i) => {
-    const o = el("option", "", `${i + 1}. ${t.l}`);
+    const o = el("option", "", monitorText(t, i + 1));
     o.value = `${t.s}:${t.m}`;
     o.selected = t.on === true;
     pick.append(o);
   });
   // One monitor needs no picker.
   pick.hidden = ok.length < 2;
+}
+
+// "Screen 2 · 2560×1440 · main". A bot before 1.1.5 sends only the English label `l`.
+function monitorText(m, n) {
+  if (!Number.isInteger(m.w) || !Number.isInteger(m.h)) return `${n}. ${m.l}`;
+  const parts = [t("screenN", { n })];
+  parts.push(m.w > 0 && m.h > 0 ? `${m.w}×${m.h}` : t("screenChosen"));
+  if (m.p === true) parts.push(t("screenMain"));
+  const text = parts.join(" · ");
+  return typeof m.g === "string" && m.g ? `${m.g} · ${text}` : text;
 }
 
 // Works in view mode too: choosing a screen is not input to the device.

@@ -706,9 +706,10 @@ pub enum Event {
     Pick(u32, u32),
 }
 
-/// `[{"s":session,"m":monitor,"l":"label","on":true|false}]`: every monitor of every session
-/// with monitors, the one shown marked `on`. The session's name goes in front of the label when
-/// the device has more than one session to show.
+/// `[{"s":session,"m":monitor,"l":"label","w":width,"h":height,"p":primary,"g":session|null,
+/// "on":true|false}]`: every monitor of every session with monitors, the one shown marked `on`.
+/// `l` is the English label; the page words its own from `w`, `h` and `p`. The session's name
+/// goes in `g`, and in front of `l`, when the device has more than one session to show.
 pub fn targets_json(v: &View) -> String {
     let with: Vec<_> = v
         .targets
@@ -725,10 +726,16 @@ pub fn targets_json(v: &View) -> String {
                     label = format!("{} · {label}", target_label(t));
                 }
                 let label: String = label.chars().take(MAX_LABEL).collect();
+                let group: Option<String> =
+                    several.then(|| target_label(t).chars().take(MAX_LABEL).collect());
                 serde_json::json!({
                     "s": t.session,
                     "m": m.id,
                     "l": label,
+                    "w": m.width,
+                    "h": m.height,
+                    "p": m.primary,
+                    "g": group,
                     "on": v.selected == Some((t.session, m.id)),
                 })
             })
