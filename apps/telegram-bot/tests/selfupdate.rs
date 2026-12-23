@@ -428,7 +428,10 @@ fn each_helper_result_is_told_once() {
     selfupdate::report(&work, &Ok(v("0.2.0")), 1);
     let outcome = selfupdate::take_new_result(&data, &work).unwrap();
     assert_eq!(outcome, Outcome::Installed(v("0.2.0")));
-    assert_eq!(selfupdate::note(&outcome), "Bot updated to 0.2.0.");
+    assert_eq!(
+        selfupdate::note(&outcome, devicemesh_bot::i18n::Lang::En),
+        "Bot updated to 0.2.0."
+    );
     assert_eq!(selfupdate::take_new_result(&data, &work), None);
     assert_eq!(selfupdate::failed_version(&work), None);
 
@@ -436,7 +439,7 @@ fn each_helper_result_is_told_once() {
     selfupdate::report(&work, &Err(Failed(Some(v("0.3.0")), why.into())), 2);
     let outcome = selfupdate::take_new_result(&data, &work).unwrap();
     assert_eq!(
-        selfupdate::note(&outcome),
+        selfupdate::note(&outcome, devicemesh_bot::i18n::Lang::En),
         format!("Bot update to 0.3.0 failed: {why}")
     );
     assert_eq!(selfupdate::failed_version(&work), Some(v("0.3.0")));

@@ -52,58 +52,48 @@ function readSnapshot() {
 }
 
 // What the owner can do in each state. The bot checks the state again.
+// [op, text key, icon].
 const OPS = {
   authorized: [
-    ["status", "Status", "i-status"],
-    ["uptime", "Uptime", "i-clock"],
-    ["netdiag", "Network", "i-network"],
-    ["publicip", "Public IP", "i-globe"],
+    ["status", "opStatus", "i-status"],
+    ["uptime", "opUptime", "i-clock"],
+    ["netdiag", "opNetdiag", "i-network"],
+    ["publicip", "opPublicip", "i-globe"],
   ],
   pending: [],
 };
 const DANGER = {
   authorized: [
-    ["restart", "Restart", "i-restart"],
-    ["shutdown", "Shut down", "i-power"],
-    ["rotatekey", "New key", "i-key"],
-    ["revoke", "Revoke", "i-ban"],
+    ["restart", "opRestart", "i-restart"],
+    ["shutdown", "opShutdown", "i-power"],
+    ["rotatekey", "opRotatekey", "i-key"],
+    ["revoke", "opRevoke", "i-ban"],
   ],
-  pending: [["revoke", "Reject", "i-ban"]],
+  pending: [["revoke", "reject", "i-ban"]],
 };
 // The actions in WARN act at once in the bot, so the page asks first (ADR 0018).
 const WARN = {
-  approve: (d) =>
-    `Approve ${d.a}?\n\nFingerprint: ${d.f || "unknown"}\n` +
-    "Approve only if it is the same as the fingerprint on the device screen.",
-  revoke: (d) =>
-    d.s === "pending"
-      ? `Reject ${d.a}? It must pair again.`
-      : `Revoke ${d.a}? Its events are then rejected, and it must pair again.`,
-  restart: (d) => `Restart ${d.a} now? Open apps on it close without saving.`,
-  shutdown: (d) =>
-    `Shut down ${d.a} now? Open apps on it close without saving. ` +
-    "It stays off until someone turns it on.",
-  rotatekey: (d) =>
-    `Give ${d.a} a new device key? It must be online now. ` +
-    "Its Device ID and history stay; its fingerprint changes.",
-  update: (d) =>
-    `Update ${d.a} to ${d.u}? It must be online now. ` +
-    "It downloads the signed release, checks it and installs it; the agent restarts.",
+  approve: (d) => t("warnApprove", { name: d.a, fp: d.f || t("unknown") }),
+  revoke: (d) => t(d.s === "pending" ? "warnReject" : "warnRevoke", { name: d.a }),
+  restart: (d) => t("warnRestart", { name: d.a }),
+  shutdown: (d) => t("warnShutdown", { name: d.a }),
+  rotatekey: (d) => t("warnRotatekey", { name: d.a }),
+  update: (d) => t("warnUpdate", { name: d.a, v: d.u }),
   // ADR 0030: control acts at once in the bot, like a restart.
-  desktopcontrol: (d) =>
-    `Open a control session on ${d.a}? The viewer can use its mouse and keyboard. ` +
-    "The person at the device may be asked to allow it. The link comes in the chat.",
-  desktopstop: (d) => `End the remote desktop session on ${d.a}?`,
+  desktopcontrol: (d) => t("warnDesktopControl", { name: d.a }),
+  desktopstop: (d) => t("warnDesktopStop", { name: d.a }),
   // ADR 0031: control from this page.
-  screencontrol: (d) =>
-    `Control ${d.a} from here? You use its mouse and keyboard. A notice shows on its screen.`,
+  screencontrol: (d) => t("warnScreenControl", { name: d.a }),
 };
-const STATE = { authorized: "Active", pending: "Pending", revoked: "Revoked" };
+const STATE = { authorized: "stateActive", pending: "statePending", revoked: "stateRevoked" };
+const stateText = (s) => (STATE[s] ? t(STATE[s]) : String(s));
 // A device not heard from for this long shows its "seen" time in amber.
 const STALE_MS = 24 * 60 * 60000;
 const OS = { windows: ["Windows", "i-windows"], linux: ["Linux", "i-linux"], macos: ["macOS", "i-apple"] };
-const OP_NAME = { status: "Status", uptime: "Uptime", netdiag: "Network", publicip: "Public IP", restart: "Restart", shutdown: "Shut down", rotatekey: "New key", update: "Update", desktop: "Remote desktop", "desktop stop": "End session" };
-const RESULT = { ok: "done", failed: "failed", rejected: "refused", unreachable: "not reached" };
+const OP_NAME = { status: "opStatus", uptime: "opUptime", netdiag: "opNetdiag", publicip: "opPublicip", restart: "opRestart", shutdown: "opShutdown", rotatekey: "opRotatekey", update: "opUpdate", desktop: "opDesktop", "desktop stop": "opDesktopStop" };
+const RESULT = { ok: "resultOk", failed: "resultFailed", rejected: "resultRejected", unreachable: "resultUnreachable", uncertain: "resultUncertain", executing: "resultExecuting" };
+const opText = (op) => (OP_NAME[op] ? t(OP_NAME[op]) : String(op));
+const resultText = (r) => (RESULT[r] ? t(RESULT[r]) : String(r));
 
 let snap = null;
 let filter = "all";
@@ -135,20 +125,20 @@ function icon(id) {
 }
 
 function clock(ms) {
-  return new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return new Date(ms).toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" });
 }
 
 function ago(ms) {
   const min = Math.round((Date.now() - ms) / 60000);
-  if (min < 1) return "just now";
-  if (min < 60) return `${min} min ago`;
-  if (min < 24 * 60) return `${Math.round(min / 60)} h ago`;
-  return new Date(ms).toLocaleDateString([], { day: "numeric", month: "short" });
+  if (min < 1) return t("justNow");
+  if (min < 60) return t("minAgo", { n: min });
+  if (min < 24 * 60) return t("hAgo", { n: Math.round(min / 60) });
+  return new Date(ms).toLocaleDateString(locale(), { day: "numeric", month: "short" });
 }
 
 function osOf(d) {
   const key = String(d.o || "").toLowerCase();
-  return OS[key] || [d.o && d.o !== "?" ? String(d.o) : "Unknown OS", "i-device"];
+  return OS[key] || [d.o && d.o !== "?" ? String(d.o) : t("unknownOs"), "i-device"];
 }
 
 function osBadge(d) {
@@ -163,19 +153,19 @@ function lastLine(d) {
   const p = el("span", "last");
   const r = icon(ok ? "i-check" : "i-alert");
   r.classList.add(ok ? "r-ok" : "r-bad");
-  p.append(r, `${OP_NAME[d.l.op] || d.l.op} ${RESULT[d.l.r] || d.l.r} · ${clock(d.l.t)}`);
+  p.append(r, `${opText(d.l.op)} ${resultText(d.l.r)} · ${clock(d.l.t)}`);
   return p;
 }
 
 function renderFresh() {
   const chip = $("fresh");
   if (!snap) {
-    chip.textContent = "No data";
+    chip.textContent = t("noData");
     chip.className = "chip";
     return;
   }
   const old = Date.now() - snap.t > 10 * 60000;
-  chip.textContent = "Updated " + ago(snap.t);
+  chip.textContent = t("updated", { ago: ago(snap.t) });
   chip.className = "chip " + (old ? "old" : "fresh");
 }
 
@@ -186,9 +176,8 @@ function renderPairing() {
   if (open) {
     const left = Math.max(1, Math.round((until - Date.now()) / 60000));
     // When the bot last read its mailbox: a new device shows below after the next read.
-    const read = typeof snap.m === "number" ? ` Mail checked at ${clock(snap.m)}.` : "";
-    $("pairing-text").textContent =
-      `Enter it on the new device by ${clock(until)} (${left} min left). The device shows here in about 2 minutes.${read}`;
+    const read = typeof snap.m === "number" ? t("pairingMail", { at: clock(snap.m) }) : "";
+    $("pairing-text").textContent = t("pairingText", { until: clock(until), left }) + read;
   }
 }
 
@@ -196,7 +185,7 @@ function renderPairing() {
 function renderBotUpdate() {
   const v = snap && typeof snap.b === "string" ? snap.b : null;
   $("botupdate").hidden = !v;
-  if (v) $("botupdate-title").textContent = `Bot release ${v} is out`;
+  if (v) $("botupdate-title").textContent = t("botUpdateTitle", { v });
 }
 
 // Viewer fingerprints (`vw`): the bot key to compare stays in the chat (T31).
@@ -213,16 +202,16 @@ function renderViewers() {
   $("viewers-none").hidden = vw.length > 0;
   for (const v of vw) {
     const li = el("li");
-    const added = typeof v.t === "number" ? ` · added ${ago(v.t)}` : "";
+    const added = typeof v.t === "number" ? t("viewerAdded", { ago: ago(v.t) }) : "";
     const label = el("span", "mono", v.f);
     li.append(label, el("span", "sub", added));
-    li.append(button("Remove", "btn danger", "i-ban", () => removeViewer(v.f)));
+    li.append(button(t("viewerRemove"), "btn danger", "i-ban", () => removeViewer(v.f)));
     list.append(li);
   }
 }
 
 function removeViewer(f) {
-  const text = `Remove viewer ${f}? New sessions never name it. A link sent in the last 10 minutes can still open one session.`;
+  const text = t("viewerRemoveAsk", { fp: f });
   const go = () => send("viewerrevoke", undefined, undefined, { fp: f });
   if (at("6.2")) tg.showConfirm(text, (ok) => ok && go());
   else if (window.confirm(text)) go();
@@ -246,10 +235,8 @@ function render() {
   for (const d of shown) list.append(card(d));
   const none = shown.length === 0;
   $("empty").hidden = !none;
-  if (none && all.length > 0) {
-    $("empty-title").textContent = "Nothing here";
-    $("empty-text").textContent = "No device is in this group.";
-  }
+  $("empty-title").textContent = t(none && all.length > 0 ? "nothingHere" : "emptyTitle");
+  $("empty-text").textContent = t(none && all.length > 0 ? "noneInGroup" : "emptyText");
   renderFresh();
   renderPairing();
   renderBotUpdate();
@@ -268,13 +255,13 @@ function card(d) {
   const body = el("span", "body");
   const name = el("span", "name", String(d.a));
   const meta = el("span", "meta");
-  const pill = el("span", "pill " + String(d.s), STATE[d.s] || String(d.s));
+  const pill = el("span", "pill " + String(d.s), stateText(d.s));
   const rest = el("span", "rest", `${osOf(d)[0]}${screenOf(d)}`);
   meta.append(pill, rest);
   if (typeof d.w === "number") {
     // Not heard from for a day: shown in amber. The snapshot has no online flag.
     const stale = d.s === "authorized" && Date.now() - d.w > STALE_MS;
-    rest.append(" · ", el("span", stale ? "stale" : "", "seen " + ago(d.w)));
+    rest.append(" · ", el("span", stale ? "stale" : "", t("seen", { ago: ago(d.w) })));
   }
   body.append(name, meta);
   const chev = icon("i-chevron");
@@ -282,21 +269,21 @@ function card(d) {
   main.append(osBadge(d), body, chev);
   const last = lastLine(d);
   if (last) main.append(last);
-  main.setAttribute("aria-label", `${d.a}, ${STATE[d.s] || d.s}, ${osOf(d)[0]}. Open actions.`);
+  main.setAttribute("aria-label", t("openActions", { name: d.a, state: stateText(d.s), os: osOf(d)[0] }));
   main.addEventListener("click", () => openSheet(d));
   li.append(main);
   if (d.s === "pending") {
     const quick = el("div", "quick");
-    const reject = button("Reject", "btn danger", "i-ban", () => act("revoke", d));
-    const approve = button("Approve", "btn primary", "i-check", () => act("approve", d));
+    const reject = button(t("reject"), "btn danger", "i-ban", () => act("revoke", d));
+    const approve = button(t("approve"), "btn primary", "i-check", () => act("approve", d));
     quick.append(reject, approve);
     li.append(quick);
-  } else if (live && d.s === "authorized" && screenWord(d) !== "no screen") {
+  } else if (live && d.s === "authorized" && d.x !== "no screen") {
     // The screen in one tap from the list (ADR 0031), live mode only. Control still asks first.
     const quick = el("div", "quick");
     quick.append(
-      button("View", "btn neutral", "i-screen", () => openScreen(d, "view")),
-      button("Control", "btn neutral", "i-pointer", () => act("screencontrol", d)),
+      button(t("view"), "btn neutral", "i-screen", () => openScreen(d, "view")),
+      button(t("control"), "btn neutral", "i-pointer", () => act("screencontrol", d)),
     );
     li.append(quick);
   }
@@ -304,9 +291,9 @@ function card(d) {
 }
 
 // The bot sends `x` ("screen" or "no screen") from the device's newest Hello; absent when not known.
-const SCREEN = { screen: "screen", "no screen": "no screen" };
+const SCREEN = { screen: "screen", "no screen": "noScreen" };
 const screenWord = (d) =>
-  typeof d.x === "string" && Object.prototype.hasOwnProperty.call(SCREEN, d.x) ? SCREEN[d.x] : null;
+  typeof d.x === "string" && Object.prototype.hasOwnProperty.call(SCREEN, d.x) ? t(SCREEN[d.x]) : null;
 function screenOf(d) {
   return screenWord(d) ? " · " + screenWord(d) : "";
 }
@@ -327,32 +314,33 @@ function openSheet(d) {
   haptic("tap");
   $("sheet-os").replaceWith(Object.assign(osBadge(d), { id: "sheet-os" }));
   $("sheet-title").textContent = String(d.a);
-  $("sheet-sub").replaceChildren(el("span", "pill " + String(d.s), STATE[d.s] || String(d.s)), osOf(d)[0]);
+  $("sheet").dataset.dev = String(d.id);
+  $("sheet-sub").replaceChildren(el("span", "pill " + String(d.s), stateText(d.s)), osOf(d)[0]);
   const facts = $("sheet-facts");
   facts.replaceChildren();
-  fact(facts, "Device ID", String(d.id), true);
-  if (typeof d.w === "number") fact(facts, "Last seen", `${ago(d.w)} (${new Date(d.w).toLocaleString()})`);
-  if (d.s === "pending") fact(facts, "Fingerprint", String(d.f || "unknown"), "fingerprint");
-  if (screenWord(d)) fact(facts, "Display", screenWord(d));
+  fact(facts, t("factId"), String(d.id), true);
+  if (typeof d.w === "number") fact(facts, t("factSeen"), `${ago(d.w)} (${new Date(d.w).toLocaleString(locale())})`);
+  if (d.s === "pending") fact(facts, t("factFp"), String(d.f || t("unknown")), "fingerprint");
+  if (screenWord(d)) fact(facts, t("factDisplay"), screenWord(d));
   if (d.l && typeof d.l === "object") {
-    fact(facts, "Last action", `${OP_NAME[d.l.op] || d.l.op} ${RESULT[d.l.r] || d.l.r} at ${clock(d.l.t)}`);
+    fact(facts, t("factLast"), t("factLastText", { op: opText(d.l.op), r: resultText(d.l.r), at: clock(d.l.t) }));
   }
-  if (d.s === "revoked") fact(facts, "Note", "Pair it again to use it.");
+  if (d.s === "revoked") fact(facts, t("factNote"), t("pairAgain"));
   const ops = $("sheet-ops");
   ops.replaceChildren();
-  if (d.s === "pending") ops.append(button("Approve", "op op-primary", "i-check", () => act("approve", d)));
-  for (const [op, label, ic] of OPS[d.s] || []) ops.append(button(label, "op", ic, () => act(op, d)));
+  if (d.s === "pending") ops.append(button(t("approve"), "op op-primary", "i-check", () => act("approve", d)));
+  for (const [op, label, ic] of OPS[d.s] || []) ops.append(button(t(label), "op", ic, () => act(op, d)));
   // The bot sends `u` only when a newer release is known (ADR 0024).
   if (d.s === "authorized" && typeof d.u === "string") {
-    ops.append(button(`Update to ${d.u}`, "op op-update", "i-download", () => act("update", d)));
+    ops.append(button(t("updateTo", { v: d.u }), "op op-update", "i-download", () => act("update", d)));
   }
   $("sheet-ops-head").hidden = d.s !== "authorized";
   // An update is not a check: the title names it when the button is there.
-  $("sheet-ops-head").textContent = typeof d.u === "string" ? "Checks and update" : "Checks";
+  $("sheet-ops-head").textContent = t(typeof d.u === "string" ? "checksUpdate" : "checks");
   renderDesk(d);
   const danger = $("sheet-danger");
   danger.replaceChildren();
-  for (const [op, label, ic] of DANGER[d.s] || []) danger.append(button(label, "btn danger", ic, () => act(op, d)));
+  for (const [op, label, ic] of DANGER[d.s] || []) danger.append(button(t(label), "btn danger", ic, () => act(op, d)));
   $("sheet-danger-head").hidden = d.s !== "authorized";
   $("scrim").hidden = false;
   $("sheet").hidden = false;
@@ -365,7 +353,7 @@ function openSheet(d) {
 // Remote desktop from the page (ADR 0030): view, control and end, for an approved device that
 // is not known to have no screen. The bot names only a viewer the owner added in the chat.
 function renderDesk(d) {
-  const show = d.s === "authorized" && screenWord(d) !== "no screen";
+  const show = d.s === "authorized" && d.x !== "no screen";
   $("sheet-desk").hidden = !show;
   if (!show) return;
   $("sheet-desk-mac").hidden = String(d.o || "").toLowerCase() !== "macos";
@@ -376,8 +364,8 @@ function renderDesk(d) {
     $("sheet-viewer-row").hidden = true;
     $("sheet-desk-none").hidden = true;
     $("sheet-desk-ops").replaceChildren(
-      button("View screen", "op", "i-screen", () => openScreen(d, "view")),
-      button("Control", "op", "i-pointer", () => act("screencontrol", d)),
+      button(t("viewScreen"), "op", "i-screen", () => openScreen(d, "view")),
+      button(t("control"), "op", "i-pointer", () => act("screencontrol", d)),
     );
     return;
   }
@@ -392,9 +380,9 @@ function renderDesk(d) {
   if (vw.length === 0) return;
   const fp = () => (vw.length > 1 ? pick.value : undefined);
   ops.append(
-    button("View screen", "op", "i-screen", () => send("desktop", String(d.id), undefined, { mode: "view", fp: fp() })),
-    button("Control", "op", "i-pointer", () => act("desktopcontrol", d, { mode: "control", fp: fp() })),
-    button("End session", "op", "i-stop", () => act("desktopstop", d)),
+    button(t("viewScreen"), "op", "i-screen", () => send("desktop", String(d.id), undefined, { mode: "view", fp: fp() })),
+    button(t("control"), "op", "i-pointer", () => act("desktopcontrol", d, { mode: "control", fp: fp() })),
+    button(t("opDesktopStop"), "op", "i-stop", () => act("desktopstop", d)),
   );
 }
 
@@ -402,28 +390,20 @@ function renderDesk(d) {
 const RELEASES = "https://github.com/tabrizgulmammadov/devicemesh-releases/releases/latest";
 const WIN_DIR = "C:\\Program Files\\DeviceMesh\\";
 const WIN_PS = "powershell -ExecutionPolicy Bypass -File ";
-// The pair scripts ask for the code, the mailbox and its app password, and how remote desktop works.
-const PAIR_ASKS = "It asks for the code, the Gmail address of your DeviceMesh and its app password.";
-const MAC_SCREEN =
-  "On the Mac, once: in System Settings > Privacy & Security, turn on devicemesh-desktop under Screen Recording " +
-  "and under Accessibility. Without this, the screen stays black.";
-const LINUX_SIGNIN = "If you turned remote desktop on, sign out and in again, so the screen helper starts.";
-const APPROVE_STEP = "Back here, the device shows as pending. Compare its fingerprint with the one the device showed, then tap Approve.";
-
 // [label, command] for remote desktop on, ask and off.
 function deskCommands(os) {
   if (os === "windows") {
     const rd = `${WIN_PS}"${WIN_DIR}devicemesh-remote-desktop.ps1" `;
     return [
-      ["On, no question", rd + "on -Consent allow"],
-      ["On, ask each time", rd + "on -Consent ask"],
-      ["Off", rd + "off"],
+      [t("rdAllow"), rd + "on -Consent allow"],
+      [t("rdAsk"), rd + "on -Consent ask"],
+      [t("rdOff"), rd + "off"],
     ];
   }
   return [
-    ["On, no question", "sudo devicemesh-remote-desktop on --consent allow"],
-    ["On, ask each time", "sudo devicemesh-remote-desktop on --consent ask"],
-    ["Off", "sudo devicemesh-remote-desktop off"],
+    [t("rdAllow"), "sudo devicemesh-remote-desktop on --consent allow"],
+    [t("rdAsk"), "sudo devicemesh-remote-desktop on --consent ask"],
+    [t("rdOff"), "sudo devicemesh-remote-desktop off"],
   ];
 }
 
@@ -432,38 +412,29 @@ function deskCommands(os) {
 function pairSteps(os) {
   if (os === "windows") {
     return [
-      ["Download devicemesh-agent-VERSION-setup.exe and open it. Windows asks for permission: click Yes.", [], "", RELEASES],
-      ["On the last page, keep Pair this device now ticked. Tap Get a pairing code below, then click Finish.", [], PAIR_ASKS],
-      [APPROVE_STEP, [], ""],
-      [
-        "To pair later or again, open PowerShell as administrator and run:",
-        [["", `${WIN_PS}"${WIN_DIR}devicemesh-pair.ps1"`]],
-        "",
-      ],
+      [t("winStep1"), [], "", RELEASES],
+      [t("winStep2"), [], t("pairAsks")],
+      [t("approveStep"), [], ""],
+      [t("winLater"), [["", `${WIN_PS}"${WIN_DIR}devicemesh-pair.ps1"`]], ""],
     ];
   }
   if (os === "macos") {
     return [
-      [
-        "Download the .pkg (arm64 for Apple silicon, x86_64 for Intel) and open it. If macOS blocks it, click Open Anyway in System Settings > Privacy & Security.",
-        [],
-        "",
-        RELEASES,
-      ],
-      ["Tap Get a pairing code below, then run this in Terminal:", [["", "sudo devicemesh-pair"]], PAIR_ASKS],
-      [MAC_SCREEN, [], ""],
-      [APPROVE_STEP, [], ""],
+      [t("macStep1"), [], "", RELEASES],
+      [t("macStep2"), [["", "sudo devicemesh-pair"]], t("pairAsks")],
+      [t("macScreen"), [], ""],
+      [t("approveStep"), [], ""],
     ];
   }
   return [
-    ["Download the .deb (Ubuntu, Debian) or .rpm (Fedora, RHEL) for your processor.", [], "", RELEASES],
+    [t("linuxStep1"), [], "", RELEASES],
     [
-      "Install it from the folder you downloaded it to:",
+      t("linuxStep2"),
       [["Ubuntu, Debian:", "sudo apt install ./devicemesh-agent_*.deb"], ["Fedora, RHEL:", "sudo dnf install ./devicemesh-agent-*.rpm"]],
       "",
     ],
-    ["Tap Get a pairing code below, then run:", [["", "sudo devicemesh-pair"]], `${PAIR_ASKS} ${LINUX_SIGNIN}`],
-    [APPROVE_STEP, [], ""],
+    [t("linuxStep3"), [["", "sudo devicemesh-pair"]], `${t("pairAsks")} ${t("linuxSignin")}`],
+    [t("approveStep"), [], ""],
   ];
 }
 
@@ -473,8 +444,8 @@ function command(label, text) {
   if (label) box.append(el("span", "cmd-label", label));
   const row = el("div", "cmd-row");
   const code = el("code", "mono", text);
-  const copy = button("Copy", "btn tonal cmd-copy", "i-copy", () => copyText(text));
-  copy.setAttribute("aria-label", `Copy: ${text}`);
+  const copy = button(t("copy"), "btn tonal cmd-copy", "i-copy", () => copyText(text));
+  copy.setAttribute("aria-label", t("copyAria", { text }));
   row.append(code, copy);
   box.append(row);
   return box;
@@ -483,12 +454,12 @@ function command(label, text) {
 function copyText(text) {
   const done = () => {
     haptic("success");
-    toast("Copied.", "ok");
+    toast(t("copied"), "ok");
   };
   if (navigator.clipboard && window.isSecureContext) {
-    navigator.clipboard.writeText(text).then(done, () => toast("Copy did not work. Select the text and copy it.", "error"));
+    navigator.clipboard.writeText(text).then(done, () => toast(t("copyFailed"), "error"));
   } else {
-    toast("Copy is not available here. Select the text and copy it.", "error");
+    toast(t("copyNone"), "error");
   }
 }
 
@@ -497,11 +468,10 @@ function renderCommands(d) {
   const known = os === "windows" || os === "macos" || os === "linux";
   $("sheet-cmds").hidden = !known;
   if (!known) return;
-  $("sheet-cmds-lead").textContent =
-    os === "windows" ? "In PowerShell as administrator, on the device:" : "In a terminal on the device:";
+  $("sheet-cmds-lead").textContent = t(os === "windows" ? "cmdsWindows" : "cmdsUnix");
   $("sheet-cmds-list").replaceChildren(...deskCommands(os).map(([l, c]) => command(l, c)));
   // The Mac note already stands above, in #sheet-desk-mac.
-  const note = os === "linux" ? LINUX_SIGNIN : "";
+  const note = os === "linux" ? t("linuxSignin") : "";
   $("sheet-cmds-note").textContent = note;
   $("sheet-cmds-note").hidden = !note;
 }
@@ -536,7 +506,7 @@ function pickOs(os) {
   for (const [text, cmds, note, link] of pairSteps(os)) {
     const li = el("li");
     li.append(el("p", "", text));
-    if (link) li.append(button("Open releases", "btn tonal", "i-download", () => openLink(link)));
+    if (link) li.append(button(t("openReleases"), "btn tonal", "i-download", () => openLink(link)));
     for (const [label, c] of cmds) li.append(command(label, c));
     if (note) li.append(el("p", "sub", note));
     steps.append(li);
@@ -600,6 +570,7 @@ function action(op, dev, ver, extra) {
   if (ver) a.ver = ver;
   if (extra && extra.mode) a.mode = extra.mode;
   if (extra && extra.fp) a.fp = extra.fp;
+  if (extra && extra.lang) a.lang = extra.lang;
   return JSON.stringify(a);
 }
 
@@ -612,7 +583,7 @@ async function postAction(wire) {
     method: "POST",
     // text/plain keeps this a simple request: no preflight.
     headers: { "Content-Type": "text/plain" },
-    body: JSON.stringify({ init_data: tg.initData, key: PAGE_KEY, action: wire }),
+    body: JSON.stringify({ init_data: tg.initData, key: PAGE_KEY, action: wire, lang: LANG }),
     cache: "no-store",
     credentials: "omit",
   });
@@ -623,7 +594,7 @@ async function postAction(wire) {
     j = null;
   }
   if (!r.ok || !j || !j.ok) {
-    const why = j && typeof j.error === "string" ? j.error : `the bot answered ${r.status}`;
+    const why = j && typeof j.error === "string" ? j.error : t("botAnswered", { status: r.status });
     throw new Error(why);
   }
   // This Telegram account has no setup on the bot yet: the page shows the setup form.
@@ -634,9 +605,12 @@ async function postAction(wire) {
   if (document.body.classList.contains("needs-setup")) hideSetup();
   const was = snapKey(snap);
   if (j.s && j.s.v === 1 && Array.isArray(j.s.d)) snap = j.s;
+  // The bot keeps the language: the chat and every page of this account follow it. Not while
+  // this page's own choice is on its way.
+  if (!langSending && snap && typeof snap.lg === "string" && setLang(snap.lg, true)) relang();
   // The list is drawn again only when it changed, so a poll keeps focus, an open card and the
   // scroll place; otherwise only the "Updated" chip moves.
-  if (snapKey(snap) !== was) render();
+  else if (snapKey(snap) !== was) render();
   else renderFresh();
   return j;
 }
@@ -666,10 +640,10 @@ function watchResult(dev, before) {
     if (lastAt(dev) > before && d) {
       clearInterval(watch);
       haptic(d.l.r === "ok" ? "success" : "error");
-      toast(`${d.a}: ${OP_NAME[d.l.op] || d.l.op} ${RESULT[d.l.r] || d.l.r}. Details are in the chat.`, d.l.r === "ok" ? "ok" : "error");
+      toast(t("resultToast", { name: d.a, op: opText(d.l.op), r: resultText(d.l.r) }), d.l.r === "ok" ? "ok" : "error");
     } else if (tries >= 20) {
       clearInterval(watch);
-      toast("No result yet. The bot sends it to the chat when it comes.");
+      toast(t("noResultYet"));
     }
   }, 3000);
 }
@@ -683,12 +657,12 @@ async function sendLive(op, dev, ver, extra) {
     const j = await post(op, dev, ver, extra);
     closeSheet();
     if (op === "devices") {
-      toast("List updated.", "ok");
+      toast(t("listUpdated"), "ok");
     } else if (op === "updatebot" && !j.text) {
-      toast("The bot is updating. It tells you in the chat when it is done.", "ok");
+      toast(t("botUpdating"), "ok");
     } else if (DIALS.has(op) && !j.text) {
       const d = snap && snap.d.find((x) => String(x.id) === dev);
-      toast(`Sent to ${d ? d.a : "the device"}. Waiting for the answer…`);
+      toast(t("sentTo", { name: d ? d.a : t("theDevice") }));
       watchResult(dev, before);
     } else if (j.text) {
       toast(j.text, "ok");
@@ -696,7 +670,7 @@ async function sendLive(op, dev, ver, extra) {
     haptic("success");
   } catch (e) {
     haptic("error");
-    toast(`Not done: ${e.message || e}`, "error");
+    toast(t("notDone", { why: e.message || e }), "error");
   } finally {
     busy = false;
     document.body.classList.remove("busy");
@@ -732,28 +706,28 @@ async function sendSetup(e) {
     if (field) field.focus();
     haptic("error");
   };
-  if (!mail.includes("@")) return say("Enter your Gmail address.", $("setup-mail"));
-  if (pw.replace(/\s/g, "").length < 8) return say("Paste the 16-letter app password from Google.", $("setup-pw"));
+  if (!mail.includes("@")) return say(t("setupNeedMail"), $("setup-mail"));
+  if (pw.replace(/\s/g, "").length < 8) return say(t("setupNeedPw"), $("setup-pw"));
   err.hidden = true;
   busy = true;
   document.body.classList.add("busy");
   const go = $("setup-go");
   go.disabled = true;
-  go.textContent = "Checking your mailbox…";
+  go.textContent = t("setupChecking");
   const a = { v: 2, op: "setup", mail, pw };
   if (imap) a.imap = imap;
   try {
     const j = await postAction(JSON.stringify(a));
     $("setup-pw").value = "";
     haptic("success");
-    toast(j.text || "Your DeviceMesh is ready.", "ok");
+    toast(j.text || t("setupReady"), "ok");
   } catch (x) {
-    say(`Not set up: ${x.message || x}`);
+    say(t("setupFailed", { why: x.message || x }));
   } finally {
     busy = false;
     document.body.classList.remove("busy");
     go.disabled = false;
-    go.textContent = "Set up";
+    go.textContent = t("setupGo");
   }
 }
 
@@ -795,8 +769,8 @@ const native = canAct && at("7.10");
 function nativeButtons(show) {
   if (!native) return;
   if (show) {
-    tg.MainButton.setParams({ text: "Pair a device", is_visible: true });
-    tg.SecondaryButton.setParams({ text: "Refresh", position: "left", is_visible: true });
+    tg.MainButton.setParams({ text: t("pairDevice"), is_visible: true });
+    tg.SecondaryButton.setParams({ text: t("refresh"), position: "left", is_visible: true });
   } else {
     tg.MainButton.hide();
     tg.SecondaryButton.hide();
@@ -807,8 +781,44 @@ function check(name, value) {
   $("checks").append(el("dt", "", name), el("dd", "", value));
 }
 
+// Draw every text again in the new language.
+function relang() {
+  $("lang").value = LANG;
+  render();
+  if (!$("guide").hidden) pickOs(guideOs());
+  if (!$("sheet").hidden) {
+    const d = snap && snap.d.find((x) => String(x.id) === $("sheet").dataset.dev);
+    if (d) openSheet(d);
+  }
+  if ($("setup-go") && !busy) $("setup-go").textContent = t("setupGo");
+  if (native && tg.MainButton.isVisible) nativeButtons(true);
+  if (typeof relangScreen === "function") relangScreen();
+}
+
+// The owner picks a language: the page changes at once, and in live mode the bot keeps it for
+// the chat too.
+let langSending = false;
+async function pickLang(code) {
+  if (!setLang(code, true)) return;
+  haptic("tap");
+  relang();
+  if (!live || document.body.classList.contains("needs-setup")) return;
+  langSending = true;
+  try {
+    await post("lang", undefined, undefined, { lang: code });
+  } catch (e) {
+    toast(t("notDone", { why: e.message || e }), "error");
+  } finally {
+    langSending = false;
+  }
+}
+
 const read = readSnapshot();
 snap = read.snap;
+// A snapshot in the address carries the bot's language.
+if (snap && typeof snap.lg === "string") setLang(snap.lg, true);
+applyStatic();
+$("lang").value = LANG;
 render();
 $("launch").hidden = canAct;
 document.body.classList.toggle("cannot-act", !canAct);
@@ -821,19 +831,18 @@ function loadList() {
   $("load-error").hidden = true;
   $("skeleton").hidden = !first;
   if (first) {
-    $("fresh").textContent = "Loading…";
+    $("fresh").textContent = t("loading");
     $("fresh").className = "chip loading";
   }
   post("devices")
     .catch((e) => {
       if (snap) {
-        toast(`List not loaded: ${e.message || e}`, "error");
+        toast(t("listNotLoaded", { why: e.message || e }), "error");
         return;
       }
       renderFresh();
       document.body.classList.add("load-failed");
-      $("load-error-text").textContent =
-        `${e.message || e}. Check that the bot is running and that its live link is on.`;
+      $("load-error-text").textContent = t("loadErrorText", { why: e.message || e });
       $("load-error").hidden = false;
     })
     .finally(() => {
@@ -913,6 +922,7 @@ for (const t of document.querySelectorAll(".os-tile")) {
   });
 }
 $("ping").addEventListener("click", () => send("ping"));
+$("lang").addEventListener("change", (e) => pickLang(e.target.value));
 $("setup-form").addEventListener("submit", sendSetup);
 $("setup-howto").addEventListener("click", () => openLink("https://myaccount.google.com/apppasswords"));
 $("load-error-retry").addEventListener("click", loadList);
@@ -920,7 +930,7 @@ $("viewers-show").addEventListener("click", () => send("viewers"));
 $("botupdate-go").addEventListener("click", () => {
   const v = snap && typeof snap.b === "string" ? snap.b : null;
   if (!v) return;
-  const text = `Update the bot to ${v} now? It restarts, and the page closes.`;
+  const text = t("botUpdateAsk", { v });
   const go = () => send("updatebot", undefined, v);
   if (at("6.2")) tg.showConfirm(text, (ok) => ok && go());
   else if (window.confirm(text)) go();

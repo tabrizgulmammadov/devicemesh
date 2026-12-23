@@ -3,6 +3,7 @@
 mod common;
 
 use common::{OWNER, msg, temp_dir};
+use devicemesh_bot::i18n::Lang;
 use devicemesh_bot::registry::AuthState;
 use devicemesh_bot::telegram::Update;
 use devicemesh_bot::*;
@@ -523,12 +524,12 @@ fn mini_app_runs_an_operation_and_the_snapshot_shows_its_outcome() {
 fn live_mode_keeps_one_button() {
     use devicemesh_bot::telegram::live_markup;
     assert_eq!(
-        live_markup(&Keys::App),
+        live_markup(&Keys::App, Lang::En),
         serde_json::json!({ "remove_keyboard": true })
     );
-    let m = live_markup(&Keys::Copy("dm1-abc".into()));
+    let m = live_markup(&Keys::Copy("dm1-abc".into()), Lang::En);
     assert_eq!(m["inline_keyboard"][0][0]["copy_text"]["text"], "dm1-abc");
-    let m = live_markup(&Keys::Commands(vec!["/approve X".into()]));
+    let m = live_markup(&Keys::Commands(vec!["/approve X".into()]), Lang::En);
     let rows = m["keyboard"].as_array().unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0][0], serde_json::json!({ "text": "/approve X" }));
@@ -539,21 +540,22 @@ fn buttons_follow_the_reply() {
     use devicemesh_bot::telegram::markup;
     let base = "https://owner.github.io/devicemesh/#s=x";
     let url = Some(base);
-    assert_eq!(markup(&Keys::App, None), None);
+    assert_eq!(markup(&Keys::App, None, Lang::En), None);
     assert_eq!(
-        markup(&Keys::App, url).unwrap()["keyboard"][0][0]["web_app"]["url"],
+        markup(&Keys::App, url, Lang::En).unwrap()["keyboard"][0][0]["web_app"]["url"],
         base
     );
     let m = markup(
         &Keys::Commands(vec!["/approve X".into(), "/revoke X".into()]),
         url,
+        Lang::En,
     )
     .unwrap();
     let rows = m["keyboard"].as_array().unwrap();
     assert_eq!(rows.len(), 3);
     assert_eq!(rows[0][0], serde_json::json!({ "text": "/approve X" }));
     assert_eq!(rows[2][0]["text"], "Open DeviceMesh");
-    let m = markup(&Keys::Copy("dm1-abc".into()), url).unwrap();
+    let m = markup(&Keys::Copy("dm1-abc".into()), url, Lang::En).unwrap();
     assert_eq!(m["inline_keyboard"][0][0]["copy_text"]["text"], "dm1-abc");
 }
 

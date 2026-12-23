@@ -1,6 +1,6 @@
 //! The outcome of each dial, results that come later, and the messages they edit (ADR 0006).
 
-use crate::text::{describe, describe_no_answer, describe_path, op_name};
+use crate::text::{describe, describe_no_answer, describe_path, op_label};
 use crate::{
     Bot, BotError, Dial, Edit, LastResult, PendingUpdate, Record, UPDATE_CHECK_MS, UPDATE_WAIT_MS,
     WebEvent, dial, menu,
@@ -19,16 +19,27 @@ impl Bot {
                 result: Err("the bot stopped during the dial".into()),
                 at: now_ms,
             })?;
-            let (name, op_text) = (self.name(device), op_name(op));
+            let l = self.lang();
+            let (name, op_text) = (self.name(device), op_label(op, l));
             notes.push(if op.is_power() {
-                format!(
+                t!(
+                    l,
                     "{name} {op_text}: the bot stopped while it sent the command. \
-                     I report the result if the device sends one."
+                     I report the result if the device sends one.",
+                    "{name} {op_text}: bot əmri göndərərkən dayandı. \
+                     Cihaz nəticə göndərsə, xəbər verəcəyəm.",
+                    "{name} {op_text}: бот остановился во время отправки команды. \
+                     Я сообщу результат, если устройство его пришлёт.",
                 )
             } else {
-                format!(
+                t!(
+                    l,
                     "{name} {op_text}: no answer. The bot stopped while it sent the command. \
-                     Send it again if you need the result."
+                     Send it again if you need the result.",
+                    "{name} {op_text}: cavab yoxdur. Bot əmri göndərərkən dayandı. \
+                     Nəticə lazımdırsa, yenidən göndərin.",
+                    "{name} {op_text}: нет ответа. Бот остановился во время отправки команды. \
+                     Отправьте её ещё раз, если нужен результат.",
                 )
             });
         }
@@ -82,6 +93,7 @@ impl Bot {
     ) -> Result<String, BotError> {
         let device = dial.target.device_id;
         let name = self.name(device);
+        let l = self.lang();
         let mut path = None;
         // The command left the bot and no result came: the installer may have stopped the agent.
         let no_result = matches!(answer, Err(dial::DialError::NoResult(_)));
@@ -91,27 +103,36 @@ impl Bot {
                 Vec::new(),
                 (
                     "uncertain",
-                    format!("{name}: connected, then no answer came ({e}). Send /connect again."),
+                    t!(
+                        l,
+                        "{name}: connected, then no answer came ({e}). Send /connect again.",
+                        "{name}: qoşuldu, sonra cavab gəlmədi ({e}). /connect-i yenidən göndərin.",
+                        "{name}: подключено, но ответ не пришёл ({e}). Отправьте /connect ещё раз.",
+                    ),
                 ),
             ),
             Err(e) => {
-                let said = describe_no_answer(&name, dial.op, &e);
+                let said = describe_no_answer(&name, dial.op, &e, l);
                 (Err(e.to_string()), Vec::new(), said)
             }
             Ok(a) => {
                 if self.relay.is_some() && !dial.probe {
                     path = match a.path {
-                        dial::Path::Direct(_) => Some("Path: direct."),
-                        dial::Path::Relay => Some("Path: relay."),
+                        dial::Path::Direct(_) => {
+                            Some(ts!(l, "Path: direct.", "Yol: birbaşa.", "Путь: напрямую."))
+                        }
+                        dial::Path::Relay => {
+                            Some(ts!(l, "Path: relay.", "Yol: relay.", "Путь: через relay."))
+                        }
                         dial::Path::Unknown => None,
                     };
                 }
                 let probe = dial
                     .probe
-                    .then(|| ("ok", describe_path(&name, a.path, a.rtt_ms)));
+                    .then(|| ("ok", describe_path(&name, a.path, a.rtt_ms, l)));
                 let lines = self.accept_hello(device, &a, now_ms)?;
                 self.push_relay(dial, &a, now_ms)?;
-                let said = probe.unwrap_or_else(|| describe(&name, &a.result));
+                let said = probe.unwrap_or_else(|| describe(&name, &a.result, l));
                 (Ok(a.result), lines, said)
             }
         };
@@ -258,8 +279,11 @@ impl Bot {
                 checking: false,
             },
         );
-        format!(
-            "I check the version of {name} every few minutes and tell you when it runs {version}."
+        t!(
+            self.lang(),
+            "I check the version of {name} every few minutes and tell you when it runs {version}.",
+            "{name} versiyasını bir neçə dəqiqədən bir yoxlayıram və {version} işləyəndə xəbər verəcəyəm.",
+            "Я проверяю версию {name} каждые несколько минут и сообщу, когда там будет {version}.",
         )
     }
 
@@ -301,7 +325,7 @@ impl Bot {
             at: now_ms,
         })?;
         self.open_power.remove(&r.command_id);
-        let (outcome, text) = describe(&self.name(device), r);
+        let (outcome, text) = describe(&self.name(device), r, self.lang());
         if let Some((chat_id, message_id)) = self.op_messages.remove(&r.command_id) {
             self.edits.push(Edit {
                 chat_id,

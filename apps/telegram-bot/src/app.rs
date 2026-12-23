@@ -1,7 +1,8 @@
 //! Actions from the Mini App, by `sendData` or the live endpoint (ADR 0011, ADR 0021), and the
 //! snapshot the page shows.
 
-use crate::pairing::NO_PENDING;
+use crate::i18n::Lang;
+use crate::pairing::no_pending;
 use crate::registry::AuthState;
 use crate::text::{alias, op_name, shown};
 use crate::{Bot, BotError, desktop, live};
@@ -56,6 +57,8 @@ pub enum AppAction {
     Viewers,
     /// Remove the viewer with this fingerprint. The page confirmed it.
     ViewerRevoke(String),
+    /// The language of the chat and the page.
+    Lang(Lang),
 }
 
 impl AppAction {
@@ -77,6 +80,8 @@ impl AppAction {
             mode: Option<String>,
             /// Only with `desktop` (optional) and `viewerrevoke` (required).
             fp: Option<String>,
+            /// Only with `lang`: "en", "az" or "ru".
+            lang: Option<String>,
         }
         // Telegram limits sendData to 4096 bytes; do not trust that here.
         if data.len() > 4096 {
@@ -88,6 +93,7 @@ impl AppAction {
             || (w.ver.is_some() && !matches!(op, "update" | "updatebot"))
             || (w.mode.is_some() && !matches!(op, "desktop" | "screen"))
             || (w.fp.is_some() && !matches!(op, "desktop" | "viewerrevoke"))
+            || (w.lang.is_some() != (op == "lang"))
         {
             return None;
         }
@@ -118,6 +124,7 @@ impl AppAction {
             ("desktopstop", Some(id)) => Self::DesktopStop(id),
             ("viewers", None) => Self::Viewers,
             ("viewerrevoke", None) => Self::ViewerRevoke(fp?),
+            ("lang", None) => Self::Lang(Lang::parse(w.lang.as_deref()?)?),
             _ => return None,
         })
     }
@@ -141,21 +148,39 @@ impl Bot {
         data: &str,
         now_ms: u64,
     ) -> Result<Option<(i64, String)>, BotError> {
+        let l = self.lang();
+        let open = crate::open_app(self.live_page.is_some(), l);
         let reply = match AppAction::parse(data) {
-            Some(AppAction::Devices) => format!(
-                "List updated: {} devices. To see them, {}.",
-                self.state.registry.devices().count(),
-                crate::open_app(self.live_page.is_some())
-            ),
+            Some(AppAction::Devices) => {
+                let n = self.state.registry.devices().count();
+                t!(
+                    l,
+                    "List updated: {n} devices. To see them, {open}.",
+                    "Siyahı yeniləndi: {n} cihaz. Görmək üçün {open}.",
+                    "Список обновлён: устройств {n}. Чтобы увидеть их, {open}.",
+                )
+            }
+            Some(AppAction::Lang(lang)) => {
+                self.lang_changed |= self.set_lang(lang, true)?;
+                let name = lang.name();
+                t!(
+                    lang,
+                    "Language: {name}.",
+                    "Dil: {name}.",
+                    "Язык: {name}.",
+                )
+            }
             Some(AppAction::Pair) => self.open_pairing(now_ms)?,
             // The owner confirmed in the page; the bot checks the state again (ADR 0018).
             Some(AppAction::Approve(id)) => self
                 .approve(id, now_ms)?
-                .unwrap_or_else(|| NO_PENDING.into()),
+                .unwrap_or_else(|| no_pending(l).into()),
             Some(AppAction::Revoke(id)) => self.revoke(id, now_ms)?.unwrap_or_else(|| {
-                format!(
-                    "No device to revoke has this Device ID. To see the devices, {}.",
-                    crate::open_app(self.live_page.is_some())
+                t!(
+                    l,
+                    "No device to revoke has this Device ID. To see the devices, {open}.",
+                    "Bu Device ID ilə ləğv ediləcək cihaz yoxdur. Cihazları görmək üçün {open}.",
+                    "Нет устройства для отзыва с таким Device ID. Чтобы увидеть устройства, {open}.",
                 )
             }),
             Some(AppAction::Run(op, id)) => {
@@ -164,7 +189,13 @@ impl Bot {
                 return Ok(reply.map(|t| (chat_id, t)));
             }
             Some(AppAction::Ping) => {
-                format!("Mini App data received: {} bytes.", data.len())
+                let n = data.len();
+                t!(
+                    l,
+                    "Mini App data received: {n} bytes.",
+                    "Mini App məlumatı alındı: {n} bayt.",
+                    "Данные Mini App получены: {n} байт.",
+                )
             }
             Some(AppAction::BotUpdate(v)) => {
                 // The page's version must still be the one on offer: the caller says
@@ -176,9 +207,11 @@ impl Bot {
                 match self.ask_self_update() {
                     None => {
                         self.self_update = None;
-                        format!(
-                            "The page showed an older release. For the new list, {}.",
-                            crate::open_app(self.live_page.is_some())
+                        t!(
+                            l,
+                            "The page showed an older release. For the new list, {open}.",
+                            "Səhifə köhnə buraxılışı göstərirdi. Yeni siyahı üçün {open}.",
+                            "Страница показала старый выпуск. Для нового списка {open}.",
                         )
                     }
                     Some(text) => text,
@@ -198,7 +231,13 @@ impl Bot {
             }
             Some(AppAction::DesktopStop(id)) => {
                 if self.auth(id) != Some(AuthState::Authorized) {
-                    "Only an approved device gets commands.".into()
+                    ts!(
+                        l,
+                        "Only an approved device gets commands.",
+                        "Əmrləri yalnız təsdiqlənmiş cihaz alır.",
+                        "Команды получает только одобренное устройство.",
+                    )
+                    .into()
                 } else {
                     self.queue_dial(update_id, chat_id, Op::DesktopStop, id, now_ms, false)?;
                     return Ok(None);
@@ -206,9 +245,16 @@ impl Bot {
             }
             Some(AppAction::Viewers) => self.viewer_list(now_ms),
             Some(AppAction::ViewerRevoke(fp)) => self.revoke_viewer(&fp, now_ms)?,
-            None => "The Mini App sent an action that this bot does not know. \
-                     Update the page or use a text command."
-                .into(),
+            None => ts!(
+                l,
+                "The Mini App sent an action that this bot does not know. \
+                 Open the page again or use a text command.",
+                "Mini App bu botun tanımadığı əməliyyat göndərdi. \
+                 Səhifəni yenidən açın və ya mətn əmrindən istifadə edin.",
+                "Mini App отправило действие, которое бот не знает. \
+                 Откройте страницу заново или используйте текстовую команду.",
+            )
+            .into(),
         };
         Ok(Some((chat_id, reply)))
     }
@@ -230,7 +276,13 @@ impl Bot {
         if self.owner_user != Some(user) {
             return Ok(Live::Denied(
                 403,
-                "this Telegram account is not the owner".into(),
+                ts!(
+                    self.lang(),
+                    "this Telegram account is not the owner",
+                    "bu Telegram hesabı sahib deyil",
+                    "этот аккаунт Telegram не владелец",
+                )
+                .into(),
             ));
         }
         let parsed = AppAction::parse(action);
@@ -251,10 +303,23 @@ impl Bot {
         let reply = self.app_action(update_id, user, action, now_ms)?;
         Ok(Live::Done {
             text: reply.as_ref().map(|(_, t)| {
+                let l = self.lang();
                 if pair {
-                    "The pairing code is in the chat.".into()
+                    ts!(
+                        l,
+                        "The pairing code is in the chat.",
+                        "Qoşulma kodu çatdadır.",
+                        "Код подключения — в чате.",
+                    )
+                    .into()
                 } else if viewers {
-                    "The viewer list and the bot key are in the chat.".into()
+                    ts!(
+                        l,
+                        "The viewer list and the bot key are in the chat.",
+                        "Viewer siyahısı və bot açarı çatdadır.",
+                        "Список программ просмотра и ключ бота — в чате.",
+                    )
+                    .into()
                 } else {
                     t.clone()
                 }
@@ -318,6 +383,8 @@ impl Bot {
             .max();
         let mut snap = serde_json::json!({
             "v": 1, "t": now_ms, "d": devices, "p": pairing, "m": self.mail_checked_at,
+            // The page speaks the chat's language.
+            "lg": self.lang().code(),
         });
         // A newer bot release for the page's "Update the bot" button (ADR 0030).
         if let Some(v) = self.bot_update_offer() {

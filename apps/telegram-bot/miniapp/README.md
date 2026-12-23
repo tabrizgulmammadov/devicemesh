@@ -25,6 +25,7 @@ The page is a static user interface of the owner's own `devicemesh-bot`. It show
 |------|---------|
 | `index.html` | Page and Content Security Policy |
 | `app.css` | Styles: design tokens on Telegram's theme colors (light and dark from Telegram's `colorScheme`), safe areas, the screen console |
+| `i18n.js` | Every text of the page in English, Azerbaijani and Russian, and the language choice |
 | `app.js` | Reads the snapshot, sends actions, live mode, and the per-system pair steps and commands |
 | `screen.js` | The device's screen in live mode: stream, canvas, touch, mouse and keys |
 | `icon.svg` | Logo and favicon |
