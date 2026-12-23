@@ -253,6 +253,12 @@ button { cursor: pointer; }
 @media (max-width: 399px) {
   .stat { flex-direction: column; gap: 2px; min-height: 52px; padding: 4px 2px; }
 }
+/* The same by the control's own width, so longer words (Russian, Azerbaijani) are not cut
+   in a Telegram window that is wider than a phone but still narrow. */
+.stats { container: stats / inline-size; }
+@container stats (max-width: 479px) {
+  .stat { flex-direction: column; gap: 2px; min-height: 52px; padding: 4px 2px; }
+}
 
 /* ---------- 6. Device list ---------- */
 .list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s2); }

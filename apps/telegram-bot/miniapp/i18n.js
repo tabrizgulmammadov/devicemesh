@@ -8,7 +8,7 @@ const LANG_NAME = { az: "AZ", ru: "RU", en: "EN" };
 
 const S = {
   // Page
-  title: ["Your devices", "Cihazlarınız", "Ваши устройства"],
+  title: ["Your devices", "Cihazlarınız", "Устройства"],
   lang: ["Language", "Dil", "Язык"],
   noData: ["No data", "Məlumat yoxdur", "Нет данных"],
   loading: ["Loading…", "Yüklənir…", "Загрузка…"],
@@ -113,6 +113,8 @@ const S = {
   noneInGroup: ["No device is in this group.", "Bu qrupda cihaz yoxdur.", "В этой группе нет устройств."],
   refresh: ["Refresh", "Yenilə", "Обновить"],
   pairDevice: ["Pair a device", "Cihaz qoş", "Подключить устройство"],
+  // The Telegram button under the page has room for one or two words.
+  pairShort: ["Pair a device", "Cihaz qoş", "Подключить"],
 
   // Operations and results
   opStatus: ["Status", "Vəziyyət", "Состояние"],

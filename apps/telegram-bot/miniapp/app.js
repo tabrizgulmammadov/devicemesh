@@ -769,7 +769,7 @@ const native = canAct && at("7.10");
 function nativeButtons(show) {
   if (!native) return;
   if (show) {
-    tg.MainButton.setParams({ text: t("pairDevice"), is_visible: true });
+    tg.MainButton.setParams({ text: t("pairShort"), is_visible: true });
     tg.SecondaryButton.setParams({ text: t("refresh"), position: "left", is_visible: true });
   } else {
     tg.MainButton.hide();
