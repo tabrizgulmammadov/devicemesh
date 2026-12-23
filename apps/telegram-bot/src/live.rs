@@ -7,6 +7,7 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::i18n::Lang;
 use hmac::{KeyInit, Mac};
 use http_body_util::{BodyExt, Full, Limited, combinators::BoxBody};
 use hyper::body::{Body, Bytes, Frame, Incoming};
@@ -50,11 +51,16 @@ pub struct PageFile {
 }
 
 /// The files of `apps/telegram-bot/miniapp`, the same bytes as the GitHub Pages copy.
-pub const PAGE_FILES: [PageFile; 5] = [
+pub const PAGE_FILES: [PageFile; 6] = [
     PageFile {
         name: "index.html",
         body: include_bytes!("../miniapp/index.html"),
         kind: "text/html; charset=utf-8",
+    },
+    PageFile {
+        name: "i18n.js",
+        body: include_bytes!("../miniapp/i18n.js"),
+        kind: "text/javascript; charset=utf-8",
     },
     PageFile {
         name: "app.js",
@@ -117,6 +123,22 @@ pub enum InitDataError {
     BadSignature,
     Expired,
     NoUser,
+}
+
+impl InitDataError {
+    /// The reason for the page. Only an old `initData` is the person's to fix.
+    pub fn text(&self, l: Lang) -> String {
+        match self {
+            Self::Expired => ts!(
+                l,
+                "Telegram data is too old; close the page and open it again",
+                "Telegram məlumatı köhnədir; səhifəni bağlayıb yenidən açın",
+                "Данные Telegram устарели; закройте страницу и откройте снова",
+            )
+            .into(),
+            e => e.to_string(),
+        }
+    }
 }
 
 impl std::fmt::Display for InitDataError {
@@ -298,6 +320,8 @@ pub struct Call {
     pub user: i64,
     pub init_data: String,
     pub action: String,
+    /// The page's language, for an account without a setup (a setup has its own).
+    pub lang: Lang,
     pub answer: oneshot::Sender<(u16, String)>,
 }
 
@@ -582,16 +606,25 @@ async fn handle(
         #[serde(default)]
         key: String,
         action: String,
+        /// The page's language: "en", "az" or "ru".
+        #[serde(default)]
+        lang: String,
     }
     let Ok(wire) = serde_json::from_slice::<Wire>(&body.to_bytes()) else {
         return answer(400, error("bad request"));
     };
+    let l = Lang::from_code(&wire.lang);
     // Origin can be forged outside a browser, with an initData that another page of this bot
     // captured; the key is only in the address that the bot gave its own menu button.
     if !same_bytes(wire.key.as_bytes(), key.as_bytes()) {
         return answer(
             403,
-            error("open DeviceMesh from the menu button of the bot chat"),
+            error(ts!(
+                l,
+                "open DeviceMesh from the menu button of the bot chat",
+                "DeviceMesh-i bot çatının menyu düyməsindən açın",
+                "откройте DeviceMesh кнопкой меню в чате бота",
+            )),
         );
     }
     let now_ms = std::time::SystemTime::now()
@@ -599,7 +632,7 @@ async fn handle(
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
     let user = match verify_init_data(&wire.init_data, &bot_token, now_ms) {
         Ok(user) => user,
-        Err(e) => return answer(401, error(&e.to_string())),
+        Err(e) => return answer(401, error(&e.text(l))),
     };
     // Any Telegram account that opens the page gets initData signed with the bot token. An
     // account with a setup here is served with its own screen and limits; screen requests
@@ -616,23 +649,39 @@ async fn handle(
         {
             0
         }
-        (None, _) => return answer(403, error("this Telegram account has no setup on this bot")),
+        (None, _) => return answer(403, error(no_setup(l))),
     };
     // Count only signed requests (audit L5). Bad requests cost one HMAC; the connection cap
     // bounds them.
     if !window.allow(counted, screen_call.is_some()) {
-        return answer(429, error("too many requests; wait a minute"));
+        return answer(
+            429,
+            error(ts!(
+                l,
+                "too many requests; wait a minute",
+                "çox sorğu var; bir dəqiqə gözləyin",
+                "слишком много запросов; подождите минуту",
+            )),
+        );
     }
     // Screen requests skip the main loop: the token came from this account's request (ADR 0031).
     match (screen_call, screen) {
         (None, _) => {}
         (Some(_), None) => {
-            return answer(403, error("this Telegram account has no setup on this bot"));
+            return answer(403, error(no_setup(l)));
         }
         (Some(Err(())), _) => return answer(400, error("bad screen request")),
         (Some(Ok(ScreenCall::Stream(token, width, video))), Some(screen)) => {
             let Some(rx) = screen.stream(&token, width, video) else {
-                return answer(410, error("this screen session ended; open it again"));
+                return answer(
+                    410,
+                    error(ts!(
+                        l,
+                        "this screen session ended; open it again",
+                        "bu ekran sessiyası bitib; yenidən açın",
+                        "этот сеанс экрана завершён; откройте его снова",
+                    )),
+                );
             };
             return reply(
                 200,
@@ -656,16 +705,45 @@ async fn handle(
         user,
         init_data: wire.init_data,
         action: wire.action,
+        lang: l,
         answer: tx,
     };
     if calls.try_send(call).is_err() {
-        return answer(503, error("the bot is busy; try again"));
+        return answer(
+            503,
+            error(ts!(
+                l,
+                "the bot is busy; try again",
+                "bot məşğuldur; yenidən cəhd edin",
+                "бот занят; попробуйте ещё раз",
+            )),
+        );
     }
     match tokio::time::timeout(CALL_TIMEOUT, rx).await {
         Ok(Ok((status, body))) => answer(status, body),
-        Ok(Err(_)) => answer(503, error("the bot stopped")),
-        Err(_) => answer(504, error("the bot took too long; try again")),
+        Ok(Err(_)) => answer(
+            503,
+            error(ts!(l, "the bot stopped", "bot dayandı", "бот остановился")),
+        ),
+        Err(_) => answer(
+            504,
+            error(ts!(
+                l,
+                "the bot took too long; try again",
+                "bot çox gecikdi; yenidən cəhd edin",
+                "бот отвечал слишком долго; попробуйте ещё раз",
+            )),
+        ),
     }
+}
+
+fn no_setup(l: Lang) -> &'static str {
+    ts!(
+        l,
+        "this Telegram account has no setup on this bot",
+        "bu Telegram hesabının bu botda quraşdırması yoxdur",
+        "у этого аккаунта Telegram нет настройки в этом боте",
+    )
 }
 
 #[cfg(test)]
@@ -735,7 +813,7 @@ mod tests {
         }
         // Every file that index.html loads is served.
         let html = std::str::from_utf8(PAGE_FILES[0].body).expect("utf-8");
-        for name in ["app.js", "screen.js", "app.css", "icon.svg"] {
+        for name in ["i18n.js", "app.js", "screen.js", "app.css", "icon.svg"] {
             assert!(html.contains(&format!("\"{name}\"")), "{name}");
         }
     }

@@ -42,6 +42,7 @@ flowchart LR
 - The bot signs each command with its controller key. A device refuses anything else.
 - Event mail is sealed to the controller key, so the mail provider cannot read it.
 - Commands go to the device over QUIC (iroh). When there is no direct path, they go through an iroh relay that you run on the bot host.
+- The chat and the Mini App speak English, Azerbaijani and Russian. They start in the language of your Telegram app; `/lang` in the chat or the AZ/RU/EN choice in the Mini App changes both.
 
 ## Other people on your bot
 

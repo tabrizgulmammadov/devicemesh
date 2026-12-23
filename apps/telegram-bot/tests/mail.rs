@@ -236,6 +236,7 @@ fn state_keeps_registry_and_position_together() {
         }),
         registry: reg,
         viewers: Vec::new(),
+        lang: None,
     };
     let raw = mail(id, &event(&state.registry, id, &key));
     apply(&mut state.registry, &raw, &[&controller()]);
@@ -272,6 +273,7 @@ fn state_of_a_newer_bot_or_another_owner_stops_the_bot() {
         mail: None,
         registry: Registry::new(owner),
         viewers: Vec::new(),
+        lang: None,
     };
     state.save(&paths).unwrap();
     assert!(State::load(&paths, owner).is_err());

@@ -210,7 +210,7 @@ fn page_data_from_a_keyboard_button_does_nothing_in_live_mode() {
     .unwrap();
     let (chat, text) = bot.handle(&update, NOW).unwrap().unwrap();
     assert_eq!(chat, OWNER);
-    assert_eq!(text, LIVE_ONLY);
+    assert_eq!(text, live_only(devicemesh_bot::i18n::Lang::En));
     // No pairing code was opened.
     assert!(!matches!(bot.take_keys(), Keys::Copy(_)));
 }
@@ -447,7 +447,9 @@ async fn requests_without_valid_init_data_do_not_use_up_the_rate_limit() {
 async fn the_screen_streams_only_with_the_token_of_the_owner_request() {
     let (addr, screen) = endpoint_with_screen().await;
     let device = devicemesh_protocol::DeviceId::new();
-    let token = screen.begin(device, false).unwrap();
+    let token = screen
+        .begin(device, false, devicemesh_bot::i18n::Lang::En)
+        .unwrap();
     let wrong = "cd".repeat(32);
     let stream = |tk: &str| {
         page_body(
@@ -528,7 +530,11 @@ async fn the_screen_streams_only_with_the_token_of_the_owner_request() {
 async fn another_account_gets_no_screen_and_does_not_use_up_the_limit() {
     let (addr, screen) = endpoint_with_screen().await;
     let token = screen
-        .begin(devicemesh_protocol::DeviceId::new(), false)
+        .begin(
+            devicemesh_protocol::DeviceId::new(),
+            false,
+            devicemesh_bot::i18n::Lang::En,
+        )
         .unwrap();
     // Any account that opens the Mini App has initData signed with the bot token, and a
     // screen request does not go through the main loop: the endpoint checks the owner itself.
@@ -671,7 +677,11 @@ async fn an_account_without_a_setup_may_only_look_and_send_the_form_in_a_small_w
 async fn each_account_has_its_own_screen() {
     let (addr, screen) = endpoint_with_screen().await;
     let token = screen
-        .begin(devicemesh_protocol::DeviceId::new(), false)
+        .begin(
+            devicemesh_protocol::DeviceId::new(),
+            false,
+            devicemesh_bot::i18n::Lang::En,
+        )
         .unwrap();
     // The owner's session token means nothing on another account's screen.
     let stop = format!(r#"{{"v":2,"op":"screenstream","tk":"{token}","w":1280}}"#);

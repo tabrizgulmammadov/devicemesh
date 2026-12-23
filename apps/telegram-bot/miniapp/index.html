@@ -54,10 +54,17 @@
     <img src="icon.svg" alt="" width="32" height="32">
     <div>
       <p class="eyebrow">DeviceMesh</p>
-      <h1>Your devices</h1>
+      <h1 data-i18n="title">Your devices</h1>
     </div>
   </div>
-  <p id="fresh" class="chip" role="status">No data</p>
+  <div class="top-end">
+    <select id="lang" class="lang-pick" data-i18n-aria="lang" aria-label="Language">
+      <option value="az">AZ</option>
+      <option value="ru">RU</option>
+      <option value="en">EN</option>
+    </select>
+    <p id="fresh" class="chip" role="status" data-i18n="noData">No data</p>
+  </div>
 </header>
 
 <main id="main">
@@ -66,30 +73,30 @@
   <section id="launch" class="hero" hidden>
     <img class="hero-icon" src="icon.svg" alt="" width="88" height="88">
     <p class="eyebrow">DeviceMesh</p>
-    <h1>Your devices are in the bot chat</h1>
-    <p class="hero-lead">This window cannot reach your bot, so it shows no devices and sends no actions.</p>
+    <h1 data-i18n="launchTitle">Your devices are in the bot chat</h1>
+    <p class="hero-lead" data-i18n="launchLead">This window cannot reach your bot, so it shows no devices and sends no actions.</p>
 
     <div class="hero-demo" aria-hidden="true">
       <div class="demo-key"><svg class="ic"><use href="#i-device"/></svg>DeviceMesh</div>
-      <div class="demo-field"><span>Message</span></div>
+      <div class="demo-field"><span data-i18n="demoMessage">Message</span></div>
     </div>
 
     <ol class="hero-steps">
-      <li>Open the DeviceMesh bot chat.</li>
-      <li>Tap <b>DeviceMesh</b> next to the message field.</li>
-      <li>No button there? Send /start to the bot.</li>
+      <li data-i18n="launchStep1">Open the DeviceMesh bot chat.</li>
+      <li data-i18n-rich="launchStep2">Tap <b>DeviceMesh</b> next to the message field.</li>
+      <li data-i18n="launchStep3">No button there? Send /start to the bot.</li>
     </ol>
 
     <div class="hero-note">
       <svg class="ic" aria-hidden="true"><use href="#i-link"/></svg>
-      <p>That button opens your devices, with every action.</p>
+      <p data-i18n="launchNote">That button opens your devices, with every action.</p>
     </div>
 
     <div class="hero-actions">
-      <button id="launch-close" class="btn primary wide" type="button" hidden>Close and go to the chat</button>
-      <button id="home-add" class="btn tonal wide" type="button" hidden><svg class="ic" aria-hidden="true"><use href="#i-home"/></svg>Add to Home Screen</button>
+      <button id="launch-close" class="btn primary wide" type="button" hidden data-i18n="launchClose">Close and go to the chat</button>
+      <button id="home-add" class="btn tonal wide" type="button" hidden><svg class="ic" aria-hidden="true"><use href="#i-home"/></svg><span data-i18n="homeAdd">Add to Home Screen</span></button>
       <p id="home-added" class="hero-done" role="status" hidden>
-        <svg class="ic" aria-hidden="true"><use href="#i-check"/></svg>DeviceMesh is on your Home Screen.
+        <svg class="ic" aria-hidden="true"><use href="#i-check"/></svg><span data-i18n="homeAdded">DeviceMesh is on your Home Screen.</span>
       </p>
     </div>
   </section>
@@ -99,31 +106,31 @@
   <section id="setup" class="hero setup" hidden>
     <img class="hero-icon" src="icon.svg" alt="" width="88" height="88">
     <p class="eyebrow">DeviceMesh</p>
-    <h1>Set up your devices</h1>
-    <p class="hero-lead">Your computers send their mail through a Gmail account of yours. The bot reads only DeviceMesh mail in it.</p>
+    <h1 data-i18n="setupTitle">Set up your devices</h1>
+    <p class="hero-lead" data-i18n="setupLead">Your computers send their mail through a Gmail account of yours. The bot reads only DeviceMesh mail in it.</p>
     <form id="setup-form" class="setup-form" novalidate>
-      <label class="setup-field">Gmail address
+      <label class="setup-field"><span data-i18n="setupMail">Gmail address</span>
         <input id="setup-mail" type="email" inputmode="email" autocomplete="email" autocapitalize="off" spellcheck="false" maxlength="254" required>
       </label>
-      <label class="setup-field">App password
+      <label class="setup-field"><span data-i18n="setupPw">App password</span>
         <input id="setup-pw" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="80" required>
-        <span class="hint">16 letters from Google, not your Gmail password. It needs 2-Step Verification.</span>
+        <span class="hint" data-i18n="setupPwHint">16 letters from Google, not your Gmail password. It needs 2-Step Verification.</span>
       </label>
-      <button id="setup-howto" class="btn tonal small" type="button"><svg class="ic" aria-hidden="true"><use href="#i-key"/></svg>Make an app password</button>
+      <button id="setup-howto" class="btn tonal small" type="button"><svg class="ic" aria-hidden="true"><use href="#i-key"/></svg><span data-i18n="setupHowto">Make an app password</span></button>
       <details class="setup-more">
-        <summary>Not Gmail?</summary>
-        <label class="setup-field">IMAP server
+        <summary data-i18n="setupNotGmail">Not Gmail?</summary>
+        <label class="setup-field"><span data-i18n="setupImap">IMAP server</span>
           <input id="setup-imap" type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="260" placeholder="imap.example.com:993">
         </label>
       </details>
       <p id="setup-error" class="setup-error" role="alert" hidden></p>
-      <button id="setup-go" class="btn primary wide" type="submit">Set up</button>
+      <button id="setup-go" class="btn primary wide" type="submit" data-i18n="setupGo">Set up</button>
     </form>
     <div class="hero-note">
       <svg class="ic" aria-hidden="true"><use href="#i-info"/></svg>
-      <p>The password is kept on the server that runs this bot, and the person who runs it can see what the bot sees. To delete your setup, send /leave in the chat.</p>
+      <p data-i18n="setupNote">The password is kept on the server that runs this bot, and the person who runs it can see what the bot sees. To delete your setup, send /leave in the chat.</p>
     </div>
-    <p id="setup-full" class="sub" hidden>This bot has no room for another setup right now.</p>
+    <p id="setup-full" class="sub" hidden data-i18n="setupFull">This bot has no room for another setup right now.</p>
   </section>
 
   <!-- First load in live mode (no snapshot yet). Shown with body.loading. -->
@@ -136,9 +143,9 @@
   <!-- First load failed in live mode and there is no snapshot to show. -->
   <section id="load-error" class="state-panel" role="alert" hidden>
     <span class="state-icon bad"><svg class="ic" aria-hidden="true"><use href="#i-alert"/></svg></span>
-    <h2>Could not reach your bot</h2>
+    <h2 data-i18n="loadErrorTitle">Could not reach your bot</h2>
     <p id="load-error-text" class="sub"></p>
-    <button id="load-error-retry" class="btn primary" type="button"><svg class="ic" aria-hidden="true"><use href="#i-refresh"/></svg>Try again</button>
+    <button id="load-error-retry" class="btn primary" type="button"><svg class="ic" aria-hidden="true"><use href="#i-refresh"/></svg><span data-i18n="tryAgain">Try again</span></button>
   </section>
 
   <!-- ADR 0030: a newer bot release; the bot sends `b` only then. -->
@@ -146,56 +153,56 @@
     <span class="banner-icon"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg></span>
     <div>
       <h2 id="botupdate-title">A new bot release is out</h2>
-      <p class="sub">The bot downloads the signed release, checks it and restarts. It tells you in the chat when it is done.</p>
-      <button id="botupdate-go" class="btn tonal small" type="button">Update the bot</button>
+      <p class="sub" data-i18n="botUpdateSub">The bot downloads the signed release, checks it and restarts. It tells you in the chat when it is done.</p>
+      <button id="botupdate-go" class="btn tonal small" type="button" data-i18n="botUpdateGo">Update the bot</button>
     </div>
   </section>
 
   <section id="pairing" class="banner accent" hidden>
     <span class="banner-icon"><svg class="ic" aria-hidden="true"><use href="#i-key"/></svg></span>
     <div>
-      <h2>A pairing code is open</h2>
+      <h2 data-i18n="pairingTitle">A pairing code is open</h2>
       <p id="pairing-text" class="sub"></p>
     </div>
   </section>
 
-  <section id="stats" class="stats" aria-label="Filter devices">
-    <button class="stat" type="button" data-filter="all" aria-pressed="true"><span class="l">All</span><span class="n" id="n-all">0</span></button>
-    <button class="stat ok" type="button" data-filter="authorized" aria-pressed="false"><span class="l">Active</span><span class="n" id="n-authorized">0</span></button>
-    <button class="stat wait" type="button" data-filter="pending" aria-pressed="false"><span class="l">Pending</span><span class="n" id="n-pending">0</span></button>
-    <button class="stat bad" type="button" data-filter="revoked" aria-pressed="false"><span class="l">Revoked</span><span class="n" id="n-revoked">0</span></button>
+  <section id="stats" class="stats" aria-label="Filter devices" data-i18n-aria="filter">
+    <button class="stat" type="button" data-filter="all" aria-pressed="true"><span class="l" data-i18n="all">All</span><span class="n" id="n-all">0</span></button>
+    <button class="stat ok" type="button" data-filter="authorized" aria-pressed="false"><span class="l" data-i18n="active">Active</span><span class="n" id="n-authorized">0</span></button>
+    <button class="stat wait" type="button" data-filter="pending" aria-pressed="false"><span class="l" data-i18n="pending">Pending</span><span class="n" id="n-pending">0</span></button>
+    <button class="stat bad" type="button" data-filter="revoked" aria-pressed="false"><span class="l" data-i18n="revoked">Revoked</span><span class="n" id="n-revoked">0</span></button>
   </section>
 
-  <ul id="devices" class="list" aria-label="Devices"></ul>
+  <ul id="devices" class="list" aria-label="Devices" data-i18n-aria="devices"></ul>
 
   <section id="empty" class="empty" hidden>
     <svg class="mesh-art" viewBox="0 0 64 64" aria-hidden="true"><use href="#i-mesh"/></svg>
-    <h2 id="empty-title">No devices yet</h2>
-    <p id="empty-text">Install DeviceMesh Agent on a computer, then pair it with this bot.</p>
-    <button id="empty-how" class="btn tonal" type="button"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg>How to add a device</button>
+    <h2 id="empty-title" data-i18n="emptyTitle">No devices yet</h2>
+    <p id="empty-text" data-i18n="emptyText">Install DeviceMesh Agent on a computer, then pair it with this bot.</p>
+    <button id="empty-how" class="btn tonal" type="button"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg><span data-i18n="emptyHow">How to add a device</span></button>
   </section>
 
   <div class="more">
     <!-- ADR 0030: the remote desktop viewers that the owner added in the chat. -->
     <details id="viewers" class="diag">
-      <summary>Remote desktop viewers</summary>
-      <p id="viewers-none" class="sub">No viewer is added yet. Open DeviceMesh Viewer on the computer you want to use, then send <b>/viewer add CODE</b> in the chat with the code it shows. Adding a viewer stays in the chat, where you compare its fingerprint.</p>
+      <summary data-i18n="viewersTitle">Remote desktop viewers</summary>
+      <p id="viewers-none" class="sub" data-i18n-rich="viewersNone">No viewer is added yet. Open DeviceMesh Viewer on the computer you want to use, then send <b>/viewer add CODE</b> in the chat with the code it shows. Adding a viewer stays in the chat, where you compare its fingerprint.</p>
       <ul id="viewers-list" class="vlist"></ul>
-      <button id="viewers-show" class="btn tonal small" type="button">Show the bot key in the chat</button>
+      <button id="viewers-show" class="btn tonal small" type="button" data-i18n="viewersShow">Show the bot key in the chat</button>
     </details>
 
     <details id="diag" class="diag">
-      <summary>Diagnostics</summary>
+      <summary data-i18n="diag">Diagnostics</summary>
       <dl id="checks"></dl>
-      <button id="ping" class="btn tonal small" type="button">Send test data</button>
+      <button id="ping" class="btn tonal small" type="button" data-i18n="ping">Send test data</button>
     </details>
   </div>
 </main>
 
 <!-- In-page buttons. Hidden when Telegram shows its own bottom buttons (Bot API 7.10). -->
 <footer id="bar" class="bar">
-  <button id="refresh" class="btn tonal" type="button"><svg class="ic" aria-hidden="true"><use href="#i-refresh"/></svg>Refresh</button>
-  <button id="pair" class="btn primary" type="button"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg>Pair a device</button>
+  <button id="refresh" class="btn tonal" type="button"><svg class="ic" aria-hidden="true"><use href="#i-refresh"/></svg><span data-i18n="refresh">Refresh</span></button>
+  <button id="pair" class="btn primary" type="button"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg><span data-i18n="pairDevice">Pair a device</span></button>
 </footer>
 
 <!-- Live mode: the bot's answer. -->
@@ -211,26 +218,26 @@
       <h2 id="sheet-title"></h2>
       <p id="sheet-sub" class="sub"></p>
     </div>
-    <button id="sheet-close" class="icon-btn" type="button" aria-label="Close"><svg class="ic" aria-hidden="true"><use href="#i-close"/></svg></button>
+    <button id="sheet-close" class="icon-btn" type="button" aria-label="Close" data-i18n-aria="close"><svg class="ic" aria-hidden="true"><use href="#i-close"/></svg></button>
   </div>
   <dl id="sheet-facts" class="facts"></dl>
   <div id="sheet-desk" class="desk" hidden>
-    <h3 class="group-title">Remote desktop</h3>
-    <label id="sheet-viewer-row" class="vpick" hidden>Viewer <select id="sheet-viewer"></select></label>
+    <h3 class="group-title" data-i18n="deskTitle">Remote desktop</h3>
+    <label id="sheet-viewer-row" class="vpick" hidden><span data-i18n="deskViewer">Viewer</span> <select id="sheet-viewer"></select></label>
     <div id="sheet-desk-ops" class="ops desk-ops"></div>
-    <p id="sheet-desk-live" class="sub" hidden>The screen opens here. A notice shows on the device while you watch or control it.</p>
-    <p id="sheet-desk-mac" class="desk-note" hidden><b>Mac:</b> once, in System Settings &gt; Privacy &amp; Security, turn on <b>devicemesh-desktop</b> under Screen Recording and under Accessibility. If it is missing, add it with +: <b>/Library/Application Support/DeviceMesh/bin/devicemesh-desktop</b>. Without them the screen stays black and input does nothing.</p>
+    <p id="sheet-desk-live" class="sub" hidden data-i18n="deskLive">The screen opens here. A notice shows on the device while you watch or control it.</p>
+    <p id="sheet-desk-mac" class="desk-note" hidden data-i18n-rich="deskMac"><b>Mac:</b> once, in System Settings &gt; Privacy &amp; Security, turn on <b>devicemesh-desktop</b> under Screen Recording and under Accessibility. If it is missing, add it with +: <b>/Library/Application Support/DeviceMesh/bin/devicemesh-desktop</b>. Without them the screen stays black and input does nothing.</p>
     <div id="sheet-desk-none" class="desk-none" hidden>
-      <p><b>No viewer yet.</b> View screen and Control show here once you add the computer you connect from.</p>
+      <p data-i18n-rich="deskNone"><b>No viewer yet.</b> View screen and Control show here once you add the computer you connect from.</p>
       <ol>
-        <li>On that computer, open <b>DeviceMesh Viewer</b>. It shows a code.</li>
-        <li>In the bot chat, send <b>/viewer add CODE</b> and confirm.</li>
-        <li>Open this page again from the chat.</li>
+        <li data-i18n-rich="deskNone1">On that computer, open <b>DeviceMesh Viewer</b>. It shows a code.</li>
+        <li data-i18n-rich="deskNone2">In the bot chat, send <b>/viewer add CODE</b> and confirm.</li>
+        <li data-i18n="deskNone3">Open this page again from the chat.</li>
       </ol>
-      <p class="sub">This device also needs remote desktop turned on.</p>
+      <p class="sub" data-i18n="deskNeedsOn">This device also needs remote desktop turned on.</p>
     </div>
     <details id="sheet-cmds" class="cmds">
-      <summary>Turn on or off on the device</summary>
+      <summary data-i18n="deskCmds">Turn on or off on the device</summary>
       <p id="sheet-cmds-lead" class="sub"></p>
       <div id="sheet-cmds-list"></div>
       <p id="sheet-cmds-note" class="desk-note" hidden></p>
@@ -240,10 +247,10 @@
     <h3 id="sheet-ops-head" class="group-title" hidden>Checks</h3>
     <div id="sheet-ops" class="ops"></div>
   </div>
-  <h3 id="sheet-danger-head" class="group-title" hidden>Power and access</h3>
+  <h3 id="sheet-danger-head" class="group-title" hidden data-i18n="power">Power and access</h3>
   <div id="sheet-danger" class="danger-zone"></div>
-  <p class="hint hint-send">The answer comes as a message in the chat. The page closes after each action.</p>
-  <p class="hint hint-live">The answer shows here and in the chat.</p>
+  <p class="hint hint-send" data-i18n="hintSend">The answer comes as a message in the chat. The page closes after each action.</p>
+  <p class="hint hint-live" data-i18n="hintLive">The answer shows here and in the chat.</p>
 </section>
 
 <!-- Pair a device: the steps for the new device's system. The code itself stays in the chat (T24). -->
@@ -251,21 +258,21 @@
   <div class="grip" aria-hidden="true"></div>
   <div class="sheet-head">
     <div class="grow">
-      <h2 id="guide-title">Pair a device</h2>
-      <p class="sub">Which system is the new device on?</p>
+      <h2 id="guide-title" data-i18n="pairDevice">Pair a device</h2>
+      <p class="sub" data-i18n="guideSub">Which system is the new device on?</p>
     </div>
-    <button id="guide-close" class="icon-btn" type="button" aria-label="Close"><svg class="ic" aria-hidden="true"><use href="#i-close"/></svg></button>
+    <button id="guide-close" class="icon-btn" type="button" aria-label="Close" data-i18n-aria="close"><svg class="ic" aria-hidden="true"><use href="#i-close"/></svg></button>
   </div>
-  <div class="os-pick" role="radiogroup" aria-label="System of the new device">
+  <div class="os-pick" role="radiogroup" aria-label="System of the new device" data-i18n-aria="guidePick">
     <button class="os-tile" type="button" role="radio" aria-checked="false" data-os="windows"><svg class="ic" aria-hidden="true"><use href="#i-windows"/></svg>Windows</button>
     <button class="os-tile" type="button" role="radio" aria-checked="false" data-os="macos"><svg class="ic" aria-hidden="true"><use href="#i-apple"/></svg>macOS</button>
     <button class="os-tile" type="button" role="radio" aria-checked="false" data-os="linux"><svg class="ic" aria-hidden="true"><use href="#i-linux"/></svg>Linux</button>
   </div>
-  <p id="guide-none" class="sub guide-none">Pick a system to see its steps.</p>
+  <p id="guide-none" class="sub guide-none" data-i18n="guideNone">Pick a system to see its steps.</p>
   <ol id="guide-steps" class="steps" hidden></ol>
   <div id="guide-go" class="guide-go" hidden>
-    <button id="guide-pair" class="btn primary" type="button"><svg class="ic" aria-hidden="true"><use href="#i-key"/></svg>Get a pairing code</button>
-    <p class="sub">The code comes in the chat. It works once, for 10 minutes.</p>
+    <button id="guide-pair" class="btn primary" type="button"><svg class="ic" aria-hidden="true"><use href="#i-key"/></svg><span data-i18n="guideGo">Get a pairing code</span></button>
+    <p class="sub" data-i18n="guideNote">The code comes in the chat. It works once, for 10 minutes.</p>
   </div>
 </section>
 
@@ -279,45 +286,46 @@
         <span id="screen-rate" class="screen-rate" hidden></span>
       </div>
     </div>
-    <button id="screen-stop" class="btn stop" type="button"><svg class="ic" aria-hidden="true"><use href="#i-stop"/></svg>Stop</button>
+    <button id="screen-stop" class="btn stop" type="button"><svg class="ic" aria-hidden="true"><use href="#i-stop"/></svg><span data-i18n="stop">Stop</span></button>
   </div>
   <div class="screen-stage">
-    <canvas id="screen-canvas" width="16" height="9" aria-label="The device's screen"></canvas>
+    <canvas id="screen-canvas" width="16" height="9" aria-label="The device's screen" data-i18n-aria="screenCanvas"></canvas>
     <svg id="screen-cursor" class="screen-cursor" viewBox="0 0 16 22" aria-hidden="true" hidden><path d="M1 1v17l4.5-4.2 3 6.7 3-1.4-3-6.6H15z"/></svg>
     <div class="screen-over">
       <p id="screen-status" class="screen-status" role="status" hidden></p>
-      <p id="screen-wait-note" class="screen-wait-note" hidden>If the device asks each time, the person at it has 30 seconds to allow the session.</p>
-      <button id="screen-retry" class="btn primary" type="button" hidden><svg class="ic" aria-hidden="true"><use href="#i-refresh"/></svg>Open again</button>
+      <p id="screen-wait-note" class="screen-wait-note" hidden data-i18n="screenWaitNote">If the device asks each time, the person at it has 30 seconds to allow the session.</p>
+      <button id="screen-retry" class="btn primary" type="button" hidden><svg class="ic" aria-hidden="true"><use href="#i-refresh"/></svg><span data-i18n="openAgain">Open again</span></button>
     </div>
   </div>
   <div id="screen-keys" class="screen-keys" hidden>
-    <button id="screen-kbd" class="key key-type" type="button" aria-label="Type"><svg class="ic" aria-hidden="true"><use href="#i-keyboard"/></svg></button>
+    <button id="screen-kbd" class="key key-type" type="button" aria-label="Type" data-i18n-aria="keyType"><svg class="ic" aria-hidden="true"><use href="#i-keyboard"/></svg></button>
     <button class="key" type="button" data-hid="41">Esc</button>
     <button class="key" type="button" data-hid="43">Tab</button>
-    <button class="key" type="button" data-hid="42" aria-label="Backspace">&#9003;</button>
+    <button class="key" type="button" data-hid="42" aria-label="Backspace" data-i18n-aria="keyBackspace">&#9003;</button>
     <button class="key" type="button" data-hid="40">Enter</button>
     <button class="key mod" type="button" data-mod="224" aria-pressed="false">Ctrl</button>
     <button id="screen-mod-alt" class="key mod" type="button" data-mod="226" aria-pressed="false">Alt</button>
     <button class="key mod" type="button" data-mod="225" aria-pressed="false">Shift</button>
     <button id="screen-mod-gui" class="key mod" type="button" data-mod="227" aria-pressed="false">Win</button>
-    <button id="screen-lock" class="key" type="button" aria-label="Lock the screen">Lock</button>
-    <button class="key" type="button" data-hid="80" aria-label="Left">&#8592;</button>
-    <button class="key" type="button" data-hid="82" aria-label="Up">&#8593;</button>
-    <button class="key" type="button" data-hid="81" aria-label="Down">&#8595;</button>
-    <button class="key" type="button" data-hid="79" aria-label="Right">&#8594;</button>
+    <button id="screen-lock" class="key" type="button" aria-label="Lock the screen" data-i18n-aria="keyLockAria" data-i18n="keyLock">Lock</button>
+    <button class="key" type="button" data-hid="80" aria-label="Left" data-i18n-aria="keyLeft">&#8592;</button>
+    <button class="key" type="button" data-hid="82" aria-label="Up" data-i18n-aria="keyUp">&#8593;</button>
+    <button class="key" type="button" data-hid="81" aria-label="Down" data-i18n-aria="keyDown">&#8595;</button>
+    <button class="key" type="button" data-hid="79" aria-label="Right" data-i18n-aria="keyRight">&#8594;</button>
   </div>
   <div class="screen-dock">
-    <div class="screen-zoom" role="group" aria-label="Zoom">
-      <button id="screen-zoom-out" class="key" type="button" aria-label="Zoom out" disabled><svg class="ic" aria-hidden="true"><use href="#i-minus"/></svg></button>
-      <button id="screen-zoom" class="key zoom-level" type="button" aria-label="Fit the screen">100%</button>
-      <button id="screen-zoom-in" class="key" type="button" aria-label="Zoom in"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg></button>
-      <button id="screen-hand" class="key hand" type="button" aria-pressed="false" aria-label="Move the picture" title="Move the picture: drag with the mouse or a finger" hidden><svg class="ic" aria-hidden="true"><use href="#i-move"/></svg></button>
+    <div class="screen-zoom" role="group" aria-label="Zoom" data-i18n-aria="zoom">
+      <button id="screen-zoom-out" class="key" type="button" aria-label="Zoom out" data-i18n-aria="zoomOut" disabled><svg class="ic" aria-hidden="true"><use href="#i-minus"/></svg></button>
+      <button id="screen-zoom" class="key zoom-level" type="button" aria-label="Fit the screen" data-i18n-aria="zoomFit">100%</button>
+      <button id="screen-zoom-in" class="key" type="button" aria-label="Zoom in" data-i18n-aria="zoomIn"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg></button>
+      <button id="screen-hand" class="key hand" type="button" aria-pressed="false" aria-label="Move the picture" title="Move the picture: drag with the mouse or a finger" data-i18n-aria="hand" data-i18n-title="handTitle" hidden><svg class="ic" aria-hidden="true"><use href="#i-move"/></svg></button>
     </div>
-    <select id="screen-monitor" class="screen-monitor" aria-label="Screen of the device" hidden></select>
+    <select id="screen-monitor" class="screen-monitor" aria-label="Screen of the device" data-i18n-aria="monitor" hidden></select>
   </div>
-  <input id="screen-type" class="screen-type" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="Type on the device">
+  <input id="screen-type" class="screen-type" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="Type on the device" data-i18n-aria="typeOn">
 </section>
 
+<script src="i18n.js"></script>
 <script src="app.js"></script>
 <script src="screen.js"></script>
 </body>

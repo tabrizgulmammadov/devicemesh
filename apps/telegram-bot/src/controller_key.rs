@@ -19,6 +19,7 @@ impl Bot {
         now_ms: u64,
     ) -> Result<Option<String>, BotError> {
         let name = self.name(device);
+        let l = self.lang();
         let Some(rec) = self.state.registry.get(device) else {
             return Ok(None);
         };
@@ -26,9 +27,14 @@ impl Bot {
             return Ok(None);
         }
         if self.rotations.get(&rotation.command_id) != Some(&device) {
-            return Ok(Some(format!(
+            return Ok(Some(t!(
+                l,
                 "Security note: {name} reports a new key, but this bot did not ask for one. \
-                 Nothing changed. If you did not start a key rotation, revoke the device and pair it again."
+                 Nothing changed. If you did not start a key rotation, revoke the device and pair it again.",
+                "Təhlükəsizlik qeydi: {name} yeni açar bildirir, amma bot bunu istəməyib. \
+                 Heç nə dəyişmədi. Açar dəyişməsini siz başlatmamısınızsa, cihazı ləğv edib yenidən qoşun.",
+                "Замечание о безопасности: {name} сообщает о новом ключе, но бот его не запрашивал. \
+                 Ничего не изменилось. Если вы не начинали смену ключа, отзовите устройство и подключите заново.",
             )));
         }
         let checked = key_from_text(&rec.public_key)
@@ -37,8 +43,11 @@ impl Bot {
         let new = match checked {
             Ok(new) => new,
             Err(e) => {
-                return Ok(Some(format!(
-                    "Security note: {name} sent a new key that does not verify ({e}). Nothing changed."
+                return Ok(Some(t!(
+                    l,
+                    "Security note: {name} sent a new key that does not verify ({e}). Nothing changed.",
+                    "Təhlükəsizlik qeydi: {name} yoxlamadan keçməyən yeni açar göndərdi ({e}). Heç nə dəyişmədi.",
+                    "Замечание о безопасности: {name} прислало новый ключ, который не проходит проверку ({e}). Ничего не изменилось.",
                 )));
             }
         };
@@ -54,10 +63,15 @@ impl Bot {
             .map_err(BotError::Usage)?;
         self.rotations.remove(&rotation.command_id);
         self.state.save(&self.paths)?;
-        Ok(Some(format!(
-            "{name} has a new key. Fingerprint: {}\n\
+        let print = fingerprint(&new);
+        Ok(Some(t!(
+            l,
+            "{name} has a new key. Fingerprint: {print}\n\
              The Device ID and the history stay. To check, run `devicemesh-agent id` on the device.",
-            fingerprint(&new)
+            "{name} cihazının yeni açarı var. Barmaq izi: {print}\n\
+             Device ID və tarixçə qalır. Yoxlamaq üçün cihazda `devicemesh-agent id` işlədin.",
+            "У {name} новый ключ. Отпечаток: {print}\n\
+             Device ID и история сохранены. Для проверки выполните на устройстве `devicemesh-agent id`.",
         )))
     }
 
@@ -116,11 +130,18 @@ impl Bot {
                 self.controller_switched_to(device, &new, now_ms)?;
                 Ok(None)
             }
-            Err(e) if self.switch_failed.insert(device) => Ok(Some(format!(
-                "{} did not take the new controller key ({e}). The command used the old key. \
-                 An agent older than this bot cannot change it: update the agent.",
-                self.name(device)
-            ))),
+            Err(e) if self.switch_failed.insert(device) => {
+                let name = self.name(device);
+                Ok(Some(t!(
+                    self.lang(),
+                    "{name} did not take the new controller key ({e}). The command used the old \
+                     key. I try again at the next command.",
+                    "{name} yeni idarəçi açarını qəbul etmədi ({e}). Əmr köhnə açarla getdi. \
+                     Növbəti əmrdə yenidən cəhd edəcəyəm.",
+                    "{name} не принял новый ключ контроллера ({e}). Команда ушла со старым \
+                     ключом. Я попробую снова при следующей команде.",
+                )))
+            }
             Err(_) => Ok(None),
         }
     }

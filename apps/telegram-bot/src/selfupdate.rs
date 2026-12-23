@@ -421,11 +421,26 @@ pub fn parse_result(line: &str) -> Option<Outcome> {
 }
 
 /// The owner's note for an outcome.
-pub fn note(outcome: &Outcome) -> String {
+pub fn note(outcome: &Outcome, l: crate::i18n::Lang) -> String {
     match outcome {
-        Outcome::Installed(v) => format!("Bot updated to {v}."),
-        Outcome::Failed(Some(v), why) => format!("Bot update to {v} failed: {why}"),
-        Outcome::Failed(None, why) => format!("Bot update failed: {why}"),
+        Outcome::Installed(v) => t!(
+            l,
+            "Bot updated to {v}.",
+            "Bot {v} versiyasına yeniləndi.",
+            "Бот обновлён до {v}.",
+        ),
+        Outcome::Failed(Some(v), why) => t!(
+            l,
+            "Bot update to {v} failed: {why}",
+            "Botun {v} versiyasına yenilənməsi alınmadı: {why}",
+            "Обновление бота до {v} не удалось: {why}",
+        ),
+        Outcome::Failed(None, why) => t!(
+            l,
+            "Bot update failed: {why}",
+            "Botun yenilənməsi alınmadı: {why}",
+            "Обновление бота не удалось: {why}",
+        ),
     }
 }
 

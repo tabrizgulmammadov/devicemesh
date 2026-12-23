@@ -1,8 +1,11 @@
 //! Texts for the owner: names and output from devices made safe to show, and result replies.
 
 use crate::dial;
+use crate::i18n::Lang;
 use crate::registry::DeviceRecord;
-use devicemesh_protocol::{Op, OpResult, OpState, Reject};
+use devicemesh_protocol::{
+    DisplayInfo, DisplayKind, DisplaySession, Op, OpResult, OpState, Reject,
+};
 
 /// Alias and OS come from the device: keep plain characters only, so they cannot
 /// add a line (a fake fingerprint) or reorder text in a Telegram message. A slash is kept
@@ -38,16 +41,29 @@ pub(crate) fn shown_text(text: &str) -> String {
 }
 
 /// The `/connect` reply: where the connection went and how long a round trip took.
-pub(crate) fn describe_path(name: &str, path: dial::Path, rtt_ms: u64) -> String {
+pub(crate) fn describe_path(name: &str, path: dial::Path, rtt_ms: u64, l: Lang) -> String {
     match path {
-        dial::Path::Direct(addr) => {
-            format!("{name}: connected directly to {addr}. Round trip: {rtt_ms} ms.")
-        }
-        dial::Path::Relay => format!(
-            "{name}: connected through the relay. Round trip: {rtt_ms} ms. \
-             No direct path was found during this connection."
+        dial::Path::Direct(addr) => t!(
+            l,
+            "{name}: connected directly to {addr}. Round trip: {rtt_ms} ms.",
+            "{name}: birbaşa {addr} ünvanına qoşuldu. Gediş-gəliş: {rtt_ms} ms.",
+            "{name}: подключено напрямую к {addr}. Время отклика: {rtt_ms} мс.",
         ),
-        dial::Path::Unknown => format!("{name}: connected. Round trip: {rtt_ms} ms."),
+        dial::Path::Relay => t!(
+            l,
+            "{name}: connected through the relay. Round trip: {rtt_ms} ms. \
+             No direct path was found during this connection.",
+            "{name}: relay vasitəsilə qoşuldu. Gediş-gəliş: {rtt_ms} ms. \
+             Bu bağlantıda birbaşa yol tapılmadı.",
+            "{name}: подключено через relay. Время отклика: {rtt_ms} мс. \
+             Прямой путь при этом соединении не найден.",
+        ),
+        dial::Path::Unknown => t!(
+            l,
+            "{name}: connected. Round trip: {rtt_ms} ms.",
+            "{name}: qoşuldu. Gediş-gəliş: {rtt_ms} ms.",
+            "{name}: подключено. Время отклика: {rtt_ms} мс.",
+        ),
     }
 }
 
@@ -55,91 +71,215 @@ pub(crate) fn describe_no_answer(
     name: &str,
     op: Op,
     e: &dial::DialError,
+    l: Lang,
 ) -> (&'static str, String) {
     match e {
-        dial::DialError::Unreachable(e) => ("unreachable", format!("{name} is unreachable: {e}")),
+        dial::DialError::Unreachable(e) => (
+            "unreachable",
+            t!(
+                l,
+                "{name} is unreachable: {e}",
+                "{name} əlçatan deyil: {e}",
+                "{name} недоступно: {e}",
+            ),
+        ),
         dial::DialError::NoResult(e) => {
             let next = if op.is_power() {
-                "If the device acts on it, I report the result after it starts again."
+                ts!(
+                    l,
+                    "If the device acts on it, I report the result after it starts again.",
+                    "Cihaz bunu icra etsə, yenidən açılandan sonra nəticəni yazacağam.",
+                    "Если устройство выполнит команду, я сообщу результат после его запуска.",
+                )
             } else if matches!(op, Op::Update(_)) {
-                "If it installs, the next answer of the device shows the new version. \
-                 An agent older than this bot cannot update itself: install the package by hand."
+                ts!(
+                    l,
+                    "If it installs, the next answer of the device shows the new version.",
+                    "Qurulsa, cihazın növbəti cavabı yeni versiyanı göstərəcək.",
+                    "Если установка пройдёт, следующий ответ устройства покажет новую версию.",
+                )
             } else if op == Op::RotateKey {
-                "If the device changed its key, its email brings the new key. \
-                 An agent older than this bot cannot rotate keys: update it, then try again."
+                ts!(
+                    l,
+                    "If the device changed its key, its email brings the new key.",
+                    "Cihaz açarını dəyişibsə, onun məktubu yeni açarı gətirəcək.",
+                    "Если устройство сменило ключ, его письмо принесёт новый ключ.",
+                )
             } else {
-                "Send it again to see the result."
+                ts!(
+                    l,
+                    "Send it again to see the result.",
+                    "Nəticəni görmək üçün yenidən göndərin.",
+                    "Отправьте ещё раз, чтобы увидеть результат.",
+                )
             };
+            let op = op_label(op, l);
             (
                 "uncertain",
-                format!(
-                    "{name} {}: result uncertain. The command was sent, then no result came \
-                     ({e}). {next}",
-                    op_name(op)
+                t!(
+                    l,
+                    "{name} {op}: result uncertain. The command was sent, then no result came ({e}). {next}",
+                    "{name} {op}: nəticə bəlli deyil. Əmr göndərildi, sonra nəticə gəlmədi ({e}). {next}",
+                    "{name} {op}: результат неизвестен. Команда отправлена, но результат не пришёл ({e}). {next}",
                 ),
             )
         }
     }
 }
 
-pub(crate) fn reject_text(reason: Reject) -> &'static str {
+pub(crate) fn reject_text(reason: Reject, l: Lang) -> &'static str {
     match reason {
-        Reject::Expired | Reject::ClockSkew => {
+        Reject::Expired | Reject::ClockSkew => ts!(
+            l,
             "its clock and the clock of this computer differ by more than 30 seconds. \
-             Check the clock on both devices"
-        }
-        Reject::BadNonce => "the connection changed before the command arrived. Send it again",
-        Reject::WrongTarget => "the command names another device or owner",
-        Reject::Malformed => "the command is not valid",
+             Check the clock on both devices",
+            "onun saatı ilə bu kompüterin saatı 30 saniyədən çox fərqlənir. \
+             Hər iki cihazın saatını yoxlayın",
+            "его часы и часы этого компьютера расходятся больше чем на 30 секунд. \
+             Проверьте часы на обоих устройствах",
+        ),
+        Reject::BadNonce => ts!(
+            l,
+            "the connection changed before the command arrived. Send it again",
+            "əmr çatmamış bağlantı dəyişdi. Yenidən göndərin",
+            "соединение сменилось до прихода команды. Отправьте её ещё раз",
+        ),
+        Reject::WrongTarget => ts!(
+            l,
+            "the command names another device or owner",
+            "əmr başqa cihaza və ya sahibə aiddir",
+            "команда указывает другое устройство или владельца",
+        ),
+        Reject::Malformed => ts!(
+            l,
+            "the command is not valid",
+            "əmr düzgün deyil",
+            "команда недействительна",
+        ),
     }
 }
 
 /// The outcome word for the Mini App and the reply text for one result (ADR 0006, "One state table").
-pub(crate) fn describe(name: &str, r: &OpResult) -> (&'static str, String) {
-    let op = op_name(r.op);
+pub(crate) fn describe(name: &str, r: &OpResult, l: Lang) -> (&'static str, String) {
+    let op = op_label(r.op, l);
     match &r.state {
         OpState::Completed { output: Some(out) } => {
-            ("ok", format!("{name} {op}:\n{}", shown_text(out)))
+            let out = shown_text(out);
+            ("ok", format!("{name} {op}:\n{out}"))
         }
-        OpState::Completed { output: None } => ("ok", format!("{name} {op}: completed.")),
-        OpState::Failed { reason } => (
-            "failed",
-            format!("{name} {op} failed: {}", shown_text(reason)),
+        OpState::Completed { output: None } => (
+            "ok",
+            t!(
+                l,
+                "{name} {op}: completed.",
+                "{name} {op}: tamamlandı.",
+                "{name} {op}: выполнено.",
+            ),
         ),
-        OpState::Rejected { reason } => (
-            "rejected",
-            format!("{name} rejected {op}: {}.", reject_text(*reason)),
-        ),
+        OpState::Failed { reason } => {
+            let reason = shown_text(reason);
+            (
+                "failed",
+                t!(
+                    l,
+                    "{name} {op} failed: {reason}",
+                    "{name} {op} alınmadı: {reason}",
+                    "{name} {op}: ошибка: {reason}",
+                ),
+            )
+        }
+        OpState::Rejected { reason } => {
+            let why = reject_text(*reason, l);
+            (
+                "rejected",
+                t!(
+                    l,
+                    "{name} rejected {op}: {why}.",
+                    "{name} {op} əmrini rədd etdi: {why}.",
+                    "{name} отклонило {op}: {why}.",
+                ),
+            )
+        }
         OpState::Executing if r.op == Op::Shutdown => (
             "executing",
-            format!("{name} shutdown: started. The device goes offline, as expected."),
+            t!(
+                l,
+                "{name} shutdown: started. The device goes offline, as expected.",
+                "{name} söndürmə: başladı. Gözlənildiyi kimi cihaz şəbəkədən çıxır.",
+                "{name} выключение: началось. Устройство уходит из сети, как и ожидалось.",
+            ),
         ),
         OpState::Executing => (
             "executing",
-            format!("{name} {op}: started. I report the result after the device starts again."),
+            t!(
+                l,
+                "{name} {op}: started. I report the result after the device starts again.",
+                "{name} {op}: başladı. Cihaz yenidən açılandan sonra nəticəni yazacağam.",
+                "{name} {op}: началось. Я сообщу результат после запуска устройства.",
+            ),
         ),
-        OpState::Accepted => ("executing", format!("{name} {op}: accepted.")),
-        OpState::KeyRotated { .. } => ("ok", format!("{name} {op}: done.")),
+        OpState::Accepted => (
+            "executing",
+            t!(
+                l,
+                "{name} {op}: accepted.",
+                "{name} {op}: qəbul edildi.",
+                "{name} {op}: принято.",
+            ),
+        ),
+        OpState::KeyRotated { .. } => (
+            "ok",
+            t!(
+                l,
+                "{name} {op}: done.",
+                "{name} {op}: hazırdır.",
+                "{name} {op}: готово."
+            ),
+        ),
         OpState::Interrupted => (
             "failed",
-            format!("{name} {op} failed: the agent restarted, the machine did not."),
+            t!(
+                l,
+                "{name} {op} failed: the agent restarted, the machine did not.",
+                "{name} {op} alınmadı: agent yenidən başladı, kompüter yox.",
+                "{name} {op}: ошибка: перезапустился агент, а не компьютер.",
+            ),
         ),
         OpState::Uncertain if r.op.is_power() => (
             "uncertain",
-            format!(
+            t!(
+                l,
                 "{name} {op}: result uncertain. The device started again, \
-                 maybe not because of this command."
+                 maybe not because of this command.",
+                "{name} {op}: nəticə bəlli deyil. Cihaz yenidən açıldı, \
+                 amma bəlkə də bu əmrə görə yox.",
+                "{name} {op}: результат неизвестен. Устройство снова запустилось, \
+                 но, возможно, не из-за этой команды.",
             ),
         ),
         OpState::Uncertain => (
             "uncertain",
-            format!("{name} {op}: result uncertain. The agent stopped while it ran the command."),
+            t!(
+                l,
+                "{name} {op}: result uncertain. The agent stopped while it ran the command.",
+                "{name} {op}: nəticə bəlli deyil. Agent əmri icra edərkən dayandı.",
+                "{name} {op}: результат неизвестен. Агент остановился во время выполнения команды.",
+            ),
         ),
     }
 }
 
-pub(crate) const UPDATE_USAGE: &str = "Send /update NAME X.Y.Z, for example /update laptop 0.3.0. \
-The version is a release in devicemesh-releases.";
+pub(crate) fn update_usage(l: Lang) -> &'static str {
+    ts!(
+        l,
+        "Send /update NAME X.Y.Z, for example /update laptop 1.1.3. \
+         The version is a release in devicemesh-releases.",
+        "/update AD X.Y.Z göndərin, məsələn /update laptop 1.1.3. \
+         Versiya devicemesh-releases-dəki buraxılışdır.",
+        "Отправьте /update ИМЯ X.Y.Z, например /update laptop 1.1.3. \
+         Версия — это выпуск в devicemesh-releases.",
+    )
+}
 
 /// `NAME X.Y.Z [confirm]` as the update operation and `NAME [confirm]`, the form of the other
 /// commands that ask first.
@@ -167,6 +307,178 @@ pub(crate) fn op_name(op: Op) -> &'static str {
         Op::DesktopGrant(_) => "desktop",
         Op::DesktopStop => "desktop stop",
         Op::SetRelay(_) => "setrelay",
+    }
+}
+
+/// The operation's name in a text: the command name in English, a word in the others.
+pub(crate) fn op_label(op: Op, l: Lang) -> &'static str {
+    match l {
+        Lang::En => op_name(op),
+        Lang::Az => match op {
+            Op::Status => "vəziyyət",
+            Op::Uptime => "işləmə müddəti",
+            Op::NetDiag => "şəbəkə yoxlanışı",
+            Op::PublicIp => "açıq IP",
+            Op::Restart => "yenidən başlatma",
+            Op::Shutdown => "söndürmə",
+            Op::RotateKey => "yeni açar",
+            Op::Update(_) => "yeniləmə",
+            Op::DesktopGrant(_) => "uzaq masaüstü",
+            Op::DesktopStop => "sessiyanın bitməsi",
+            Op::SetRelay(_) => "relay",
+        },
+        Lang::Ru => match op {
+            Op::Status => "состояние",
+            Op::Uptime => "время работы",
+            Op::NetDiag => "проверка сети",
+            Op::PublicIp => "публичный IP",
+            Op::Restart => "перезагрузка",
+            Op::Shutdown => "выключение",
+            Op::RotateKey => "новый ключ",
+            Op::Update(_) => "обновление",
+            Op::DesktopGrant(_) => "удалённый рабочий стол",
+            Op::DesktopStop => "завершение сеанса",
+            Op::SetRelay(_) => "relay",
+        },
+    }
+}
+
+/// "screen" or "no screen" for a device line, in the chat's language.
+pub(crate) fn screen_marker(info: &DisplayInfo, l: Lang) -> Option<&'static str> {
+    let has = info.marker()? == "screen";
+    Some(match (has, l) {
+        (true, Lang::En) => "screen",
+        (true, Lang::Az) => "ekran var",
+        (true, Lang::Ru) => "есть экран",
+        (false, Lang::En) => "no screen",
+        (false, Lang::Az) => "ekran yoxdur",
+        (false, Lang::Ru) => "нет экрана",
+    })
+}
+
+/// `Remote desktop: on` or `off`, in the chat's language.
+pub(crate) fn remote_desktop_line(info: &DisplayInfo, l: Lang) -> &'static str {
+    match (info.remote_desktop, l) {
+        (true, Lang::En) => "Remote desktop: on",
+        (true, Lang::Az) => "Uzaq masaüstü: açıq",
+        (true, Lang::Ru) => "Удалённый рабочий стол: включён",
+        (false, Lang::En) => "Remote desktop: off",
+        (false, Lang::Az) => "Uzaq masaüstü: bağlı",
+        (false, Lang::Ru) => "Удалённый рабочий стол: выключен",
+    }
+}
+
+/// The text after `Display: `, one line, in the chat's language. The English text is the
+/// protocol's own [`DisplayInfo::summary`].
+pub(crate) fn display_summary(info: &DisplayInfo, l: Lang) -> String {
+    if l == Lang::En {
+        return info.summary();
+    }
+    let az = l == Lang::Az;
+    let pick = |a: &'static str, r: &'static str| if az { a } else { r };
+    if !info.sessions.is_empty() {
+        let list: Vec<String> = info.sessions.iter().map(|s| session_text(s, az)).collect();
+        let n = info.sessions.len();
+        return format!(
+            "{} {n} ({})",
+            pick("ekranlı sessiya:", "сеансов с экраном:"),
+            list.join("; ")
+        );
+    }
+    if info.headless {
+        return pick(
+            "yoxdur (ekransız: qrafik sessiya, qrafik qurğu və monitor yoxdur)",
+            "нет (без экрана: нет графического сеанса, видеоустройства и монитора)",
+        )
+        .into();
+    }
+    let why = if info.remote_desktop {
+        pick(
+            "hazırda köməkçisi olan qrafik sessiya yoxdur",
+            "сейчас нет графического сеанса с помощником",
+        )
+    } else {
+        pick(
+            "uzaq masaüstü bağlı olduğu üçün sessiyalar bilinmir",
+            "сеансы неизвестны, потому что удалённый рабочий стол выключен",
+        )
+    };
+    let count = |n: Option<u32>| {
+        n.map_or(pick("naməlum", "неизвестно").into(), |n| {
+            n.to_string()
+        })
+    };
+    match (info.drm_cards, info.connected_outputs) {
+        (None, None) => why.into(),
+        (cards, outputs) => format!(
+            "{why}; {} {}, {} {}",
+            pick("qrafik qurğular:", "видеоустройств:"),
+            count(cards),
+            pick("qoşulu monitorlar:", "подключённых мониторов:"),
+            count(outputs)
+        ),
+    }
+}
+
+/// One session of [`display_summary`] in Azerbaijani (`az`) or Russian.
+fn session_text(s: &DisplaySession, az: bool) -> String {
+    let kind = s.kind.name();
+    let pick = |a: &'static str, r: &'static str| if az { a } else { r };
+    match (s.monitors, s.largest) {
+        (0, _) if s.kind == DisplayKind::Wayland => format!(
+            "{kind}: {}",
+            pick(
+                "ekranlar cihazda seçilir",
+                "экраны выбираются на устройстве"
+            )
+        ),
+        (0, _) => format!(
+            "{kind}: {}",
+            pick("monitor bildirilməyib", "монитор не указан")
+        ),
+        (n, Some(z)) => format!(
+            "{kind}: {} {n}, {} {}x{}",
+            pick("monitor:", "мониторов:"),
+            pick("ən böyüyü", "крупнейший"),
+            z.width,
+            z.height
+        ),
+        (n, None) => format!("{kind}: {} {n}", pick("monitor:", "мониторов:")),
+    }
+}
+
+/// "5 min ago". 0 is "never".
+pub(crate) fn ago(now_ms: u64, at: u64, l: Lang) -> String {
+    if at == 0 {
+        return ts!(l, "never", "heç vaxt", "никогда").into();
+    }
+    let s = now_ms.saturating_sub(at) / 1000;
+    let (m, h, d) = (s / 60, s / 3600, s / 86_400);
+    match s {
+        0..60 => ts!(l, "just now", "indicə", "только что").into(),
+        60..3600 => t!(l, "{m} min ago", "{m} dəq əvvəl", "{m} мин назад"),
+        3600..86_400 => t!(l, "{h} h ago", "{h} saat əvvəl", "{h} ч назад"),
+        _ => t!(l, "{d} days ago", "{d} gün əvvəl", "{d} дн назад"),
+    }
+}
+
+/// The outcome word of a result ("ok", "failed") in a text.
+pub(crate) fn outcome_label(outcome: &str, l: Lang) -> &str {
+    match (outcome, l) {
+        (o, Lang::En) => o,
+        ("ok", Lang::Az) => "uğurlu",
+        ("failed", Lang::Az) => "alınmadı",
+        ("rejected", Lang::Az) => "rədd edildi",
+        ("unreachable", Lang::Az) => "əlçatan deyil",
+        ("uncertain", Lang::Az) => "bəlli deyil",
+        ("executing", Lang::Az) => "icra olunur",
+        ("ok", Lang::Ru) => "успешно",
+        ("failed", Lang::Ru) => "ошибка",
+        ("rejected", Lang::Ru) => "отклонено",
+        ("unreachable", Lang::Ru) => "недоступно",
+        ("uncertain", Lang::Ru) => "неизвестно",
+        ("executing", Lang::Ru) => "выполняется",
+        (o, _) => o,
     }
 }
 

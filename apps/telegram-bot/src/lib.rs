@@ -1,5 +1,8 @@
 //! `devicemesh-bot`: the owner's Telegram bot and controller.
 
+// First, so its t! and ts! macros reach every module below.
+#[macro_use]
+pub mod i18n;
 mod app;
 pub mod backup;
 mod commands;
@@ -36,6 +39,7 @@ use devicemesh_protocol::{
     key_from_text,
 };
 use devicemesh_store::Journal;
+use i18n::Lang;
 use journal::snapshot;
 use registry::AuthState;
 use std::collections::{HashMap, HashSet};
@@ -62,9 +66,11 @@ pub const UPDATE_WAIT_MS: u64 = 20 * 60 * 1000;
 
 /// The help text. `live`: the chat menu button opens the page (ADR 0035); otherwise the keyboard
 /// button under the message field does.
-pub fn help(live: bool) -> String {
-    format!(
-        "DeviceMesh bot. Everything is in the app: {}. If the page is down, send /menu: every \
+pub fn help(live: bool, l: Lang) -> String {
+    let open = open_app(live, l);
+    t!(
+        l,
+        "DeviceMesh bot. Everything is in the app: {open}. If the page is down, send /menu: every \
          action is a button there.\n\
          Text commands also work:\n\
          /menu: buttons for every device and action, in this chat\n\
@@ -81,72 +87,233 @@ pub fn help(live: bool) -> String {
          /viewer: list your remote desktop viewers; /viewer add CODE, /viewer revoke FINGERPRINT\n\
          /desktop NAME: view the screen in DeviceMesh Viewer; /desktop NAME control asks first, \
          /desktop NAME stop ends a session\n\
+         /lang: change the language\n\
          /help: show this text",
-        open_app(live)
+        "DeviceMesh botu. Hər şey tətbiqdədir: {open}. Səhifə açılmasa, /menu göndərin: hər \
+         əməliyyat orada düymədir.\n\
+         Mətn əmrləri də işləyir:\n\
+         /menu: hər cihaz və əməliyyat üçün düymələr, bu çatda\n\
+         /pair: bir yeni cihazı qoşmaq üçün kod yaradır\n\
+         /approve DEVICE-ID: barmaq izini yoxladıqdan sonra qoşulan cihazı təsdiqləyir\n\
+         /devices: cihazların siyahısı\n\
+         /status AD, /uptime AD, /netdiag AD, /publicip AD: birbaşa cihazdan soruşur\n\
+         /connect AD: bağlantı açır, onun yolunu və gediş-gəliş vaxtını göstərir\n\
+         /restart AD, /shutdown AD: bot əvvəl soruşur, sonra təsdiq düyməsinə basırsınız\n\
+         /rotatekey AD: cihaza yeni açar verir; bot əvvəl soruşur\n\
+         /update AD X.Y.Z: cihaza imzalı buraxılış qurur; bot əvvəl soruşur\n\
+         /updatebot: bu botu indi ən yeni buraxılışa yeniləyir\n\
+         /revoke AD: cihazı ləğv edir\n\
+         /viewer: uzaq masaüstü viewer-ləriniz; /viewer add KOD, /viewer revoke BARMAQ-İZİ\n\
+         /desktop AD: ekrana DeviceMesh Viewer-də baxmaq; /desktop AD control əvvəl soruşur, \
+         /desktop AD stop sessiyanı bitirir\n\
+         /lang: dili dəyişir\n\
+         /help: bu mətni göstərir",
+        "Бот DeviceMesh. Всё есть в приложении: {open}. Если страница не открывается, отправьте \
+         /menu: там каждое действие — кнопка.\n\
+         Текстовые команды тоже работают:\n\
+         /menu: кнопки для каждого устройства и действия, в этом чате\n\
+         /pair: создать код для подключения одного нового устройства\n\
+         /approve DEVICE-ID: одобрить подключённое устройство после сверки отпечатка\n\
+         /devices: список устройств\n\
+         /status ИМЯ, /uptime ИМЯ, /netdiag ИМЯ, /publicip ИМЯ: спросить устройство напрямую\n\
+         /connect ИМЯ: открыть соединение и показать его путь и время отклика\n\
+         /restart ИМЯ, /shutdown ИМЯ: бот сначала спрашивает, затем вы нажимаете кнопку подтверждения\n\
+         /rotatekey ИМЯ: выдать устройству новый ключ; бот сначала спрашивает\n\
+         /update ИМЯ X.Y.Z: установить на устройство подписанный выпуск; бот сначала спрашивает\n\
+         /updatebot: обновить этого бота до новейшего выпуска сейчас\n\
+         /revoke ИМЯ: отозвать устройство\n\
+         /viewer: ваши программы просмотра; /viewer add КОД, /viewer revoke ОТПЕЧАТОК\n\
+         /desktop ИМЯ: смотреть экран в DeviceMesh Viewer; /desktop ИМЯ control сначала \
+         спрашивает, /desktop ИМЯ stop завершает сеанс\n\
+         /lang: сменить язык\n\
+         /help: показать этот текст",
     )
 }
 
 /// Where the page opens: the menu button in live mode, the keyboard button otherwise.
-pub fn open_app(live: bool) -> &'static str {
+pub fn open_app(live: bool, l: Lang) -> &'static str {
     if live {
-        "tap DeviceMesh next to the message field"
+        ts!(
+            l,
+            "tap DeviceMesh next to the message field",
+            "mesaj sahəsinin yanındakı DeviceMesh düyməsinə basın",
+            "нажмите DeviceMesh рядом с полем сообщения",
+        )
     } else {
-        "tap Open DeviceMesh under the message field"
+        ts!(
+            l,
+            "tap Open DeviceMesh under the message field",
+            "mesaj sahəsinin altındakı Open DeviceMesh düyməsinə basın",
+            "нажмите Open DeviceMesh под полем сообщения",
+        )
     }
 }
 
 /// The answer to `/start` and to any text that is not a command, when a Mini App page is set
 /// (ADR 0030). Telegram cannot open the page without a tap, so the text points to the button.
-pub fn app_only(live: bool) -> String {
-    let mut open = open_app(live).to_owned();
-    open[..1].make_ascii_uppercase();
-    format!("Everything is in the DeviceMesh app. {open}.")
+pub fn app_only(live: bool, l: Lang) -> String {
+    let open = open_app(live, l);
+    t!(
+        l,
+        "Everything is in the DeviceMesh app: {open}.",
+        "Hər şey DeviceMesh tətbiqindədir: {open}.",
+        "Всё есть в приложении DeviceMesh: {open}.",
+    )
 }
 
 /// The answer to page data sent with a keyboard button while live mode is on (ADR 0035).
-pub const LIVE_ONLY: &str = "Nothing was done. Open DeviceMesh from the menu button next to \
-the message field: only that page can act while the live link is on.";
+pub fn live_only(l: Lang) -> &'static str {
+    ts!(
+        l,
+        "Nothing was done. Open DeviceMesh from the button next to the message field: only that \
+         page can act while the live link is on.",
+        "Heç nə edilmədi. DeviceMesh-i mesaj sahəsinin yanındakı düymədən açın: canlı bağlantı \
+         açıq olanda yalnız o səhifə əməliyyat edə bilər.",
+        "Ничего не сделано. Откройте DeviceMesh кнопкой рядом с полем сообщения: пока включена \
+         живая ссылка, действовать может только эта страница.",
+    )
+}
 
-/// Bot profile (`devicemesh-bot profile`). Limits from the Bot API: name 64, short 120, description 512.
 /// ADR 0031: macOS lets only its owner allow screen capture and input.
-pub const MAC_SCREEN_NOTE: &str = "\n\nFor the screen on this Mac: once, in System Settings > \
-Privacy & Security, turn on devicemesh-desktop under Screen Recording and under Accessibility.";
+pub fn mac_screen_note(l: Lang) -> &'static str {
+    ts!(
+        l,
+        "\n\nFor the screen on this Mac: once, in System Settings > Privacy & Security, turn on \
+         devicemesh-desktop under Screen Recording and under Accessibility.",
+        "\n\nBu Mac-in ekranı üçün: bir dəfə System Settings > Privacy & Security bölməsində \
+         Screen Recording və Accessibility altında devicemesh-desktop-u yandırın.",
+        "\n\nДля экрана этого Mac: один раз в System Settings > Privacy & Security включите \
+         devicemesh-desktop в разделах Screen Recording и Accessibility.",
+    )
+}
 
+/// Bot profile. Limits from the Bot API: name 64, short 120, description 512.
 pub const PROFILE_NAME: &str = "DeviceMesh";
-pub const PROFILE_SHORT: &str = "Manage your own Windows, macOS and Linux computers from Telegram: checks, restart, updates and the screen.";
-pub const PROFILE_DESCRIPTION: &str = "DeviceMesh. Connect. Control. Anywhere.\n\n\
-Manage your own Windows, macOS and Linux computers from this chat: status, uptime, network \
-checks, public IP, restart, shutdown, updates and the screen. Each computer runs the DeviceMesh \
-agent. Commands are signed and go straight to the computer.\n\n\
-Tap Start to set up your own DeviceMesh with your Gmail. Your devices and mail stay yours.";
+
+pub fn profile_short(l: Lang) -> &'static str {
+    ts!(
+        l,
+        "Manage your own Windows, macOS and Linux computers from Telegram: checks, restart, updates and the screen.",
+        "Windows, macOS və Linux kompüterlərinizi Telegram-dan idarə edin: yoxlama, yenidən başlatma, yeniləmə və ekran.",
+        "Управляйте своими компьютерами на Windows, macOS и Linux из Telegram: проверки, перезагрузка, обновления и экран.",
+    )
+}
+
+pub fn profile_description(l: Lang) -> &'static str {
+    ts!(
+        l,
+        "DeviceMesh. Connect. Control. Anywhere.\n\n\
+         Manage your own Windows, macOS and Linux computers from this chat: status, uptime, network \
+         checks, public IP, restart, shutdown, updates and the screen. Each computer runs the DeviceMesh \
+         agent. Commands are signed and go straight to the computer.\n\n\
+         Tap Start to set up your own DeviceMesh with your Gmail. Your devices and mail stay yours.",
+        "DeviceMesh. Qoş. İdarə et. Hər yerdən.\n\n\
+         Windows, macOS və Linux kompüterlərinizi bu çatdan idarə edin: vəziyyət, işləmə müddəti, \
+         şəbəkə yoxlanışı, açıq IP, yenidən başlatma, söndürmə, yeniləmə və ekran. Hər kompüterdə \
+         DeviceMesh agenti işləyir. Əmrlər imzalanır və birbaşa kompüterə gedir.\n\n\
+         Öz Gmail-inizlə öz DeviceMesh-inizi quraşdırmaq üçün Start-a basın. Cihazlarınız və \
+         poçtunuz sizdə qalır.",
+        "DeviceMesh. Подключай. Управляй. Откуда угодно.\n\n\
+         Управляйте своими компьютерами на Windows, macOS и Linux из этого чата: состояние, время \
+         работы, проверка сети, публичный IP, перезагрузка, выключение, обновления и экран. На каждом \
+         компьютере работает агент DeviceMesh. Команды подписаны и идут прямо на компьютер.\n\n\
+         Нажмите Start, чтобы настроить свой DeviceMesh со своим Gmail. Ваши устройства и почта \
+         остаются вашими.",
+    )
+}
 
 /// Command menu, shown only in the owner's chat. Every entry is a command that `handle` knows.
-pub const COMMANDS: [(&str, &str); 18] = [
-    ("menu", "Buttons for every device and action"),
-    ("devices", "List your devices"),
-    ("status", "Status of a device: /status NAME"),
-    ("uptime", "Uptime of a device: /uptime NAME"),
-    ("netdiag", "Network diagnostics: /netdiag NAME"),
-    ("publicip", "Public IP of a device: /publicip NAME"),
-    ("connect", "Test the connection path: /connect NAME"),
-    ("restart", "Restart a device (asks to confirm)"),
-    ("shutdown", "Shut down a device (asks to confirm)"),
-    ("rotatekey", "Give a device a new key (asks to confirm)"),
-    (
-        "update",
-        "Update a device: /update NAME X.Y.Z (asks to confirm)",
-    ),
-    ("updatebot", "Update this bot to the newest release"),
-    ("pair", "Create a code to pair one new device"),
-    ("approve", "Approve a paired device: /approve DEVICE-ID"),
-    ("revoke", "Revoke a device: /revoke NAME"),
-    (
-        "desktop",
-        "Remote desktop: /desktop NAME [view|control|stop]",
-    ),
-    ("viewer", "Your viewers: /viewer, /viewer add CODE"),
-    ("help", "Show help"),
+pub const COMMAND_NAMES: [&str; 19] = [
+    "menu",
+    "devices",
+    "status",
+    "uptime",
+    "netdiag",
+    "publicip",
+    "connect",
+    "restart",
+    "shutdown",
+    "rotatekey",
+    "update",
+    "updatebot",
+    "pair",
+    "approve",
+    "revoke",
+    "desktop",
+    "viewer",
+    "lang",
+    "help",
 ];
+
+/// The command menu in one language: [`COMMAND_NAMES`] with their descriptions.
+pub fn commands(l: Lang) -> Vec<(&'static str, &'static str)> {
+    let desc: [&str; 19] = match l {
+        Lang::En => [
+            "Buttons for every device and action",
+            "List your devices",
+            "Status of a device: /status NAME",
+            "Uptime of a device: /uptime NAME",
+            "Network diagnostics: /netdiag NAME",
+            "Public IP of a device: /publicip NAME",
+            "Test the connection path: /connect NAME",
+            "Restart a device (asks to confirm)",
+            "Shut down a device (asks to confirm)",
+            "Give a device a new key (asks to confirm)",
+            "Update a device: /update NAME X.Y.Z (asks to confirm)",
+            "Update this bot to the newest release",
+            "Create a code to pair one new device",
+            "Approve a paired device: /approve DEVICE-ID",
+            "Revoke a device: /revoke NAME",
+            "Remote desktop: /desktop NAME [view|control|stop]",
+            "Your viewers: /viewer, /viewer add CODE",
+            "Change the language",
+            "Show help",
+        ],
+        Lang::Az => [
+            "Hər cihaz və əməliyyat üçün düymələr",
+            "Cihazlarınızın siyahısı",
+            "Cihazın vəziyyəti: /status AD",
+            "Cihazın işləmə müddəti: /uptime AD",
+            "Şəbəkə yoxlanışı: /netdiag AD",
+            "Cihazın açıq IP-si: /publicip AD",
+            "Bağlantı yolunu yoxla: /connect AD",
+            "Cihazı yenidən başlat (təsdiq soruşur)",
+            "Cihazı söndür (təsdiq soruşur)",
+            "Cihaza yeni açar ver (təsdiq soruşur)",
+            "Cihazı yenilə: /update AD X.Y.Z (təsdiq soruşur)",
+            "Bu botu ən yeni buraxılışa yenilə",
+            "Bir yeni cihazı qoşmaq üçün kod yarat",
+            "Qoşulan cihazı təsdiqlə: /approve DEVICE-ID",
+            "Cihazı ləğv et: /revoke AD",
+            "Uzaq masaüstü: /desktop AD [view|control|stop]",
+            "Viewer-ləriniz: /viewer, /viewer add KOD",
+            "Dili dəyiş",
+            "Kömək",
+        ],
+        Lang::Ru => [
+            "Кнопки для каждого устройства и действия",
+            "Список ваших устройств",
+            "Состояние устройства: /status ИМЯ",
+            "Время работы устройства: /uptime ИМЯ",
+            "Диагностика сети: /netdiag ИМЯ",
+            "Публичный IP устройства: /publicip ИМЯ",
+            "Проверить путь соединения: /connect ИМЯ",
+            "Перезагрузить устройство (с подтверждением)",
+            "Выключить устройство (с подтверждением)",
+            "Выдать устройству новый ключ (с подтверждением)",
+            "Обновить устройство: /update ИМЯ X.Y.Z (с подтверждением)",
+            "Обновить этого бота до новейшего выпуска",
+            "Создать код для подключения нового устройства",
+            "Одобрить подключённое устройство: /approve DEVICE-ID",
+            "Отозвать устройство: /revoke ИМЯ",
+            "Удалённый рабочий стол: /desktop ИМЯ [view|control|stop]",
+            "Программы просмотра: /viewer, /viewer add КОД",
+            "Сменить язык",
+            "Справка",
+        ],
+    };
+    COMMAND_NAMES.into_iter().zip(desc).collect()
+}
 
 pub fn install_crypto() {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
@@ -278,6 +445,8 @@ pub struct Bot {
     self_update: Option<devicemesh_release::Version>,
     /// Menu edits and press answers for the caller.
     taps: Vec<menu::TapAnswer>,
+    /// The owner picked another language: the caller sets the chat's command list again.
+    pub lang_changed: bool,
     /// Menu messages to redraw after a dial (the device page's Refresh).
     redraws: Vec<menu::MenuView>,
     /// The owner's opt-in relay from the config. Set: each reply names the path, direct or relay.
@@ -303,6 +472,22 @@ pub struct Bot {
 }
 
 impl Bot {
+    /// The language of this setup's chat and page.
+    pub fn lang(&self) -> i18n::Lang {
+        self.state.lang.unwrap_or_default()
+    }
+
+    /// Keep a language that the owner picked, or the one of their Telegram app (`picked`
+    /// false) when none is kept yet. `true`: the language changed.
+    pub fn set_lang(&mut self, lang: i18n::Lang, picked: bool) -> Result<bool, BotError> {
+        if self.state.lang == Some(lang) || (!picked && self.state.lang.is_some()) {
+            return Ok(false);
+        }
+        self.state.lang = Some(lang);
+        self.state.save(&self.paths)?;
+        Ok(true)
+    }
+
     /// Replay the journal. A damaged journal stops the bot (ADR 0008).
     pub fn open(paths: &Paths) -> Result<Self, BotError> {
         let (journal, records) = Journal::open::<Record>(&paths.journal())?;
@@ -349,6 +534,7 @@ impl Bot {
             self_update: None,
             updates: HashMap::new(),
             taps: Vec::new(),
+            lang_changed: false,
             redraws: Vec::new(),
             relay: None,
             relay_pushed: HashSet::new(),
