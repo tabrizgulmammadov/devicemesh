@@ -1,12 +1,17 @@
 #!/bin/sh
 # Pair this device with the owner's bot, then start the agent service (ADR 0016, ADR 0017).
-#   sudo devicemesh-pair [--reset] [--alias NAME] [--mail ADDRESS] [--smtp HOST:PORT] [--remote-desktop allow|ask|off]
-#                        [--openh264 on|off]
-# Asks for the /pair code and the mailbox app password, so neither is in the shell history.
+#   sudo devicemesh-pair [--reset] [--bot URL] [--alias NAME] [--remote-desktop allow|ask|off] [--openh264 on|off]
+#   sudo devicemesh-pair --code [--reset] [--alias NAME] [--mail ADDRESS] [--smtp HOST:PORT]
+#                        [--remote-desktop allow|ask|off] [--openh264 on|off]
+# QR pairing (the default): shows a QR code; scan it with the phone camera, then type the 6-digit code that
+# Telegram shows. --bot names a self-hosted bot (the address that its /pair message shows). The alias is the
+# host name unless --alias names another.
+# --code pairs with a /pair code instead (agents and bots before QR pairing): asks for the code and the mailbox
+# app password, so neither is in the shell history, and for a missing mailbox; --smtp only for a non-Gmail
+# mailbox. --mail or --smtp also choose --code.
 # Asks how remote desktop should work (or takes --remote-desktop), also when run again on a paired device.
 # With remote desktop on, asks whether to download Cisco's OpenH264 for H.264 video (or takes --openh264;
 # ADR 0036).
-# Asks for a missing mailbox; the alias defaults to the host name; --smtp only for a non-Gmail mailbox.
 # If the device is already paired, it only starts the service; the arguments are not needed.
 # --reset pairs a paired device again, for example with another bot: the old identity moves to <data>.old-<time>.
 set -eu
@@ -110,12 +115,14 @@ wait_mail() {
 }
 
 [ "$(id -u)" -eq 0 ] || fail "Run as root (sudo)."
-alias="" mail="" smtp="" remote_desktop="" reset=no openh264=""
+alias="" mail="" smtp="" remote_desktop="" reset=no openh264="" bot="" with_code=no
 while [ $# -gt 0 ]; do
     if [ "$1" = --reset ]; then reset=yes && shift && continue; fi
+    if [ "$1" = --code ]; then with_code=yes && shift && continue; fi
     [ $# -ge 2 ] || fail "missing value for $1"
     case $1 in
         --alias) alias=$2 ;;
+        --bot) bot=$2 ;;
         --mail) mail=$2 ;;
         --smtp) smtp=$2 ;;
         --remote-desktop) remote_desktop=$2 ;;
@@ -125,6 +132,8 @@ while [ $# -gt 0 ]; do
     shift 2
 done
 case $remote_desktop in "" | allow | ask | off) ;; *) fail "--remote-desktop takes allow, ask or off" ;; esac
+# A mailbox is part of code pairing only.
+if [ -n "$mail" ] || [ -n "$smtp" ]; then with_code=yes; fi
 case $openh264 in "" | on | off) ;; *) fail "--openh264 takes on or off" ;; esac
 [ -x "$bin" ] || fail "No agent at $bin."
 id -u $user >/dev/null 2>&1 || fail "The user $user does not exist. Install the agent package first."
@@ -136,6 +145,21 @@ if [ $reset = yes ] && [ -e "$data/secret" ]; then
     mv "$data" "$old"
     install -d -o $user -g $user -m 0700 "$data"
     echo "The old identity is in $old. Revoke this device in the old bot, then delete that folder."
+fi
+joined=no
+if [ ! -e "$data/secret" ] && [ $with_code = no ]; then
+    # QR pairing: the agent shows the QR code and asks for the code in this terminal, and sends no mail.
+    if [ -z "$alias" ]; then
+        host=$(uname -n)
+        alias=${host%%.*}
+    fi
+    set -- --alias "$alias"
+    [ -z "$bot" ] || set -- "$@" --bot "$bot"
+    umask 077
+    echo "[1/2] Pairing this device with a QR code..."
+    "$bin" --config "$data" join "$@" ||
+        fail "Pairing did not finish. Run devicemesh-pair again, or pair with a /pair code: devicemesh-pair --code"
+    joined=yes
 fi
 if [ ! -e "$data/secret" ]; then
     echo "Pair this device. In Telegram, send /pair to your bot and copy the dm1-... or dm2-... code."
@@ -182,6 +206,18 @@ find "$data" -user root \( -type d -o -type f -links 1 \) -exec chown -h $user:$
 choose_remote_desktop
 choose_openh264
 
+if [ $joined = yes ]; then
+    # QR pairing sends no mail: the bot paired the device already. A restart makes sure the service reads
+    # the new identity.
+    echo "[2/2] Starting devicemesh-agent..."
+    systemctl enable devicemesh-agent.service
+    systemctl restart devicemesh-agent.service
+    sleep 5
+    systemctl is-active --quiet devicemesh-agent.service ||
+        fail "devicemesh-agent stopped right after it started. See: journalctl -u devicemesh-agent"
+    echo "      devicemesh-agent is running."
+    exit 0
+fi
 echo "[2/3] Starting devicemesh-agent..."
 since=$(date +%s)
 was_active=no
