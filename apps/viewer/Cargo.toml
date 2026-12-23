@@ -33,7 +33,7 @@ zstd = { version = "0.14.5", default-features = false }
 # OpenGL 1.1 ("egui_glow requires opengl 2.0+" on the CI runner, PR #184), and Direct3D 12 falls
 # back to WARP, which draws on the CPU. Only the dx12 backend is built.
 eframe = { version = "0.38.0", default-features = false, features = ["wgpu_no_default_features"] }
-wgpu = { version = "30.0.2", default-features = false, features = ["dx12"] }
+wgpu = { version = "31.0.1", default-features = false, features = ["dx12"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 devicemesh-macurl = { version = "1.1.5", path = "../../crates/macurl" }
