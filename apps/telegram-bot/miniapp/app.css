@@ -491,6 +491,13 @@ details[open] > summary::after { transform: rotate(-135deg) translate(-2px, -2px
 .steps > li:last-child { padding-bottom: 0; }
 .steps p { margin: 2px 0 var(--s2); }
 .steps .btn { min-height: var(--tap); }
+.callout { display: flex; gap: var(--s2); margin-top: var(--s3); padding: var(--s3); border-radius: 12px; background: var(--dm-fill); font-size: var(--fs-meta); line-height: 1.45; min-width: 0; }
+.callout.warn { background: var(--dm-warn-fill); }
+.callout > .ic { flex: none; margin-top: 1px; color: var(--dm-warn); }
+.callout-body { min-width: 0; overflow-wrap: anywhere; }
+.callout-body p { margin: 0 0 var(--s1); }
+.callout-title { font-weight: 600; }
+.callout-steps { margin: 0; padding-left: 1.3em; display: grid; gap: 2px; }
 .guide-go {
   position: sticky; bottom: 0; display: grid; gap: 6px;
   margin-top: var(--s5); padding-top: var(--s3);
