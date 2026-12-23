@@ -6,7 +6,8 @@ use crate::text::shown;
 use crate::{Bot, BotError, Keys, PAIRING_TTL_MS, Record, mac_screen_note};
 use devicemesh_protocol::Error as ProtocolError;
 use devicemesh_protocol::{
-    DeviceId, Envelope, PairingCode, PairingId, fingerprint, key_from_text, random_bytes,
+    DeviceId, Envelope, PairRequest, PairingCode, PairingId, VerifyingKey, fingerprint,
+    key_from_text, random_bytes,
 };
 
 /// The reply when an approve finds no pending device with that Device ID.
@@ -172,15 +173,8 @@ impl Bot {
             Ok(k) => fingerprint(&k),
             Err(e) => return refused(e.to_string()),
         };
-        if let Err(e) = self.state.registry.add_pending(&req) {
+        if let Err(e) = self.take_device(&req, &code_key, now_ms)? {
             return refused(e);
-        }
-        self.journal.append(&Record::DevicePending {
-            request: Box::new(req.clone()),
-            at: now_ms,
-        })?;
-        if code_key != self.controller_key {
-            self.controller_switched_to(req.device_id, &code_key, now_ms)?;
         }
         let id = req.device_id;
         let (alias, os) = (shown(&req.alias), shown(&req.os));
@@ -200,6 +194,29 @@ impl Bot {
              затем нажмите Одобрить, или Отклонить, если они различаются.\n\
              Без приложения отправьте:\n/approve {id}\nили\n/revoke {id}",
         )))
+    }
+
+    /// The steps of every pairing once the request is known to be the owner's (a pairing
+    /// request with the right MAC, or a join with the right code): the device becomes pending,
+    /// the journal holds it, and a device that got the new controller key during a change pins
+    /// it (ADR 0019). `Ok(Err(why))`: the registry refused it, nothing changed.
+    pub(crate) fn take_device(
+        &mut self,
+        req: &PairRequest,
+        controller: &VerifyingKey,
+        now_ms: u64,
+    ) -> Result<Result<(), String>, BotError> {
+        if let Err(e) = self.state.registry.add_pending(req) {
+            return Ok(Err(e));
+        }
+        self.journal.append(&Record::DevicePending {
+            request: Box::new(req.clone()),
+            at: now_ms,
+        })?;
+        if *controller != self.controller_key {
+            self.controller_switched_to(req.device_id, controller, now_ms)?;
+        }
+        Ok(Ok(()))
     }
 
     /// A device by its full Device ID, so a similar alias can never be approved or revoked by mistake.
