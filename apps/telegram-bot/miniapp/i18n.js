@@ -205,9 +205,9 @@ const S = {
     "Экран открывается здесь. Пока вы смотрите или управляете, на устройстве видно уведомление.",
   ],
   deskMac: [
-    "**Mac:** once, in System Settings > Privacy & Security, turn on **devicemesh-desktop** under Screen Recording and under Accessibility. If it is missing, add it with +: **/Library/Application Support/DeviceMesh/bin/devicemesh-desktop**. Without them the screen stays black and input does nothing.",
-    "**Mac:** bir dəfə System Settings > Privacy & Security bölməsində Screen Recording və Accessibility altında **devicemesh-desktop**-u yandırın. Yoxdursa, + ilə əlavə edin: **/Library/Application Support/DeviceMesh/bin/devicemesh-desktop**. Bunlarsız ekran qara qalır, idarə işləmir.",
-    "**Mac:** один раз в System Settings > Privacy & Security включите **devicemesh-desktop** в разделах Screen Recording и Accessibility. Если его нет, добавьте через +: **/Library/Application Support/DeviceMesh/bin/devicemesh-desktop**. Без этого экран будет чёрным, а ввод не сработает.",
+    "**Mac:** once, in System Settings > Privacy & Security, turn on **devicemesh-desktop** under Screen Recording and under Accessibility. If it is missing, press +, then Cmd+Shift+G, and open **/Library/Application Support/DeviceMesh/bin/devicemesh-desktop**. Without them the screen stays black and input does nothing.",
+    "**Mac:** bir dəfə System Settings > Privacy & Security bölməsində Screen Recording və Accessibility altında **devicemesh-desktop**-u yandırın. Yoxdursa, + düyməsinə, sonra Cmd+Shift+G basın və bunu açın: **/Library/Application Support/DeviceMesh/bin/devicemesh-desktop**. Bunlarsız ekran qara qalır, idarə işləmir.",
+    "**Mac:** один раз в System Settings > Privacy & Security включите **devicemesh-desktop** в разделах Screen Recording и Accessibility. Если его нет, нажмите +, затем Cmd+Shift+G и откройте **/Library/Application Support/DeviceMesh/bin/devicemesh-desktop**. Без этого экран будет чёрным, а ввод не сработает.",
   ],
   deskNone: [
     "**No viewer yet.** View screen and Control show here once you add the computer you connect from.",
@@ -312,9 +312,9 @@ const S = {
   ],
   macStep2: ["Tap Get a pairing code below, then run this in Terminal:", "Aşağıdakı Qoşulma kodu al düyməsinə basın, sonra Terminal-da bunu işlədin:", "Нажмите Получить код подключения ниже и выполните в Терминале:"],
   macScreen: [
-    "On the Mac, once: in System Settings > Privacy & Security, turn on devicemesh-desktop under Screen Recording and under Accessibility. Without this, the screen stays black.",
-    "Mac-də bir dəfə: System Settings > Privacy & Security bölməsində Screen Recording və Accessibility altında devicemesh-desktop-u yandırın. Bunsuz ekran qara qalır.",
-    "На Mac один раз: в System Settings > Privacy & Security включите devicemesh-desktop в Screen Recording и Accessibility. Без этого экран будет чёрным.",
+    "On the Mac, once: in System Settings > Privacy & Security, turn on devicemesh-desktop under Screen Recording and under Accessibility. If it is not in the list, press +, then Cmd+Shift+G, and open /Library/Application Support/DeviceMesh/bin/devicemesh-desktop. Without this, the screen stays black.",
+    "Mac-də bir dəfə: System Settings > Privacy & Security bölməsində Screen Recording və Accessibility altında devicemesh-desktop-u yandırın. Siyahıda yoxdursa, + düyməsinə, sonra Cmd+Shift+G basın və bunu açın: /Library/Application Support/DeviceMesh/bin/devicemesh-desktop. Bunsuz ekran qara qalır.",
+    "На Mac один раз: в System Settings > Privacy & Security включите devicemesh-desktop в Screen Recording и Accessibility. Если его нет в списке, нажмите +, затем Cmd+Shift+G и откройте /Library/Application Support/DeviceMesh/bin/devicemesh-desktop. Без этого экран будет чёрным.",
   ],
   linuxStep1: ["Download the .deb (Ubuntu, Debian) or .rpm (Fedora, RHEL) for your processor.", "Prosessorunuz üçün .deb (Ubuntu, Debian) və ya .rpm (Fedora, RHEL) faylını yükləyin.", "Скачайте .deb (Ubuntu, Debian) или .rpm (Fedora, RHEL) для вашего процессора."],
   linuxStep2: ["Install it from the folder you downloaded it to:", "Yüklədiyiniz qovluqdan qurun:", "Установите его из папки, куда скачали:"],
