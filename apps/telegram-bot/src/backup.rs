@@ -115,7 +115,7 @@ pub fn seal(bundle: &Bundle, passphrase: &str, cost: Cost) -> Result<Vec<u8>, Ba
         zeroize::Zeroizing::new(serde_json::to_vec(bundle).map_err(|_| BackupError::NotABackup)?);
     let sealed = cipher
         .encrypt(
-            Nonce::from_slice(&nonce),
+            &Nonce::from(nonce),
             Payload {
                 msg: &body,
                 aad: &out,
@@ -152,7 +152,7 @@ pub fn open(file: &[u8], passphrase: &str) -> Result<Bundle, BackupError> {
     let cipher = Aes256Gcm::new_from_slice(k.as_slice()).map_err(|_| BackupError::Kdf)?;
     let body = cipher
         .decrypt(
-            Nonce::from_slice(nonce),
+            &Nonce::try_from(nonce).map_err(|_| BackupError::NotABackup)?,
             Payload {
                 msg: sealed,
                 aad: header,
