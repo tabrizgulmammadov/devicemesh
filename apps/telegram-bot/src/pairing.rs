@@ -19,6 +19,27 @@ pub(crate) fn no_pending(l: Lang) -> &'static str {
     )
 }
 
+/// The note when a pairing request reaches this mailbox but no open code of this chat matches
+/// it. The request came from the mailbox itself (the search reads only mail from it), so whoever
+/// sent it has the mailbox; the note names nothing from the request.
+pub fn unmatched_pair(l: Lang) -> &'static str {
+    ts!(
+        l,
+        "A pairing request reached this mailbox, but no open code of this chat matches it. \
+         Its code may come from another Telegram account or chat, be used already, or be older \
+         than the bot's last restart. Send /pair here, then run the pair command on the device \
+         again with this chat's Gmail.",
+        "Bu poçt qutusuna qoşulma sorğusu gəldi, amma bu çatın açıq kodlarından heç biri ona \
+         uyğun gəlmir. Kod başqa Telegram hesabından və ya çatdan ola, artıq işlədilə və ya \
+         botun son yenidən başlamasından köhnə ola bilər. Burada /pair göndərin, sonra cihazda \
+         qoşulma əmrini bu çatın Gmail-i ilə yenidən işlədin.",
+        "В этот почтовый ящик пришёл запрос на подключение, но ни один открытый код этого чата \
+         ему не подходит. Код может быть из другого аккаунта Telegram или чата, уже \
+         использован или старше последнего перезапуска бота. Отправьте здесь /pair и снова \
+         запустите команду подключения на устройстве с Gmail этого чата.",
+    )
+}
+
 impl Bot {
     /// The reply with the newest pairing code went out as this message.
     pub fn code_sent(&mut self, chat: i64, message_id: i64) {
@@ -70,7 +91,9 @@ impl Bot {
              Tap Copy code. Then, on the new device:\n\
              Windows: on the last page of the setup, keep \"Pair this device now\" ticked and \
              click Finish.\n\
-             macOS, Linux: in Terminal, run sudo devicemesh-pair\n\n\
+             macOS, Linux: in Terminal, run sudo devicemesh-pair\n\
+             If macOS does not open the .pkg (\"Not Opened\"): press Done, then in System \
+             Settings > Privacy & Security press Open Anyway.\n\n\
              Paste the code when it asks. It also asks for {mailbox} and its app password.\n\n\
              The device shows up here in about 2 minutes. Compare its fingerprint with the one \
              on the device, then approve it.",
@@ -78,7 +101,9 @@ impl Bot {
              Kodu kopyala düyməsinə basın. Sonra yeni cihazda:\n\
              Windows: quraşdırmanın son səhifəsində \"Pair this device now\" işarəli qalsın və \
              Finish-ə basın.\n\
-             macOS, Linux: Terminal-da sudo devicemesh-pair işlədin\n\n\
+             macOS, Linux: Terminal-da sudo devicemesh-pair işlədin\n\
+             macOS .pkg-ni açmasa (\"Not Opened\"): Done-a basın, sonra System Settings > \
+             Privacy & Security-də Open Anyway-ə basın.\n\n\
              Soruşanda kodu yapışdırın. O, həmçinin {mailbox} və onun tətbiq şifrəsini soruşacaq.\n\n\
              Cihaz təxminən 2 dəqiqəyə burada görünəcək. Barmaq izini cihazdakı ilə müqayisə \
              edin, sonra təsdiqləyin.",
@@ -86,7 +111,9 @@ impl Bot {
              Нажмите Копировать код. Затем на новом устройстве:\n\
              Windows: на последней странице установки оставьте отмеченным \"Pair this device now\" \
              и нажмите Finish.\n\
-             macOS, Linux: в Терминале выполните sudo devicemesh-pair\n\n\
+             macOS, Linux: в Терминале выполните sudo devicemesh-pair\n\
+             Если macOS не открывает .pkg (\"Not Opened\"): нажмите Done, затем в System \
+             Settings > Privacy & Security нажмите Open Anyway.\n\n\
              Вставьте код, когда он спросит. Также он спросит {mailbox} и пароль приложения.\n\n\
              Примерно через 2 минуты устройство появится здесь. Сравните его отпечаток с тем, \
              что на устройстве, и одобрите его.",
