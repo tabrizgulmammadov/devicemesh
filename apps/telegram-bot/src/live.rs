@@ -244,28 +244,8 @@ pub fn origin_of(url: &str) -> Option<String> {
     (!host.is_empty() && !host.contains('@')).then(|| format!("https://{}", host.to_lowercase()))
 }
 
-/// A public Tailscale Funnel address: `https://NAME.TAILNET.ts.net`, with port 443,
-/// 8443 or 10000 or none. The page accepts the same form only.
-pub fn valid_api_url(url: &str) -> bool {
-    let Some(host) = url.strip_prefix("https://") else {
-        return false;
-    };
-    let (host, port) = host.split_once(':').unwrap_or((host, ""));
-    if !matches!(port, "" | "443" | "8443" | "10000") {
-        return false;
-    }
-    let Some(name) = host.strip_suffix(".ts.net") else {
-        return false;
-    };
-    let labels: Vec<&str> = name.split('.').collect();
-    labels.len() == 2
-        && labels.iter().all(|l| {
-            !l.is_empty()
-                && l.len() <= 63
-                && l.bytes()
-                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
-        })
-}
+/// A public Tailscale Funnel address; the device's `--bot` takes the same form.
+pub use devicemesh_protocol::valid_api_url;
 
 /// The Telegram accounts that have a setup on this bot, each with its own Mini App screen
 /// (ADR 0031): the owner and each account that set up its own DeviceMesh here. Shared with the
