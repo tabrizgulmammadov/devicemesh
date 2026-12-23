@@ -408,7 +408,8 @@ function deskCommands(os) {
   ];
 }
 
-// The steps of "Pair a device" for one system: [text, commands, note, link]. The setup .exe asks
+// The steps of "Pair a device" for one system: [text, commands, note, link, warning]. A warning is
+// [title, lead, steps] and shows as a callout under the step. The setup .exe asks
 // Windows for administrator rights itself and pairs on its last page; sudo does it on macOS and Linux.
 function pairSteps(os) {
   if (os === "windows") {
@@ -421,7 +422,7 @@ function pairSteps(os) {
   }
   if (os === "macos") {
     return [
-      [t("macStep1"), [], "", RELEASES],
+      [t("macStep1"), [], "", RELEASES, macBlocked()],
       [t("macStep2"), [["", "sudo devicemesh-pair"]], t("pairAsks")],
       [t("macScreen"), [], ""],
       [t("approveStep"), [], ""],
@@ -437,6 +438,24 @@ function pairSteps(os) {
     [t("linuxStep3"), [["", "sudo devicemesh-pair"]], `${t("pairAsks")} ${t("linuxSignin")}`],
     [t("approveStep"), [], ""],
   ];
+}
+
+// What to do when Gatekeeper refuses the unnotarized .pkg on its first open.
+function macBlocked() {
+  return [t("macBlocked"), t("macBlockedWhy"), [t("macBlocked1"), t("macBlocked2"), t("macBlocked3"), t("macBlocked4")]];
+}
+
+// A warning callout: an icon, a bold title, a lead line and numbered steps.
+function callout([title, lead, steps]) {
+  const box = el("div", "callout warn");
+  box.setAttribute("role", "note");
+  const body = el("div", "callout-body");
+  body.append(el("p", "callout-title", title), el("p", "", lead));
+  const ol = el("ol", "callout-steps");
+  for (const s of steps) ol.append(el("li", "", s));
+  body.append(ol);
+  box.append(icon("i-alert"), body);
+  return box;
 }
 
 // A command in one line, with a Copy button. The text stays selectable as a fallback.
@@ -504,10 +523,11 @@ function pickOs(os) {
   if (!known) return;
   const steps = $("guide-steps");
   steps.replaceChildren();
-  for (const [text, cmds, note, link] of pairSteps(os)) {
+  for (const [text, cmds, note, link, warn] of pairSteps(os)) {
     const li = el("li");
     li.append(el("p", "", text));
     if (link) li.append(button(t("openReleases"), "btn tonal", "i-download", () => openLink(link)));
+    if (warn) li.append(callout(warn));
     for (const [label, c] of cmds) li.append(command(label, c));
     if (note) li.append(el("p", "sub", note));
     steps.append(li);
