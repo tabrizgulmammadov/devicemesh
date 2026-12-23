@@ -41,6 +41,29 @@ impl Update {
             .map_or(Lang::En, Lang::from_code)
     }
 
+    /// The sender's Telegram name for a device to show: first name and @username, in plain
+    /// characters only.
+    pub fn sender_name(&self) -> String {
+        let from = match (&self.callback_query, &self.message) {
+            (Some(q), _) => Some(&q.from),
+            (None, Some(m)) => m.from.as_ref(),
+            _ => None,
+        };
+        let Some(u) = from else {
+            return String::new();
+        };
+        let first = u.first_name.as_deref().map(crate::text::shown);
+        let user = u
+            .username
+            .as_deref()
+            .map(|n| format!("@{}", crate::text::shown(n)));
+        match (first, user) {
+            (Some(f), Some(u)) => format!("{f} {u}"),
+            (Some(n), None) | (None, Some(n)) => n,
+            (None, None) => u.id.to_string(),
+        }
+    }
+
     /// The text of a message, if it has one.
     pub fn text(&self) -> Option<&str> {
         self.message.as_ref()?.text.as_deref()
@@ -78,6 +101,10 @@ pub struct User {
     /// The language of the person's Telegram app, such as "az" or "ru-RU". May be absent.
     #[serde(default)]
     pub language_code: Option<String>,
+    #[serde(default)]
+    pub first_name: Option<String>,
+    #[serde(default)]
+    pub username: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

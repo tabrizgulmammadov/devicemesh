@@ -76,6 +76,10 @@ pub struct DeviceRecord {
     /// Absent in files of older bots, and until an agent that reports it connects.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display: Option<DisplaySeen>,
+    /// Paired through QR pairing (join): a device that lost the answer may ask for its
+    /// settings again with the same key and Device ID.
+    #[serde(default)]
+    pub via_join: bool,
     seen: BTreeSet<EventId>,
     /// Events received while the device was pending. Applied after approval.
     held: Vec<Envelope>,
@@ -203,6 +207,7 @@ impl Registry {
                 last_seen_at: req.created_at,
                 last_heartbeat_at: None,
                 display: None,
+                via_join: false,
                 seen: BTreeSet::new(),
                 held: Vec::new(),
             },
@@ -232,6 +237,16 @@ impl Registry {
             .iter()
             .map(|(_, env)| self.accept_event(env))
             .collect())
+    }
+
+    /// Mark a pending device as paired through join.
+    pub fn set_via_join(&mut self, id: DeviceId) -> Result<(), String> {
+        let rec = self.devices.get_mut(&id).ok_or("unknown device")?;
+        if rec.auth != AuthState::Pending {
+            return Err("device is not pending".into());
+        }
+        rec.via_join = true;
+        Ok(())
     }
 
     /// Revoke one device. No other device changes.

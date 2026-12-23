@@ -194,7 +194,10 @@ fn only_the_owner_in_the_private_chat_gets_an_answer() {
         .unwrap();
     assert_eq!(
         (chat, text.as_str()),
-        (OWNER, help(false, devicemesh_bot::i18n::Lang::En).as_str())
+        (
+            OWNER,
+            help(false, false, devicemesh_bot::i18n::Lang::En).as_str()
+        )
     );
 }
 
@@ -295,7 +298,7 @@ fn command_menu_fits_the_bot_api_and_every_entry_is_handled() {
         for (cmd, desc) in commands(lang) {
             assert!((1..=256).contains(&desc.chars().count()), "{cmd}");
             assert!(
-                help(false, lang).contains(&format!("/{cmd}")),
+                help(false, false, lang).contains(&format!("/{cmd}")),
                 "/{cmd} missing in the help"
             );
         }
@@ -310,7 +313,7 @@ fn command_menu_fits_the_bot_api_and_every_entry_is_handled() {
         );
         assert!((1..=256).contains(&desc.chars().count()), "{cmd}");
         assert!(
-            help(false, devicemesh_bot::i18n::Lang::En).contains(&format!("/{cmd}")),
+            help(false, false, devicemesh_bot::i18n::Lang::En).contains(&format!("/{cmd}")),
             "/{cmd} missing in the help"
         );
         // A command that only falls through to HELP would answer with HELP itself.
@@ -318,7 +321,7 @@ fn command_menu_fits_the_bot_api_and_every_entry_is_handled() {
             let reply = bot.handle(&private(10 + i as i64, OWNER, &format!("/{cmd}")), NOW);
             assert_ne!(
                 reply.unwrap().map(|(_, t)| t),
-                Some(help(false, devicemesh_bot::i18n::Lang::En)),
+                Some(help(false, false, devicemesh_bot::i18n::Lang::En)),
                 "/{cmd}"
             );
         }

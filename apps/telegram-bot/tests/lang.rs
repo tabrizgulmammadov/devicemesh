@@ -141,6 +141,8 @@ fn every_language_has_its_command_menu() {
     for l in Lang::ALL {
         let names: Vec<&str> = commands(l).iter().map(|(c, _)| *c).collect();
         assert_eq!(names, COMMAND_NAMES, "{l:?}");
-        assert!(help(true, l).contains("/lang"), "{l:?}");
+        assert!(help(true, false, l).contains("/lang"), "{l:?}");
+        assert!(help(true, true, l).contains("/pair: "), "{l:?}");
+        assert!(help(true, true, l).contains("devicemesh-pair"), "{l:?}");
     }
 }

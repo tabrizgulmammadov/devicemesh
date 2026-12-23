@@ -1577,7 +1577,8 @@ fn pairing_code_message_names_the_mailbox_and_the_page_shows_the_last_mail_check
     // The owner types this address in devicemesh-pair; a wrong one is never read by the bot.
     assert!(reply.contains("devicemesh.app@example.com"), "{reply}");
     // devicemesh-pair asks for the name, the mailbox, the code and the app password itself.
-    assert!(reply.contains("run sudo devicemesh-pair\n"), "{reply}");
+    assert!(reply.contains("run sudo devicemesh-pair --code"), "{reply}");
+    assert!(reply.contains("devicemesh-pair.ps1 -Code"), "{reply}");
     assert!(reply.contains("Pair this device now"), "{reply}");
 
     assert_eq!(bot.app_snapshot(NOW)["m"], serde_json::Value::Null);

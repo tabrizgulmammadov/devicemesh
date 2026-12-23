@@ -17,6 +17,7 @@ use serde::Deserialize;
 use tokio::net::TcpListener;
 use tokio::sync::{Semaphore, mpsc, oneshot};
 
+use crate::join;
 use crate::screen::{self, WebScreen};
 
 type HmacSha256 = hmac::Hmac<sha2::Sha256>;
@@ -112,7 +113,7 @@ pub fn page_url(api_url: &str, key: &str) -> String {
 }
 
 /// Compare two byte strings in time that depends only on their lengths.
-fn same_bytes(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn same_bytes(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
@@ -244,28 +245,8 @@ pub fn origin_of(url: &str) -> Option<String> {
     (!host.is_empty() && !host.contains('@')).then(|| format!("https://{}", host.to_lowercase()))
 }
 
-/// A public Tailscale Funnel address: `https://NAME.TAILNET.ts.net`, with port 443,
-/// 8443 or 10000 or none. The page accepts the same form only.
-pub fn valid_api_url(url: &str) -> bool {
-    let Some(host) = url.strip_prefix("https://") else {
-        return false;
-    };
-    let (host, port) = host.split_once(':').unwrap_or((host, ""));
-    if !matches!(port, "" | "443" | "8443" | "10000") {
-        return false;
-    }
-    let Some(name) = host.strip_suffix(".ts.net") else {
-        return false;
-    };
-    let labels: Vec<&str> = name.split('.').collect();
-    labels.len() == 2
-        && labels.iter().all(|l| {
-            !l.is_empty()
-                && l.len() <= 63
-                && l.bytes()
-                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
-        })
-}
+/// A public Tailscale Funnel address; the device's `--bot` takes the same form.
+pub use devicemesh_protocol::valid_api_url;
 
 /// The Telegram accounts that have a setup on this bot, each with its own Mini App screen
 /// (ADR 0031): the owner and each account that set up its own DeviceMesh here. Shared with the
@@ -312,6 +293,19 @@ impl Users {
     pub fn screen(&self, user: i64) -> Option<Arc<WebScreen>> {
         self.map().get(&user).cloned()
     }
+}
+
+/// The join store and the way to the main loop, for the join calls of devices.
+#[derive(Clone)]
+pub struct JoinApi {
+    pub joins: join::Joins,
+    pub calls: mpsc::Sender<join::JoinCall>,
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// One page request for the main loop. The answer is the HTTP status and a JSON body.
@@ -462,6 +456,7 @@ pub async fn serve(
     bot_token: String,
     users: Arc<Users>,
     calls: mpsc::Sender<Call>,
+    join: JoinApi,
 ) {
     let Ok(origin) = HeaderValue::from_str(&origin) else {
         return;
@@ -483,13 +478,14 @@ pub async fn serve(
         let Ok(permit) = gate.clone().try_acquire_owned() else {
             continue;
         };
-        let (origin, token, key, users, calls, window) = (
+        let (origin, token, key, users, calls, window, join) = (
             origin.clone(),
             bot_token.clone(),
             key.clone(),
             users.clone(),
             calls.clone(),
             window.clone(),
+            join.clone(),
         );
         tokio::spawn(async move {
             let service = hyper::service::service_fn(move |req| {
@@ -501,6 +497,7 @@ pub async fn serve(
                     users.clone(),
                     calls.clone(),
                     window.clone(),
+                    join.clone(),
                 )
             });
             let conn = hyper::server::conn::http1::Builder::new()
@@ -553,6 +550,7 @@ async fn handle(
     users: Arc<Users>,
     calls: mpsc::Sender<Call>,
     window: Arc<Windows>,
+    join: JoinApi,
 ) -> Result<Answer, Infallible> {
     let reply = |status: u16, body: BoxBody<Bytes, Infallible>, kind: &'static str| {
         let mut r = Response::new(body);
@@ -585,6 +583,19 @@ async fn handle(
             Some(file) => Ok(file),
             None => answer(404, error("not found")),
         };
+    }
+    // QR pairing (join): a device calls, not the page, so it has no Origin and no initData. Each
+    // call is signed by the device key and answers at once.
+    let path = req.uri().path();
+    if req.method() == Method::POST && matches!(path, join::HELLO_PATH | join::WAIT_PATH) {
+        let path = path.to_owned();
+        let body = Limited::new(req.into_body(), join::MAX_JOIN_BODY).collect();
+        let Ok(Ok(body)) = tokio::time::timeout(Duration::from_secs(10), body).await else {
+            return answer(413, error("request too large or too slow"));
+        };
+        let (status, body) =
+            join::answer(&join.joins, &join.calls, &path, &body.to_bytes(), now_ms()).await;
+        return answer(status, body);
     }
     // A browser sends Origin on every POST. Only the bot's own page may call: the GitHub Pages
     // copy and other sites' pages get nothing (ADR 0035).
@@ -627,10 +638,7 @@ async fn handle(
             )),
         );
     }
-    let now_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
-    let user = match verify_init_data(&wire.init_data, &bot_token, now_ms) {
+    let user = match verify_init_data(&wire.init_data, &bot_token, now_ms()) {
         Ok(user) => user,
         Err(e) => return answer(401, error(&e.text(l))),
     };

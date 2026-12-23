@@ -1,7 +1,7 @@
 use devicemesh_agent::mail::{app_password, default_smtp, flush, send_loop, smtp_transport};
 use devicemesh_agent::net::{ADDR_QUIET, bind, settle};
 use devicemesh_agent::node::{Agent, serve_keys};
-use devicemesh_agent::{PairInput, Paths, default_dir, load, now_ms, pair};
+use devicemesh_agent::{PairInput, Paths, default_dir, join, load, now_ms, pair};
 use devicemesh_protocol::fingerprint;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -9,6 +9,7 @@ use tokio::sync::Notify;
 
 const USAGE: &str = "\
 usage:
+  devicemesh-agent [--config DIR] join [--bot URL] [--alias NAME]
   devicemesh-agent [--config DIR] pair [CODE] --alias NAME --mail ADDRESS [--smtp HOST:PORT]
   devicemesh-agent [--config DIR] id
   devicemesh-agent [--config DIR] set-relay URL|off   (then restart the agent service)
@@ -18,6 +19,9 @@ usage:
   devicemesh-agent [--config DIR] service   (Windows: started by the service manager only)
   devicemesh-agent [--config DIR] update-helper WORK   (started by the OS as root or SYSTEM only)
 
+join pairs with a QR code: scan it with the phone camera, then type the code that Telegram shows.
+Without --bot, join uses DEVICEMESH_BOT_URL or the public bot; without --alias, the host name.
+Exit codes of join: 0 paired, 1 failed or refused, 2 usage.
 pair and set-mail-password read the mail app password from the environment variable
 DEVICEMESH_MAIL_PASSWORD.
 Without CODE, pair reads the code from DEVICEMESH_PAIR_CODE, which keeps it out of the process list.
@@ -232,6 +236,7 @@ fn take_flag(args: &mut Vec<String>, flag: &str) -> Option<String> {
 fn run(mut args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     let paths = Paths::new(take_flag(&mut args, "--config").map_or_else(default_dir, Into::into));
     match args.first().map(String::as_str) {
+        Some("join") => join_cmd(&paths, args),
         Some("pair") => pair_cmd(&paths, args),
         Some("send") => send_cmd(&paths),
         Some("run") => {
@@ -259,6 +264,44 @@ fn run(mut args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         Some("id") => id_cmd(&paths),
         _ => Err(USAGE.into()),
     }
+}
+
+/// `join [--bot URL] [--alias NAME]`: pair with a QR code (exit 0 paired, 1 failed, 2 usage).
+fn join_cmd(paths: &Paths, mut args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::IsTerminal;
+    let bot = take_flag(&mut args, "--bot");
+    let alias = take_flag(&mut args, "--alias");
+    if args.len() != 1 {
+        return Err(join::usage(USAGE).into());
+    }
+    if join::already_paired(paths)? {
+        println!("This device is already paired.");
+        return Ok(());
+    }
+    if !std::io::stdin().is_terminal() {
+        return Err(join::usage("Run devicemesh-pair in a terminal").into());
+    }
+    let bot = join::choose_bot(bot, std::env::var("DEVICEMESH_BOT_URL").ok())?;
+    let alias = alias.unwrap_or_else(join::host_alias);
+    // Windows: block characters need the UTF-8 code page; without it, `##` and spaces.
+    #[cfg(windows)]
+    let unicode = devicemesh_winsession::set_console_utf8();
+    #[cfg(not(windows))]
+    let unicode = true;
+    let mut api = join::HttpApi::new(&bot)?;
+    let mut terminal = join::Terminal::new();
+    let joined = join::run(
+        paths,
+        &join::Options { alias, unicode },
+        &mut api,
+        &mut terminal,
+    )?;
+    for line in remote_desktop_lines(&joined.config) {
+        println!("{line}");
+    }
+    // The pair scripts go by the exit code; this line is the last one on success.
+    println!("Paired.");
+    Ok(())
 }
 
 /// `pair CODE --alias NAME --mail ADDRESS --smtp HOST:PORT`: check the mail sign-in, then pair.
@@ -391,7 +434,10 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             devicemesh_store::log_line!("{e}");
-            ExitCode::FAILURE
+            match e.downcast_ref::<join::Failed>() {
+                Some(failed) => ExitCode::from(failed.code),
+                None => ExitCode::FAILURE,
+            }
         }
     }
 }
