@@ -185,12 +185,10 @@ function renderPairing() {
   $("pairing").hidden = !open;
   if (open) {
     const left = Math.max(1, Math.round((until - Date.now()) / 60000));
-    // When the bot last read its mailbox: a new device shows below as pending after the next read.
-    const read = typeof snap.m === "number" ? ` Mailbox last read at ${clock(snap.m)}; it is read about every 2 minutes.` : "";
+    // When the bot last read its mailbox: a new device shows below after the next read.
+    const read = typeof snap.m === "number" ? ` Mail checked at ${clock(snap.m)}.` : "";
     $("pairing-text").textContent =
-      `It works until ${clock(until)} (${left} min left). Copy it from the chat with the Copy code button, ` +
-      `then run the pair command for the device's system (tap Pair a device for the steps).${read} ` +
-      `The device shows here as pending when its mail arrives.`;
+      `Enter it on the new device by ${clock(until)} (${left} min left). The device shows here in about 2 minutes.${read}`;
   }
 }
 
@@ -404,15 +402,12 @@ function renderDesk(d) {
 const RELEASES = "https://github.com/tabrizgulmammadov/devicemesh-releases/releases/latest";
 const WIN_DIR = "C:\\Program Files\\DeviceMesh\\";
 const WIN_PS = "powershell -ExecutionPolicy Bypass -File ";
-const PAIR_UNIX = "sudo devicemesh-pair --alias NAME --mail ADDRESS --smtp HOST:PORT";
-const PAIR_NOTE =
-  "Replace NAME with a name for the device, ADDRESS with the bot's mailbox and HOST:PORT with its SMTP server, " +
-  "for example smtp.gmail.com:465. It asks for the code and the mailbox app password.";
+// The pair scripts ask for the code, the mailbox and its app password, and how remote desktop works.
+const PAIR_ASKS = "It asks for the code, the Gmail address of your DeviceMesh and its app password.";
 const MAC_SCREEN =
-  "Once on this Mac: in System Settings > Privacy & Security, turn on devicemesh-desktop under Screen Recording " +
-  "and under Accessibility. If it is missing, add it with +: /Library/Application Support/DeviceMesh/bin/devicemesh-desktop " +
-  "(agent 0.1.20 and later) or /usr/local/bin/devicemesh-desktop (earlier). Without this, the screen stays black.";
-const LINUX_SIGNIN = "After turning it on, sign out and in again, so the screen helper starts.";
+  "On the Mac, once: in System Settings > Privacy & Security, turn on devicemesh-desktop under Screen Recording " +
+  "and under Accessibility. Without this, the screen stays black.";
+const LINUX_SIGNIN = "If you turned remote desktop on, sign out and in again, so the screen helper starts.";
 const APPROVE_STEP = "Back here, the device shows as pending. Compare its fingerprint with the one the device showed, then tap Approve.";
 
 // [label, command] for remote desktop on, ask and off.
@@ -432,44 +427,42 @@ function deskCommands(os) {
   ];
 }
 
-// The steps of "Pair a device" for one system: [text, commands, note, link].
+// The steps of "Pair a device" for one system: [text, commands, note, link]. The setup .exe asks
+// Windows for administrator rights itself and pairs on its last page; sudo does it on macOS and Linux.
 function pairSteps(os) {
-  const download = (files) => [`Download the agent: ${files}. Take the newest version.`, [], "", RELEASES];
   if (os === "windows") {
     return [
-      download("devicemesh-agent-VERSION-setup.exe"),
-      ["Run the setup as an administrator. Keep Allow remote desktop ticked.", [], ""],
+      ["Download devicemesh-agent-VERSION-setup.exe and open it. Windows asks for permission: click Yes.", [], "", RELEASES],
+      ["On the last page, keep Pair this device now ticked. Tap Get a pairing code below, then click Finish.", [], PAIR_ASKS],
+      [APPROVE_STEP, [], ""],
       [
-        "Tap Get a pairing code below. On the last setup page, tick the box and click Finish. A window asks for the code: paste it from the chat.",
-        [["To pair later, in PowerShell as administrator:", `${WIN_PS}"${WIN_DIR}devicemesh-pair.ps1"`]],
+        "To pair later or again, open PowerShell as administrator and run:",
+        [["", `${WIN_PS}"${WIN_DIR}devicemesh-pair.ps1"`]],
         "",
       ],
-      [APPROVE_STEP, [], ""],
     ];
   }
   if (os === "macos") {
     return [
-      download("devicemesh-agent-VERSION-macos-arm64.pkg for Apple silicon (M1 and newer), or -macos-x86_64.pkg for Intel"),
       [
-        "Open the .pkg file and install it. If macOS says it cannot check the file, open System Settings > Privacy & Security and click Open Anyway.",
+        "Download the .pkg (arm64 for Apple silicon, x86_64 for Intel) and open it. If macOS blocks it, click Open Anyway in System Settings > Privacy & Security.",
         [],
         "",
+        RELEASES,
       ],
-      ["Tap Get a pairing code below. Then run this in Terminal:", [["", PAIR_UNIX]], PAIR_NOTE],
-      ["Allow screen access. " + MAC_SCREEN, [], ""],
-      ["Pairing turns remote desktop on. If it is off, run:", [["", "sudo devicemesh-remote-desktop on --consent allow"]], ""],
+      ["Tap Get a pairing code below, then run this in Terminal:", [["", "sudo devicemesh-pair"]], PAIR_ASKS],
+      [MAC_SCREEN, [], ""],
       [APPROVE_STEP, [], ""],
     ];
   }
   return [
-    download("devicemesh-agent_VERSION_amd64.deb or _arm64.deb for Ubuntu and Debian; devicemesh-agent-VERSION-1.x86_64.rpm or -1.aarch64.rpm for Fedora and RHEL"),
+    ["Download the .deb (Ubuntu, Debian) or .rpm (Fedora, RHEL) for your processor.", [], "", RELEASES],
     [
       "Install it from the folder you downloaded it to:",
       [["Ubuntu, Debian:", "sudo apt install ./devicemesh-agent_*.deb"], ["Fedora, RHEL:", "sudo dnf install ./devicemesh-agent-*.rpm"]],
       "",
     ],
-    ["Tap Get a pairing code below. Then run:", [["", PAIR_UNIX]], PAIR_NOTE],
-    ["Pairing turns remote desktop on. If it is off, run:", [["", "sudo devicemesh-remote-desktop on --consent allow"]], LINUX_SIGNIN],
+    ["Tap Get a pairing code below, then run:", [["", "sudo devicemesh-pair"]], `${PAIR_ASKS} ${LINUX_SIGNIN}`],
     [APPROVE_STEP, [], ""],
   ];
 }

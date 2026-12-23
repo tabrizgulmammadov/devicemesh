@@ -192,7 +192,7 @@ fn only_the_owner_in_the_private_chat_gets_an_answer() {
         .handle(&private(5, OWNER, "/help"), NOW)
         .unwrap()
         .unwrap();
-    assert_eq!((chat, text.as_str()), (OWNER, HELP));
+    assert_eq!((chat, text.as_str()), (OWNER, help(false).as_str()));
 }
 
 #[test]
@@ -297,15 +297,14 @@ fn command_menu_fits_the_bot_api_and_every_entry_is_handled() {
             "{cmd}"
         );
         assert!((1..=256).contains(&desc.chars().count()), "{cmd}");
-        assert!(HELP.contains(&format!("/{cmd}")), "/{cmd} missing in HELP");
+        assert!(
+            help(false).contains(&format!("/{cmd}")),
+            "/{cmd} missing in the help"
+        );
         // A command that only falls through to HELP would answer with HELP itself.
         if *cmd != "help" {
             let reply = bot.handle(&private(10 + i as i64, OWNER, &format!("/{cmd}")), NOW);
-            assert_ne!(
-                reply.unwrap().map(|(_, t)| t),
-                Some(HELP.to_string()),
-                "/{cmd}"
-            );
+            assert_ne!(reply.unwrap().map(|(_, t)| t), Some(help(false)), "/{cmd}");
         }
     }
 }

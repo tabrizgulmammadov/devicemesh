@@ -1574,14 +1574,9 @@ fn pairing_code_message_names_the_mailbox_and_the_page_shows_the_last_mail_check
     let reply = n.say(&mut bot, "/pair");
     // The owner types this address in devicemesh-pair; a wrong one is never read by the bot.
     assert!(reply.contains("devicemesh.app@example.com"), "{reply}");
-    assert!(reply.contains("devicemesh-pair"), "{reply}");
-    // macOS and Linux need the arguments; a bare devicemesh-pair stops with a usage error.
-    assert!(
-        reply.contains(
-            "sudo devicemesh-pair --alias NAME --mail devicemesh.app@example.com --smtp HOST:PORT"
-        ),
-        "{reply}"
-    );
+    // devicemesh-pair asks for the name, the mailbox, the code and the app password itself.
+    assert!(reply.contains("run sudo devicemesh-pair\n"), "{reply}");
+    assert!(reply.contains("Pair this device now"), "{reply}");
 
     assert_eq!(bot.app_snapshot(NOW)["m"], serde_json::Value::Null);
     bot.mail_checked_at = Some(NOW - 30_000);

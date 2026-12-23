@@ -320,6 +320,45 @@ impl Telegram {
         Ok(true)
     }
 
+    /// The short and long descriptions, set only when Telegram shows others, so a new release
+    /// brings its texts without `devicemesh-bot profile`. `true`: a text was changed.
+    pub async fn ensure_descriptions(&self) -> Result<bool, TelegramError> {
+        #[derive(Deserialize)]
+        struct Short {
+            short_description: String,
+        }
+        #[derive(Deserialize)]
+        struct Long {
+            description: String,
+        }
+        let mut changed = false;
+        let now: Short = self
+            .call("getMyShortDescription", &serde_json::json!({}))
+            .await?;
+        if now.short_description != crate::PROFILE_SHORT {
+            let _: bool = self
+                .call(
+                    "setMyShortDescription",
+                    &serde_json::json!({ "short_description": crate::PROFILE_SHORT }),
+                )
+                .await?;
+            changed = true;
+        }
+        let now: Long = self
+            .call("getMyDescription", &serde_json::json!({}))
+            .await?;
+        if now.description != crate::PROFILE_DESCRIPTION {
+            let _: bool = self
+                .call(
+                    "setMyDescription",
+                    &serde_json::json!({ "description": crate::PROFILE_DESCRIPTION }),
+                )
+                .await?;
+            changed = true;
+        }
+        Ok(changed)
+    }
+
     /// Name, descriptions, the command menu in the owner's chat only (none with a Mini App
     /// page, ADR 0030), and the photo. Each call adds a new photo to the bot's photo history.
     pub async fn set_profile(

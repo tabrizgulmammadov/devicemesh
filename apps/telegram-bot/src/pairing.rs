@@ -50,21 +50,19 @@ impl Bot {
             relay_url: self.relay_text(),
         };
         let encoded = code.encode();
-        let mail = self.mailbox.as_deref().unwrap_or("ADDRESS");
         let mailbox = self
             .mailbox
             .as_deref()
-            .unwrap_or("the mailbox that this bot reads");
+            .unwrap_or("the Gmail address of this bot");
         let text = format!(
             "Pairing code for one new device. It works once, for 10 minutes:\n\n{encoded}\n\n\
-             Tap Copy code. On the new device, as an administrator:\n\
-             1. Windows: tick the box on the last setup page, or run devicemesh-pair.ps1.\n\
-             macOS, Linux: sudo devicemesh-pair --alias NAME --mail {mail} --smtp HOST:PORT\n\
-             Paste the code when it asks.\n\
-             2. Mailbox: {mailbox}, with its app password.\n\
-             3. The script shows each step and says when the device mail went out.\n\n\
-             I read the mailbox about every 2 minutes. Then I send the device fingerprint: \
-             compare it with the one the script showed, then approve."
+             Tap Copy code. Then, on the new device:\n\
+             Windows: on the last page of the setup, keep \"Pair this device now\" ticked and \
+             click Finish.\n\
+             macOS, Linux: in Terminal, run sudo devicemesh-pair\n\n\
+             Paste the code when it asks. It also asks for {mailbox} and its app password.\n\n\
+             The device shows up here in about 2 minutes. Compare its fingerprint with the one \
+             on the device, then approve it."
         );
         self.pairing.push(code);
         self.keys = Keys::Copy(encoded);
@@ -124,11 +122,12 @@ impl Bot {
         let id = req.device_id;
         Ok(Ok(format!(
             "Pairing request\nDevice: {} ({})\nDevice ID: {id}\nFingerprint: {print}\n\n\
-             Tap Open DeviceMesh. Compare the fingerprint with the one on the device screen, \
+             To check it, {}. Compare the fingerprint with the one on the device screen, \
              then tap Approve, or Reject if they differ.\n\
              Without the app, send:\n/approve {id}\nor\n/revoke {id}",
             shown(&req.alias),
             shown(&req.os),
+            crate::open_app(self.live_page.is_some()),
         )))
     }
 

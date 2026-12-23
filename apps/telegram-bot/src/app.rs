@@ -143,8 +143,9 @@ impl Bot {
     ) -> Result<Option<(i64, String)>, BotError> {
         let reply = match AppAction::parse(data) {
             Some(AppAction::Devices) => format!(
-                "List updated: {} devices. Tap Open DeviceMesh.",
-                self.state.registry.devices().count()
+                "List updated: {} devices. To see them, {}.",
+                self.state.registry.devices().count(),
+                crate::open_app(self.live_page.is_some())
             ),
             Some(AppAction::Pair) => self.open_pairing(now_ms)?,
             // The owner confirmed in the page; the bot checks the state again (ADR 0018).
@@ -152,7 +153,10 @@ impl Bot {
                 .approve(id, now_ms)?
                 .unwrap_or_else(|| NO_PENDING.into()),
             Some(AppAction::Revoke(id)) => self.revoke(id, now_ms)?.unwrap_or_else(|| {
-                "No device to revoke has this Device ID. Tap Open DeviceMesh to see them.".into()
+                format!(
+                    "No device to revoke has this Device ID. To see the devices, {}.",
+                    crate::open_app(self.live_page.is_some())
+                )
             }),
             Some(AppAction::Run(op, id)) => {
                 let cmd = format!("/{}", op_name(op));
@@ -172,8 +176,10 @@ impl Bot {
                 match self.ask_self_update() {
                     None => {
                         self.self_update = None;
-                        "The page showed an older release. Tap Open DeviceMesh for the new list."
-                            .into()
+                        format!(
+                            "The page showed an older release. For the new list, {}.",
+                            crate::open_app(self.live_page.is_some())
+                        )
                     }
                     Some(text) => text,
                 }

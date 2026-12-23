@@ -1153,6 +1153,11 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
         devicemesh_store::log_line!("{e}; retry in {backoff} s");
         back_off(&mut backoff, 60).await;
     }
+    match tg.ensure_descriptions().await {
+        Ok(true) => devicemesh_store::log_line!("bot descriptions updated"),
+        Ok(false) => {}
+        Err(e) => devicemesh_store::log_line!("{e}; the bot descriptions are not changed"),
+    }
     let page = live_page(&config, &secret);
     let (mail_tx, mut mail_rx) = tokio::sync::mpsc::unbounded_channel();
     let host = Host {
