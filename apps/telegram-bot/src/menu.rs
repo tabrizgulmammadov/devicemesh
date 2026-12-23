@@ -381,9 +381,9 @@ impl Bot {
             );
             text.push_str(&t!(
                 l,
-                "\nLast command: {op} {outcome}, {at}",
-                "\nSon əmr: {op} {outcome}, {at}",
-                "\nПоследняя команда: {op} {outcome}, {at}",
+                "\nLast command: {op}: {outcome}, {at}",
+                "\nSon əmr: {op}: {outcome}, {at}",
+                "\nПоследняя команда: {op}: {outcome}, {at}",
             ));
         }
         if d.auth == AuthState::Authorized {
