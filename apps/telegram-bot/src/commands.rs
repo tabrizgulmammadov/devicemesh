@@ -174,9 +174,17 @@ impl Bot {
                 self.keys = keys;
                 text
             }
-            "/help" => crate::help(self.live_page.is_some(), self.lang()),
+            "/help" => crate::help(
+                self.live_page.is_some(),
+                self.join_url.is_some(),
+                self.lang(),
+            ),
             _ if self.app => crate::app_only(self.live_page.is_some(), self.lang()),
-            _ => crate::help(self.live_page.is_some(), self.lang()),
+            _ => crate::help(
+                self.live_page.is_some(),
+                self.join_url.is_some(),
+                self.lang(),
+            ),
         };
         Ok(Some((msg.chat.id, reply)))
     }

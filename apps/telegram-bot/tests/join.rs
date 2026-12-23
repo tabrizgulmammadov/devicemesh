@@ -259,3 +259,54 @@ fn a_join_is_claimed_and_paired_end_to_end() {
         (id, "Tabriz @tabriz")
     );
 }
+
+#[test]
+fn pair_and_help_lead_with_the_qr_way_only_in_live_mode() {
+    let (_paths, mut bot) = setup();
+    let plain = bot.handle(&msg(2, "/pair"), NOW).unwrap().unwrap().1;
+    assert!(
+        plain.starts_with("Pairing code for one new device."),
+        "{plain}"
+    );
+    assert!(!plain.contains("QR"), "{plain}");
+    let help = bot.handle(&msg(3, "/help"), NOW).unwrap().unwrap().1;
+    assert!(help.contains("/pair: create a code"), "{help}");
+    assert!(bot.app_snapshot(NOW).get("jp").is_none());
+
+    bot.live_page = Some("https://home.tail1.ts.net/app/?api=x&k=y".into());
+    bot.join_url = Some("https://home.tail1.ts.net".into());
+    let live = bot.handle(&msg(4, "/pair"), NOW).unwrap().unwrap().1;
+    assert!(live.starts_with("Pair a new device:"), "{live}");
+    assert!(
+        live.contains("sudo devicemesh-pair --bot https://home.tail1.ts.net"),
+        "{live}"
+    );
+    assert!(live.contains("-Bot https://home.tail1.ts.net"), "{live}");
+    let qr = live.find("Scan it with your phone camera").unwrap();
+    let code = live.find("dm1-").or_else(|| live.find("dm2-")).unwrap();
+    assert!(qr < code, "{live}");
+    assert!(matches!(bot.take_keys(), Keys::Copy(_)));
+    let help = bot.handle(&msg(5, "/help"), NOW).unwrap().unwrap().1;
+    assert!(help.contains("scan the QR code"), "{help}");
+    let jp = &bot.app_snapshot(NOW)["jp"];
+    assert_eq!(
+        jp["linux"],
+        "sudo devicemesh-pair --bot https://home.tail1.ts.net"
+    );
+    assert_eq!(jp["macos"], jp["linux"]);
+    assert!(
+        jp["windows"]
+            .as_str()
+            .unwrap()
+            .ends_with(r#"devicemesh-pair.ps1" -Bot https://home.tail1.ts.net"#)
+    );
+    for (n, l) in [
+        (6, devicemesh_bot::i18n::Lang::Az),
+        (7, devicemesh_bot::i18n::Lang::Ru),
+    ] {
+        bot.set_lang(l, true).unwrap();
+        let t = bot.handle(&msg(n, "/pair"), NOW).unwrap().unwrap().1;
+        assert!(t.contains("--bot https://home.tail1.ts.net"), "{t}");
+        assert!(!t.starts_with("Pair a new device:"), "{t}");
+    }
+}

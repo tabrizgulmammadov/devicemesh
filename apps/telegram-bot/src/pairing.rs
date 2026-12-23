@@ -86,39 +86,10 @@ impl Bot {
             "bu botun Gmail ünvanı",
             "адрес Gmail этого бота",
         ));
-        let text = t!(
-            l,
-            "Pairing code for one new device. It works once, for 10 minutes:\n\n{encoded}\n\n\
-             Tap Copy code. Then, on the new device:\n\
-             Windows: on the last page of the setup, keep \"Pair this device now\" ticked and \
-             click Finish.\n\
-             macOS, Linux: in Terminal, run sudo devicemesh-pair\n\
-             If macOS does not open the .pkg (\"Not Opened\"): press Done, then in System \
-             Settings > Privacy & Security press Open Anyway.\n\n\
-             Paste the code when it asks. It also asks for {mailbox} and its app password.\n\n\
-             The device shows up here in about 2 minutes. Compare its fingerprint with the one \
-             on the device, then approve it.",
-            "Bir yeni cihaz üçün qoşulma kodu. Bir dəfə, 10 dəqiqə işləyir:\n\n{encoded}\n\n\
-             Kodu kopyala düyməsinə basın. Sonra yeni cihazda:\n\
-             Windows: quraşdırmanın son səhifəsində \"Pair this device now\" işarəli qalsın və \
-             Finish-ə basın.\n\
-             macOS, Linux: Terminal-da sudo devicemesh-pair işlədin\n\
-             macOS .pkg-ni açmasa (\"Not Opened\"): Done-a basın, sonra System Settings > \
-             Privacy & Security-də Open Anyway-ə basın.\n\n\
-             Soruşanda kodu yapışdırın. O, həmçinin {mailbox} və onun tətbiq şifrəsini soruşacaq.\n\n\
-             Cihaz təxminən 2 dəqiqəyə burada görünəcək. Barmaq izini cihazdakı ilə müqayisə \
-             edin, sonra təsdiqləyin.",
-            "Код подключения одного нового устройства. Работает один раз, 10 минут:\n\n{encoded}\n\n\
-             Нажмите Копировать код. Затем на новом устройстве:\n\
-             Windows: на последней странице установки оставьте отмеченным \"Pair this device now\" \
-             и нажмите Finish.\n\
-             macOS, Linux: в Терминале выполните sudo devicemesh-pair\n\
-             Если macOS не открывает .pkg (\"Not Opened\"): нажмите Done, затем в System \
-             Settings > Privacy & Security нажмите Open Anyway.\n\n\
-             Вставьте код, когда он спросит. Также он спросит {mailbox} и пароль приложения.\n\n\
-             Примерно через 2 минуты устройство появится здесь. Сравните его отпечаток с тем, \
-             что на устройстве, и одобрите его.",
-        );
+        let text = match self.join_url.as_deref() {
+            Some(api_url) => join_pair_text(&encoded, mailbox, api_url, l),
+            None => code_pair_text(&encoded, mailbox, l),
+        };
         self.pairing.push(code);
         self.keys = Keys::Copy(encoded);
         Ok(text)
@@ -323,4 +294,94 @@ impl Bot {
              смените также пароль приложения почтового ящика.",
         )))
     }
+}
+
+/// The `/pair` text without QR pairing: the code and how to use it.
+fn code_pair_text(encoded: &str, mailbox: &str, l: Lang) -> String {
+    t!(
+        l,
+        "Pairing code for one new device. It works once, for 10 minutes:\n\n{encoded}\n\n\
+         Tap Copy code. Then, on the new device:\n\
+         Windows: on the last page of the setup, keep \"Pair this device now\" ticked and \
+         click Finish.\n\
+         macOS, Linux: in Terminal, run sudo devicemesh-pair\n\
+         If macOS does not open the .pkg (\"Not Opened\"): press Done, then in System \
+         Settings > Privacy & Security press Open Anyway.\n\n\
+         Paste the code when it asks. It also asks for {mailbox} and its app password.\n\n\
+         The device shows up here in about 2 minutes. Compare its fingerprint with the one \
+         on the device, then approve it.",
+        "Bir yeni cihaz üçün qoşulma kodu. Bir dəfə, 10 dəqiqə işləyir:\n\n{encoded}\n\n\
+         Kodu kopyala düyməsinə basın. Sonra yeni cihazda:\n\
+         Windows: quraşdırmanın son səhifəsində \"Pair this device now\" işarəli qalsın və \
+         Finish-ə basın.\n\
+         macOS, Linux: Terminal-da sudo devicemesh-pair işlədin\n\
+         macOS .pkg-ni açmasa (\"Not Opened\"): Done-a basın, sonra System Settings > \
+         Privacy & Security-də Open Anyway-ə basın.\n\n\
+         Soruşanda kodu yapışdırın. O, həmçinin {mailbox} və onun tətbiq şifrəsini soruşacaq.\n\n\
+         Cihaz təxminən 2 dəqiqəyə burada görünəcək. Barmaq izini cihazdakı ilə müqayisə \
+         edin, sonra təsdiqləyin.",
+        "Код подключения одного нового устройства. Работает один раз, 10 минут:\n\n{encoded}\n\n\
+         Нажмите Копировать код. Затем на новом устройстве:\n\
+         Windows: на последней странице установки оставьте отмеченным \"Pair this device now\" \
+         и нажмите Finish.\n\
+         macOS, Linux: в Терминале выполните sudo devicemesh-pair\n\
+         Если macOS не открывает .pkg (\"Not Opened\"): нажмите Done, затем в System \
+         Settings > Privacy & Security нажмите Open Anyway.\n\n\
+         Вставьте код, когда он спросит. Также он спросит {mailbox} и пароль приложения.\n\n\
+         Примерно через 2 минуты устройство появится здесь. Сравните его отпечаток с тем, \
+         что на устройстве, и одобрите его.",
+    )
+}
+
+/// The `/pair` text in live mode (QR pairing): the QR steps first, then the code for agents
+/// before QR pairing.
+fn join_pair_text(encoded: &str, mailbox: &str, api_url: &str, l: Lang) -> String {
+    let crate::join::PairCommands { windows, unix } = crate::join::pair_commands(api_url);
+    t!(
+        l,
+        "Pair a new device:\n\
+         1. On the device: Windows: run the DeviceMesh setup; on its last page keep \"Pair this \
+         device now\" ticked and click Finish (later: {windows}). macOS, Linux: in Terminal, run \
+         {unix}\n\
+         2. A QR code shows on the computer. Scan it with your phone camera: Telegram opens and \
+         shows a 6-digit code here.\n\
+         3. Type that code on the computer. The device is paired at once.\n\
+         If macOS does not open the .pkg (\"Not Opened\"): press Done, then in System Settings > \
+         Privacy & Security press Open Anyway.\n\n\
+         Older agent without a QR code? Use this pairing code instead. It works once, for 10 \
+         minutes:\n\n{encoded}\n\n\
+         Tap Copy code and paste it when the pair command asks (on this release, add --code, \
+         Windows -Code). It also asks for {mailbox} and its app password. The device shows up \
+         here in about 2 minutes; compare its fingerprint, then approve it.",
+        "Yeni cihazı qoşun:\n\
+         1. Cihazda: Windows: DeviceMesh quraşdırmasını işlədin; son səhifəsində \"Pair this \
+         device now\" işarəli qalsın və Finish-ə basın (sonra: {windows}). macOS, Linux: \
+         Terminal-da {unix} işlədin\n\
+         2. Kompüterdə QR kod görünəcək. Onu telefon kamerası ilə skan edin: Telegram açılacaq \
+         və burada 6 rəqəmli kod göstərəcək.\n\
+         3. Həmin kodu kompüterdə yazın. Cihaz dərhal qoşulacaq.\n\
+         macOS .pkg-ni açmasa (\"Not Opened\"): Done-a basın, sonra System Settings > Privacy & \
+         Security-də Open Anyway-ə basın.\n\n\
+         QR kodu olmayan köhnə agent? Onda bu qoşulma kodundan istifadə edin. Bir dəfə, 10 \
+         dəqiqə işləyir:\n\n{encoded}\n\n\
+         Kodu kopyala düyməsinə basın və qoşulma əmri soruşanda yapışdırın (bu buraxılışda \
+         --code, Windows-da -Code əlavə edin). O, həmçinin {mailbox} və onun tətbiq şifrəsini \
+         soruşacaq. Cihaz təxminən 2 dəqiqəyə burada görünəcək; barmaq izini müqayisə edin, \
+         sonra təsdiqləyin.",
+        "Подключите новое устройство:\n\
+         1. На устройстве: Windows: запустите установку DeviceMesh; на её последней странице \
+         оставьте отмеченным \"Pair this device now\" и нажмите Finish (позже: {windows}). macOS, \
+         Linux: в Терминале выполните {unix}\n\
+         2. На компьютере появится QR-код. Отсканируйте его камерой телефона: откроется \
+         Telegram и покажет здесь 6-значный код.\n\
+         3. Введите этот код на компьютере. Устройство подключится сразу.\n\
+         Если macOS не открывает .pkg (\"Not Opened\"): нажмите Done, затем в System Settings > \
+         Privacy & Security нажмите Open Anyway.\n\n\
+         Старый агент без QR-кода? Тогда используйте этот код подключения. Работает один раз, \
+         10 минут:\n\n{encoded}\n\n\
+         Нажмите Копировать код и вставьте его, когда команда подключения спросит (в этом \
+         выпуске добавьте --code, в Windows -Code). Также она спросит {mailbox} и пароль \
+         приложения. Примерно через 2 минуты устройство появится здесь; сравните отпечаток и \
+         одобрите его.",
+    )
 }

@@ -68,15 +68,36 @@ pub const UPDATE_WAIT_MS: u64 = 20 * 60 * 1000;
 
 /// The help text. `live`: the chat menu button opens the page (ADR 0035); otherwise the keyboard
 /// button under the message field does.
-pub fn help(live: bool, l: Lang) -> String {
+/// `join`: devices pair with a QR code (live mode with `api_url`); `/pair` shows how.
+pub fn help(live: bool, join: bool, l: Lang) -> String {
     let open = open_app(live, l);
+    let pair = if join {
+        ts!(
+            l,
+            "/pair: how to pair a new device: run devicemesh-pair on it, scan the QR code with \
+             your phone camera, type the code from this chat on the computer; also a code for \
+             older agents",
+            "/pair: yeni cihazı necə qoşmaq: onda devicemesh-pair işlədin, QR kodu telefon \
+             kamerası ilə skan edin, bu çatdakı kodu kompüterdə yazın; köhnə agentlər üçün kod da",
+            "/pair: как подключить новое устройство: запустите на нём devicemesh-pair, \
+             отсканируйте QR-код камерой телефона, введите код из этого чата на компьютере; \
+             также код для старых агентов",
+        )
+    } else {
+        ts!(
+            l,
+            "/pair: create a code that pairs one new device",
+            "/pair: bir yeni cihazı qoşmaq üçün kod yaradır",
+            "/pair: создать код для подключения одного нового устройства",
+        )
+    };
     t!(
         l,
         "DeviceMesh bot. Everything is in the app: {open}. If the page is down, send /menu: every \
          action is a button there.\n\
          Text commands also work:\n\
          /menu: buttons for every device and action, in this chat\n\
-         /pair: create a code that pairs one new device\n\
+         {pair}\n\
          /approve DEVICE-ID: approve a paired device after you compare the fingerprint\n\
          /devices: list the devices\n\
          /status NAME, /uptime NAME, /netdiag NAME, /publicip NAME: ask the device directly\n\
@@ -95,7 +116,7 @@ pub fn help(live: bool, l: Lang) -> String {
          əməliyyat orada düymədir.\n\
          Mətn əmrləri də işləyir:\n\
          /menu: hər cihaz və əməliyyat üçün düymələr, bu çatda\n\
-         /pair: bir yeni cihazı qoşmaq üçün kod yaradır\n\
+         {pair}\n\
          /approve DEVICE-ID: barmaq izini yoxladıqdan sonra qoşulan cihazı təsdiqləyir\n\
          /devices: cihazların siyahısı\n\
          /status AD, /uptime AD, /netdiag AD, /publicip AD: birbaşa cihazdan soruşur\n\
@@ -114,7 +135,7 @@ pub fn help(live: bool, l: Lang) -> String {
          /menu: там каждое действие — кнопка.\n\
          Текстовые команды тоже работают:\n\
          /menu: кнопки для каждого устройства и действия, в этом чате\n\
-         /pair: создать код для подключения одного нового устройства\n\
+         {pair}\n\
          /approve DEVICE-ID: одобрить подключённое устройство после сверки отпечатка\n\
          /devices: список устройств\n\
          /status ИМЯ, /uptime ИМЯ, /netdiag ИМЯ, /publicip ИМЯ: спросить устройство напрямую\n\

@@ -386,6 +386,12 @@ impl Bot {
             // The page speaks the chat's language.
             "lg": self.lang().code(),
         });
+        // QR pairing (join) in live mode: the page shows its steps with these commands.
+        if self.live_page.is_some()
+            && let Some(api_url) = &self.join_url
+        {
+            snap["jp"] = crate::join::snapshot_commands(api_url);
+        }
         // A newer bot release for the page's "Update the bot" button (ADR 0030).
         if let Some(v) = self.bot_update_offer() {
             snap["b"] = v.to_string().into();
