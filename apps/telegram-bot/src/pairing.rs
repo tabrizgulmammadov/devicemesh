@@ -302,9 +302,11 @@ fn code_pair_text(encoded: &str, mailbox: &str, l: Lang) -> String {
         l,
         "Pairing code for one new device. It works once, for 10 minutes:\n\n{encoded}\n\n\
          Tap Copy code. Then, on the new device:\n\
-         Windows: on the last page of the setup, keep \"Pair this device now\" ticked and \
-         click Finish.\n\
-         macOS, Linux: in Terminal, run sudo devicemesh-pair\n\
+         Windows: in PowerShell as administrator, run devicemesh-pair.ps1 -Code from the \
+         DeviceMesh folder in Program Files. With a setup before 1.1.7, keep \"Pair this device \
+         now\" ticked on its last page and click Finish.\n\
+         macOS, Linux: in Terminal, run sudo devicemesh-pair --code (before 1.1.7: sudo \
+         devicemesh-pair)\n\
          If macOS does not open the .pkg (\"Not Opened\"): press Done, then in System \
          Settings > Privacy & Security press Open Anyway.\n\n\
          Paste the code when it asks. It also asks for {mailbox} and its app password.\n\n\
@@ -312,9 +314,11 @@ fn code_pair_text(encoded: &str, mailbox: &str, l: Lang) -> String {
          on the device, then approve it.",
         "Bir yeni cihaz üçün qoşulma kodu. Bir dəfə, 10 dəqiqə işləyir:\n\n{encoded}\n\n\
          Kodu kopyala düyməsinə basın. Sonra yeni cihazda:\n\
-         Windows: quraşdırmanın son səhifəsində \"Pair this device now\" işarəli qalsın və \
-         Finish-ə basın.\n\
-         macOS, Linux: Terminal-da sudo devicemesh-pair işlədin\n\
+         Windows: PowerShell-i administrator kimi açın və Program Files-dakı DeviceMesh \
+         qovluğundan devicemesh-pair.ps1 -Code işlədin. 1.1.7-dən əvvəlki quraşdırıcıda son \
+         səhifədə \"Pair this device now\" işarəli qalsın və Finish-ə basın.\n\
+         macOS, Linux: Terminal-da sudo devicemesh-pair --code işlədin (1.1.7-dən əvvəl: sudo \
+         devicemesh-pair)\n\
          macOS .pkg-ni açmasa (\"Not Opened\"): Done-a basın, sonra System Settings > \
          Privacy & Security-də Open Anyway-ə basın.\n\n\
          Soruşanda kodu yapışdırın. O, həmçinin {mailbox} və onun tətbiq şifrəsini soruşacaq.\n\n\
@@ -322,9 +326,11 @@ fn code_pair_text(encoded: &str, mailbox: &str, l: Lang) -> String {
          edin, sonra təsdiqləyin.",
         "Код подключения одного нового устройства. Работает один раз, 10 минут:\n\n{encoded}\n\n\
          Нажмите Копировать код. Затем на новом устройстве:\n\
-         Windows: на последней странице установки оставьте отмеченным \"Pair this device now\" \
-         и нажмите Finish.\n\
-         macOS, Linux: в Терминале выполните sudo devicemesh-pair\n\
+         Windows: в PowerShell от имени администратора выполните devicemesh-pair.ps1 -Code из \
+         папки DeviceMesh в Program Files. В установщике до 1.1.7 оставьте отмеченным \"Pair \
+         this device now\" на последней странице и нажмите Finish.\n\
+         macOS, Linux: в Терминале выполните sudo devicemesh-pair --code (до 1.1.7: sudo \
+         devicemesh-pair)\n\
          Если macOS не открывает .pkg (\"Not Opened\"): нажмите Done, затем в System \
          Settings > Privacy & Security нажмите Open Anyway.\n\n\
          Вставьте код, когда он спросит. Также он спросит {mailbox} и пароль приложения.\n\n\
