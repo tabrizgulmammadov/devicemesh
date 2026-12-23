@@ -70,7 +70,9 @@ impl Bot {
              Tap Copy code. Then, on the new device:\n\
              Windows: on the last page of the setup, keep \"Pair this device now\" ticked and \
              click Finish.\n\
-             macOS, Linux: in Terminal, run sudo devicemesh-pair\n\n\
+             macOS, Linux: in Terminal, run sudo devicemesh-pair\n\
+             If macOS does not open the .pkg (\"Not Opened\"): press Done, then in System \
+             Settings > Privacy & Security press Open Anyway.\n\n\
              Paste the code when it asks. It also asks for {mailbox} and its app password.\n\n\
              The device shows up here in about 2 minutes. Compare its fingerprint with the one \
              on the device, then approve it.",
@@ -78,7 +80,9 @@ impl Bot {
              Kodu kopyala düyməsinə basın. Sonra yeni cihazda:\n\
              Windows: quraşdırmanın son səhifəsində \"Pair this device now\" işarəli qalsın və \
              Finish-ə basın.\n\
-             macOS, Linux: Terminal-da sudo devicemesh-pair işlədin\n\n\
+             macOS, Linux: Terminal-da sudo devicemesh-pair işlədin\n\
+             macOS .pkg-ni açmasa (\"Not Opened\"): Done-a basın, sonra System Settings > \
+             Privacy & Security-də Open Anyway-ə basın.\n\n\
              Soruşanda kodu yapışdırın. O, həmçinin {mailbox} və onun tətbiq şifrəsini soruşacaq.\n\n\
              Cihaz təxminən 2 dəqiqəyə burada görünəcək. Barmaq izini cihazdakı ilə müqayisə \
              edin, sonra təsdiqləyin.",
@@ -86,7 +90,9 @@ impl Bot {
              Нажмите Копировать код. Затем на новом устройстве:\n\
              Windows: на последней странице установки оставьте отмеченным \"Pair this device now\" \
              и нажмите Finish.\n\
-             macOS, Linux: в Терминале выполните sudo devicemesh-pair\n\n\
+             macOS, Linux: в Терминале выполните sudo devicemesh-pair\n\
+             Если macOS не открывает .pkg (\"Not Opened\"): нажмите Done, затем в System \
+             Settings > Privacy & Security нажмите Open Anyway.\n\n\
              Вставьте код, когда он спросит. Также он спросит {mailbox} и пароль приложения.\n\n\
              Примерно через 2 минуты устройство появится здесь. Сравните его отпечаток с тем, \
              что на устройстве, и одобрите его.",

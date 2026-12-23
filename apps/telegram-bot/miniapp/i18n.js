@@ -279,9 +279,36 @@ const S = {
     "Чтобы подключить позже или заново, откройте PowerShell от имени администратора и выполните:",
   ],
   macStep1: [
-    "Download the .pkg (arm64 for Apple silicon, x86_64 for Intel) and open it. If macOS blocks it, click Open Anyway in System Settings > Privacy & Security.",
-    ".pkg faylını yükləyin (Apple silicon üçün arm64, Intel üçün x86_64) və açın. macOS bloklasa, System Settings > Privacy & Security-də Open Anyway-ə basın.",
-    "Скачайте .pkg (arm64 для Apple silicon, x86_64 для Intel) и откройте. Если macOS блокирует, нажмите Open Anyway в System Settings > Privacy & Security.",
+    "Download the .pkg (arm64 for Apple silicon, x86_64 for Intel) and open it.",
+    ".pkg faylını yükləyin (Apple silicon üçün arm64, Intel üçün x86_64) və açın.",
+    "Скачайте .pkg (arm64 для Apple silicon, x86_64 для Intel) и откройте его.",
+  ],
+  // macOS Sequoia and later: Gatekeeper has no Control-click override, only Open Anyway.
+  macBlocked: [
+    "If macOS says the .pkg was “Not Opened”",
+    "macOS .pkg faylını açmasa (“Not Opened”)",
+    "Если macOS не открывает .pkg (“Not Opened”)",
+  ],
+  macBlockedWhy: [
+    "The package is not notarized by Apple, so macOS asks you to allow it once:",
+    "Paket Apple tərəfindən notarizasiya olunmayıb, ona görə macOS bir dəfə icazə istəyir:",
+    "Пакет не нотаризован Apple, поэтому macOS один раз просит разрешение:",
+  ],
+  macBlocked1: ["Press Done, not Move to Trash.", "Done-a basın, Move to Trash-a yox.", "Нажмите Done, а не Move to Trash."],
+  macBlocked2: [
+    "Open System Settings > Privacy & Security and scroll down to Security.",
+    "System Settings > Privacy & Security bölməsini açın və Security hissəsinə qədər aşağı sürüşdürün.",
+    "Откройте System Settings > Privacy & Security и прокрутите вниз до Security.",
+  ],
+  macBlocked3: [
+    "Next to the file name, press Open Anyway and enter your Mac password.",
+    "Fayl adının yanında Open Anyway-ə basın və Mac şifrənizi yazın.",
+    "Рядом с именем файла нажмите Open Anyway и введите пароль Mac.",
+  ],
+  macBlocked4: [
+    "In the window that opens, press Open Anyway again. The installer starts.",
+    "Açılan pəncərədə yenə Open Anyway-ə basın. Quraşdırıcı başlayır.",
+    "В открывшемся окне снова нажмите Open Anyway. Запустится установщик.",
   ],
   macStep2: ["Tap Get a pairing code below, then run this in Terminal:", "Aşağıdakı Qoşulma kodu al düyməsinə basın, sonra Terminal-da bunu işlədin:", "Нажмите Получить код подключения ниже и выполните в Терминале:"],
   macScreen: [
