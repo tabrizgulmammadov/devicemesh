@@ -5,6 +5,7 @@ pub mod desktop_hub;
 pub mod desktop_pipe;
 pub mod desktop_win;
 pub mod display;
+pub mod join;
 pub mod mail;
 pub mod net;
 pub mod node;
@@ -224,6 +225,10 @@ impl Paths {
     }
     pub fn ops(&self) -> PathBuf {
         self.dir.join("ops.jsonl")
+    }
+    /// The key and device ID of a QR pairing that is not done yet.
+    pub fn join_key(&self) -> PathBuf {
+        self.dir.join("join-key")
     }
 }
 
