@@ -11,16 +11,19 @@ const at = (v) => Boolean(tg && tg.isVersionAtLeast && tg.isVersionAtLeast(v));
 // Telegram: initData "is empty if the Mini App was launched from a keyboard button".
 // sendData works only for that launch, so any other launch (menu, profile, link) cannot act.
 const canSend = inTelegram && tg.initData === "" && typeof tg.sendData === "function";
+// The page's query. BotFather can store a pasted Main Mini App address with "&" as "&amp;",
+// which would hide k= behind a key named "amp;k"; the same address then works either way.
+const QUERY = new URLSearchParams(location.search.replace(/&amp;/g, "&"));
 // The live endpoint: only a Tailscale Funnel address, the same form the bot accepts.
 const FUNNEL = /^https:\/\/[a-z0-9-]{1,63}\.[a-z0-9-]{1,63}\.ts\.net(:(443|8443|10000))?$/;
 const API = (() => {
-  const api = new URLSearchParams(location.search).get("api");
+  const api = QUERY.get("api");
   return api && FUNNEL.test(api) ? api : null;
 })();
 // ADR 0035: the page key from the address that the bot gave its menu button. The bot serves
 // this page itself in live mode and answers only requests that carry the key.
 const PAGE_KEY = (() => {
-  const k = new URLSearchParams(location.search).get("k");
+  const k = QUERY.get("k");
   return k && /^[0-9a-f]{64}$/.test(k) ? k : "";
 })();
 // Live works only in the page that the bot serves (it has the key) with initData: the menu button.
@@ -1142,7 +1145,9 @@ check("live link", live ? API : API && !PAGE_KEY ? "set, but not the bot's own p
 check("snapshot", snap ? `${snap.d.length} devices, ${read.raw.length} chars` : `missing: ${read.error}`);
 check("page URL length", String(location.href.length));
 // BotFather's Main Mini App must be this address, so that a device's QR opens it (README).
-check("Main Mini App URL", live ? location.origin + location.pathname + location.search : "-");
+check("Main Mini App URL", live ? `${location.origin}${location.pathname}?api=${API}&k=${PAGE_KEY}` : "-");
+// The names only: a value can be the page key.
+check("query keys", [...new URLSearchParams(location.search).keys()].join(", ") || "-");
 check("WebApp version", tg ? tg.version : "no Telegram bridge");
 check("platform", tg ? tg.platform : "-");
 check("initData length", tg ? String(tg.initData.length) : "-");
