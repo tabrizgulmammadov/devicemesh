@@ -215,9 +215,7 @@ function renderViewers() {
 
 function removeViewer(f) {
   const text = t("viewerRemoveAsk", { fp: f });
-  const go = () => send("viewerrevoke", undefined, undefined, { fp: f });
-  if (at("6.2")) tg.showConfirm(text, (ok) => ok && go());
-  else if (window.confirm(text)) go();
+  confirmThen(text, () => send("viewerrevoke", undefined, undefined, { fp: f }));
 }
 
 function render() {
@@ -830,7 +828,7 @@ function send(op, dev, ver, extra) {
   tg.sendData(action(op, dev, ver, extra));
 }
 
-// Cancel sends nothing. showConfirm needs Bot API 6.2; older clients get the browser dialog.
+// showConfirm needs Bot API 6.2; older clients get the browser dialog (confirmThen).
 // `desktopcontrol` is the warning for a desktop action in control mode.
 // The bot's name for some page actions: delete goes as "revoke", which every bot release knows.
 const WIRE = { desktopcontrol: "desktop", delete: "revoke" };
@@ -844,12 +842,24 @@ function act(op, d, extra) {
   const warn = WARN[op];
   if (!warn) return go();
   if (op !== "approve") haptic("warning");
-  const text = warn(d);
+  confirmThen(warn(d), go);
+}
+
+// Telegram's confirm takes at most 256 characters and throws past that, which left the page
+// doing nothing after the warning buzz. The texts fit (tests/miniapp_text.rs); a longer one is
+// cut, and a client that still refuses gets the browser dialog. Cancel sends nothing.
+const CONFIRM_MAX = 256;
+function confirmThen(text, go) {
   if (at("6.2")) {
-    tg.showConfirm(text, (ok) => ok && go());
-  } else if (window.confirm(text)) {
-    go();
+    const short = text.length > CONFIRM_MAX ? text.slice(0, CONFIRM_MAX - 1) + "\u2026" : text;
+    try {
+      tg.showConfirm(short, (ok) => ok && go());
+      return;
+    } catch (_) {
+      // The browser dialog below.
+    }
   }
+  if (window.confirm(text)) go();
 }
 
 // Telegram's own bottom buttons (Bot API 7.10) where the page can act; the in-page bar elsewhere.
@@ -1019,9 +1029,7 @@ $("botupdate-go").addEventListener("click", () => {
   const v = snap && typeof snap.b === "string" ? snap.b : null;
   if (!v) return;
   const text = t("botUpdateAsk", { v });
-  const go = () => send("updatebot", undefined, v);
-  if (at("6.2")) tg.showConfirm(text, (ok) => ok && go());
-  else if (window.confirm(text)) go();
+  confirmThen(text, () => send("updatebot", undefined, v));
 });
 $("scrim").addEventListener("click", () => closeGuide() || closeSheet());
 $("sheet-close").addEventListener("click", closeSheet);

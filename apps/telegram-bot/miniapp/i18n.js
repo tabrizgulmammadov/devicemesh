@@ -151,9 +151,9 @@ const S = {
     "Отклонить {name}? Оно будет удалено из бота, и его придётся подключить заново.",
   ],
   warnDelete: [
-    "Delete {name} from the bot? No commands reach it, and its events are rejected.\n\nIf it is online, the computer also forgets this pairing: to use it again, here or with another Telegram account, run devicemesh-pair on it. If it is offline, it keeps its pairing: run devicemesh-pair --reset on it (Windows: devicemesh-pair.ps1 -Reset). The chat shows the full command.",
-    "{name} botdan silinsin? Ona əmr getməyəcək, hadisələri rədd ediləcək.\n\nKompüter şəbəkədədirsə, bu qoşulmanı o da unudacaq: yenidən istifadə üçün (burada və ya başqa Telegram hesabı ilə) orada devicemesh-pair işlədin. Şəbəkədə deyilsə, qoşulma onda qalır: orada devicemesh-pair --reset işlədin (Windows-da: devicemesh-pair.ps1 -Reset). Tam əmr çatda görünəcək.",
-    "Удалить {name} из бота? Команды до него не дойдут, а его события будут отклоняться.\n\nЕсли компьютер в сети, он тоже забудет это подключение: чтобы снова пользоваться им, здесь или с другим аккаунтом Telegram, выполните на нём devicemesh-pair. Если он не в сети, подключение у него останется: выполните на нём devicemesh-pair --reset (Windows: devicemesh-pair.ps1 -Reset). Полная команда будет в чате.",
+    "Delete {name} from the bot? If it is online, it forgets this pairing too; to pair again, run devicemesh-pair on it. If offline, run devicemesh-pair --reset on it. The chat shows the full command.",
+    "{name} botdan silinsin? Şəbəkədədirsə, bu qoşulmanı o da unudacaq: yenidən qoşmaq üçün orada devicemesh-pair işlədin. Şəbəkədə deyilsə, orada devicemesh-pair --reset işlədin. Tam əmr çatda olacaq.",
+    "Удалить {name} из бота? Если он в сети, то тоже забудет подключение; для нового подключения выполните на нём devicemesh-pair. Если не в сети: devicemesh-pair --reset. Полная команда будет в чате.",
   ],
   warnRestart: ["Restart {name} now? Open apps on it close without saving.", "{name} indi yenidən başladılsın? Açıq proqramlar yadda saxlanmadan bağlanacaq.", "Перезагрузить {name} сейчас? Открытые программы закроются без сохранения."],
   warnShutdown: [
