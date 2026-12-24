@@ -307,6 +307,7 @@ pub(crate) fn op_name(op: Op) -> &'static str {
         Op::DesktopGrant(_) => "desktop",
         Op::DesktopStop => "desktop stop",
         Op::SetRelay(_) => "setrelay",
+        Op::Unpair => "delete",
     }
 }
 
@@ -326,6 +327,7 @@ pub(crate) fn op_label(op: Op, l: Lang) -> &'static str {
             Op::DesktopGrant(_) => "uzaq masaüstü",
             Op::DesktopStop => "sessiyanın bitməsi",
             Op::SetRelay(_) => "relay",
+            Op::Unpair => "silinmə",
         },
         Lang::Ru => match op {
             Op::Status => "состояние",
@@ -339,6 +341,7 @@ pub(crate) fn op_label(op: Op, l: Lang) -> &'static str {
             Op::DesktopGrant(_) => "удалённый рабочий стол",
             Op::DesktopStop => "завершение сеанса",
             Op::SetRelay(_) => "relay",
+            Op::Unpair => "удаление",
         },
     }
 }

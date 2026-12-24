@@ -898,7 +898,7 @@ impl Agent {
                 },
             },
             // Answered above; never runs here.
-            Op::Restart | Op::Shutdown | Op::RotateKey => OpState::Failed {
+            Op::Restart | Op::Shutdown | Op::RotateKey | Op::Unpair => OpState::Failed {
                 reason: "operation outside its own path".into(),
             },
         };
