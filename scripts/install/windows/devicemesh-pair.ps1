@@ -8,6 +8,7 @@
 # app password and -Mail if not given; -Smtp is asked only for a mailbox that is not Gmail. -Mail or -Smtp
 # also choose -Code.
 # If the device is already paired, it only starts the service.
+# A device deleted in the bot while it was online forgot its pairing then, and pairs again without -Reset.
 # -Reset pairs a paired device again, for example with another bot: the old identity moves to agent.old-<time>.
 # -Pause waits for Enter at the end; the setup .exe opens this script in its own window.
 param(
@@ -146,8 +147,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "sc.exe config failed ($LASTEXITCODE)." }
     if (-not $wasRunning) {
         Start-Service -Name $Name
-    } elseif ($joined) {
-        # The service reads the identity at start.
+    } elseif ($pairedNow) {
+        # The service reads the identity at start; without one it only waits.
         Restart-Service -Name $Name -Force
     }
     Start-Sleep -Seconds 5
@@ -158,7 +159,7 @@ try {
 
     if ($joined) {
         # QR pairing sends no mail: the bot paired the device already.
-    } elseif ($wasRunning) {
+    } elseif ($wasRunning -and -not $pairedNow) {
         Write-Host "[3/3] $Name was already running; no new mail. Approve the device in Telegram if it is new."
     } else {
         # The service sends the queued mail at start: for a new device, the signed pairing request.
