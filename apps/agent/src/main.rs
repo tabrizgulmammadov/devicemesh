@@ -1,7 +1,9 @@
 use devicemesh_agent::mail::{app_password, default_smtp, flush, send_loop, smtp_transport};
 use devicemesh_agent::net::{ADDR_QUIET, bind, settle};
 use devicemesh_agent::node::{Agent, serve_keys};
-use devicemesh_agent::{PairInput, Paths, default_dir, join, load, now_ms, pair};
+use devicemesh_agent::{
+    NOT_PAIRED, PairInput, Paths, default_dir, forget, join, load, load_if_paired, now_ms, pair,
+};
 use devicemesh_protocol::fingerprint;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -27,12 +29,26 @@ DEVICEMESH_MAIL_PASSWORD.
 Without CODE, pair reads the code from DEVICEMESH_PAIR_CODE, which keeps it out of the process list.
 Without --smtp, a Gmail address uses smtp.gmail.com:465; other providers need --smtp.";
 
+/// Why [`run_agent`] returned.
+#[derive(PartialEq, Eq)]
+enum Ended {
+    /// `stop` ended: a service stop or Ctrl+C.
+    Stopped,
+    /// No identity at start: the caller waits for a stop.
+    NotPaired,
+    /// The controller sent `unpair` and the answer went out. The caller drops the runtime, so
+    /// nothing of the old pairing runs on, deletes the pairing files, then waits for a stop.
+    Unpaired,
+}
+
 /// The agent: listen for the controller and report the endpoint addresses by email, until `stop` ends.
 async fn run_agent(
     paths: Paths,
     stop: impl std::future::Future<Output = ()>,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let (secret, config) = load(&paths)?;
+) -> Result<Ended, Box<dyn std::error::Error>> {
+    let Some((secret, config)) = load_if_paired(&paths)? else {
+        return Ok(Ended::NotPaired);
+    };
     let agent = Arc::new(Agent::open(&paths, &secret, &config)?);
     let endpoint = bind(&agent.key()?, config.listen_port, config.relay_url.as_ref()).await?;
     devicemesh_store::log_line!("Listening on {:?}", endpoint.bound_sockets());
@@ -51,26 +67,70 @@ async fn run_agent(
         w.notify_one();
     };
     // An unsent event stays in the outbox for the next try, start or `send`.
-    match smtp_transport(
+    let mail = match smtp_transport(
         &config.smtp_server,
         &config.mail_address,
         &secret.mail_password,
     ) {
-        Ok(transport) => {
-            tokio::spawn(send_loop(
-                Arc::new(paths),
-                Arc::new(config),
-                transport,
-                wake,
-            ));
+        Ok(transport) => Some(tokio::spawn(send_loop(
+            Arc::new(paths),
+            Arc::new(config),
+            transport,
+            wake,
+        ))),
+        Err(e) => {
+            devicemesh_store::log_line!("Mail not sent: {e}");
+            None
         }
-        Err(e) => devicemesh_store::log_line!("Mail not sent: {e}"),
-    }
+    };
     tokio::select! {
         served = serve_keys(agent.clone(), endpoint, bound) => served?,
         () = stop => {}
     }
+    if agent.unpaired() {
+        // The owner deleted this device in the bot; the endpoint is closed. The mail loop stops
+        // now, so it queues nothing more. The key and the mail password are zeroed in memory when
+        // their values drop at the end of this function.
+        if let Some(mail) = mail {
+            mail.abort();
+        }
+        return Ok(Ended::Unpaired);
+    }
     agent.stopped()?;
+    Ok(Ended::Stopped)
+}
+
+/// Run the agent on its own runtime until `stop` ends. Without a pairing, say so once and wait for
+/// `idle` (a stop), so the service manager does not start it again and again. The runtime of a
+/// pairing that ended goes first, with every task it started.
+fn run_until_stopped<S, I>(
+    paths: Paths,
+    stop: S,
+    idle: impl FnOnce() -> I,
+) -> Result<(), Box<dyn std::error::Error>>
+where
+    S: std::future::Future<Output = ()>,
+    I: std::future::Future<Output = ()>,
+{
+    let dir = paths.dir.clone();
+    let rt = runtime()?;
+    let ended = rt.block_on(run_agent(paths, stop));
+    // A mail send still in progress must not hold the stop past the service manager's wait.
+    // Every task of the old pairing ends here, and with them the files it held open.
+    rt.shutdown_timeout(std::time::Duration::from_secs(5));
+    let ended = ended?;
+    if ended == Ended::Unpaired {
+        let deleted = forget(&Paths::new(dir))?;
+        devicemesh_store::log_line!(
+            "The owner deleted this device in the bot: {} pairing files deleted.",
+            deleted.len()
+        );
+    }
+    if ended != Ended::Stopped {
+        devicemesh_store::log_line!("{NOT_PAIRED}");
+        // The pair scripts restart the service after a pairing, so it starts paired then.
+        runtime()?.block_on(idle());
+    }
     Ok(())
 }
 
@@ -146,12 +206,11 @@ fn run_service(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
                     {
                         devicemesh_store::log_line!("service log not opened: {e}");
                     }
-                    let result = runtime().map_err(Into::into).and_then(|rt| {
-                        let r = rt.block_on(run_agent(Paths::new(dir), stop.notified()));
-                        // A mail send still in progress must not hold the stop past the SCM wait.
-                        rt.shutdown_timeout(std::time::Duration::from_secs(5));
-                        r
-                    });
+                    let idle = stop.clone();
+                    let result =
+                        run_until_stopped(Paths::new(dir), stop.notified(), move || async move {
+                            idle.notified().await
+                        });
                     if let Err(e) = result {
                         devicemesh_store::log_line!("{e}");
                         // The SCM records an unexpected exit and applies the failure actions.
@@ -244,7 +303,7 @@ fn run(mut args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             if let Err(e) = devicemesh_store::log::to_file_from_env() {
                 devicemesh_store::log_line!("log file not opened: {e}");
             }
-            runtime()?.block_on(run_agent(paths, stop_signal()))
+            run_until_stopped(paths, stop_signal(), stop_signal)
         }
         #[cfg(windows)]
         Some("service") => run_service(&paths),

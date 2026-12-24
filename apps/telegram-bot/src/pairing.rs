@@ -6,9 +6,20 @@ use crate::text::shown;
 use crate::{Bot, BotError, Keys, PAIRING_TTL_MS, Record, mac_screen_note};
 use devicemesh_protocol::Error as ProtocolError;
 use devicemesh_protocol::{
-    DeviceId, Envelope, PairRequest, PairingCode, PairingId, VerifyingKey, fingerprint,
-    key_from_text, random_bytes,
+    CommandId, DeviceId, Envelope, Op, OpResult, OpState, PairRequest, PairingCode, PairingId,
+    VerifyingKey, fingerprint, key_from_text, random_bytes,
 };
+
+/// What the computer did with its own pairing before its delete.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Forgot {
+    /// A pending device: not asked.
+    NotAsked,
+    /// The agent answered `unpair`: it deleted its pairing.
+    Yes,
+    /// No answer, a refusal, or an older agent: the computer still holds its pairing.
+    No,
+}
 
 /// The reply when an approve finds no pending device with that Device ID.
 pub(crate) fn no_pending(l: Lang) -> &'static str {
@@ -244,9 +255,15 @@ impl Bot {
 
     /// `/delete` (and `/revoke`, its older name), two steps: a name gives the full Device ID to
     /// send; the full Device ID deletes.
-    pub(crate) fn delete_command(&mut self, arg: &str, now_ms: u64) -> Result<String, BotError> {
+    pub(crate) fn delete_command(
+        &mut self,
+        update_id: i64,
+        chat_id: i64,
+        arg: &str,
+        now_ms: u64,
+    ) -> Result<String, BotError> {
         if let Some(id) = self.find(arg, |_| true)
-            && let Some(reply) = self.delete(id, now_ms)?
+            && let Some(reply) = self.delete(update_id, chat_id, id, now_ms)?
         {
             return Ok(reply);
         }
@@ -263,9 +280,12 @@ impl Bot {
         }
         let mut text = String::from(ts!(
             l,
-            "To delete, send the full Device ID:",
-            "Silmək üçün tam Device ID göndərin:",
-            "Чтобы удалить, отправьте полный Device ID:",
+            "To delete, send the full Device ID. A computer that is online also forgets this \
+             pairing, so it pairs again with a plain devicemesh-pair:",
+            "Silmək üçün tam Device ID göndərin. Şəbəkədə olan kompüter bu qoşulmanı da unudur \
+             və sadə devicemesh-pair ilə yenidən qoşulur:",
+            "Чтобы удалить, отправьте полный Device ID. Компьютер в сети тоже забудет это \
+             подключение, и его можно будет снова подключить обычным devicemesh-pair:",
         ));
         for id in found {
             text.push_str(&format!("\n/delete {id}   {}", self.name(id)));
@@ -273,14 +293,94 @@ impl Bot {
         Ok(text)
     }
 
+    /// Delete a device after the owner confirmed. An approved device is first asked to forget its
+    /// pairing (`unpair`, journaled like every command): the record goes when that dial ends, in
+    /// every outcome ([`Bot::unpaired`]). A pending one goes at once. Returns the reply; `None`:
+    /// the device is not known, nothing changed.
+    pub(crate) fn delete(
+        &mut self,
+        update_id: i64,
+        chat_id: i64,
+        id: DeviceId,
+        now_ms: u64,
+    ) -> Result<Option<String>, BotError> {
+        match self.auth(id) {
+            None => Ok(None),
+            Some(AuthState::Pending) => self.delete_now(id, Forgot::NotAsked, now_ms).map(Some),
+            Some(AuthState::Authorized) => {
+                let l = self.lang();
+                let name = self.name(id);
+                if self.unpairing.values().any(|d| *d == id) {
+                    return Ok(Some(t!(
+                        l,
+                        "Already deleting {name}: waiting for the computer to answer (up to 30 seconds).",
+                        "{name} artıq silinir: kompüterin cavabı gözlənilir (30 saniyəyədək).",
+                        "{name} уже удаляется: жду ответа компьютера (до 30 секунд).",
+                    )));
+                }
+                self.queue_dial(update_id, chat_id, Op::Unpair, id, now_ms, false)?;
+                if let Some(d) = self.dials.last() {
+                    self.unpairing.insert(d.command_id, id);
+                }
+                Ok(Some(t!(
+                    l,
+                    "Deleting {name}. First the computer is asked to forget this pairing; the \
+                     result comes in a moment (up to 30 seconds).",
+                    "{name} silinir. Əvvəlcə kompüterdən bu qoşulmanı unutması istənilir; nəticə \
+                     bir azdan gələcək (30 saniyəyədək).",
+                    "Удаляю {name}. Сначала компьютер просят забыть это подключение; результат \
+                     придёт через несколько секунд (до 30 секунд).",
+                )))
+            }
+        }
+    }
+
+    /// The `unpair` dial of a delete ended, or the bot stopped during it (`answer` None): delete the
+    /// device now. The journal gets the delete before the command's `CommandDone`, so a stop
+    /// between the two still deletes it at the next start. Returns the reply.
+    pub(crate) fn unpaired(
+        &mut self,
+        command_id: CommandId,
+        device: DeviceId,
+        answer: Option<Result<OpResult, String>>,
+        now_ms: u64,
+    ) -> Result<String, BotError> {
+        self.unpairing.remove(&command_id);
+        let forgot = match &answer {
+            Some(Ok(r))
+                if r.op == Op::Unpair
+                    && r.device_id == device
+                    && matches!(r.state, OpState::Completed { .. }) =>
+            {
+                Forgot::Yes
+            }
+            _ => Forgot::No,
+        };
+        let text = if self.knows(device) {
+            self.delete_now(device, forgot, now_ms)?
+        } else {
+            String::new()
+        };
+        self.journal.append(&Record::CommandDone {
+            command_id,
+            result: answer
+                .unwrap_or_else(|| Err("the bot stopped during the dial".into()))
+                .map(Box::new),
+            at: now_ms,
+        })?;
+        Ok(text)
+    }
+
     /// Delete a device (or reject a pending one): the journal holds the decision first, then the
     /// device and everything the bot keeps for it go (ADR 0008). Its events then come from an
     /// unknown key, and the same device may pair again with a new code or QR join, here or with
-    /// another account. `None`: the device is not known, nothing changed.
-    pub(crate) fn delete(&mut self, id: DeviceId, now_ms: u64) -> Result<Option<String>, BotError> {
-        if self.auth(id).is_none() {
-            return Ok(None);
-        }
+    /// another account. `forgot` says what the computer did with its own pairing.
+    fn delete_now(
+        &mut self,
+        id: DeviceId,
+        forgot: Forgot,
+        now_ms: u64,
+    ) -> Result<String, BotError> {
         let name = self.name(id);
         self.journal.append(&Record::DeviceDeleted {
             device_id: id,
@@ -290,38 +390,73 @@ impl Bot {
         self.forget(id);
         self.state.save(&self.paths)?;
         let l = self.lang();
+        if forgot == Forgot::Yes {
+            let (windows, unix) = self.pair_again_commands();
+            return Ok(t!(
+                l,
+                "Deleted {name}. The computer forgot this pairing too. To pair it again, here or \
+                 with another Telegram account, run on it: {unix}\n\
+                 Windows, in PowerShell as administrator: {windows}",
+                "{name} silindi. Kompüter də bu qoşulmanı unutdu. Onu yenidən qoşmaq üçün (burada \
+                 və ya başqa Telegram hesabı ilə) kompüterdə bunu işlədin: {unix}\n\
+                 Windows-da PowerShell-i administrator kimi açın və bunu işlədin: {windows}",
+                "{name} удалено. Компьютер тоже забыл это подключение. Чтобы снова подключить его, \
+                 здесь или с другим аккаунтом Telegram, выполните на нём: {unix}\n\
+                 Windows, в PowerShell от имени администратора: {windows}",
+            ));
+        }
+        let held = if forgot == Forgot::No {
+            ts!(
+                l,
+                " The computer did not confirm that it forgot this pairing (it may be offline or \
+                 run an older agent), so it still holds it.",
+                " Kompüter bu qoşulmanı unutduğunu təsdiqləmədi (şəbəkədə olmaya və ya köhnə \
+                 agent işlədə bilər), ona görə qoşulma onda hələ qalır.",
+                " Компьютер не подтвердил, что забыл это подключение (возможно, он не в сети или \
+                 там старый агент), поэтому оно у него ещё осталось.",
+            )
+        } else {
+            ""
+        };
         let (windows, unix) = self.reset_commands();
-        Ok(Some(t!(
+        Ok(t!(
             l,
-            "Deleted {name} from the bot. It can no longer be controlled from here. To pair this \
-             computer again, here or with another Telegram account, run on it: {unix}\n\
+            "Deleted {name} from the bot. It can no longer be controlled from here.{held} To pair \
+             this computer again, here or with another Telegram account, run on it: {unix}\n\
              Windows, in PowerShell as administrator: {windows}\n\
              If the device is lost, also change the mailbox app password.",
-            "{name} botdan silindi. Artıq buradan idarə edilə bilməz. Bu kompüteri yenidən \
+            "{name} botdan silindi. Artıq buradan idarə edilə bilməz.{held} Bu kompüteri yenidən \
              qoşmaq üçün (burada və ya başqa Telegram hesabı ilə) kompüterdə bunu işlədin: {unix}\n\
              Windows-da PowerShell-i administrator kimi açın və bunu işlədin: {windows}\n\
              Cihaz itibsə, poçt qutusunun tətbiq şifrəsini də dəyişin.",
-            "{name} удалено из бота. Управлять им отсюда больше нельзя. Чтобы снова подключить \
+            "{name} удалено из бота. Управлять им отсюда больше нельзя.{held} Чтобы снова подключить \
              этот компьютер, здесь или с другим аккаунтом Telegram, выполните на нём: {unix}\n\
              Windows, в PowerShell от имени администратора: {windows}\n\
              Если устройство потеряно, смените также пароль приложения почтового ящика.",
-        )))
+        ))
+    }
+
+    /// The pair commands for a computer without a pairing, the way this bot pairs: with QR pairing
+    /// in live mode, else with a code.
+    fn pair_again_commands(&self) -> (String, String) {
+        match self.join_url.as_deref() {
+            Some(api_url) => {
+                let c = crate::join::pair_commands(api_url);
+                (c.windows, c.unix)
+            }
+            None => (
+                r#"powershell -ExecutionPolicy Bypass -File "C:\Program Files\DeviceMesh\devicemesh-pair.ps1" -Code"#
+                    .into(),
+                "sudo devicemesh-pair --code".into(),
+            ),
+        }
     }
 
     /// The pair commands that give a paired computer a new identity and pair it again
     /// (`--reset`), the way this bot pairs: with QR pairing in live mode, else with a code.
     fn reset_commands(&self) -> (String, String) {
-        match self.join_url.as_deref() {
-            Some(api_url) => {
-                let c = crate::join::pair_commands(api_url);
-                (format!("{} -Reset", c.windows), format!("{} --reset", c.unix))
-            }
-            None => (
-                r#"powershell -ExecutionPolicy Bypass -File "C:\Program Files\DeviceMesh\devicemesh-pair.ps1" -Code -Reset"#
-                    .into(),
-                "sudo devicemesh-pair --code --reset".into(),
-            ),
-        }
+        let (windows, unix) = self.pair_again_commands();
+        (format!("{windows} -Reset"), format!("{unix} --reset"))
     }
 }
 

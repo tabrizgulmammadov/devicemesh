@@ -148,6 +148,9 @@ pub enum Op {
     /// Set (`Some`) or clear (`None`) the device's relay URL (ADR 0032). An older agent fails to
     /// parse it and closes the connection.
     SetRelay(Option<crate::RelayText>),
+    /// Forget this pairing: the agent deletes its identity and stops serving. An older agent fails
+    /// to parse it and closes the connection.
+    Unpair,
 }
 
 impl Op {

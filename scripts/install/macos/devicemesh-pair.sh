@@ -10,6 +10,7 @@
 # mailbox. --mail or --smtp also choose --code.
 # Asks how remote desktop should work (or takes --remote-desktop), also when run again on a paired device.
 # If the device is already paired, it only (re)starts the daemon; the arguments are not needed.
+# A device deleted in the bot while it was online forgot its pairing then, and pairs again without --reset.
 # --reset pairs a paired device again, for example with another bot: the old identity moves to <data>.old-<time>.
 set -eu
 

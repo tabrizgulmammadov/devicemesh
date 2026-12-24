@@ -772,3 +772,30 @@ fn set_relay_round_trips_and_refuses_http() {
     let http = json.replace("https://", "http://");
     assert!(serde_json::from_str::<Op>(&http).is_err());
 }
+
+/// `unpair` is a plain word on the wire, the old ops keep theirs, and a list of ops without it
+/// (what an older agent knows) cannot read it.
+#[test]
+fn unpair_round_trips_and_the_other_ops_keep_their_wire_names() {
+    let json = serde_json::to_string(&Op::Unpair).unwrap();
+    assert_eq!(json, r#""unpair""#);
+    assert_eq!(serde_json::from_str::<Op>(&json).unwrap(), Op::Unpair);
+    for (op, wire) in [
+        (Op::Status, r#""status""#),
+        (Op::Restart, r#""restart""#),
+        (Op::RotateKey, r#""rotate_key""#),
+        (Op::DesktopStop, r#""desktop_stop""#),
+    ] {
+        assert_eq!(serde_json::to_string(&op).unwrap(), wire);
+        assert_eq!(serde_json::from_str::<Op>(wire).unwrap(), op);
+    }
+    #[derive(Debug, serde::Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    #[allow(dead_code)]
+    enum OlderOp {
+        Status,
+        Restart,
+    }
+    assert!(serde_json::from_str::<OlderOp>(&json).is_err());
+    assert!(!Op::Unpair.is_power());
+}

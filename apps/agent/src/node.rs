@@ -127,6 +127,10 @@ pub struct Agent {
     updating: AtomicBool,
     /// This agent ran a controller command: an update helper waiting for it keeps it (ADR 0024).
     confirmed: AtomicBool,
+    /// The controller sent `unpair` and its result went out (or its connection broke):
+    /// [`serve_keys`] stops, and the caller deletes the pairing ([`crate::forget`]).
+    unpaired: AtomicBool,
+    unpaired_now: Notify,
     /// Remote desktop grants and the running session (ADR 0026). Tests replace it.
     pub desktop: crate::desktop::Desktop,
 }
@@ -219,6 +223,8 @@ impl Agent {
             rotated: Notify::new(),
             updating: AtomicBool::new(false),
             confirmed: AtomicBool::new(false),
+            unpaired: AtomicBool::new(false),
+            unpaired_now: Notify::new(),
             desktop: crate::desktop::Desktop::new(
                 config.remote_desktop,
                 crate::desktop_pipe::start(config.remote_desktop),
@@ -264,6 +270,16 @@ impl Agent {
     /// Wait until a key rotation sent its result. The endpoint must then use [`Agent::key`].
     pub async fn rotated(&self) {
         self.rotated.notified().await;
+    }
+
+    /// True once the controller asked this device to forget its pairing and the answer went out.
+    pub fn unpaired(&self) -> bool {
+        self.unpaired.load(Ordering::SeqCst)
+    }
+
+    fn set_unpaired(&self) {
+        self.unpaired.store(true, Ordering::SeqCst);
+        self.unpaired_now.notify_one();
     }
 
     /// Replace the device key (ADR 0019). The new key is on disk before the `KEY_ROTATED` event,
@@ -706,6 +722,11 @@ impl Agent {
                 After::Switch => self.switch_key()?,
                 // The relay is on disk: bind with it even if the answer was lost.
                 After::Rebind => self.rotated.notify_one(),
+                // The bot deletes the device whatever it heard: stop serving either way.
+                After::Unpair => {
+                    self.set_unpaired();
+                    return Ok(());
+                }
                 After::Power if sent.is_ok() => self.start_power(result),
                 After::Power | After::Nothing => {}
             }
@@ -855,6 +876,14 @@ impl Agent {
                 };
                 return Ok((result, after));
             }
+            if cmd.op == Op::Unpair {
+                // Journaled like any result; the files go once the answer is out.
+                let state = OpState::Completed {
+                    output: Some("unpaired".into()),
+                };
+                let result = self.finish(&mut inner, cmd.command_id, cmd.op, state)?;
+                return Ok((result, After::Unpair));
+            }
         }
         let (state, after) = self.run_op(&cmd, endpoint, now).await;
         let mut inner = self.lock()?;
@@ -898,7 +927,7 @@ impl Agent {
                 },
             },
             // Answered above; never runs here.
-            Op::Restart | Op::Shutdown | Op::RotateKey => OpState::Failed {
+            Op::Restart | Op::Shutdown | Op::RotateKey | Op::Unpair => OpState::Failed {
                 reason: "operation outside its own path".into(),
             },
         };
@@ -968,6 +997,8 @@ enum After {
     Switch,
     /// A relay change: [`serve_keys`] binds again with the new relay (ADR 0032).
     Rebind,
+    /// `unpair`: [`serve_keys`] closes the endpoint and returns; the caller deletes the pairing.
+    Unpair,
 }
 
 /// Rotate `ops.jsonl` at 1 MiB (ADR 0008). Not while a power operation waits for the OS:
@@ -1062,7 +1093,8 @@ async fn rebind(
 
 /// [`serve`], and after each key rotation or relay change close the endpoint and bind a new one with
 /// the agent's key and relay
-/// on the same port (ADR 0019). `bound` gets each new endpoint. Ends when an endpoint closes otherwise.
+/// on the same port (ADR 0019). `bound` gets each new endpoint. Ends when an endpoint closes otherwise,
+/// or after `unpair` ([`Agent::unpaired`]), which closes the endpoint first.
 pub async fn serve_keys(
     agent: Arc<Agent>,
     mut endpoint: Endpoint,
@@ -1072,6 +1104,10 @@ pub async fn serve_keys(
         tokio::select! {
             () = serve(agent.clone(), endpoint.clone()) => return Ok(()),
             () = agent.rotated() => {}
+            () = agent.unpaired_now.notified() => {
+                endpoint.close().await;
+                return Ok(());
+            }
         }
         let port = endpoint
             .bound_sockets()

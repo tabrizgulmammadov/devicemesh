@@ -13,6 +13,7 @@
 # With remote desktop on, asks whether to download Cisco's OpenH264 for H.264 video (or takes --openh264;
 # ADR 0036).
 # If the device is already paired, it only starts the service; the arguments are not needed.
+# A device deleted in the bot while it was online forgot its pairing then, and pairs again without --reset.
 # --reset pairs a paired device again, for example with another bot: the old identity moves to <data>.old-<time>.
 set -eu
 
@@ -115,7 +116,7 @@ wait_mail() {
 }
 
 [ "$(id -u)" -eq 0 ] || fail "Run as root (sudo)."
-alias="" mail="" smtp="" remote_desktop="" reset=no openh264="" bot="" with_code=no
+alias="" mail="" smtp="" remote_desktop="" reset=no openh264="" bot="" with_code=no paired_now=no
 while [ $# -gt 0 ]; do
     if [ "$1" = --reset ]; then reset=yes && shift && continue; fi
     if [ "$1" = --code ]; then with_code=yes && shift && continue; fi
@@ -203,6 +204,7 @@ if [ ! -e "$data/secret" ]; then
     DEVICEMESH_MAIL_PASSWORD=$password DEVICEMESH_PAIR_CODE=$code "$bin" --config "$data" pair "$@" \
         || fail "Pairing failed. Run devicemesh-pair again with a new code."
     password=""
+    paired_now=yes
 fi
 # Files written by root (pair) go to the service user on every run. Only root-owned folders and
 # single-link files: a hard link that the agent account made to a system file stays as it is
@@ -228,6 +230,11 @@ since=$(date +%s)
 was_active=no
 if systemctl is-active --quiet devicemesh-agent.service; then was_active=yes; fi
 systemctl enable --now devicemesh-agent.service
+if [ $paired_now = yes ] && [ $was_active = yes ]; then
+    # An agent without a pairing waits for a restart; it reads the new identity at start.
+    systemctl restart devicemesh-agent.service
+    was_active=no
+fi
 sleep 5
 systemctl is-active --quiet devicemesh-agent.service ||
     fail "devicemesh-agent stopped right after it started. See: journalctl -u devicemesh-agent"

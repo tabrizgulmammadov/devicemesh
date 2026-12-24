@@ -450,8 +450,12 @@ fn the_page_opens_a_session_only_for_a_stored_viewer() {
         (id, Op::DesktopStop)
     );
 
-    // A deleted device gets nothing.
+    // A deleted device gets nothing. It does not answer the unpair; the bot deletes it anyway.
     t.say(&format!("/delete {id}"));
+    let unpair = t.bot.take_dials().remove(0);
+    assert_eq!(unpair.op, Op::Unpair);
+    let gone = Err(dial::DialError::Unreachable("x".into()));
+    t.bot.finish_dial(&unpair, gone, NOW).unwrap();
     assert!(
         t.page(&control)
             .unwrap()

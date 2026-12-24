@@ -444,7 +444,22 @@ fn approve_shows_the_fingerprint_and_delete_needs_a_yes_too() {
     );
     assert_eq!(buttons(&ask.keys)[0].0, "Yes, delete");
     assert_eq!(t.auth(p), Some(AuthState::Authorized));
-    let done = t.tap(Tap::Yes(Act::Delete, p));
+    let asked = t.tap(Tap::Yes(Act::Delete, p));
+    assert!(asked.text.starts_with("Deleting NEW-PC."), "{}", asked.text);
+    // The device is asked to forget its pairing first; the record stays until it answers.
+    let mut dials = t.bot.take_dials();
+    assert_eq!(dials.len(), 1);
+    let unpair = dials.remove(0);
+    assert_eq!((unpair.op, unpair.target.device_id), (Op::Unpair, p));
+    assert_eq!(unpair.menu, Some((OWNER, MENU_MSG)));
+    assert_eq!(t.auth(p), Some(AuthState::Authorized));
+    let offline = Err(dial::DialError::Unreachable("x".into()));
+    let reply = t.bot.finish_dial(&unpair, offline, NOW).unwrap();
+    assert!(reply.is_empty(), "the menu page shows it: {reply}");
+    let mut redraws = t.bot.take_redraws();
+    assert_eq!(redraws.len(), 1);
+    let done = redraws.remove(0);
+    assert_eq!((done.chat_id, done.message_id), (OWNER, MENU_MSG));
     assert!(
         done.text.starts_with("Deleted NEW-PC from the bot."),
         "{}",

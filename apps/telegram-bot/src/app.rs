@@ -177,7 +177,7 @@ impl Bot {
             Some(AppAction::Approve(id)) => self
                 .approve(id, now_ms)?
                 .unwrap_or_else(|| no_pending(l).into()),
-            Some(AppAction::Delete(id)) => self.delete(id, now_ms)?.unwrap_or_else(|| {
+            Some(AppAction::Delete(id)) => self.delete(update_id, chat_id, id, now_ms)?.unwrap_or_else(|| {
                 t!(
                     l,
                     "No device has this Device ID; it may be deleted already. To see the devices, {open}.",

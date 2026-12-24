@@ -230,6 +230,57 @@ impl Paths {
     pub fn join_key(&self) -> PathBuf {
         self.dir.join("join-key")
     }
+
+    /// Every file of a pairing: the identity, the config with the owner, controller key, mailbox
+    /// and relay, the state, the outbox and the command journal, with their `.bak`, `.tmp`, `.new`
+    /// and rotated copies, and an unfinished QR pairing. Not the update folder, not the logs.
+    pub fn pairing_files(&self) -> Vec<PathBuf> {
+        let mut files = Vec::new();
+        for base in [
+            self.secret(),
+            self.config(),
+            self.state(),
+            self.outbox(),
+            self.ops(),
+            self.join_key(),
+        ] {
+            for suffix in ["", ".bak", ".tmp", ".new", ".1", ".2"] {
+                let mut name = base.clone().into_os_string();
+                name.push(suffix);
+                files.push(PathBuf::from(name));
+            }
+        }
+        files
+    }
+}
+
+/// `unpair` (the owner deleted this device in the bot): delete every pairing file, the identity
+/// first, so a stop halfway still leaves an unpaired device that `devicemesh-pair` pairs again
+/// without `--reset`. Only files go: the folder keeps its owner and rights, which the service
+/// account needs to pair again. Returns the deleted files.
+pub fn forget(paths: &Paths) -> Result<Vec<PathBuf>, AgentError> {
+    let mut deleted = Vec::new();
+    for file in paths.pairing_files() {
+        match std::fs::remove_file(&file) {
+            Ok(()) => deleted.push(file),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(StoreError::Io(e).into()),
+        }
+    }
+    Ok(deleted)
+}
+
+/// Said once by an agent that starts, or goes on, without an identity.
+pub const NOT_PAIRED: &str = "Not paired. Run devicemesh-pair to pair this computer.";
+
+/// The identity and config if this computer is paired; `None` if it holds no identity, so the
+/// agent waits instead of failing again and again under the service manager. A damaged identity
+/// or config is still an error.
+pub fn load_if_paired(paths: &Paths) -> Result<Option<(Secret, Config)>, AgentError> {
+    if matches!(load_json::<Secret>(&paths.secret())?, Loaded::Missing) {
+        return Ok(None);
+    }
+    load(paths).map(Some)
 }
 
 pub struct PairInput<'a> {
