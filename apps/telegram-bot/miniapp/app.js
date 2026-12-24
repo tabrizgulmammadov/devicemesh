@@ -889,6 +889,7 @@ function relang() {
     if (d) openSheet(d);
   }
   if ($("setup-go") && !busy) $("setup-go").textContent = t("setupGo");
+  if (joinLast && !$("join").hidden) showJoin(joinLast);
   if (native && tg.MainButton.isVisible) nativeButtons(true);
   if (typeof relangScreen === "function") relangScreen();
 }
@@ -951,6 +952,93 @@ function loadList() {
 if (live) {
   document.body.classList.add("live");
   loadList();
+}
+
+// QR pairing: a device's QR opened this page (start_param j + token, in the signed initData).
+// The bot takes the token from the initData, not from the page. The page asks every 2 seconds
+// until the device is paired, the pairing ends or the join expires.
+const JOIN_PARAM = (() => {
+  const p = tg && tg.initDataUnsafe ? tg.initDataUnsafe.start_param : null;
+  return typeof p === "string" && /^j[A-Za-z0-9_-]{22}$/.test(p) ? p : null;
+})();
+const JOIN_EVERY = 2000;
+let joinTimer = null;
+let joinShown = null;
+let joinLast = null;
+
+function joinStatus(text, kind) {
+  const el = $("join-status");
+  el.textContent = text;
+  el.className = "join-status" + (kind ? " " + kind : "");
+}
+
+function stopJoin() {
+  clearInterval(joinTimer);
+  joinTimer = null;
+}
+
+// The bot's reasons are English constants (join.rs); the known ones get the page's language.
+function refusedText(why) {
+  if (/not Gmail/i.test(why)) return t("joinNotGmail");
+  if (/too many wrong codes/i.test(why)) return t("joinTooMany");
+  return t("joinRefused", { why });
+}
+
+function showJoin(j) {
+  joinLast = j;
+  const panel = $("join");
+  panel.hidden = false;
+  panel.classList.toggle("done", j.st !== "code");
+  const over = ["done", "refused", "taken", "gone", "nolive"].includes(j.st);
+  $("join-close").hidden = !over;
+  if (j.a) $("join-title").textContent = j.o ? t("joinTitle", { name: j.a, os: j.o }) : j.a;
+  $("join-code").textContent = j.st === "code" && typeof j.code === "string" ? j.code.slice(0, 3) + " " + j.code.slice(3) : "";
+  if (j.st === "code") {
+    if (j.wrong > 0) joinStatus(t("joinWrong", { n: j.left }), "bad");
+    else joinStatus(t("joinWaiting"), "wait");
+    if (typeof j.end === "number" && Date.now() > j.end) showJoin({ st: "gone" });
+  } else if (j.st === "setup") {
+    joinStatus(t("joinSetup"));
+  } else if (j.st === "done") {
+    $("join-title").textContent = t("joinDone", { name: j.a || joinShown || "" });
+    joinStatus(t("joinDoneSub"), "ok");
+    if (joinTimer) haptic("success");
+  } else if (j.st === "refused") {
+    joinStatus(refusedText(String(j.why || "")), "bad");
+  } else if (j.st === "taken") {
+    joinStatus(t("joinTaken"), "bad");
+  } else if (j.st === "gone") {
+    joinStatus(t("joinGone"), "bad");
+  } else if (j.st === "nolive") {
+    joinStatus(t("joinNoLive"), "bad");
+  }
+  if (j.a) joinShown = j.a;
+  if (over) stopJoin();
+}
+
+async function pollJoin() {
+  if (document.hidden) return;
+  try {
+    const j = await postAction(action("join"));
+    if (j && j.join && typeof j.join.st === "string") showJoin(j.join);
+  } catch (e) {
+    joinStatus(t("joinNoAnswer", { why: e.message || e }), "bad");
+  }
+}
+
+if (JOIN_PARAM) {
+  $("join").hidden = false;
+  $("join-close").addEventListener("click", () => {
+    stopJoin();
+    $("join").hidden = true;
+  });
+  if (live) {
+    joinStatus(t("loading"), "wait");
+    pollJoin();
+    joinTimer = setInterval(pollJoin, JOIN_EVERY);
+  } else {
+    showJoin({ st: "nolive" });
+  }
 }
 $("launch-close").hidden = !inTelegram;
 
@@ -1053,6 +1141,8 @@ check("launch", canSend ? "keyboard button" : inTelegram ? "other (sendData off)
 check("live link", live ? API : API && !PAGE_KEY ? "set, but not the bot's own page" : API ? "set, but no initData" : "off");
 check("snapshot", snap ? `${snap.d.length} devices, ${read.raw.length} chars` : `missing: ${read.error}`);
 check("page URL length", String(location.href.length));
+// BotFather's Main Mini App must be this address, so that a device's QR opens it (README).
+check("Main Mini App URL", live ? location.origin + location.pathname + location.search : "-");
 check("WebApp version", tg ? tg.version : "no Telegram bridge");
 check("platform", tg ? tg.platform : "-");
 check("initData length", tg ? String(tg.initData.length) : "-");

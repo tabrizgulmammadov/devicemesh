@@ -135,6 +135,11 @@ if [ $reset = yes ] && [ -e "$data/secret" ]; then
     echo "The old identity is in $old. Delete this device in the old bot (/delete), then remove that folder."
 fi
 joined=no
+if [ -e "$data/secret" ]; then
+    # Said before anything else asks a question: a run without --reset changes no pairing.
+    echo "This Mac is already paired, so no QR code is shown and no pairing changes."
+    echo "To pair it again (for example after you deleted it in the bot), run: sudo devicemesh-pair --reset"
+fi
 if [ ! -e "$data/secret" ] && [ $with_code = no ]; then
     # QR pairing: the agent shows the QR code and asks for the code in this terminal, and sends no mail.
     if [ -z "$alias" ]; then

@@ -14,8 +14,8 @@ use crate::mail::app_password;
 use crate::{AGENT_VERSION, AgentError, Config, Identity, Paths, Secret, write_identity};
 use devicemesh_protocol::{
     DEFAULT_BOT_URL, DeviceId, JoinConfig, JoinHello, JoinState, JoinTicket, JoinWait, MAX_ALIAS,
-    RelayText, SigningKey, generate_signing_key, join_link, key_from_text, normalize_code,
-    secret_key_from_text, secret_key_to_text, token_valid, valid_api_url,
+    RelayText, SigningKey, generate_signing_key, join_app_link, join_link, key_from_text,
+    normalize_code, secret_key_from_text, secret_key_to_text, token_valid, valid_api_url,
 };
 use devicemesh_store::{Loaded, load_json, save_secret_json};
 use serde::{Deserialize, Serialize};
@@ -397,10 +397,24 @@ pub fn run(
             console.say("The QR code expired. Scan this new one.");
         }
         shown_before = true;
-        let link = join_link(&ticket.bot_username, &ticket.token);
-        console.say(&qr_text(&link, options.unicode)?);
-        console.say(&link);
-        console.say("Scan it with your phone camera. Telegram opens and shows a 6-digit code.");
+        // A bot whose Main Mini App is its own page opens that page: the code and then "paired"
+        // show there. The chat link stays as a fallback for a Telegram app that opens no page.
+        let chat = join_link(&ticket.bot_username, &ticket.token);
+        if ticket.app {
+            let link = join_app_link(&ticket.bot_username, &ticket.token);
+            console.say(&qr_text(&link, options.unicode)?);
+            console.say(&link);
+            console.say(
+                "Scan it with your phone camera. Telegram opens DeviceMesh and shows a 6-digit code.",
+            );
+            console.say(&format!(
+                "If Telegram shows no code, open this link instead: {chat}"
+            ));
+        } else {
+            console.say(&qr_text(&chat, options.unicode)?);
+            console.say(&chat);
+            console.say("Scan it with your phone camera. Telegram opens and shows a 6-digit code.");
+        }
         match wait(&key, &ticket.token, api, console)? {
             Waited::Again => continue,
             Waited::Done(config, owner) => {
@@ -756,6 +770,8 @@ mod tests {
     /// One scripted answer of the fake bot.
     enum Step {
         Ticket(&'static str),
+        /// A ticket of a bot whose Main Mini App is its own page.
+        AppTicket(&'static str),
         HelloKnownKey,
         Net,
         Busy,
@@ -803,11 +819,13 @@ mod tests {
         fn hello(&mut self, hello: &JoinHello) -> Result<Reply<JoinTicket>, String> {
             hello.verify(hello.created_at).unwrap();
             self.hellos.push(hello.clone());
-            match self.script.pop_front().expect("script ended at a hello") {
-                Step::Ticket(token) => Ok(Reply::Ok(JoinTicket {
+            let step = self.script.pop_front().expect("script ended at a hello");
+            match step {
+                Step::Ticket(token) | Step::AppTicket(token) => Ok(Reply::Ok(JoinTicket {
                     token: token.into(),
                     bot_username: "devicemesh_dev_bot".into(),
                     expires_at: NOW + 600_000,
+                    app: matches!(step, Step::AppTicket(_)),
                 })),
                 Step::HelloKnownKey => Ok(Reply::KnownKey),
                 Step::Net => Err("connection refused".into()),
@@ -1012,6 +1030,33 @@ mod tests {
         );
         assert_eq!(
             console.said("https://t.me/devicemesh_dev_bot?start=jAAAA"),
+            1
+        );
+    }
+
+    #[test]
+    fn an_app_ticket_shows_the_mini_app_link_and_the_chat_link_as_fallback() {
+        let paths = Paths::new(temp_dir());
+        let (result, _, console) = join(
+            &paths,
+            vec![
+                Step::AppTicket(TOKEN_A),
+                Step::Pending(true, None),
+                Step::Done,
+            ],
+            vec!["482913"],
+        );
+        result.unwrap();
+        assert_eq!(
+            console.said("https://t.me/devicemesh_dev_bot?startapp=jAAAA"),
+            1
+        );
+        assert_eq!(
+            console.said("If Telegram shows no code, open this link instead: https://t.me/devicemesh_dev_bot?start=jAAAA"),
+            1
+        );
+        assert_eq!(
+            console.said("Telegram opens DeviceMesh and shows a 6-digit code."),
             1
         );
     }

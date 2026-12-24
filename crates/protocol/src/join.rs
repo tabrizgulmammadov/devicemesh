@@ -52,6 +52,11 @@ pub struct JoinTicket {
     pub token: String,
     pub bot_username: String,
     pub expires_at: u64,
+    /// The bot's Main Mini App is its own page: the QR opens it ([`join_app_link`]) and the page
+    /// shows the code. The bot sends it only to agents from 1.1.11 on: older ones refuse unknown
+    /// fields.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub app: bool,
 }
 
 /// A device's question about its join (POST /v1/join/wait), with the typed code once there is one.
@@ -302,9 +307,15 @@ pub fn join_token_of_start(param: &str) -> Option<&str> {
     token_valid(token).then_some(token)
 }
 
-/// The Telegram link that a device shows as its QR.
+/// The Telegram link that a device shows as its QR: it opens the bot chat with `/start j{token}`.
 pub fn join_link(bot_username: &str, token: &str) -> String {
     format!("https://t.me/{bot_username}?start={JOIN_START_PREFIX}{token}")
+}
+
+/// The link that opens the bot's Main Mini App with `start_param` `j{token}`: the page shows the
+/// code and then that the device is paired.
+pub fn join_app_link(bot_username: &str, token: &str) -> String {
+    format!("https://t.me/{bot_username}?startapp={JOIN_START_PREFIX}{token}")
 }
 
 /// A public Tailscale Funnel address: `https://NAME.TAILNET.ts.net`, with port 443,
@@ -409,6 +420,39 @@ mod tests {
         let link = join_link("devicemesh_dev_bot", &t);
         assert!(link.starts_with("https://t.me/devicemesh_dev_bot?start=j"));
         assert!(link.len() - link.find("start=").unwrap() - 6 <= 64);
+        let app = join_app_link("devicemesh_dev_bot", &t);
+        assert_eq!(
+            app,
+            format!("https://t.me/devicemesh_dev_bot?startapp=j{t}")
+        );
+        assert_eq!(
+            join_token_of_start(&app[app.find('=').unwrap() + 1..]),
+            Some(t.as_str())
+        );
+    }
+
+    #[test]
+    fn a_ticket_names_the_app_only_when_set() {
+        let mut ticket = JoinTicket {
+            token: "t".into(),
+            bot_username: "b".into(),
+            expires_at: 1,
+            app: false,
+        };
+        // An agent before 1.1.11 refuses unknown fields: the plain ticket has none.
+        assert_eq!(
+            serde_json::to_string(&ticket).unwrap(),
+            r#"{"token":"t","bot_username":"b","expires_at":1}"#
+        );
+        let old: JoinTicket =
+            serde_json::from_str(r#"{"token":"t","bot_username":"b","expires_at":1}"#).unwrap();
+        assert!(!old.app);
+        ticket.app = true;
+        assert!(
+            serde_json::to_string(&ticket)
+                .unwrap()
+                .ends_with(r#","app":true}"#)
+        );
     }
 
     #[test]

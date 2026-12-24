@@ -39,6 +39,8 @@ pub const NOT_GMAIL: &str = "This mailbox is not Gmail; pair with devicemesh-pai
 pub const TOO_MANY_WRONG: &str = "too many wrong codes; run devicemesh-pair again";
 /// The refusal when the setup that claimed the join is gone.
 pub const SETUP_REMOVED: &str = "setup removed";
+/// The first agent that reads `JoinTicket::app` and opens the Mini App from its QR.
+pub const FIRST_APP_AGENT: &str = "1.1.11";
 
 /// The work that only the main loop can do, because it owns the setups.
 #[derive(Debug)]
@@ -156,6 +158,101 @@ pub enum Claimed {
     Gone,
 }
 
+/// A join as the Mini App shows it (no code: [`Claimed::Card`] has it).
+#[derive(Debug, PartialEq, Eq)]
+pub enum PageJoin {
+    /// Paired.
+    Done { alias: String },
+    /// Refused for good; the reason is English.
+    Refused(String),
+    /// Another account opened it first.
+    Taken,
+    /// No such join, or it expired.
+    Gone,
+}
+
+/// What the Mini App gets for the join of its `start_param`.
+#[derive(Debug, PartialEq, Eq)]
+pub enum PageStep {
+    /// The code to type on the computer; `wrong` codes typed so far; the join ends at `ends`.
+    Code {
+        code: String,
+        alias: String,
+        os: String,
+        wrong: u8,
+        ends: u64,
+    },
+    /// The account has no setup: the page shows the setup form first.
+    Setup,
+    Shown(PageJoin),
+}
+
+impl PageStep {
+    /// The page's `join` object. Never the settings of a done join: they hold the mailbox
+    /// password.
+    pub fn json(&self) -> serde_json::Value {
+        use serde_json::json;
+        match self {
+            Self::Code {
+                code,
+                alias,
+                os,
+                wrong,
+                ends,
+            } => json!({
+                "st": "code", "code": code, "a": alias, "o": os,
+                "wrong": wrong, "left": JOIN_MAX_WRONG.saturating_sub(*wrong), "end": ends,
+            }),
+            Self::Setup => json!({ "st": "setup" }),
+            Self::Shown(PageJoin::Done { alias }) => json!({ "st": "done", "a": alias }),
+            Self::Shown(PageJoin::Refused(why)) => json!({ "st": "refused", "why": shown(why) }),
+            Self::Shown(PageJoin::Taken) => json!({ "st": "taken" }),
+            Self::Shown(PageJoin::Gone) => json!({ "st": "gone" }),
+        }
+    }
+}
+
+/// The join of a Mini App opened from a QR (`start_param` `j{token}`), for Telegram account
+/// `user` named `by`. `tenant`: its setup and whether that setup's mailbox is Gmail. The page
+/// claims the join as `/start j{token}` does, but the code goes to the page, not to the chat:
+/// the API takes a code only in a wait signed by the hello's key, so the code alone pairs no
+/// other device.
+pub fn page_step(
+    store: &mut JoinStore,
+    token: &str,
+    user: i64,
+    tenant: Option<(usize, bool)>,
+    by: &str,
+    now_ms: u64,
+) -> Result<PageStep, BotError> {
+    if let Some(shown) = store.page(token, user, now_ms) {
+        return Ok(PageStep::Shown(shown));
+    }
+    Ok(
+        match store.claim(token, user, tenant.map(|t| t.0), by, now_ms)? {
+            // A claim of a setup that is gone: as `/start` does.
+            Claimed::Card { .. } if tenant.is_none() => PageStep::Shown(PageJoin::Gone),
+            Claimed::Card { code, alias, os } => {
+                if tenant.is_some_and(|t| !t.1) {
+                    store.refuse(token, NOT_GMAIL, now_ms);
+                    return Ok(PageStep::Shown(PageJoin::Refused(NOT_GMAIL.into())));
+                }
+                let (wrong, ends) = store.progress(token).unwrap_or((0, now_ms));
+                PageStep::Code {
+                    code,
+                    alias,
+                    os,
+                    wrong,
+                    ends,
+                }
+            }
+            Claimed::Setup => PageStep::Setup,
+            Claimed::Taken => PageStep::Shown(PageJoin::Taken),
+            Claimed::Gone => PageStep::Shown(PageJoin::Gone),
+        },
+    )
+}
+
 /// What the main loop needs of one join.
 #[derive(Clone, Debug)]
 pub struct JoinView {
@@ -174,6 +271,8 @@ struct Window {
 /// a new one when its wait gets 404.
 pub struct JoinStore {
     bot_username: String,
+    /// The bot's Main Mini App is its own page: tickets for new agents say so.
+    app: bool,
     joins: HashMap<String, Join>,
     known: HashMap<String, KnownKey>,
     window: Window,
@@ -185,6 +284,7 @@ impl JoinStore {
     pub fn new(bot_username: &str) -> Self {
         Self {
             bot_username: bot_username.to_owned(),
+            app: false,
             joins: HashMap::new(),
             known: HashMap::new(),
             window: Window { start: 0, count: 0 },
@@ -193,6 +293,11 @@ impl JoinStore {
 
     pub fn shared(bot_username: &str) -> Joins {
         Arc::new(Mutex::new(Self::new(bot_username)))
+    }
+
+    /// Whether the bot's Main Mini App opens its own page (Telegram `getMe`, at start).
+    pub fn set_app(&mut self, app: bool) {
+        self.app = app;
     }
 
     /// The device keys of every setup, by key text. The main loop sets them each turn.
@@ -219,6 +324,9 @@ impl JoinStore {
             token: token.to_owned(),
             bot_username: self.bot_username.clone(),
             expires_at: j.expires_at(),
+            // Agents before 1.1.11 refuse a field they do not know.
+            app: self.app
+                && crate::updates::version_at_least(&j.hello.agent_version, FIRST_APP_AGENT),
         }
     }
 
@@ -404,6 +512,43 @@ impl JoinStore {
             }
             _ => Ok(Claimed::Taken),
         }
+    }
+
+    /// The join as the Mini App shows it to Telegram account `user`, without claiming it.
+    /// None: the page claims it with [`JoinStore::claim`]. A join that another account
+    /// claimed, or that ended, shows only to the account that claimed it.
+    pub fn page(&mut self, token: &str, user: i64, now_ms: u64) -> Option<PageJoin> {
+        self.prune(now_ms);
+        let Some(j) = self.joins.get(token) else {
+            return Some(PageJoin::Gone);
+        };
+        let mine = match &j.claim {
+            Some(Claim::Tenant { user: u, .. } | Claim::Stranger(u)) => *u == user,
+            Some(Claim::Rejoin { .. }) => false,
+            None => return None,
+        };
+        if !mine {
+            return Some(PageJoin::Taken);
+        }
+        Some(match &j.phase {
+            Phase::Over {
+                state: JoinState::Done { .. },
+                ..
+            } => PageJoin::Done {
+                alias: shown(&j.hello.alias),
+            },
+            Phase::Over {
+                state: JoinState::Refused { reason },
+                ..
+            } => PageJoin::Refused(reason.clone()),
+            Phase::Over { .. } => PageJoin::Gone,
+            Phase::Open | Phase::Approving => return None,
+        })
+    }
+
+    /// Wrong codes typed so far, and when the join expires.
+    pub fn progress(&self, token: &str) -> Option<(u8, u64)> {
+        self.joins.get(token).map(|j| (j.wrong, j.expires_at()))
     }
 
     /// End a join: every later wait gets this state for [`JOIN_DONE_KEEP_MS`].
@@ -927,6 +1072,115 @@ mod tests {
         let again = s.hello(h, T0 + 1).unwrap().token;
         assert_ne!(again, t);
         assert!(!s.has(&t));
+    }
+
+    #[test]
+    fn the_ticket_names_the_app_only_for_new_agents_of_a_bot_with_its_page() {
+        let mut s = JoinStore::new("dm_bot");
+        let new_agent = |at| {
+            let key = generate_signing_key().unwrap();
+            JoinHello::sign(&key, DeviceId::new(), "MAC", "macos", "15", "1.1.11", at).unwrap()
+        };
+        assert!(!s.hello(new_agent(T0), T0).unwrap().app, "no Main Mini App");
+        s.set_app(true);
+        let h = new_agent(T0);
+        let t = s.hello(h.clone(), T0).unwrap();
+        assert!(t.app);
+        // The same hello again gets the same ticket, flag included.
+        assert!(s.hello(h, T0 + 1).unwrap().app);
+        let key = generate_signing_key().unwrap();
+        let h110 =
+            JoinHello::sign(&key, DeviceId::new(), "PC", "windows", "11", "1.1.10", T0).unwrap();
+        assert!(!s.hello(h110, T0).unwrap().app);
+    }
+
+    #[test]
+    fn the_page_claims_shows_the_code_then_done_and_only_to_its_account() {
+        let mut s = JoinStore::new("dm_bot");
+        let (key, h) = new_hello(T0);
+        let id = h.device_id;
+        let t = s.hello(h, T0).unwrap().token;
+        let step = page_step(&mut s, &t, 111, Some((0, true)), "Tabriz", T0).unwrap();
+        let PageStep::Code {
+            code, wrong, ends, ..
+        } = &step
+        else {
+            panic!("{step:?}")
+        };
+        assert_eq!((code.len(), *wrong, *ends), (6, 0, T0 + JOIN_CLAIMED_MS));
+        let page = step.json();
+        assert_eq!(page["st"], "code");
+        assert_eq!(page["a"], "OFFICE-PC");
+        assert_eq!(page["left"], JOIN_MAX_WRONG);
+        // Asked again: the same code. Another account: taken, no code.
+        let again = page_step(&mut s, &t, 111, Some((0, true)), "Tabriz", T0 + 1).unwrap();
+        assert!(matches!(&again, PageStep::Code { code: c, .. } if c == code));
+        assert_eq!(
+            page_step(&mut s, &t, 222, Some((1, true)), "Other", T0 + 1).unwrap(),
+            PageStep::Shown(PageJoin::Taken)
+        );
+        // A wrong code shows.
+        s.wait(&wait(&key, &t, Some("000000"), T0 + 2), T0 + 2);
+        let wrong = page_step(&mut s, &t, 111, Some((0, true)), "Tabriz", T0 + 3).unwrap();
+        assert!(matches!(wrong, PageStep::Code { wrong: 1, .. }) || code == "000000");
+        let done = JoinState::Done {
+            config: JoinConfig {
+                device_id: id,
+                owner_id: devicemesh_protocol::OwnerId::new(),
+                controller_key: "k".into(),
+                relay_url: None,
+                mail_address: "a@gmail.com".into(),
+                smtp_server: "smtp.gmail.com:465".into(),
+                mail_password: "secret-password".into(),
+            },
+            owner_name: "Tabriz".into(),
+        };
+        s.finish(&t, done, T0 + 5);
+        let step = page_step(&mut s, &t, 111, None, "Tabriz", T0 + 6).unwrap();
+        assert_eq!(
+            step,
+            PageStep::Shown(PageJoin::Done {
+                alias: "OFFICE-PC".into()
+            })
+        );
+        // The page never gets the settings of the device.
+        assert!(!step.json().to_string().contains("secret-password"));
+        assert_eq!(
+            page_step(&mut s, &t, 222, None, "Other", T0 + 6).unwrap(),
+            PageStep::Shown(PageJoin::Taken)
+        );
+        assert_eq!(
+            page_step(&mut s, "x".repeat(22).as_str(), 111, None, "T", T0).unwrap(),
+            PageStep::Shown(PageJoin::Gone)
+        );
+    }
+
+    #[test]
+    fn the_page_sets_up_a_stranger_first_and_refuses_a_mailbox_that_is_not_gmail() {
+        let mut s = JoinStore::new("dm_bot");
+        let t = s.hello(new_hello(T0).1, T0).unwrap().token;
+        assert_eq!(
+            page_step(&mut s, &t, 333, None, "New", T0).unwrap(),
+            PageStep::Setup
+        );
+        assert_eq!(
+            page_step(&mut s, &t, 333, None, "New", T0 + 1).unwrap(),
+            PageStep::Setup
+        );
+        // After the setup: the code.
+        assert!(matches!(
+            page_step(&mut s, &t, 333, Some((2, true)), "New", T0 + 2).unwrap(),
+            PageStep::Code { .. }
+        ));
+        let t2 = s.hello(new_hello(T0).1, T0).unwrap().token;
+        assert_eq!(
+            page_step(&mut s, &t2, 111, Some((0, false)), "Tabriz", T0).unwrap(),
+            PageStep::Shown(PageJoin::Refused(NOT_GMAIL.into()))
+        );
+        assert_eq!(
+            page_step(&mut s, &t2, 111, Some((0, false)), "Tabriz", T0 + 1).unwrap(),
+            PageStep::Shown(PageJoin::Refused(NOT_GMAIL.into()))
+        );
     }
 
     #[test]

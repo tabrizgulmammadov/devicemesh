@@ -83,6 +83,51 @@ const S = {
   ],
   botUpdateGo: ["Update the bot", "Botu yenilə", "Обновить бота"],
   botUpdateAsk: ["Update the bot to {v} now? It restarts, and the page closes.", "Bot indi {v} versiyasına yenilənsin? Yenidən başlayacaq, səhifə bağlanacaq.", "Обновить бота до {v} сейчас? Он перезапустится, страница закроется."],
+  // QR pairing in the page
+  joinEyebrow: ["Pairing", "Qoşulma", "Подключение"],
+  joinTitle: ["{name} · {os}", "{name} · {os}", "{name} · {os}"],
+  joinLead: ["Type this code on the computer", "Bu kodu kompüterdə yazın", "Введите этот код на компьютере"],
+  joinWaiting: ["Waiting for the code on the computer…", "Kompüterdə kodun yazılması gözlənilir…", "Ждём, пока код введут на компьютере…"],
+  joinWrong: [
+    "The code typed on the computer was wrong. {n} tries left.",
+    "Kompüterdə kod səhv yazıldı. {n} cəhd qalıb.",
+    "На компьютере введён неверный код. Осталось попыток: {n}.",
+  ],
+  joinDone: ["{name} is paired", "{name} qoşuldu", "{name} подключено"],
+  joinDoneSub: ["It is in your device list now.", "Artıq cihaz siyahınızdadır.", "Оно уже в списке устройств."],
+  joinSetup: [
+    "Set up DeviceMesh below first. The code shows here right after.",
+    "Əvvəlcə aşağıda DeviceMesh-i quraşdırın. Kod dərhal sonra burada görünəcək.",
+    "Сначала настройте DeviceMesh ниже. Код появится здесь сразу после этого.",
+  ],
+  joinTaken: [
+    "Another Telegram account opened this QR code first. Run devicemesh-pair on the computer again.",
+    "Bu QR kodu əvvəlcə başqa Telegram hesabı açıb. Kompüterdə devicemesh-pair-i yenidən işlədin.",
+    "Этот QR-код первым открыл другой аккаунт Telegram. Снова запустите devicemesh-pair на компьютере.",
+  ],
+  joinGone: [
+    "This QR code has expired. Run devicemesh-pair on the computer again.",
+    "Bu QR kodunun vaxtı bitib. Kompüterdə devicemesh-pair-i yenidən işlədin.",
+    "Срок этого QR-кода истёк. Снова запустите devicemesh-pair на компьютере.",
+  ],
+  joinNotGmail: [
+    "QR pairing needs a Gmail mailbox. Pair with devicemesh-pair --code.",
+    "QR ilə qoşulma üçün Gmail poçtu lazımdır. devicemesh-pair --code ilə qoşun.",
+    "Для подключения по QR нужен ящик Gmail. Подключите через devicemesh-pair --code.",
+  ],
+  joinTooMany: [
+    "Too many wrong codes. Run devicemesh-pair on the computer again.",
+    "Çox səhv kod yazıldı. Kompüterdə devicemesh-pair-i yenidən işlədin.",
+    "Слишком много неверных кодов. Снова запустите devicemesh-pair на компьютере.",
+  ],
+  joinRefused: ["Pairing was refused: {why}", "Qoşulma rədd edildi: {why}", "Подключение отклонено: {why}"],
+  joinNoLive: [
+    "This page cannot show the code. On the computer, open the second link that devicemesh-pair shows.",
+    "Bu səhifə kodu göstərə bilmir. Kompüterdə devicemesh-pair-in göstərdiyi ikinci linki açın.",
+    "Эта страница не может показать код. На компьютере откройте вторую ссылку, которую показывает devicemesh-pair.",
+  ],
+  joinNoAnswer: ["No answer from the bot: {why}. Trying again.", "Botdan cavab yoxdur: {why}. Yenidən yoxlanılır.", "Бот не отвечает: {why}. Пробуем снова."],
+  joinClose: ["Close", "Bağla", "Закрыть"],
   pairingTitle: ["A pairing code is open", "Qoşulma kodu açıqdır", "Код подключения активен"],
   pairingText: [
     "Enter it on the new device by {until} ({left} min left). The device shows here in about 2 minutes.",

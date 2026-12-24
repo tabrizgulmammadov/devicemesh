@@ -777,8 +777,30 @@ body.load-failed #empty, body.load-failed #stats { display: none; }
   .bar { background: var(--dm-bg); }
 }
 
-/* Setup for a Telegram account without one on this bot: the page shows only the form. */
-body.needs-setup #main > :not(#setup), body.needs-setup #bar, body.needs-setup #fresh { display: none; }
+/* Setup for a Telegram account without one on this bot: the page shows only the form (and a
+   pairing that waits for it). */
+body.needs-setup #main > :not(#setup):not(#join), body.needs-setup #bar, body.needs-setup #fresh { display: none; }
+
+/* QR pairing: the code to type on the computer, then "paired". */
+.join {
+  display: grid; justify-items: center; gap: var(--s2); margin-bottom: var(--s3); padding: var(--s5) var(--s4);
+  border-radius: var(--r-md); background: var(--dm-surface); box-shadow: var(--dm-shadow); text-align: center;
+}
+.join[hidden] { display: none; }
+.join-title { font-size: var(--fs-lead); line-height: 1.3; overflow-wrap: anywhere; }
+.join-code {
+  margin: var(--s2) 0; font-size: 44px; font-weight: 700; letter-spacing: .12em; line-height: 1.1;
+  font-variant-numeric: tabular-nums; color: var(--dm-text); user-select: all;
+}
+.join-code:empty { display: none; }
+.join-status { display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 24px; color: var(--dm-text-2); font-size: var(--fs-meta); line-height: 1.45; }
+.join-status.wait::before {
+  content: ""; flex: none; width: 16px; height: 16px; border-radius: 50%;
+  border: 2px solid var(--dm-fill); border-top-color: var(--dm-link); animation: spin .9s linear infinite;
+}
+.join-status.ok { color: var(--dm-ok, var(--dm-text)); font-weight: 600; font-size: var(--fs-lead); }
+.join-status.bad { color: var(--dm-danger-strong); }
+.join.done .join-code, .join.done #join-lead { display: none; }
 .setup-form { display: grid; gap: var(--s3); width: 100%; max-width: 420px; text-align: left; }
 .setup-field { display: grid; gap: 6px; font-weight: 600; font-size: var(--fs-meta); color: var(--dm-text); }
 .setup-field input {

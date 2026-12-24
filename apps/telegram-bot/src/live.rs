@@ -213,6 +213,46 @@ pub fn verify_init_data(
     Ok(user.id)
 }
 
+/// Fields of an `initData` that [`verify_init_data`] already checked: the launch's
+/// `start_param` and the account's name as a device shows it (plain characters only).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Launch {
+    pub start_param: Option<String>,
+    pub name: String,
+}
+
+/// Read the [`Launch`] of a checked `initData`.
+pub fn launch(init_data: &str) -> Launch {
+    #[derive(Deserialize)]
+    struct User {
+        id: i64,
+        first_name: Option<String>,
+        username: Option<String>,
+    }
+    let mut out = Launch::default();
+    for (k, v) in form_urlencoded::parse(init_data.as_bytes()) {
+        match k.as_ref() {
+            "start_param" => out.start_param = Some(v.into_owned()),
+            "user" => {
+                if let Ok(u) = serde_json::from_str::<User>(&v) {
+                    let first = u.first_name.as_deref().map(crate::text::shown);
+                    let user = u
+                        .username
+                        .as_deref()
+                        .map(|n| format!("@{}", crate::text::shown(n)));
+                    out.name = match (first, user) {
+                        (Some(f), Some(u)) => format!("{f} {u}"),
+                        (Some(n), None) | (None, Some(n)) => n,
+                        (None, None) => u.id.to_string(),
+                    };
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 /// HMAC-SHA256 of the bot token under the key "WebAppData".
 pub fn data_key(bot_token: &str) -> [u8; 32] {
     let mut mac = HmacSha256::new_from_slice(b"WebAppData")
@@ -357,9 +397,17 @@ impl Windows {
             (_, true) => SCREEN_RATE_PER_MINUTE,
             (_, false) => RATE_PER_MINUTE,
         };
-        self.0
+        let mut windows = self
+            .0
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Accounts without a setup get a window of their own for a QR pairing: drop the old
+        // ones before the map grows.
+        if windows.len() > 1000 {
+            let now = Instant::now();
+            windows.retain(|_, w| now.duration_since(w.start) < Duration::from_secs(60));
+        }
+        windows
             .entry((user, screen))
             .or_insert_with(|| Window::new(limit))
             .allow(Instant::now())
@@ -649,11 +697,17 @@ async fn handle(
     // that all such accounts share.
     let screen_call = ScreenCall::parse(&wire.action);
     let screen = users.screen(user);
+    let op = crate::signup::op(&wire.action);
     let counted = match (&screen, &screen_call) {
         (Some(_), _) => user,
+        // The page of a QR pairing asks every 2 seconds: each account has its own window
+        // for it, so one person setting up does not use up the others' (the store keeps at
+        // most MAX_OPEN_JOINS joins).
+        (None, None) if op.as_deref() == Some("join") => user,
         (None, None)
-            if crate::signup::op(&wire.action)
-                .is_some_and(|op| matches!(op.as_str(), "devices" | "ping" | "setup")) =>
+            if op
+                .as_deref()
+                .is_some_and(|op| matches!(op, "devices" | "ping" | "setup")) =>
         {
             0
         }

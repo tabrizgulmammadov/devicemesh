@@ -681,6 +681,59 @@ async fn an_account_without_a_setup_may_only_look_and_send_the_form_in_a_small_w
 }
 
 #[tokio::test]
+async fn the_page_of_a_pairing_qr_reaches_the_bot_for_any_account_in_its_own_window() {
+    let addr = endpoint().await;
+    // The shared window of accounts without a setup is full.
+    for _ in 0..live::STRANGER_RATE_PER_MINUTE {
+        http(
+            addr,
+            post(
+                ORIGIN,
+                "/v1",
+                &page_body_of(444, TOKEN, r#"{"v":2,"op":"ping"}"#),
+            ),
+        )
+        .await;
+    }
+    // A page that asks every 2 seconds for a minute still gets through, with or without a setup.
+    for id in [222, OWNER] {
+        for _ in 0..30 {
+            let r = http(
+                addr,
+                post(
+                    ORIGIN,
+                    "/v1",
+                    &page_body_of(id, TOKEN, r#"{"v":2,"op":"join"}"#),
+                ),
+            )
+            .await;
+            assert!(r.starts_with("HTTP/1.1 200"), "{id}: {r}");
+            assert!(r.contains(&format!(r#""user":{id}"#)), "{r}");
+        }
+    }
+}
+
+#[test]
+fn a_launch_names_its_start_parameter_and_the_account() {
+    let data = signed(
+        TOKEN,
+        &[
+            (
+                "user",
+                r#"{"id":7,"first_name":"Tabriz","username":"tabriz"}"#.into(),
+            ),
+            ("auth_date", "1".into()),
+            ("start_param", "jAAAAAAAAAAAAAAAAAAAAAA".into()),
+        ],
+    );
+    let l = live::launch(&data);
+    assert_eq!(l.start_param.as_deref(), Some("jAAAAAAAAAAAAAAAAAAAAAA"));
+    assert_eq!(l.name, "Tabriz @tabriz");
+    assert_eq!(live::launch("user=%7B%22id%22%3A7%7D").name, "7");
+    assert_eq!(live::launch("").start_param, None);
+}
+
+#[tokio::test]
 async fn each_account_has_its_own_screen() {
     let (addr, screen) = endpoint_with_screen().await;
     let token = screen

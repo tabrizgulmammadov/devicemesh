@@ -1254,6 +1254,74 @@ fn setup_refused(
     None
 }
 
+/// A `join` request from the Mini App that a device's QR opened (`start_param` `j{token}`),
+/// from any account: the page shows the code, then that the device is paired. The answer is
+/// `{"ok":true,"join":{...}}`, with the list for a setup, or the setup form for an account
+/// without one (the code shows once it is set up).
+fn join_page(
+    config: &Config,
+    tenants: &[Tenant],
+    (s, joins): (&mut Strangers, &Joins),
+    call: live::Call,
+) {
+    let l = call.lang;
+    let launch = live::launch(&call.init_data);
+    let Some(token) = launch
+        .start_param
+        .as_deref()
+        .and_then(devicemesh_protocol::join_token_of_start)
+    else {
+        let why = devicemesh_bot::ts!(
+            l,
+            "this page was not opened from a pairing QR code",
+            "bu səhifə qoşulma QR kodundan açılmayıb",
+            "эта страница открыта не из QR-кода подключения",
+        );
+        return page_error(call.answer, 400, why);
+    };
+    let now = now_ms();
+    let tenant = tenants
+        .iter()
+        .position(|t| !t.gone && t.bot.owner_user == Some(call.user));
+    let mut store = join::lock(joins);
+    if tenants[0].bot.owner_user.is_none() {
+        store.refuse(token, join::not_set_up(Lang::En), now);
+    }
+    let mailbox = tenant.map(|i| (i, join::smtp_for(&tenants[i].config.imap_server).is_some()));
+    let name = if launch.name.is_empty() {
+        call.user.to_string()
+    } else {
+        launch.name
+    };
+    let step = match join::page_step(&mut store, token, call.user, mailbox, &name, now) {
+        Ok(step) => step,
+        Err(e) => {
+            devicemesh_store::log_line!("A QR pairing page was not answered: {e}");
+            return page_error(call.answer, 500, &e.to_string());
+        }
+    };
+    let mut body = serde_json::json!({ "ok": true, "join": step.json() });
+    match (&step, tenant) {
+        (join::PageStep::Setup, _) if guests(tenants) >= config.max_users as usize => {
+            let full = signup::full(Lang::En);
+            store.refuse(token, full, now);
+            body["join"] = serde_json::json!({ "st": "refused", "why": full });
+        }
+        (join::PageStep::Setup, _) => {
+            if s.joins.len() > 1000 {
+                s.joins.retain(|_, t| store.has(t));
+            }
+            // After the setup the card goes to the chat too, as for a `/start` link.
+            s.joins.insert(call.user, token.to_owned());
+            body["setup"] = serde_json::json!({ "open": true });
+        }
+        (_, Some(i)) => body["s"] = tenants[i].bot.app_snapshot(now),
+        _ => {}
+    }
+    drop(store);
+    page_answer(call.answer, 200, body);
+}
+
 /// A page request from an account without a setup: it may look, and send the setup form,
 /// whose mailbox the bot checks beside the main loop.
 fn stranger_call(
@@ -1527,6 +1595,17 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
     let (api_tx, mut api_rx) = tokio::sync::mpsc::channel::<live::Call>(16);
     // QR pairing: the live API keeps the joins; the main loop claims and pairs them.
     let joins = JoinStore::shared(&config.bot_username);
+    // A QR opens the bot's Main Mini App only when the bot serves its own page: BotFather's
+    // Main Mini App must be that page (README). Read at start; a change needs a restart.
+    if live_page(&config, &secret).is_some() {
+        match tg.has_main_app().await {
+            Ok(app) => {
+                devicemesh_store::log_line!("Main Mini App: {}", if app { "on" } else { "off" });
+                join::lock(&joins).set_app(app);
+            }
+            Err(e) => devicemesh_store::log_line!("{e}; QR codes open the chat"),
+        }
+    }
     let (join_tx, mut join_rx) = tokio::sync::mpsc::channel::<JoinCall>(16);
     let join_api = live::JoinApi {
         joins: joins.clone(),
@@ -1656,6 +1735,10 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
                 continue;
             }
             Some(call) = api_rx.recv() => {
+                if signup::op(&call.action).as_deref() == Some("join") {
+                    join_page(&config, &tenants, (&mut strangers, &joins), call);
+                    continue;
+                }
                 match tenants.iter().position(|t| !t.gone && t.bot.owner_user == Some(call.user)) {
                     Some(i) => {
                         answer_live(&tg, &config, &secret.bot_token, &mut tenants[i], call).await?;
