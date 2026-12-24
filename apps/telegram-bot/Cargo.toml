@@ -15,10 +15,10 @@ categories = ["command-line-utilities", "network-programming"]
 aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc", "zeroize"] }
 argon2 = { version = "0.6.0", default-features = false, features = ["alloc"] }
 async-imap = { version = "0.12.0", default-features = false, features = ["runtime-tokio"] }
-devicemesh-protocol = { version = "1.1.8", path = "../../crates/protocol" }
-devicemesh-release = { version = "1.1.8", path = "../../crates/release", features = ["serde"] }
-devicemesh-store = { version = "1.1.8", path = "../../crates/store" }
-devicemesh-viewer-session = { version = "1.1.8", path = "../../crates/viewer-session" }
+devicemesh-protocol = { version = "1.1.9", path = "../../crates/protocol" }
+devicemesh-release = { version = "1.1.9", path = "../../crates/release", features = ["serde"] }
+devicemesh-store = { version = "1.1.9", path = "../../crates/store" }
+devicemesh-viewer-session = { version = "1.1.9", path = "../../crates/viewer-session" }
 jpeg-encoder = { version = "0.7.1", default-features = false, features = ["std"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "json"] }
 rustls-platform-verifier = "0.7.1"
@@ -40,13 +40,13 @@ iroh = { version = "1.6.0", default-features = false, features = ["tls-aws-lc-rs
 zeroize = "1.9.2"
 
 [target.'cfg(windows)'.dependencies]
-devicemesh-winsession = { version = "1.1.8", path = "../../crates/winsession" }
+devicemesh-winsession = { version = "1.1.9", path = "../../crates/winsession" }
 windows-services = "0.101.0"
 
 [dev-dependencies]
 base64 = "0.23.1"
-devicemesh-agent = { version = "1.1.8", path = "../agent" }
-devicemesh-framing = { version = "1.1.8", path = "../../crates/framing" }
+devicemesh-agent = { version = "1.1.9", path = "../agent" }
+devicemesh-framing = { version = "1.1.9", path = "../../crates/framing" }
 iroh-relay = { version = "1.6.0", default-features = false, features = ["server"] }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "io-util"] }
 

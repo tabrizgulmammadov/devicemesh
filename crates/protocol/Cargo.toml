@@ -13,7 +13,7 @@ publish.workspace = true
 aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc", "zeroize"] }
 base64 = "0.23.1"
 curve25519-dalek = { version = "5.1.0", default-features = false }
-devicemesh-release = { version = "1.1.8", path = "../release", features = ["serde"] }
+devicemesh-release = { version = "1.1.9", path = "../release", features = ["serde"] }
 ed25519-dalek = "3.0.0"
 getrandom = "0.4.3"
 hmac = "0.13.0"
