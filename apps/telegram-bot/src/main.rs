@@ -1570,9 +1570,17 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
                 t.bot.latest_release = *l;
             }
         }
-        // A device paired or revoked in the last turn changes what the relay serves.
+        // A device paired or deleted in the last turn changes what the relay serves.
         if config.relay_access_listen.is_some() {
             relay_allowed.set(relay_keys(&tenants));
+        }
+        // The Mini App screen of a device deleted in the last turn ends.
+        for t in &tenants {
+            if let Some(screen) = &t.screen
+                && screen.device().is_some_and(|d| !t.bot.knows(d))
+            {
+                screen.end();
+            }
         }
         // And which device keys a join hello may come from.
         if page.is_some() {

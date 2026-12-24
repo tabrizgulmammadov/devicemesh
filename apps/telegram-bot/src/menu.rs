@@ -23,7 +23,8 @@ pub const MAX_DEVICE_BUTTONS: usize = 30;
 pub enum Act {
     Power(Op),
     Approve,
-    Revoke,
+    /// Delete an approved device, or reject a pending one.
+    Delete,
 }
 
 /// What one button press asks for. Callback data holds at most 64 bytes (Bot API).
@@ -66,7 +67,8 @@ const ACTS: [(&str, Act); 5] = [
     ("h", Act::Power(Op::Shutdown)),
     ("k", Act::Power(Op::RotateKey)),
     ("a", Act::Approve),
-    ("v", Act::Revoke),
+    // "v" since revoke, so a menu sent before the rename still works.
+    ("v", Act::Delete),
 ];
 
 impl Tap {
@@ -192,7 +194,6 @@ fn state_line(d: &DeviceRecord, now_ms: u64, l: Lang) -> String {
             )
         }
         AuthState::Pending => auth_word(d.auth, l).into(),
-        AuthState::Revoked => auth_word(d.auth, l).into(),
     }
 }
 
@@ -206,7 +207,6 @@ pub(crate) fn auth_word(auth: AuthState, l: Lang) -> &'static str {
             "təsdiq gözləyir",
             "ждёт одобрения"
         ),
-        AuthState::Revoked => ts!(l, "revoked", "ləğv edilib", "отозвано"),
     }
 }
 
@@ -257,7 +257,7 @@ fn allowed(act: Act, auth: AuthState) -> bool {
     match act {
         Act::Power(_) => auth == AuthState::Authorized,
         Act::Approve => auth == AuthState::Pending,
-        Act::Revoke => auth != AuthState::Revoked,
+        Act::Delete => true,
     }
 }
 
@@ -340,15 +340,17 @@ impl Bot {
         let l = self.lang();
         let Some(d) = self.state.registry.get(id) else {
             let (text, keys) = self.menu_home(now_ms);
-            return (
-                t!(
+            // A delete just took it: its reply says so, on top of the list.
+            let gone = head.unwrap_or_else(|| {
+                ts!(
                     l,
-                    "This device is no longer in the list.\n\n{text}",
-                    "Bu cihaz artıq siyahıda yoxdur.\n\n{text}",
-                    "Этого устройства больше нет в списке.\n\n{text}",
-                ),
-                keys,
-            );
+                    "This device is no longer in the list.",
+                    "Bu cihaz artıq siyahıda yoxdur.",
+                    "Этого устройства больше нет в списке.",
+                )
+                .into()
+            });
+            return (format!("{gone}\n\n{text}"), keys);
         };
         let field = |f: &Option<crate::registry::Field<String>>| {
             f.as_ref().map_or("?".into(), |f| shown(&f.value))
@@ -466,14 +468,13 @@ impl Bot {
                         ts!(l, "New key", "Yeni açar", "Новый ключ"),
                         Act::Power(Op::RotateKey),
                     ),
-                    ask(ts!(l, "Revoke", "Ləğv et", "Отозвать"), Act::Revoke),
+                    ask(ts!(l, "Delete", "Sil", "Удалить"), Act::Delete),
                 ],
             ],
             AuthState::Pending => vec![vec![
                 ask(ts!(l, "Approve", "Təsdiqlə", "Одобрить"), Act::Approve),
-                ask(ts!(l, "Reject", "Rədd et", "Отклонить"), Act::Revoke),
+                ask(ts!(l, "Reject", "Rədd et", "Отклонить"), Act::Delete),
             ]],
-            AuthState::Revoked => Vec::new(),
         };
         if d.auth == AuthState::Authorized
             && let Some(v) = self.update_offer(d)
@@ -562,17 +563,32 @@ impl Bot {
                     ts!(l, "Yes, approve", "Bəli, təsdiqlə", "Да, одобрить"),
                 )
             }
-            Act::Revoke => (
+            Act::Delete if self.auth(id) == Some(AuthState::Pending) => (
                 t!(
                     l,
-                    "Revoke {name}?\nDevice ID: {id}\n\nIts events are rejected from now on. \
-                     To use it again, pair it again.",
-                    "{name} ləğv edilsin?\nDevice ID: {id}\n\nBundan sonra onun hadisələri \
-                     rədd ediləcək. Yenidən istifadə üçün onu yenidən qoşun.",
-                    "Отозвать {name}?\nDevice ID: {id}\n\nС этого момента его события \
-                     отклоняются. Чтобы снова пользоваться им, подключите его заново.",
+                    "Reject {name}?\nDevice ID: {id}\n\nIt is deleted from the bot. To use it, \
+                     pair it again.",
+                    "{name} rədd edilsin?\nDevice ID: {id}\n\nO, botdan silinəcək. İstifadə \
+                     üçün onu yenidən qoşun.",
+                    "Отклонить {name}?\nDevice ID: {id}\n\nОно будет удалено из бота. Чтобы \
+                     пользоваться им, подключите его заново.",
                 ),
-                ts!(l, "Yes, revoke", "Bəli, ləğv et", "Да, отозвать"),
+                ts!(l, "Yes, reject", "Bəli, rədd et", "Да, отклонить"),
+            ),
+            Act::Delete => (
+                t!(
+                    l,
+                    "Delete {name}?\nDevice ID: {id}\n\nIt is removed from the bot: no commands \
+                     reach it, and its events are rejected. To use it again, here or with another \
+                     Telegram account, pair it again.",
+                    "{name} silinsin?\nDevice ID: {id}\n\nO, botdan silinəcək: ona əmr getməyəcək, \
+                     hadisələri rədd ediləcək. Yenidən istifadə üçün (burada və ya başqa Telegram \
+                     hesabı ilə) onu yenidən qoşun.",
+                    "Удалить {name}?\nDevice ID: {id}\n\nОно будет удалено из бота: команды до него \
+                     не дойдут, а его события будут отклоняться. Чтобы снова пользоваться им, здесь \
+                     или с другим аккаунтом Telegram, подключите его заново.",
+                ),
+                ts!(l, "Yes, delete", "Bəli, sil", "Да, удалить"),
             ),
         };
         let rows = vec![
@@ -777,8 +793,8 @@ impl Bot {
                 Act::Approve => self
                     .approve(id, now_ms)?
                     .unwrap_or_else(|| no_pending(l).into()),
-                Act::Revoke => self
-                    .revoke(id, now_ms)?
+                Act::Delete => self
+                    .delete(id, now_ms)?
                     .unwrap_or_else(|| not_now(l).into()),
             },
             _ if fresh => not_now(l).into(),

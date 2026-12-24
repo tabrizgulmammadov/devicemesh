@@ -149,7 +149,8 @@ impl Bot {
         let reply = match cmd {
             "/pair" => self.open_pairing(now_ms)?,
             "/approve" => self.approve_command(arg.trim(), now_ms)?,
-            "/revoke" => self.revoke_command(arg.trim(), now_ms)?,
+            // `/revoke` is the older name of `/delete`.
+            "/delete" | "/revoke" => self.delete_command(arg.trim(), now_ms)?,
             "/devices" => self.device_list(),
             "/lang" => {
                 self.keys = self.lang_keys();

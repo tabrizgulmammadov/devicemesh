@@ -160,7 +160,7 @@ fn every_button_round_trips_in_64_bytes_and_other_data_is_refused() {
             Version::parse("4294967295.4294967295.1").unwrap(),
         )),
         Act::Approve,
-        Act::Revoke,
+        Act::Delete,
     ] {
         taps.push(Tap::Ask(act, id));
         taps.push(Tap::Yes(act, id));
@@ -412,7 +412,7 @@ fn the_update_button_shows_only_a_newer_release_and_runs_its_version() {
 }
 
 #[test]
-fn approve_shows_the_fingerprint_and_revoke_needs_a_yes_too() {
+fn approve_shows_the_fingerprint_and_delete_needs_a_yes_too() {
     let mut t = T::new();
     let (p, key) = t.pending("NEW-PC");
 
@@ -435,14 +435,63 @@ fn approve_shows_the_fingerprint_and_revoke_needs_a_yes_too() {
     assert!(done.text.starts_with("Approved NEW-PC."), "{}", done.text);
     assert_eq!(t.auth(p), Some(AuthState::Authorized));
 
-    t.tap(Tap::Ask(Act::Revoke, p));
+    let ask = t.tap(Tap::Ask(Act::Delete, p));
+    assert!(ask.text.starts_with("Delete NEW-PC?"), "{}", ask.text);
+    assert!(
+        ask.text.contains("another Telegram account"),
+        "{}",
+        ask.text
+    );
+    assert_eq!(buttons(&ask.keys)[0].0, "Yes, delete");
     assert_eq!(t.auth(p), Some(AuthState::Authorized));
-    let done = t.tap(Tap::Yes(Act::Revoke, p));
-    assert!(done.text.starts_with("Revoked NEW-PC."), "{}", done.text);
-    assert_eq!(t.auth(p), Some(AuthState::Revoked));
-    // A revoked device has only the way back.
+    let done = t.tap(Tap::Yes(Act::Delete, p));
+    assert!(
+        done.text.starts_with("Deleted NEW-PC from the bot."),
+        "{}",
+        done.text
+    );
+    assert_eq!(t.auth(p), None);
+    // The device is gone: the page is the device list, without it.
     let labels: Vec<_> = buttons(&done.keys).into_iter().map(|b| b.0).collect();
-    assert_eq!(labels, ["« All devices"]);
+    assert!(!labels.iter().any(|l| l.contains("NEW-PC")), "{labels:?}");
+    assert!(!labels.contains(&"« All devices".to_owned()), "{labels:?}");
+    // A second Yes finds nothing to delete.
+    let again = t.tap(Tap::Yes(Act::Delete, p));
+    assert!(!again.text.contains("Deleted"), "{}", again.text);
+}
+
+#[test]
+fn reject_deletes_a_pending_device_after_a_yes() {
+    let mut t = T::new();
+    let (p, _) = t.pending("NEW-PC");
+    let view = t.tap(Tap::Device(p));
+    let labels: Vec<_> = buttons(&view.keys).into_iter().map(|b| b.0).collect();
+    assert!(labels.contains(&"Reject".to_owned()), "{labels:?}");
+    let ask = t.tap(Tap::Ask(Act::Delete, p));
+    assert!(ask.text.starts_with("Reject NEW-PC?"), "{}", ask.text);
+    assert_eq!(buttons(&ask.keys)[0].0, "Yes, reject");
+    assert_eq!(t.auth(p), Some(AuthState::Pending));
+    let done = t.tap(Tap::Yes(Act::Delete, p));
+    assert!(
+        done.text.starts_with("Deleted NEW-PC from the bot."),
+        "{}",
+        done.text
+    );
+    assert_eq!(t.auth(p), None);
+}
+
+#[test]
+fn an_approved_device_has_a_delete_button() {
+    let mut t = T::new();
+    let (p, _) = t.pending("NEW-PC");
+    t.tap(Tap::Ask(Act::Approve, p));
+    t.tap(Tap::Yes(Act::Approve, p));
+    let view = t.tap(Tap::Device(p));
+    let labels: Vec<_> = buttons(&view.keys).into_iter().map(|b| b.0).collect();
+    assert!(labels.contains(&"Delete".to_owned()), "{labels:?}");
+    assert!(!labels.contains(&"Revoke".to_owned()), "{labels:?}");
+    // The button keeps the callback data of the older Revoke, so an older menu still works.
+    assert_eq!(Tap::Ask(Act::Delete, p).data(), format!("a:v:{p}"));
 }
 
 #[test]

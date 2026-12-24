@@ -106,7 +106,7 @@ pub fn help(live: bool, join: bool, l: Lang) -> String {
          /rotatekey NAME: give a device a new key; the bot asks first\n\
          /update NAME X.Y.Z: install a signed release on a device; the bot asks first\n\
          /updatebot: update this bot to the newest release now\n\
-         /revoke NAME: revoke a device\n\
+         /delete NAME: delete a device from the bot, so it can pair again (also /revoke)\n\
          /viewer: list your remote desktop viewers; /viewer add CODE, /viewer revoke FINGERPRINT\n\
          /desktop NAME: view the screen in DeviceMesh Viewer; /desktop NAME control asks first, \
          /desktop NAME stop ends a session\n\
@@ -125,7 +125,7 @@ pub fn help(live: bool, join: bool, l: Lang) -> String {
          /rotatekey AD: cihaza yeni açar verir; bot əvvəl soruşur\n\
          /update AD X.Y.Z: cihaza imzalı buraxılış qurur; bot əvvəl soruşur\n\
          /updatebot: bu botu indi ən yeni buraxılışa yeniləyir\n\
-         /revoke AD: cihazı ləğv edir\n\
+         /delete AD: cihazı botdan silir, sonra yenidən qoşula bilər (/revoke da işləyir)\n\
          /viewer: uzaq masaüstü viewer-ləriniz; /viewer add KOD, /viewer revoke BARMAQ-İZİ\n\
          /desktop AD: ekrana DeviceMesh Viewer-də baxmaq; /desktop AD control əvvəl soruşur, \
          /desktop AD stop sessiyanı bitirir\n\
@@ -144,7 +144,7 @@ pub fn help(live: bool, join: bool, l: Lang) -> String {
          /rotatekey ИМЯ: выдать устройству новый ключ; бот сначала спрашивает\n\
          /update ИМЯ X.Y.Z: установить на устройство подписанный выпуск; бот сначала спрашивает\n\
          /updatebot: обновить этого бота до новейшего выпуска сейчас\n\
-         /revoke ИМЯ: отозвать устройство\n\
+         /delete ИМЯ: удалить устройство из бота, чтобы его можно было подключить заново (также /revoke)\n\
          /viewer: ваши программы просмотра; /viewer add КОД, /viewer revoke ОТПЕЧАТОК\n\
          /desktop ИМЯ: смотреть экран в DeviceMesh Viewer; /desktop ИМЯ control сначала \
          спрашивает, /desktop ИМЯ stop завершает сеанс\n\
@@ -267,7 +267,7 @@ pub const COMMAND_NAMES: [&str; 19] = [
     "updatebot",
     "pair",
     "approve",
-    "revoke",
+    "delete",
     "desktop",
     "viewer",
     "lang",
@@ -292,7 +292,7 @@ pub fn commands(l: Lang) -> Vec<(&'static str, &'static str)> {
             "Update this bot to the newest release",
             "Create a code to pair one new device",
             "Approve a paired device: /approve DEVICE-ID",
-            "Revoke a device: /revoke NAME",
+            "Delete a device from the bot: /delete NAME",
             "Remote desktop: /desktop NAME [view|control|stop]",
             "Your viewers: /viewer, /viewer add CODE",
             "Change the language",
@@ -313,7 +313,7 @@ pub fn commands(l: Lang) -> Vec<(&'static str, &'static str)> {
             "Bu botu ən yeni buraxılışa yenilə",
             "Bir yeni cihazı qoşmaq üçün kod yarat",
             "Qoşulan cihazı təsdiqlə: /approve DEVICE-ID",
-            "Cihazı ləğv et: /revoke AD",
+            "Cihazı botdan sil: /delete AD",
             "Uzaq masaüstü: /desktop AD [view|control|stop]",
             "Viewer-ləriniz: /viewer, /viewer add KOD",
             "Dili dəyiş",
@@ -334,7 +334,7 @@ pub fn commands(l: Lang) -> Vec<(&'static str, &'static str)> {
             "Обновить этого бота до новейшего выпуска",
             "Создать код для подключения нового устройства",
             "Одобрить подключённое устройство: /approve DEVICE-ID",
-            "Отозвать устройство: /revoke ИМЯ",
+            "Удалить устройство из бота: /delete ИМЯ",
             "Удалённый рабочий стол: /desktop ИМЯ [view|control|stop]",
             "Программы просмотра: /viewer, /viewer add КОД",
             "Сменить язык",
@@ -530,6 +530,13 @@ impl Bot {
         };
         let (mut state, rebuilt) = State::load(paths, owner_id)?;
         journal::apply_decisions(r.decisions, &mut state);
+        // Commands of a deleted device have no device to answer them any more.
+        let known = |id: &DeviceId| state.registry.get(*id).is_some();
+        let (mut open_power, mut rotations) = (r.open_power, r.rotations);
+        open_power.retain(|_, (id, _)| known(id));
+        rotations.retain(|_, id| known(id));
+        let mut op_messages = r.op_messages;
+        op_messages.retain(|c, _| open_power.contains_key(c));
         let mut bot = Self {
             journal,
             paths: Paths::new(paths.dir.clone()),
@@ -551,9 +558,9 @@ impl Bot {
             dials: Vec::new(),
             keys: Keys::App,
             last: HashMap::new(),
-            open_power: r.open_power,
-            rotations: r.rotations,
-            op_messages: r.op_messages,
+            open_power,
+            rotations,
+            op_messages,
             edits: Vec::new(),
             to_ack: HashMap::new(),
             unfinished: r.unfinished,
@@ -599,6 +606,42 @@ impl Bot {
     /// The device's authorization, or None for a device the registry does not know.
     pub(crate) fn auth(&self, id: DeviceId) -> Option<AuthState> {
         self.state.registry.get(id).map(|d| d.auth)
+    }
+
+    /// Drop what the bot keeps in memory for a device that left the registry: its last result,
+    /// open commands, questions, update watch and queued dials.
+    pub(crate) fn forget(&mut self, id: DeviceId) {
+        self.last.remove(&id);
+        let gone: Vec<CommandId> = self
+            .open_power
+            .iter()
+            .filter(|(_, (d, _))| *d == id)
+            .map(|(c, _)| *c)
+            .collect();
+        for c in &gone {
+            self.open_power.remove(c);
+            self.op_messages.remove(c);
+        }
+        self.rotations.retain(|_, d| *d != id);
+        self.to_ack.remove(&id);
+        self.updates.remove(&id);
+        self.dials.retain(|d| d.target.device_id != id);
+        self.relay_pushed.remove(&id);
+        self.switch_failed.remove(&id);
+        if self.confirm.is_some_and(|(d, ..)| d == id) {
+            self.confirm = None;
+        }
+        if self.tap_confirm.is_some_and(|(_, d, _)| d == id) {
+            self.tap_confirm = None;
+        }
+        if self.desktop_ask.as_ref().is_some_and(|(d, ..)| *d == id) {
+            self.desktop_ask = None;
+        }
+    }
+
+    /// True if the registry holds this device (pending or approved).
+    pub fn knows(&self, id: DeviceId) -> bool {
+        self.state.registry.get(id).is_some()
     }
 
     /// The device reports macOS (its `Hello` or pairing OS field).

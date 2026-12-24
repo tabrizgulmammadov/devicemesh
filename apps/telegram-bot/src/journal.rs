@@ -1,7 +1,10 @@
 //! The records of `journal.jsonl` and the snapshot that starts a rotated journal (ADR 0008).
 
 use crate::State;
-use devicemesh_protocol::{CommandId, DeviceId, KeyRotation, Op, OpResult, OwnerId, PairRequest};
+use crate::registry::Registry;
+use devicemesh_protocol::{
+    CommandId, DeviceId, KeyRotation, Op, OpResult, OwnerId, PairRequest, PairingId,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
@@ -35,7 +38,15 @@ pub(crate) enum Record {
         device_id: DeviceId,
         at: u64,
     },
+    /// Written by older bots: the device was revoked. Replay deletes it, as
+    /// [`Record::DeviceDeleted`].
     DeviceRevoked {
+        device_id: DeviceId,
+        at: u64,
+    },
+    /// The owner deleted the device: its record leaves the registry, and the same Device ID and
+    /// key may pair again with a new pairing request.
+    DeviceDeleted {
         device_id: DeviceId,
         at: u64,
     },
@@ -277,32 +288,55 @@ pub(crate) fn replay(records: Vec<Record>) -> Replay {
 
 /// Apply the decisions of [`Replay`] to the state loaded from `state.json`.
 pub(crate) fn apply_decisions(decisions: Vec<Record>, state: &mut State) {
-    // The journal wins over the state files, so an old state.json.bak cannot undo a /revoke (ADR 0008).
+    // The journal wins over the state files, so an old state.json.bak cannot undo a delete (ADR 0008).
     // An error here means the state already holds the decision.
+    // A device can be deleted and paired again: the state may hold a later pairing than the
+    // record replays now. A decision applies only to the pairing it was made for: the last
+    // pairing request of its device so far, by its pairing ID.
+    let mut pairing: HashMap<DeviceId, PairingId> = HashMap::new();
     for r in decisions {
         let registry = &mut state.registry;
+        let ours = |registry: &Registry, id: DeviceId| {
+            pairing
+                .get(&id)
+                .is_none_or(|&p| registry.from_pairing(id, p))
+        };
         let _ = match r {
-            Record::DevicePending { request, .. } => registry.add_pending(&request),
-            Record::DeviceApproved { device_id, at } => registry.approve(device_id, at).map(drop),
-            Record::DeviceRevoked { device_id, .. } => registry.revoke(device_id),
+            Record::DevicePending { request, .. } => {
+                let added = registry.add_pending(&request);
+                pairing.insert(request.device_id, request.pairing_id);
+                added
+            }
+            Record::DeviceApproved { device_id, at } if ours(registry, device_id) => {
+                registry.approve(device_id, at).map(drop)
+            }
+            Record::DeviceRevoked { device_id, .. } | Record::DeviceDeleted { device_id, .. }
+                if ours(registry, device_id) =>
+            {
+                registry.delete(device_id).map(drop)
+            }
             Record::KeyRotated {
                 device_id,
                 rotation,
                 seq,
                 ..
-            } => registry.rotate_key(device_id, &rotation, seq).map(drop),
+            } if ours(registry, device_id) => {
+                registry.rotate_key(device_id, &rotation, seq).map(drop)
+            }
             Record::ControllerKeySwitched {
                 device_id,
                 public_key,
                 ..
-            } => registry.set_controller_key(device_id, &public_key),
+            } if ours(registry, device_id) => registry.set_controller_key(device_id, &public_key),
             Record::ControllerRotationFinished {
                 old_public_key,
                 stranded,
                 ..
             } => {
                 for id in stranded {
-                    let _ = registry.set_controller_key(id, &old_public_key);
+                    if ours(registry, id) {
+                        let _ = registry.set_controller_key(id, &old_public_key);
+                    }
                 }
                 Ok(())
             }
@@ -320,8 +354,133 @@ pub(crate) fn apply_decisions(decisions: Vec<Record>, state: &mut State) {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use crate::registry::AuthState;
+    use devicemesh_protocol::{Addresses, generate_signing_key, key_to_text};
+
+    fn request(owner_id: OwnerId, device_id: DeviceId, key: &str) -> Box<PairRequest> {
+        Box::new(PairRequest {
+            pairing_id: PairingId::new(),
+            owner_id,
+            device_id,
+            device_public_key: key.into(),
+            alias: "PC".into(),
+            os: "linux".into(),
+            os_version: String::new(),
+            agent_version: "0.1.0".into(),
+            addresses: Addresses::default(),
+            created_at: 1,
+            mac: String::new(),
+        })
+    }
+
+    fn state(owner_id: OwnerId) -> State {
+        State {
+            schema_version: crate::STATE_SCHEMA_VERSION,
+            mail: None,
+            registry: Registry::new(owner_id),
+            viewers: Vec::new(),
+            lang: None,
+        }
+    }
+
+    #[test]
+    fn replay_deletes_a_device_for_deleted_and_older_revoked_records() {
+        let owner = OwnerId::new();
+        let (a, b) = (DeviceId::new(), DeviceId::new());
+        let ka = key_to_text(&generate_signing_key().unwrap().verifying_key());
+        let kb = key_to_text(&generate_signing_key().unwrap().verifying_key());
+        let (ra, rb) = (request(owner, a, &ka), request(owner, b, &kb));
+        let decisions = |gone: Record| {
+            vec![
+                Record::DevicePending {
+                    request: ra.clone(),
+                    at: 1,
+                },
+                Record::DeviceApproved {
+                    device_id: a,
+                    at: 2,
+                },
+                Record::DevicePending {
+                    request: rb.clone(),
+                    at: 3,
+                },
+                Record::DeviceApproved {
+                    device_id: b,
+                    at: 4,
+                },
+                gone,
+            ]
+        };
+        for gone in [
+            Record::DeviceDeleted {
+                device_id: a,
+                at: 5,
+            },
+            Record::DeviceRevoked {
+                device_id: a,
+                at: 5,
+            },
+        ] {
+            // From an empty state (both files lost), and onto a state from before the delete.
+            let mut fresh = state(owner);
+            apply_decisions(decisions(gone), &mut fresh);
+            assert!(fresh.registry.get(a).is_none());
+            assert_eq!(fresh.registry.get(b).unwrap().auth, AuthState::Authorized);
+        }
+        let mut old = state(owner);
+        let mut pre = decisions(Record::Update { update_id: 0 });
+        pre.pop();
+        apply_decisions(pre, &mut old);
+        assert!(old.registry.get(a).is_some());
+        apply_decisions(
+            decisions(Record::DeviceDeleted {
+                device_id: a,
+                at: 5,
+            }),
+            &mut old,
+        );
+        assert!(old.registry.get(a).is_none());
+    }
+
+    #[test]
+    fn replay_applies_an_old_pairing_s_decisions_only_to_that_pairing() {
+        let owner = OwnerId::new();
+        let a = DeviceId::new();
+        let key = key_to_text(&generate_signing_key().unwrap().verifying_key());
+        let (first, second) = (request(owner, a, &key), request(owner, a, &key));
+        let journal = vec![
+            Record::DevicePending {
+                request: first,
+                at: 1,
+            },
+            Record::DeviceApproved {
+                device_id: a,
+                at: 2,
+            },
+            Record::DeviceDeleted {
+                device_id: a,
+                at: 3,
+            },
+            Record::DevicePending {
+                request: second.clone(),
+                at: 4,
+            },
+        ];
+        // The state already holds the second pairing, still pending.
+        let mut s = state(owner);
+        s.registry.add_pending(&second).unwrap();
+        apply_decisions(journal, &mut s);
+        let d = s.registry.get(a).unwrap();
+        assert_eq!(
+            d.auth,
+            AuthState::Pending,
+            "the first approve is not this pairing's"
+        );
+        assert_eq!(d.pairing_id, Some(second.pairing_id));
+    }
 
     #[test]
     fn replay_keeps_open_power_operations_and_cut_dials() {

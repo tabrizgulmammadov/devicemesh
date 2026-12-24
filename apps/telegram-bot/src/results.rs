@@ -19,6 +19,10 @@ impl Bot {
                 result: Err("the bot stopped during the dial".into()),
                 at: now_ms,
             })?;
+            // The owner deleted the device since: there is nothing to report.
+            if !self.knows(device) {
+                continue;
+            }
             let l = self.lang();
             let (name, op_text) = (self.name(device), op_label(op, l));
             notes.push(if op.is_power() {
@@ -86,6 +90,20 @@ impl Bot {
     /// Journal the outcome of one dial and return the reply text. Results the device kept in
     /// `Hello` are journaled too and added to the reply.
     pub fn finish_dial(
+        &mut self,
+        dial: &Dial,
+        answer: Result<dial::Answer, dial::DialError>,
+        now_ms: u64,
+    ) -> Result<String, BotError> {
+        let text = self.dial_done(dial, answer, now_ms)?;
+        // The owner deleted the device while the dial ran: the bot keeps nothing for it.
+        if !self.knows(dial.target.device_id) {
+            self.forget(dial.target.device_id);
+        }
+        Ok(text)
+    }
+
+    fn dial_done(
         &mut self,
         dial: &Dial,
         answer: Result<dial::Answer, dial::DialError>,

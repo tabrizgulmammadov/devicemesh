@@ -450,8 +450,8 @@ fn the_page_opens_a_session_only_for_a_stored_viewer() {
         (id, Op::DesktopStop)
     );
 
-    // A revoked device gets nothing.
-    t.say(&format!("/revoke {id}"));
+    // A deleted device gets nothing.
+    t.say(&format!("/delete {id}"));
     assert!(
         t.page(&control)
             .unwrap()

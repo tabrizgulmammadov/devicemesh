@@ -204,6 +204,11 @@ impl WebScreen {
         true
     }
 
+    /// The device whose screen the page asked for last, if any.
+    pub fn device(&self) -> Option<DeviceId> {
+        self.inner().device
+    }
+
     /// End any session, for example when its account's setup is deleted.
     pub fn end(&self) {
         let mut inner = self.inner();

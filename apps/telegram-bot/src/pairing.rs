@@ -1,4 +1,4 @@
-//! Pairing codes, pairing requests, approve and revoke (ADR 0004).
+//! Pairing codes, pairing requests, approve and delete (ADR 0004).
 
 use crate::i18n::Lang;
 use crate::registry::AuthState;
@@ -155,15 +155,15 @@ impl Bot {
             "Pairing request\nDevice: {alias} ({os})\nDevice ID: {id}\nFingerprint: {print}\n\n\
              To check it, {open}. Compare the fingerprint with the one on the device screen, \
              then tap Approve, or Reject if they differ.\n\
-             Without the app, send:\n/approve {id}\nor\n/revoke {id}",
+             Without the app, send:\n/approve {id}\nor\n/delete {id}",
             "Qoşulma sorğusu\nCihaz: {alias} ({os})\nDevice ID: {id}\nBarmaq izi: {print}\n\n\
              Yoxlamaq üçün {open}. Barmaq izini cihazın ekranındakı ilə müqayisə edin, \
              sonra Təsdiqlə, fərqlidirsə Rədd et düyməsinə basın.\n\
-             Tətbiqsiz bunu göndərin:\n/approve {id}\nvə ya\n/revoke {id}",
+             Tətbiqsiz bunu göndərin:\n/approve {id}\nvə ya\n/delete {id}",
             "Запрос на подключение\nУстройство: {alias} ({os})\nDevice ID: {id}\nОтпечаток: {print}\n\n\
              Чтобы проверить, {open}. Сравните отпечаток с тем, что на экране устройства, \
              затем нажмите Одобрить, или Отклонить, если они различаются.\n\
-             Без приложения отправьте:\n/approve {id}\nили\n/revoke {id}",
+             Без приложения отправьте:\n/approve {id}\nили\n/delete {id}",
         )))
     }
 
@@ -190,7 +190,7 @@ impl Bot {
         Ok(Ok(()))
     }
 
-    /// A device by its full Device ID, so a similar alias can never be approved or revoked by mistake.
+    /// A device by its full Device ID, so a similar alias can never be approved or deleted by mistake.
     pub(crate) fn find(&self, arg: &str, auth: impl Fn(AuthState) -> bool) -> Option<DeviceId> {
         let arg = arg.to_ascii_lowercase();
         self.state
@@ -242,10 +242,11 @@ impl Bot {
         )))
     }
 
-    /// `/revoke`, two steps: a name gives the full Device ID to send; the full Device ID revokes.
-    pub(crate) fn revoke_command(&mut self, arg: &str, now_ms: u64) -> Result<String, BotError> {
-        if let Some(id) = self.find(arg, |a| a != AuthState::Revoked)
-            && let Some(reply) = self.revoke(id, now_ms)?
+    /// `/delete` (and `/revoke`, its older name), two steps: a name gives the full Device ID to
+    /// send; the full Device ID deletes.
+    pub(crate) fn delete_command(&mut self, arg: &str, now_ms: u64) -> Result<String, BotError> {
+        if let Some(id) = self.find(arg, |_| true)
+            && let Some(reply) = self.delete(id, now_ms)?
         {
             return Ok(reply);
         }
@@ -262,37 +263,65 @@ impl Bot {
         }
         let mut text = String::from(ts!(
             l,
-            "To revoke, send the full Device ID:",
-            "Ləğv etmək üçün tam Device ID göndərin:",
-            "Чтобы отозвать, отправьте полный Device ID:",
+            "To delete, send the full Device ID:",
+            "Silmək üçün tam Device ID göndərin:",
+            "Чтобы удалить, отправьте полный Device ID:",
         ));
         for id in found {
-            text.push_str(&format!("\n/revoke {id}   {}", self.name(id)));
+            text.push_str(&format!("\n/delete {id}   {}", self.name(id)));
         }
         Ok(text)
     }
 
-    /// Revoke a device. `None`: the device is revoked already (or not known), nothing changed.
-    pub(crate) fn revoke(&mut self, id: DeviceId, now_ms: u64) -> Result<Option<String>, BotError> {
-        if self.auth(id).is_none_or(|a| a == AuthState::Revoked) {
+    /// Delete a device (or reject a pending one): the journal holds the decision first, then the
+    /// device and everything the bot keeps for it go (ADR 0008). Its events then come from an
+    /// unknown key, and the same device may pair again with a new code or QR join, here or with
+    /// another account. `None`: the device is not known, nothing changed.
+    pub(crate) fn delete(&mut self, id: DeviceId, now_ms: u64) -> Result<Option<String>, BotError> {
+        if self.auth(id).is_none() {
             return Ok(None);
         }
-        self.journal.append(&Record::DeviceRevoked {
+        let name = self.name(id);
+        self.journal.append(&Record::DeviceDeleted {
             device_id: id,
             at: now_ms,
         })?;
-        self.state.registry.revoke(id).map_err(BotError::Usage)?;
+        self.state.registry.delete(id).map_err(BotError::Usage)?;
+        self.forget(id);
         self.state.save(&self.paths)?;
-        let name = self.name(id);
+        let l = self.lang();
+        let (windows, unix) = self.reset_commands();
         Ok(Some(t!(
-            self.lang(),
-            "Revoked {name}. Its events are now rejected. If the device is lost, \
-             also change the mailbox app password.",
-            "{name} ləğv edildi. Onun hadisələri artıq rədd edilir. Cihaz itibsə, \
-             poçt qutusunun tətbiq şifrəsini də dəyişin.",
-            "{name} отозвано. Его события теперь отклоняются. Если устройство потеряно, \
-             смените также пароль приложения почтового ящика.",
+            l,
+            "Deleted {name} from the bot. It can no longer be controlled from here. To pair this \
+             computer again, here or with another Telegram account, run on it: {unix}\n\
+             Windows, in PowerShell as administrator: {windows}\n\
+             If the device is lost, also change the mailbox app password.",
+            "{name} botdan silindi. Artıq buradan idarə edilə bilməz. Bu kompüteri yenidən \
+             qoşmaq üçün (burada və ya başqa Telegram hesabı ilə) kompüterdə bunu işlədin: {unix}\n\
+             Windows-da PowerShell-i administrator kimi açın və bunu işlədin: {windows}\n\
+             Cihaz itibsə, poçt qutusunun tətbiq şifrəsini də dəyişin.",
+            "{name} удалено из бота. Управлять им отсюда больше нельзя. Чтобы снова подключить \
+             этот компьютер, здесь или с другим аккаунтом Telegram, выполните на нём: {unix}\n\
+             Windows, в PowerShell от имени администратора: {windows}\n\
+             Если устройство потеряно, смените также пароль приложения почтового ящика.",
         )))
+    }
+
+    /// The pair commands that give a paired computer a new identity and pair it again
+    /// (`--reset`), the way this bot pairs: with QR pairing in live mode, else with a code.
+    fn reset_commands(&self) -> (String, String) {
+        match self.join_url.as_deref() {
+            Some(api_url) => {
+                let c = crate::join::pair_commands(api_url);
+                (format!("{} -Reset", c.windows), format!("{} --reset", c.unix))
+            }
+            None => (
+                r#"powershell -ExecutionPolicy Bypass -File "C:\Program Files\DeviceMesh\devicemesh-pair.ps1" -Code -Reset"#
+                    .into(),
+                "sudo devicemesh-pair --code --reset".into(),
+            ),
+        }
     }
 }
 

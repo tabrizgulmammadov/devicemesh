@@ -10,10 +10,9 @@ struct Dev {
     key: SigningKey,
 }
 
-fn device(reg: &mut Registry, alias: &str, approve: bool) -> Dev {
-    let key = generate_signing_key().unwrap();
-    let id = DeviceId::new();
-    let req = PairRequest {
+/// A pairing request of the device with this key and Device ID, with a new pairing ID.
+fn pair_request(reg: &Registry, id: DeviceId, key: &SigningKey, alias: &str) -> PairRequest {
+    PairRequest {
         pairing_id: PairingId::new(),
         owner_id: reg.owner_id.unwrap(),
         device_id: id,
@@ -25,7 +24,13 @@ fn device(reg: &mut Registry, alias: &str, approve: bool) -> Dev {
         addresses: Addresses::default(),
         created_at: NOW,
         mac: String::new(),
-    };
+    }
+}
+
+fn device(reg: &mut Registry, alias: &str, approve: bool) -> Dev {
+    let key = generate_signing_key().unwrap();
+    let id = DeviceId::new();
+    let req = pair_request(reg, id, &key, alias);
     reg.add_pending(&req).unwrap();
     if approve {
         reg.approve(id, NOW).unwrap();
@@ -178,14 +183,16 @@ fn device_signing_an_event_for_another_device_is_a_security_event() {
 }
 
 #[test]
-fn revoking_one_device_leaves_the_others_working() {
+fn deleting_one_device_leaves_the_others_working() {
     let mut reg = Registry::new(OwnerId::new());
     let a = device(&mut reg, "A", true);
     let b = device(&mut reg, "B", true);
-    reg.revoke(a.id).unwrap();
+    assert_eq!(reg.delete(a.id).unwrap().device_id, a.id);
+    assert!(reg.get(a.id).is_none());
+    assert!(reg.delete(a.id).is_err());
     let ea = ip_event(&reg, &a, a.id, NOW + 1, "198.51.100.1");
     let eb = ip_event(&reg, &b, b.id, NOW + 1, "198.51.100.2");
-    assert!(matches!(reg.accept_event(&ea), Outcome::Security { .. }));
+    assert_eq!(quarantined(reg.accept_event(&ea)), "unknown signer");
     assert_eq!(
         reg.accept_event(&eb),
         Outcome::Applied {
@@ -347,13 +354,13 @@ fn hello_with_a_lower_seq_than_an_applied_email_does_not_overwrite_newer_fields(
     assert_eq!(version_of(&reg, a.id).as_deref(), Some("0.4.0"));
     assert_eq!(ip_of(&reg, a.id).as_deref(), Some("2.2.2.2"));
 
-    // Only an authorized device: a pending or revoked one keeps its record.
+    // Only an authorized device: a pending one keeps its record, a deleted one has none.
     let p = device(&mut reg, "P", false);
     assert!(!reg.accept_hello(p.id, NOW + 30, "9.9.9"));
     assert_eq!(version_of(&reg, p.id).as_deref(), Some("0.1.0"));
-    reg.revoke(a.id).unwrap();
+    reg.delete(a.id).unwrap();
     assert!(!reg.accept_hello(a.id, NOW + 40, "9.9.9"));
-    assert_eq!(version_of(&reg, a.id).as_deref(), Some("0.4.0"));
+    assert_eq!(version_of(&reg, a.id), None);
 }
 
 #[test]
@@ -558,16 +565,79 @@ fn an_event_for_another_owner_is_quarantined_and_changes_nothing() {
 }
 
 #[test]
-fn an_event_of_a_revoked_device_is_a_security_event_and_changes_nothing() {
+fn an_event_of_a_deleted_device_is_quarantined_and_changes_nothing() {
     let mut reg = Registry::new(OwnerId::new());
     let d = device(&mut reg, "A", true);
-    reg.revoke(d.id).unwrap();
-    let env = ip_event(&reg, &d, d.id, NOW, "203.0.113.1");
+    let held = device(&mut reg, "P", false);
+    reg.accept_event(&ip_event(&reg, &held, held.id, NOW, "203.0.113.9"));
+    reg.delete(d.id).unwrap();
+    reg.delete(held.id).unwrap();
+    for dev in [&d, &held] {
+        let env = ip_event(&reg, dev, dev.id, NOW + 1, "203.0.113.1");
+        assert_eq!(quarantined(reg.accept_event(&env)), "unknown signer");
+    }
+    assert_eq!(reg.devices().count(), 0);
+    assert!(reg.resolve("A").is_empty());
+}
+
+#[test]
+fn a_deleted_device_may_pair_again_with_the_same_id_and_key() {
+    let mut reg = Registry::new(OwnerId::new());
+    let key = generate_signing_key().unwrap();
+    let id = DeviceId::new();
+    let first = pair_request(&reg, id, &key, "A");
+    reg.add_pending(&first).unwrap();
+    reg.approve(id, NOW).unwrap();
     assert_eq!(
-        security(reg.accept_event(&env), d.id),
-        "event from a revoked device"
+        reg.add_pending(&pair_request(&reg, id, &key, "A")),
+        Err("device ID already known".into())
     );
-    assert_eq!(ip_of(&reg, d.id), None);
+    assert_eq!(
+        reg.add_pending(&pair_request(&reg, DeviceId::new(), &key, "A")),
+        Err("device key already known".into())
+    );
+    reg.delete(id).unwrap();
+
+    // The same request again, and a new one with the same Device ID and key: pending, not approved.
+    reg.add_pending(&first).unwrap();
+    assert_eq!(reg.get(id).unwrap().auth, AuthState::Pending);
+    assert!(reg.from_pairing(id, first.pairing_id));
+    reg.delete(id).unwrap();
+    let again = pair_request(&reg, id, &key, "A");
+    reg.add_pending(&again).unwrap();
+    assert_eq!(reg.get(id).unwrap().auth, AuthState::Pending);
+    assert!(reg.from_pairing(id, again.pairing_id));
+    assert!(!reg.from_pairing(id, first.pairing_id));
+    // Its events wait for the approval like those of any new device.
+    let dev = Dev { id, key };
+    let env = ip_event(&reg, &dev, id, NOW + 1, "203.0.113.2");
+    assert_eq!(reg.accept_event(&env), Outcome::Held);
+}
+
+#[test]
+fn a_state_file_with_a_revoked_device_loads_without_it() {
+    let mut reg = Registry::new(OwnerId::new());
+    let old = device(&mut reg, "OLD", true);
+    let kept = device(&mut reg, "KEPT", true);
+    let mut file = serde_json::to_value(&reg).unwrap();
+    // What an older bot wrote for a revoked device.
+    file["devices"][old.id.to_string()]["auth"] = "revoked".into();
+    let loaded: Registry = serde_json::from_value(file).unwrap();
+    assert!(loaded.get(old.id).is_none());
+    assert_eq!(loaded.get(kept.id).unwrap().auth, AuthState::Authorized);
+    assert_eq!(loaded.owner_id, reg.owner_id);
+    // A file of an older bot has no pairing ID: it fits any pairing in the journal.
+    let mut file = serde_json::to_value(&reg).unwrap();
+    file["devices"][kept.id.to_string()]
+        .as_object_mut()
+        .unwrap()
+        .remove("pairing_id");
+    let loaded: Registry = serde_json::from_value(file).unwrap();
+    assert!(loaded.from_pairing(kept.id, PairingId::new()));
+    // Anything else wrong in a record still fails the file.
+    let mut file = serde_json::to_value(&reg).unwrap();
+    file["devices"][kept.id.to_string()]["auth"] = "banned".into();
+    assert!(serde_json::from_value::<Registry>(file).is_err());
 }
 
 /// A device whose key was replaced at `seq` `NOW + 10`: the old key and the rotation.
