@@ -17,7 +17,7 @@ The page is a static user interface of the owner's own `devicemesh-bot`. It show
 
 - It has no server code and stores no data.
 - Its Content Security Policy allows the Telegram bridge script and, for live mode, calls to `https://*.ts.net` only. The page calls only an address of the form `https://NAME.TAILNET.ts.net` from its own `?api=` value.
-- It holds no secret. The bot checks the Telegram user ID of each action, and in live mode the `initData` signature too. The page shows a warning and asks for confirmation before approve, reject, revoke, restart and shut down.
+- It holds no secret. The bot checks the Telegram user ID of each action, and in live mode the `initData` signature too. The page shows a warning and asks for confirmation before approve, reject, delete, restart and shut down.
 
 ## Files
 
