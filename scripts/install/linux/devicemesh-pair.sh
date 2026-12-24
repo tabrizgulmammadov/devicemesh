@@ -139,12 +139,12 @@ case $openh264 in "" | on | off) ;; *) fail "--openh264 takes on or off" ;; esac
 id -u $user >/dev/null 2>&1 || fail "The user $user does not exist. Install the agent package first."
 
 if [ $reset = yes ] && [ -e "$data/secret" ]; then
-    # Moved, not deleted: the old bot still knows this device until it is revoked there.
+    # Moved, not deleted: the old bot still knows this device until it is deleted there.
     old="$data.old-$(date +%Y%m%d%H%M%S)"
     systemctl stop devicemesh-agent.service
     mv "$data" "$old"
     install -d -o $user -g $user -m 0700 "$data"
-    echo "The old identity is in $old. Revoke this device in the old bot, then delete that folder."
+    echo "The old identity is in $old. Delete this device in the old bot (/delete), then remove that folder."
 fi
 joined=no
 if [ ! -e "$data/secret" ] && [ $with_code = no ]; then

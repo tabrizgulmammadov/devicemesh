@@ -12,6 +12,6 @@ case "${1:-}" in
         # Cisco's OpenH264 (ADR 0036), downloaded by devicemesh-openh264: not a file of the package.
         rm -f /usr/lib/devicemesh/libopenh264.so.8
         rmdir /usr/lib/devicemesh 2>/dev/null || true
-        echo "The device identity stays in /var/lib/devicemesh; revoke the device in Telegram before you delete it."
+        echo "The device identity stays in /var/lib/devicemesh; delete the device in Telegram (/delete) before you remove it."
         ;;
 esac
