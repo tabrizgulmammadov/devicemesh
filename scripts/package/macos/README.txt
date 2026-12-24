@@ -36,6 +36,8 @@ Pair this Mac
 3. Paste the code and the mailbox app password when it asks.
 4. In the Mini App, compare the fingerprint and tap Approve.
 
+A Mac deleted in the bot while it was online forgot its pairing then: run
+sudo devicemesh-pair again, without --reset.
 To pair an already paired Mac again, for example with another bot, run
 sudo devicemesh-pair --reset. The old identity moves to
 "/Library/Application Support/DeviceMesh/agent.old-<time>". Delete the device

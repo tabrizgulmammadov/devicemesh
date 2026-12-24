@@ -34,6 +34,8 @@ A bot from before QR pairing gives a pairing code instead:
    Gmail, it also asks for its SMTP server as HOST:PORT.
 4. In the Mini App, compare the fingerprint and tap Approve.
 
+A computer deleted in the bot while it was online forgot its pairing then:
+run the command above again, without -Reset.
 To pair an already paired computer again, for example with another bot,
 add -Reset to the command above. The old identity moves to
 C:\ProgramData\DeviceMesh\agent.old-<time>. Delete the device in the old

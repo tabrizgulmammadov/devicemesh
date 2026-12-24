@@ -81,9 +81,11 @@ From source, the install scripts are in `scripts/install/<os>/`.
 
 ### Delete a device
 
-**Delete** on the device in the Mini App or in `/menu`, or `/delete DEVICE-ID` in the chat (`/revoke` is the older name), asks first, then removes the device from the bot: its record, keys and queued work go, it gets no commands, and its mail is refused as from an unknown key. **Reject** on a device that waits for approval does the same.
+**Delete** on the device in the Mini App or in `/menu`, or `/delete DEVICE-ID` in the chat (`/revoke` is the older name), asks first. The bot then tells the computer to forget this pairing, and waits up to 30 seconds for its answer. In every outcome it then removes the device from the bot: its record, keys and queued work go, it gets no commands, and its mail is refused as from an unknown key. **Reject** on a device that waits for approval removes it at once, without asking the computer.
 
-To use the computer again, here or with another Telegram account, pair it again with a new identity: `sudo devicemesh-pair --reset` (add `--bot URL` for your own bot), or on Windows as administrator `powershell -ExecutionPolicy Bypass -File "C:\Program Files\DeviceMesh\devicemesh-pair.ps1" -Reset`. The pairing needs a new QR or `/pair` code, as the first time. If the device was lost, also change the mailbox app password: the device holds it.
+A computer that answered deleted its own pairing too: its identity, its config with the owner, controller key, mailbox and relay, its state, outbox and command journal. Its agent stops serving and waits, without failing, until the computer pairs again. To use it again, here or with another Telegram account, run the plain pair command on it, which the bot's answer shows: `sudo devicemesh-pair` (add `--bot URL` for your own bot), or on Windows as administrator `powershell -ExecutionPolicy Bypass -File "C:\Program Files\DeviceMesh\devicemesh-pair.ps1"`. Pairing asks again how remote desktop should work.
+
+A computer that was offline, or runs an older agent, still holds its pairing, and the bot's answer says so. Pair it again with a new identity: `sudo devicemesh-pair --reset`, or on Windows `devicemesh-pair.ps1 -Reset`. Either way the pairing needs a new QR or `/pair` code, as the first time. If the device was lost, also change the mailbox app password: the device holds it.
 
 Devices that an older bot revoked are deleted when the bot updates.
 
