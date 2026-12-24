@@ -342,6 +342,17 @@ impl Telegram {
         Ok(())
     }
 
+    /// Whether the bot has a Main Mini App (`getMe` field `has_main_web_app`, Bot API 8.0).
+    pub async fn has_main_app(&self) -> Result<bool, TelegramError> {
+        #[derive(Deserialize)]
+        struct Me {
+            #[serde(default)]
+            has_main_web_app: bool,
+        }
+        let me: Me = self.call("getMe", &serde_json::json!({})).await?;
+        Ok(me.has_main_web_app)
+    }
+
     /// The bot's name as [`PROFILE_NAME`](crate::PROFILE_NAME), set only when Telegram shows
     /// another one: `setMyName` has a tight rate limit. `true`: the name was changed.
     pub async fn ensure_name(&self) -> Result<bool, TelegramError> {

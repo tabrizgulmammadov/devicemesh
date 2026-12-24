@@ -514,7 +514,7 @@ fn join_pair_text(encoded: &str, mailbox: &str, api_url: &str, l: Lang) -> Strin
          device now\" ticked and click Finish (later: {windows}). macOS, Linux: in Terminal, run \
          {unix}\n\
          2. A QR code shows on the computer. Scan it with your phone camera: Telegram opens and \
-         shows a 6-digit code here.\n\
+         shows a 6-digit code.\n\
          3. Type that code on the computer. The device is paired at once.\n\
          If macOS does not open the .pkg (\"Not Opened\"): press Done, then in System Settings > \
          Privacy & Security press Open Anyway.\n\n\
@@ -528,7 +528,7 @@ fn join_pair_text(encoded: &str, mailbox: &str, api_url: &str, l: Lang) -> Strin
          device now\" işarəli qalsın və Finish-ə basın (sonra: {windows}). macOS, Linux: \
          Terminal-da {unix} işlədin\n\
          2. Kompüterdə QR kod görünəcək. Onu telefon kamerası ilə skan edin: Telegram açılacaq \
-         və burada 6 rəqəmli kod göstərəcək.\n\
+         və 6 rəqəmli kod göstərəcək.\n\
          3. Həmin kodu kompüterdə yazın. Cihaz dərhal qoşulacaq.\n\
          macOS .pkg-ni açmasa (\"Not Opened\"): Done-a basın, sonra System Settings > Privacy & \
          Security-də Open Anyway-ə basın.\n\n\
@@ -543,7 +543,7 @@ fn join_pair_text(encoded: &str, mailbox: &str, api_url: &str, l: Lang) -> Strin
          оставьте отмеченным \"Pair this device now\" и нажмите Finish (позже: {windows}). macOS, \
          Linux: в Терминале выполните {unix}\n\
          2. На компьютере появится QR-код. Отсканируйте его камерой телефона: откроется \
-         Telegram и покажет здесь 6-значный код.\n\
+         Telegram и покажет 6-значный код.\n\
          3. Введите этот код на компьютере. Устройство подключится сразу.\n\
          Если macOS не открывает .pkg (\"Not Opened\"): нажмите Done, затем в System Settings > \
          Privacy & Security нажмите Open Anyway.\n\n\

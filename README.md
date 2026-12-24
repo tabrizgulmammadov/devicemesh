@@ -69,8 +69,12 @@ They pair devices with their own mailbox, the same way you do. `/leave` deletes 
    - **Windows:** run the setup. On its last page keep **Pair this device now** ticked and click **Finish**.
    - **Linux:** `sudo apt install ./devicemesh-agent_*.deb` or `sudo dnf install ./devicemesh-agent-*.rpm`, then `sudo devicemesh-pair`.
    - **macOS:** open the `.pkg`, then run `sudo devicemesh-pair` in Terminal.
-4. The device shows a QR code. Scan it with your phone camera: Telegram opens the bot ([@devicemesh_dev_bot](https://t.me/devicemesh_dev_bot) unless you pass `--bot`) and shows a 6-digit code. No setup there yet? The bot asks for your Gmail first.
-5. Type the code on the device. It pairs and starts, and the chat says "Paired".
+4. The device shows a QR code. Scan it with your phone camera: Telegram opens the DeviceMesh Mini App of the bot ([@devicemesh_dev_bot](https://t.me/devicemesh_dev_bot) unless you pass `--bot`) and shows a 6-digit code. No setup there yet? The page asks for your Gmail first, then shows the code.
+5. Type the code on the device. The page shows "Paired" within 2 seconds, and the device starts.
+
+Agents before 1.1.11, and bots whose Main Mini App is not their own page, open the bot chat instead: the code and "Paired" show there. If Telegram opens no page, the device also prints that chat link.
+
+A device that is paired already shows no QR code: the pair command says so and names the `--reset` command (Windows `-Reset`).
 
 In the Mini App, **Pair a device** shows these steps and the exact command for your bot.
 
@@ -124,6 +128,7 @@ Setup asks how remote desktop works: on with no question at the screen (the defa
 5. Optional lines in the bot's `config.toml`:
    - `relay_url = "https://relay.example.org/"` and `relay_access_listen = "127.0.0.1:8789"`: devices reach the bot through an `iroh-relay` on the bot host (open TCP 80, TCP 443 and UDP 7842).
    - `api_listen = "127.0.0.1:8787"` and `api_url = "https://NAME.TAILNET.ts.net"`: the live Mini App, QR pairing and the device's screen, published with `tailscale funnel --bg 8787`.
+     So that a device's QR opens the page itself: in BotFather, **Bot Settings > Configure Mini App**, set the Main Mini App to the bot's own page. Its address is under **Diagnostics > Main Mini App URL** in the page that the chat's DeviceMesh button opens. Then restart the bot. Without it, the QR opens the chat.
    - `auto_update = false`: the bot stops updating itself from the latest signed release, which it checks every 15 minutes.
    - `max_users = 20`: how many other Telegram accounts may set up their own DeviceMesh on this bot. 0: only you.
 

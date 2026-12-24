@@ -53,6 +53,12 @@ try {
     }
     $pairedNow = $false
     $joined = $false
+    if (Test-Path (Join-Path $DataDir "secret")) {
+        # Said before anything else asks a question: a run without -Reset changes no pairing.
+        Write-Host "This computer is already paired, so no QR code is shown and no pairing changes."
+        Write-Host "To pair it again (for example after you deleted it in the bot), run as administrator:"
+        Write-Host '  powershell -ExecutionPolicy Bypass -File "C:\Program Files\DeviceMesh\devicemesh-pair.ps1" -Reset'
+    }
     # A mailbox is part of code pairing only.
     $withCode = $Code -or $Mail -or $Smtp
     if (-not $withCode -and -not (Test-Path (Join-Path $DataDir "secret"))) {

@@ -69,6 +69,16 @@
 </header>
 
 <main id="main">
+  <!-- QR pairing: a device's QR opened this page (start_param j...). The code to type on the
+       computer, then that the device is paired. Shown in setup mode too. -->
+  <section id="join" class="join" aria-labelledby="join-title" hidden>
+    <p class="eyebrow" data-i18n="joinEyebrow">Pairing</p>
+    <h2 id="join-title" class="join-title"></h2>
+    <p id="join-lead" class="sub" data-i18n="joinLead">Type this code on the computer</p>
+    <p id="join-code" class="join-code" aria-live="polite"></p>
+    <p id="join-status" class="join-status" role="status"></p>
+    <button id="join-close" class="btn tonal" type="button" hidden data-i18n="joinClose">Close</button>
+  </section>
   <!-- Opened from the chat list's Open button, the bot profile or a link, without the live link
        (app.js canAct false): no list and no actions. Says where the devices are. -->
   <section id="launch" class="hero" hidden>
