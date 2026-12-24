@@ -579,14 +579,17 @@ impl Bot {
                 t!(
                     l,
                     "Delete {name}?\nDevice ID: {id}\n\nIt is removed from the bot: no commands \
-                     reach it, and its events are rejected. To use it again, here or with another \
-                     Telegram account, pair it again.",
+                     reach it, and its events are rejected. If it is online, the computer also \
+                     forgets this pairing. To use it again, here or with another Telegram account, \
+                     pair it again.",
                     "{name} silinsin?\nDevice ID: {id}\n\nO, botdan silinəcək: ona əmr getməyəcək, \
-                     hadisələri rədd ediləcək. Yenidən istifadə üçün (burada və ya başqa Telegram \
-                     hesabı ilə) onu yenidən qoşun.",
+                     hadisələri rədd ediləcək. Kompüter şəbəkədədirsə, bu qoşulmanı o da unudacaq. \
+                     Yenidən istifadə üçün (burada və ya başqa Telegram hesabı ilə) onu yenidən \
+                     qoşun.",
                     "Удалить {name}?\nDevice ID: {id}\n\nОно будет удалено из бота: команды до него \
-                     не дойдут, а его события будут отклоняться. Чтобы снова пользоваться им, здесь \
-                     или с другим аккаунтом Telegram, подключите его заново.",
+                     не дойдут, а его события будут отклоняться. Если компьютер в сети, он тоже \
+                     забудет это подключение. Чтобы снова пользоваться им, здесь или с другим \
+                     аккаунтом Telegram, подключите его заново.",
                 ),
                 ts!(l, "Yes, delete", "Bəli, sil", "Да, удалить"),
             ),
@@ -732,7 +735,7 @@ impl Bot {
                 _ => self.menu_device(id, Some(not_now(l).into()), now_ms),
             }),
             Tap::Yes(act, id) => {
-                let head = self.confirmed(update_id, chat, act, id, now_ms)?;
+                let head = self.confirmed(update_id, menu, act, id, now_ms)?;
                 Press::page(self.menu_device(id, Some(head), now_ms))
             }
         })
@@ -767,14 +770,16 @@ impl Bot {
 
     /// The owner pressed Yes: run the step only for the last question, for this device and step,
     /// in time, and while it still fits the device (T1, T12). Returns the device page's head line.
+    /// A delete that asks the device first redraws `menu` when it ends.
     fn confirmed(
         &mut self,
         update_id: i64,
-        chat: i64,
+        menu: (i64, i64),
         act: Act,
         id: DeviceId,
         now_ms: u64,
     ) -> Result<String, BotError> {
+        let chat = menu.0;
         let asked = self.tap_confirm.take();
         let fresh = asked.is_some_and(|(a, d, exp)| a == act && d == id && now_ms <= exp);
         let l = self.lang();
@@ -793,9 +798,18 @@ impl Bot {
                 Act::Approve => self
                     .approve(id, now_ms)?
                     .unwrap_or_else(|| no_pending(l).into()),
-                Act::Delete => self
-                    .delete(id, now_ms)?
-                    .unwrap_or_else(|| not_now(l).into()),
+                Act::Delete => {
+                    let queued = self.dials.len();
+                    let head = self
+                        .delete(update_id, chat, id, now_ms)?
+                        .unwrap_or_else(|| not_now(l).into());
+                    if self.dials.len() > queued
+                        && let Some(d) = self.dials.last_mut()
+                    {
+                        d.menu = Some(menu);
+                    }
+                    head
+                }
             },
             _ if fresh => not_now(l).into(),
             _ => ts!(

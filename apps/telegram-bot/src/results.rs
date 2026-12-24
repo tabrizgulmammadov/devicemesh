@@ -14,6 +14,14 @@ impl Bot {
     pub fn interrupted(&mut self, now_ms: u64) -> Result<Vec<String>, BotError> {
         let mut notes = Vec::new();
         for (command_id, device, op) in std::mem::take(&mut self.unfinished) {
+            // A delete the stop cut: finish it, so no device stays half deleted.
+            if op == Op::Unpair {
+                let text = self.unpaired(command_id, device, None, now_ms)?;
+                if !text.is_empty() {
+                    notes.push(text);
+                }
+                continue;
+            }
             self.journal.append(&Record::CommandDone {
                 command_id,
                 result: Err("the bot stopped during the dial".into()),
@@ -95,6 +103,24 @@ impl Bot {
         answer: Result<dial::Answer, dial::DialError>,
         now_ms: u64,
     ) -> Result<String, BotError> {
+        // A delete: the device goes in every outcome; only the text says whether it forgot.
+        if dial.op == Op::Unpair {
+            let device = dial.target.device_id;
+            let answer = answer.map(|a| a.result).map_err(|e| e.to_string());
+            let text = self.unpaired(dial.command_id, device, Some(answer), now_ms)?;
+            // From the menu: the page, now the device list, shows the text.
+            if let Some((chat_id, message_id)) = dial.menu {
+                let (text, keys) = self.menu_device(device, Some(text), now_ms);
+                self.redraws.push(menu::MenuView {
+                    chat_id,
+                    message_id,
+                    text,
+                    keys,
+                });
+                return Ok(String::new());
+            }
+            return Ok(text);
+        }
         let text = self.dial_done(dial, answer, now_ms)?;
         // The owner deleted the device while the dial ran: the bot keeps nothing for it.
         if !self.knows(dial.target.device_id) {

@@ -40,6 +40,26 @@ impl Next {
         bot.handle(&msg(self.0, text), NOW).unwrap().unwrap().1
     }
 
+    /// `/delete ID`. An approved device is asked to forget its pairing first; here it does not
+    /// answer, and the bot deletes it anyway. Returns the last reply.
+    fn delete(&mut self, bot: &mut Bot, id: DeviceId) -> String {
+        let first = self.say(bot, &format!("/delete {id}"));
+        let mut dials = bot.take_dials();
+        if dials.is_empty() {
+            return first;
+        }
+        assert_eq!(dials.len(), 1);
+        let d = dials.remove(0);
+        assert_eq!((d.op, d.target.device_id), (Op::Unpair, id));
+        assert_eq!(
+            auth(bot, id),
+            Some(AuthState::Authorized),
+            "deleted before the answer"
+        );
+        let gone = Err(dial::DialError::Unreachable("connect: timed out".into()));
+        bot.finish_dial(&d, gone, NOW).unwrap()
+    }
+
     /// A command that dials: the reply comes later, from `finish_dial`.
     fn dial(&mut self, bot: &mut Bot, text: &str) -> Dial {
         self.0 += 1;
@@ -189,7 +209,7 @@ fn delete_needs_the_full_device_id() {
     assert!(reply.contains(&format!("/delete {id}")), "{reply}");
     assert_eq!(auth(&bot, id), Some(AuthState::Authorized));
 
-    let reply = n.say(&mut bot, &format!("/delete {id}"));
+    let reply = n.delete(&mut bot, id);
     assert!(
         reply.starts_with("Deleted OFFICE-PC from the bot."),
         "{reply}"
@@ -197,12 +217,13 @@ fn delete_needs_the_full_device_id() {
     assert!(
         reply.contains("sudo devicemesh-pair --code --reset")
             && reply.contains(r#"devicemesh-pair.ps1" -Code -Reset"#)
-            && reply.contains("mailbox app password"),
+            && reply.contains("mailbox app password")
+            && reply.contains("did not confirm that it forgot this pairing"),
         "{reply}"
     );
     assert_eq!(auth(&bot, id), None);
     // Gone: the same command finds nothing now.
-    let reply = n.say(&mut bot, &format!("/delete {id}"));
+    let reply = n.delete(&mut bot, id);
     assert!(reply.starts_with("No device matches"), "{reply}");
 }
 
@@ -218,6 +239,12 @@ fn revoke_is_the_older_name_of_delete() {
     let reply = n.say(&mut bot, "/revoke office-pc");
     assert!(reply.contains(&format!("/delete {id}")), "{reply}");
     let reply = n.say(&mut bot, &format!("/revoke {id}"));
+    assert!(reply.starts_with("Deleting OFFICE-PC."), "{reply}");
+    let d = only_dial(&mut bot);
+    assert_eq!(d.op, Op::Unpair);
+    let reply = bot
+        .finish_dial(&d, Err(dial::DialError::Unreachable("x".into())), NOW)
+        .unwrap();
     assert!(
         reply.starts_with("Deleted OFFICE-PC from the bot."),
         "{reply}"
@@ -245,7 +272,7 @@ fn delete_texts_name_the_reset_commands_in_each_language() {
         let code = code_in(&n.say(&mut bot, "/pair"));
         let (env, id, _) = request(&code, "PC");
         bot.accept_pair(&env, NOW).unwrap().unwrap();
-        let reply = n.say(&mut bot, &format!("/delete {id}"));
+        let reply = n.delete(&mut bot, id);
         assert!(reply.starts_with(start), "{reply}");
         assert!(
             reply.contains(unix) && reply.contains("-Code -Reset"),
@@ -259,7 +286,7 @@ fn delete_texts_name_the_reset_commands_in_each_language() {
     let code = code_in(&n.say(&mut bot, "/pair"));
     let (env, id, _) = request(&code, "PC");
     bot.accept_pair(&env, NOW).unwrap().unwrap();
-    let reply = n.say(&mut bot, &format!("/delete {id}"));
+    let reply = n.delete(&mut bot, id);
     assert!(
         reply.contains("sudo devicemesh-pair --bot https://bot.example.com --reset")
             && reply.contains(r#"devicemesh-pair.ps1" -Bot https://bot.example.com -Reset"#),
@@ -280,7 +307,7 @@ fn old_state_backup_cannot_undo_a_delete_and_lost_state_keeps_decisions() {
         ids.push(id);
     }
     let before_delete = std::fs::read(paths.state()).unwrap();
-    n.say(&mut bot, &format!("/delete {}", ids[0]));
+    n.delete(&mut bot, ids[0]);
     drop(bot);
 
     // A state file from before the delete.
@@ -343,7 +370,7 @@ fn a_deleted_device_pairs_again_with_the_same_id_and_key() {
     let (env, id, key) = request(&code, "PC");
     bot.accept_pair(&env, NOW).unwrap().unwrap();
     n.say(&mut bot, &format!("/approve {id}"));
-    n.say(&mut bot, &format!("/delete {id}"));
+    n.delete(&mut bot, id);
     assert_eq!(auth(&bot, id), None);
 
     // A new code: the same Device ID and key are pending again, not approved.
@@ -433,7 +460,7 @@ fn a_backup_after_a_delete_restores_without_the_device() {
     let mut n = Next(1);
     let gone = approved(&mut bot, &mut n, "OLD-PC");
     let kept = approved(&mut bot, &mut n, "OFFICE-PC");
-    n.say(&mut bot, &format!("/delete {gone}"));
+    n.delete(&mut bot, gone);
     drop(bot);
     let fast = backup::Cost {
         m_kib: 64,
@@ -471,7 +498,7 @@ fn a_delete_drops_the_open_commands_of_the_device() {
     assert!(bot.awaits_result(restart.command_id));
     // A status whose dial is still out when the owner deletes the device.
     let status = n.dial(&mut bot, "/status office-pc");
-    n.say(&mut bot, &format!("/delete {id}"));
+    n.delete(&mut bot, id);
     assert!(!bot.awaits_result(restart.command_id));
     let done = restart_result(&restart, OpState::Completed { output: None });
     assert!(bot.late_results(id, &[done], NOW).unwrap().is_empty());
@@ -493,7 +520,12 @@ fn rejecting_a_pending_device_deletes_it() {
     let (env, id, key) = request(&code, "PC");
     bot.accept_pair(&env, NOW).unwrap().unwrap();
     let reply = n.say(&mut bot, &format!("/delete {id}"));
+    assert!(
+        bot.take_dials().is_empty(),
+        "a pending device is not dialed"
+    );
     assert!(reply.starts_with("Deleted PC from the bot."), "{reply}");
+    assert!(!reply.contains("did not confirm"), "{reply}");
     assert_eq!(auth(&bot, id), None);
     // The device may ask again with a new code.
     let code = code_in(&n.say(&mut bot, "/pair"));
@@ -700,7 +732,13 @@ fn mini_app_data_only_from_the_owner_approves_and_deletes() {
     );
 
     let data = format!(r#"{{"v":2,"op":"revoke","dev":"{id}"}}"#);
-    let done = bot.handle(&app(14, OWNER, &data), NOW).unwrap().unwrap().1;
+    let asked = bot.handle(&app(14, OWNER, &data), NOW).unwrap().unwrap().1;
+    assert!(asked.starts_with("Deleting OFFICE-PC."), "{asked}");
+    let d = only_dial(&mut bot);
+    assert_eq!((d.op, d.target.device_id), (Op::Unpair, id));
+    let done = bot
+        .finish_dial(&d, Err(dial::DialError::Unreachable("x".into())), NOW)
+        .unwrap();
     assert!(
         done.starts_with("Deleted OFFICE-PC from the bot."),
         "{done}"
@@ -1023,7 +1061,7 @@ fn same_alias_asks_for_the_device_id_and_deleted_gets_nothing() {
     );
     assert_eq!(bot.take_dials()[0].target.device_id, b);
 
-    n.say(&mut bot, &format!("/delete {b}"));
+    n.delete(&mut bot, b);
     assert!(
         n.say(&mut bot, &format!("/status {b}"))
             .starts_with("No approved device")
@@ -1460,7 +1498,7 @@ fn a_full_journal_rotates_and_keeps_every_decision_and_open_command() {
     let mut n = Next(1);
     let kept = approved(&mut bot, &mut n, "OFFICE-PC");
     let gone = approved(&mut bot, &mut n, "OLD-PC");
-    n.say(&mut bot, &format!("/delete {gone}"));
+    n.delete(&mut bot, gone);
     let done = n.dial(&mut bot, "/uptime office-pc");
     bot.finish_dial(&done, Err(dial::DialError::Unreachable("x".into())), NOW)
         .unwrap();
@@ -1934,7 +1972,7 @@ fn a_bot_with_a_relay_gives_it_at_pairing_and_moves_devices_to_it() {
     assert!(bot.take_dials().is_empty());
 
     // A deleted device leaves the relay.
-    n.say(&mut bot, &format!("/delete {a}"));
+    n.delete(&mut bot, a);
     assert_eq!(auth(&bot, a), None);
     assert!(!bot.relay_keys().contains(&key.verifying_key().to_bytes()));
 }
@@ -1947,4 +1985,162 @@ fn a_bot_without_an_https_relay_gives_a_dm1_code() {
     assert!(n.say(&mut bot, "/pair").contains("dm1-"));
     bot.relay = Some("http://127.0.0.1:3340/".parse().unwrap());
     assert!(n.say(&mut bot, "/pair").contains("dm1-"));
+}
+
+/// The agent's signed answer to `unpair`.
+fn unpair_answer(d: &Dial, state: OpState) -> dial::Answer {
+    dial::Answer {
+        result: OpResult {
+            command_id: d.command_id,
+            device_id: d.target.device_id,
+            op: Op::Unpair,
+            seq: 7,
+            state,
+            at: NOW,
+        },
+        unacked: Vec::new(),
+        seq: 7,
+        agent_version: "1.1.9".into(),
+        display: None,
+        relay_url: None,
+        path: dial::Path::Unknown,
+        rtt_ms: 1,
+    }
+}
+
+#[test]
+fn delete_of_an_online_device_asks_it_to_forget_its_pairing_then_deletes_it() {
+    let (paths, mut bot) = setup();
+    let mut n = Next(1);
+    let id = approved(&mut bot, &mut n, "OFFICE-PC");
+    let reply = n.say(&mut bot, &format!("/delete {id}"));
+    assert!(reply.starts_with("Deleting OFFICE-PC."), "{reply}");
+    let d = only_dial(&mut bot);
+    assert_eq!((d.op, d.target.device_id), (Op::Unpair, id));
+    // Journaled before the dial, like every command, and the record stays until the answer.
+    let journal = std::fs::read_to_string(paths.journal()).unwrap();
+    assert!(
+        journal.contains(&format!(r#""command_id":"{}""#, d.command_id))
+            && journal.contains(r#""op":"unpair""#),
+        "{journal}"
+    );
+    assert_eq!(auth(&bot, id), Some(AuthState::Authorized));
+
+    let done = OpState::Completed {
+        output: Some("unpaired".into()),
+    };
+    let reply = bot
+        .finish_dial(&d, Ok(unpair_answer(&d, done.clone())), NOW)
+        .unwrap();
+    assert!(
+        reply.starts_with("Deleted OFFICE-PC. The computer forgot this pairing too."),
+        "{reply}"
+    );
+    assert!(
+        reply.contains("run on it: sudo devicemesh-pair --code")
+            && reply.contains(r#"devicemesh-pair.ps1" -Code"#)
+            && !reply.contains("reset")
+            && !reply.contains("Reset")
+            && !reply.contains("mailbox app password"),
+        "{reply}"
+    );
+    assert_eq!(auth(&bot, id), None);
+    // The delete holds after a restart, and nothing is left open.
+    drop(bot);
+    let mut bot = Bot::open(&paths).unwrap();
+    assert_eq!(auth(&bot, id), None);
+    assert!(bot.interrupted(NOW).unwrap().is_empty());
+
+    // With QR pairing, the plain pair command of this bot; in Azerbaijani too.
+    bot.join_url = Some("https://bot.example.com".into());
+    bot.set_lang(Lang::Az, true).unwrap();
+    let mut n = Next(100);
+    let id = approved(&mut bot, &mut n, "PC");
+    let reply = n.say(&mut bot, &format!("/delete {id}"));
+    assert!(reply.starts_with("PC silinir."), "{reply}");
+    let d = only_dial(&mut bot);
+    let reply = bot
+        .finish_dial(&d, Ok(unpair_answer(&d, done)), NOW)
+        .unwrap();
+    assert!(
+        reply.starts_with("PC silindi. Kompüter də bu qoşulmanı unutdu.")
+            && reply.contains("sudo devicemesh-pair --bot https://bot.example.com\n")
+            && reply.ends_with(r#"devicemesh-pair.ps1" -Bot https://bot.example.com"#),
+        "{reply}"
+    );
+}
+
+#[test]
+fn an_offline_or_older_agent_is_deleted_too_and_the_reply_names_reset() {
+    let (_, mut bot) = setup();
+    let mut n = Next(1);
+    for answer in [
+        Err(dial::DialError::Unreachable("connect: timed out".into())),
+        // An agent before `unpair` cannot read the command and closes the connection.
+        Err(dial::DialError::NoResult("result: connection lost".into())),
+        Ok(OpState::Rejected {
+            reason: Reject::Expired,
+        }),
+    ] {
+        let id = approved(&mut bot, &mut n, "OLD-PC");
+        n.say(&mut bot, &format!("/delete {id}"));
+        let d = only_dial(&mut bot);
+        let answer = answer.map(|state| unpair_answer(&d, state));
+        let reply = bot.finish_dial(&d, answer, NOW).unwrap();
+        assert!(
+            reply.starts_with("Deleted OLD-PC from the bot.")
+                && reply.contains("did not confirm that it forgot this pairing")
+                && reply.contains("sudo devicemesh-pair --code --reset")
+                && reply.contains("-Code -Reset")
+                && reply.contains("mailbox app password"),
+            "{reply}"
+        );
+        assert_eq!(auth(&bot, id), None);
+    }
+}
+
+#[test]
+fn a_second_delete_while_the_first_waits_does_not_dial_again() {
+    let (_, mut bot) = setup();
+    let mut n = Next(1);
+    let id = approved(&mut bot, &mut n, "OFFICE-PC");
+    n.say(&mut bot, &format!("/delete {id}"));
+    let d = only_dial(&mut bot);
+    let again = n.say(&mut bot, &format!("/delete {id}"));
+    assert!(again.starts_with("Already deleting OFFICE-PC"), "{again}");
+    // The Mini App's Delete too.
+    let data = format!(r#"{{"v":2,"op":"delete","dev":"{id}"}}"#);
+    n.0 += 1;
+    let page = bot.handle(&app(n.0, OWNER, &data), NOW).unwrap().unwrap().1;
+    assert!(page.starts_with("Already deleting OFFICE-PC"), "{page}");
+    assert!(bot.take_dials().is_empty());
+    let gone = Err(dial::DialError::Unreachable("x".into()));
+    bot.finish_dial(&d, gone, NOW).unwrap();
+    assert_eq!(auth(&bot, id), None);
+}
+
+#[test]
+fn a_bot_stop_during_the_unpair_dial_finishes_the_delete_at_the_next_start() {
+    let (paths, mut bot) = setup();
+    let mut n = Next(1);
+    let id = approved(&mut bot, &mut n, "OFFICE-PC");
+    let kept = approved(&mut bot, &mut n, "DESK");
+    n.say(&mut bot, &format!("/delete {id}"));
+    let _cut = only_dial(&mut bot);
+    drop(bot);
+
+    let mut bot = Bot::open(&paths).unwrap();
+    let notes = bot.interrupted(NOW).unwrap();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(
+        notes[0].starts_with("Deleted OFFICE-PC from the bot.") && notes[0].contains("--reset"),
+        "{notes:?}"
+    );
+    assert_eq!(auth(&bot, id), None);
+    assert_eq!(auth(&bot, kept), Some(AuthState::Authorized));
+    assert!(bot.take_dials().is_empty(), "the unpair is not sent again");
+    drop(bot);
+    let mut bot = Bot::open(&paths).unwrap();
+    assert_eq!(auth(&bot, id), None);
+    assert!(bot.interrupted(NOW).unwrap().is_empty());
 }

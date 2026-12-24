@@ -448,6 +448,9 @@ pub struct Bot {
     open_power: HashMap<CommandId, (DeviceId, Op)>,
     /// Key rotations the bot sent and has not applied: only these may change a device key (ADR 0019).
     rotations: HashMap<CommandId, DeviceId>,
+    /// Deletes whose `unpair` dial is out: the record goes when it ends. In memory: after a bot
+    /// stop, [`Bot::interrupted`] finishes the delete of an `unpair` without an answer.
+    unpairing: HashMap<CommandId, DeviceId>,
     /// The message that shows each open restart or shutdown: `(chat, message ID)`. From the journal.
     op_messages: HashMap<CommandId, (i64, i64)>,
     /// Operation messages to edit with their final result. The caller takes them.
@@ -560,6 +563,7 @@ impl Bot {
             last: HashMap::new(),
             open_power,
             rotations,
+            unpairing: HashMap::new(),
             op_messages,
             edits: Vec::new(),
             to_ack: HashMap::new(),
@@ -623,6 +627,7 @@ impl Bot {
             self.op_messages.remove(c);
         }
         self.rotations.retain(|_, d| *d != id);
+        self.unpairing.retain(|_, d| *d != id);
         self.to_ack.remove(&id);
         self.updates.remove(&id);
         self.dials.retain(|d| d.target.device_id != id);
