@@ -12,9 +12,9 @@ keywords = ["remote-desktop", "p2p", "devices", "self-hosted"]
 categories = ["gui", "network-programming"]
 
 [dependencies]
-devicemesh-protocol = { version = "1.1.9", path = "../../crates/protocol" }
-devicemesh-store = { version = "1.1.9", path = "../../crates/store" }
-devicemesh-viewer-session = { version = "1.1.9", path = "../../crates/viewer-session" }
+devicemesh-protocol = { version = "1.1.10", path = "../../crates/protocol" }
+devicemesh-store = { version = "1.1.10", path = "../../crates/store" }
+devicemesh-viewer-session = { version = "1.1.10", path = "../../crates/viewer-session" }
 # No default features: no wgpu, no bundled fonts (OFL and Ubuntu font licenses), no accesskit.
 # glow and winit load OpenGL, X11 and Wayland at run time, so no system packages at build time.
 # Text uses the fonts of the OS (`system_fonts`). No `clipboard`: on Windows it needs `clipboard-win`
@@ -36,12 +36,12 @@ eframe = { version = "0.38.0", default-features = false, features = ["wgpu_no_de
 wgpu = { version = "30.0.2", default-features = false, features = ["dx12"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-devicemesh-macurl = { version = "1.1.9", path = "../../crates/macurl" }
+devicemesh-macurl = { version = "1.1.10", path = "../../crates/macurl" }
 
 [dev-dependencies]
-devicemesh-agent = { version = "1.1.9", path = "../agent" }
-devicemesh-framing = { version = "1.1.9", path = "../../crates/framing" }
-devicemesh-bot = { version = "1.1.9", path = "../telegram-bot" }
+devicemesh-agent = { version = "1.1.10", path = "../agent" }
+devicemesh-framing = { version = "1.1.10", path = "../../crates/framing" }
+devicemesh-bot = { version = "1.1.10", path = "../telegram-bot" }
 
 [lints]
 workspace = true
