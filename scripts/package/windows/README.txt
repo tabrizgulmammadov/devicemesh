@@ -36,8 +36,8 @@ A bot from before QR pairing gives a pairing code instead:
 
 To pair an already paired computer again, for example with another bot,
 add -Reset to the command above. The old identity moves to
-C:\ProgramData\DeviceMesh\agent.old-<time>. Revoke the device in the old
-bot, then delete that folder: it holds the old key and mailbox password.
+C:\ProgramData\DeviceMesh\agent.old-<time>. Delete the device in the old
+bot (/delete), then remove that folder: it holds the old key and mailbox password.
 
 Remote desktop
 --------------

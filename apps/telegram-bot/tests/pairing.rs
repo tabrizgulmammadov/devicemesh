@@ -177,7 +177,37 @@ fn bad_mac_expired_code_or_restart_rejects_the_request_and_only_a_late_one_is_sh
 }
 
 #[test]
-fn revoke_needs_the_full_device_id() {
+fn delete_needs_the_full_device_id() {
+    let (_, mut bot) = setup();
+    let mut n = Next(1);
+    let code = code_in(&n.say(&mut bot, "/pair"));
+    let (env, id, _) = request(&code, "OFFICE-PC");
+    bot.accept_pair(&env, NOW).unwrap().unwrap();
+    n.say(&mut bot, &format!("/approve {id}"));
+
+    let reply = n.say(&mut bot, "/delete office-pc");
+    assert!(reply.contains(&format!("/delete {id}")), "{reply}");
+    assert_eq!(auth(&bot, id), Some(AuthState::Authorized));
+
+    let reply = n.say(&mut bot, &format!("/delete {id}"));
+    assert!(
+        reply.starts_with("Deleted OFFICE-PC from the bot."),
+        "{reply}"
+    );
+    assert!(
+        reply.contains("sudo devicemesh-pair --code --reset")
+            && reply.contains(r#"devicemesh-pair.ps1" -Code -Reset"#)
+            && reply.contains("mailbox app password"),
+        "{reply}"
+    );
+    assert_eq!(auth(&bot, id), None);
+    // Gone: the same command finds nothing now.
+    let reply = n.say(&mut bot, &format!("/delete {id}"));
+    assert!(reply.starts_with("No device matches"), "{reply}");
+}
+
+#[test]
+fn revoke_is_the_older_name_of_delete() {
     let (_, mut bot) = setup();
     let mut n = Next(1);
     let code = code_in(&n.say(&mut bot, "/pair"));
@@ -186,15 +216,59 @@ fn revoke_needs_the_full_device_id() {
     n.say(&mut bot, &format!("/approve {id}"));
 
     let reply = n.say(&mut bot, "/revoke office-pc");
-    assert!(reply.contains(&format!("/revoke {id}")), "{reply}");
-    assert_eq!(auth(&bot, id), Some(AuthState::Authorized));
-
-    n.say(&mut bot, &format!("/revoke {id}"));
-    assert_eq!(auth(&bot, id), Some(AuthState::Revoked));
+    assert!(reply.contains(&format!("/delete {id}")), "{reply}");
+    let reply = n.say(&mut bot, &format!("/revoke {id}"));
+    assert!(
+        reply.starts_with("Deleted OFFICE-PC from the bot."),
+        "{reply}"
+    );
+    assert_eq!(auth(&bot, id), None);
 }
 
 #[test]
-fn old_state_backup_cannot_undo_a_revoke_and_lost_state_keeps_decisions() {
+fn delete_texts_name_the_reset_commands_in_each_language() {
+    let (_, mut bot) = setup();
+    let mut n = Next(1);
+    for (lang, start, unix) in [
+        (
+            Lang::Az,
+            "PC botdan silindi.",
+            "sudo devicemesh-pair --code --reset",
+        ),
+        (
+            Lang::Ru,
+            "PC удалено из бота.",
+            "sudo devicemesh-pair --code --reset",
+        ),
+    ] {
+        bot.set_lang(lang, true).unwrap();
+        let code = code_in(&n.say(&mut bot, "/pair"));
+        let (env, id, _) = request(&code, "PC");
+        bot.accept_pair(&env, NOW).unwrap().unwrap();
+        let reply = n.say(&mut bot, &format!("/delete {id}"));
+        assert!(reply.starts_with(start), "{reply}");
+        assert!(
+            reply.contains(unix) && reply.contains("-Code -Reset"),
+            "{reply}"
+        );
+        assert_eq!(auth(&bot, id), None);
+    }
+    // With QR pairing, the commands are those of a QR join, with this bot's address.
+    bot.set_lang(Lang::En, true).unwrap();
+    bot.join_url = Some("https://bot.example.com".into());
+    let code = code_in(&n.say(&mut bot, "/pair"));
+    let (env, id, _) = request(&code, "PC");
+    bot.accept_pair(&env, NOW).unwrap().unwrap();
+    let reply = n.say(&mut bot, &format!("/delete {id}"));
+    assert!(
+        reply.contains("sudo devicemesh-pair --bot https://bot.example.com --reset")
+            && reply.contains(r#"devicemesh-pair.ps1" -Bot https://bot.example.com -Reset"#),
+        "{reply}"
+    );
+}
+
+#[test]
+fn old_state_backup_cannot_undo_a_delete_and_lost_state_keeps_decisions() {
     let (paths, mut bot) = setup();
     let mut n = Next(1);
     let mut ids = Vec::new();
@@ -205,14 +279,14 @@ fn old_state_backup_cannot_undo_a_revoke_and_lost_state_keeps_decisions() {
         n.say(&mut bot, &format!("/approve {id}"));
         ids.push(id);
     }
-    let before_revoke = std::fs::read(paths.state()).unwrap();
-    n.say(&mut bot, &format!("/revoke {}", ids[0]));
+    let before_delete = std::fs::read(paths.state()).unwrap();
+    n.say(&mut bot, &format!("/delete {}", ids[0]));
     drop(bot);
 
-    // A state file from before the revoke.
-    std::fs::write(paths.state(), &before_revoke).unwrap();
+    // A state file from before the delete.
+    std::fs::write(paths.state(), &before_delete).unwrap();
     let bot = Bot::open(&paths).unwrap();
-    assert_eq!(auth(&bot, ids[0]), Some(AuthState::Revoked));
+    assert_eq!(auth(&bot, ids[0]), None);
     assert_eq!(auth(&bot, ids[1]), Some(AuthState::Authorized));
     drop(bot);
 
@@ -221,20 +295,12 @@ fn old_state_backup_cannot_undo_a_revoke_and_lost_state_keeps_decisions() {
     std::fs::write(paths.dir.join("state.json.bak"), "{").unwrap();
     let bot = Bot::open(&paths).unwrap();
     assert!(bot.rebuilt);
-    assert_eq!(auth(&bot, ids[0]), Some(AuthState::Revoked));
+    assert_eq!(auth(&bot, ids[0]), None);
     assert_eq!(auth(&bot, ids[1]), Some(AuthState::Authorized));
 }
 
-#[test]
-fn revoked_device_cannot_pair_again_with_the_same_id() {
-    let (_, mut bot) = setup();
-    let mut n = Next(1);
-    let code = code_in(&n.say(&mut bot, "/pair"));
-    let (env, id, key) = request(&code, "PC");
-    bot.accept_pair(&env, NOW).unwrap().unwrap();
-    n.say(&mut bot, &format!("/revoke {id}"));
-
-    let code = code_in(&n.say(&mut bot, "/pair"));
+/// The same device (Device ID and key) asks to pair again with a new code.
+fn request_again(code: &PairingCode, id: DeviceId, key: &SigningKey) -> Envelope {
     let again = PairRequest {
         pairing_id: code.pairing_id,
         owner_id: code.owner_id,
@@ -246,15 +312,195 @@ fn revoked_device_cannot_pair_again_with_the_same_id() {
         agent_version: "0.1.0".into(),
         addresses: Addresses::default(),
         created_at: NOW,
-        mac: pair_mac(&code, id, &key.verifying_key()),
+        mac: pair_mac(code, id, &key.verifying_key()),
     };
-    let env = Envelope::seal(Kind::Pair, &again, &key).unwrap();
+    Envelope::seal(Kind::Pair, &again, key).unwrap()
+}
+
+#[test]
+fn a_known_device_cannot_pair_again_with_the_same_id() {
+    let (_, mut bot) = setup();
+    let mut n = Next(1);
+    let code = code_in(&n.say(&mut bot, "/pair"));
+    let (env, id, key) = request(&code, "PC");
+    bot.accept_pair(&env, NOW).unwrap().unwrap();
+    n.say(&mut bot, &format!("/approve {id}"));
+
+    let code = code_in(&n.say(&mut bot, "/pair"));
+    let env = request_again(&code, id, &key);
     assert_eq!(
         bot.accept_pair(&env, NOW).unwrap().unwrap(),
         "Pairing request from PC refused: device ID already known. Send /devices to see the known devices."
     );
-    assert_eq!(auth(&bot, id), Some(AuthState::Revoked));
-    assert!(bot.accept_pair(&env, NOW).unwrap().is_err());
+    assert_eq!(auth(&bot, id), Some(AuthState::Authorized));
+}
+
+#[test]
+fn a_deleted_device_pairs_again_with_the_same_id_and_key() {
+    let (paths, mut bot) = setup();
+    let mut n = Next(1);
+    let code = code_in(&n.say(&mut bot, "/pair"));
+    let (env, id, key) = request(&code, "PC");
+    bot.accept_pair(&env, NOW).unwrap().unwrap();
+    n.say(&mut bot, &format!("/approve {id}"));
+    n.say(&mut bot, &format!("/delete {id}"));
+    assert_eq!(auth(&bot, id), None);
+
+    // A new code: the same Device ID and key are pending again, not approved.
+    let code = code_in(&n.say(&mut bot, "/pair"));
+    let env = request_again(&code, id, &key);
+    let ask = bot.accept_pair(&env, NOW).unwrap().unwrap();
+    assert!(ask.starts_with("Pairing request\n"), "{ask}");
+    assert!(ask.contains(&format!("/delete {id}")), "{ask}");
+    assert_eq!(auth(&bot, id), Some(AuthState::Pending));
+
+    // A restart replays the first pairing's approve and delete, but they belong to that
+    // pairing: the new one stays pending.
+    drop(bot);
+    let bot = Bot::open(&paths).unwrap();
+    assert_eq!(auth(&bot, id), Some(AuthState::Pending));
+    drop(bot);
+    // Lost state files: the journal alone gives the same.
+    std::fs::remove_file(paths.state()).unwrap();
+    std::fs::remove_file(paths.state().with_extension("json.bak")).unwrap();
+    let mut bot = Bot::open(&paths).unwrap();
+    assert_eq!(auth(&bot, id), Some(AuthState::Pending));
+
+    let mut n = Next(100);
+    assert_eq!(n.say(&mut bot, &format!("/approve {id}")), "Approved PC.");
+    drop(bot);
+    let bot = Bot::open(&paths).unwrap();
+    assert_eq!(auth(&bot, id), Some(AuthState::Authorized));
+}
+
+/// After the upgrade: a journal and a state file of an older bot that revoked a device.
+#[test]
+fn a_device_an_older_bot_revoked_is_gone_after_the_upgrade_and_may_pair_again() {
+    let (paths, mut bot) = setup();
+    let mut n = Next(1);
+    let mut ids = Vec::new();
+    for alias in ["OLD", "KEPT"] {
+        let code = code_in(&n.say(&mut bot, "/pair"));
+        let (env, id, key) = request(&code, alias);
+        bot.accept_pair(&env, NOW).unwrap().unwrap();
+        n.say(&mut bot, &format!("/approve {id}"));
+        ids.push((id, key));
+    }
+    drop(bot);
+    let (old, key) = &ids[0];
+    let (mut j, _) =
+        devicemesh_store::Journal::open::<serde_json::Value>(&paths.journal()).unwrap();
+    j.append(&serde_json::json!({ "rec": "device_revoked", "device_id": old, "at": NOW }))
+        .unwrap();
+    drop(j);
+    for file in [paths.state(), paths.state().with_extension("json.bak")] {
+        let Ok(text) = std::fs::read_to_string(&file) else {
+            continue;
+        };
+        let mut state: serde_json::Value = serde_json::from_str(&text).unwrap();
+        for d in state["registry"]["devices"]
+            .as_object_mut()
+            .unwrap()
+            .values_mut()
+        {
+            d.as_object_mut().unwrap().remove("pairing_id");
+        }
+        state["registry"]["devices"][old.to_string()]["auth"] = "revoked".into();
+        std::fs::write(&file, state.to_string()).unwrap();
+    }
+
+    let mut bot = Bot::open(&paths).unwrap();
+    assert!(!bot.rebuilt);
+    assert_eq!(auth(&bot, *old), None);
+    assert_eq!(auth(&bot, ids[1].0), Some(AuthState::Authorized));
+    let list = n.say(&mut bot, "/devices");
+    assert!(!list.contains("OLD"), "{list}");
+
+    let code = code_in(&n.say(&mut bot, "/pair"));
+    bot.accept_pair(&request_again(&code, *old, key), NOW)
+        .unwrap()
+        .unwrap();
+    assert_eq!(auth(&bot, *old), Some(AuthState::Pending));
+    drop(bot);
+    let bot = Bot::open(&paths).unwrap();
+    assert_eq!(auth(&bot, *old), Some(AuthState::Pending));
+    assert_eq!(auth(&bot, ids[1].0), Some(AuthState::Authorized));
+}
+
+#[test]
+fn a_backup_after_a_delete_restores_without_the_device() {
+    let (paths, mut bot) = setup();
+    let mut n = Next(1);
+    let gone = approved(&mut bot, &mut n, "OLD-PC");
+    let kept = approved(&mut bot, &mut n, "OFFICE-PC");
+    n.say(&mut bot, &format!("/delete {gone}"));
+    drop(bot);
+    let fast = backup::Cost {
+        m_kib: 64,
+        t: 1,
+        p: 1,
+    };
+    let file = backup::create(&paths, "correct horse battery staple", fast).unwrap();
+    let new = Paths::new(common::temp_dir("botpair-restore"));
+    backup::restore(&new, &file, "correct horse battery staple").unwrap();
+    let bot = Bot::open(&new).unwrap();
+    assert_eq!(auth(&bot, gone), None);
+    assert_eq!(auth(&bot, kept), Some(AuthState::Authorized));
+}
+
+#[test]
+fn a_delete_drops_the_open_commands_of_the_device() {
+    let (paths, mut bot) = setup();
+    let mut n = Next(1);
+    let id = approved(&mut bot, &mut n, "OFFICE-PC");
+    n.0 += 1;
+    let data = format!(r#"{{"v":2,"op":"restart","dev":"{id}"}}"#);
+    assert!(bot.handle(&app(n.0, OWNER, &data), NOW).unwrap().is_none());
+    let restart = only_dial(&mut bot);
+    let answer = dial::Answer {
+        result: restart_result(&restart, OpState::Executing),
+        unacked: Vec::new(),
+        seq: 0,
+        agent_version: String::new(),
+        display: None,
+        relay_url: None,
+        path: dial::Path::Unknown,
+        rtt_ms: 0,
+    };
+    bot.finish_dial(&restart, Ok(answer), NOW).unwrap();
+    assert!(bot.awaits_result(restart.command_id));
+    // A status whose dial is still out when the owner deletes the device.
+    let status = n.dial(&mut bot, "/status office-pc");
+    n.say(&mut bot, &format!("/delete {id}"));
+    assert!(!bot.awaits_result(restart.command_id));
+    let done = restart_result(&restart, OpState::Completed { output: None });
+    assert!(bot.late_results(id, &[done], NOW).unwrap().is_empty());
+    bot.finish_dial(&status, Err(dial::DialError::Unreachable("x".into())), NOW)
+        .unwrap();
+    assert_eq!(auth(&bot, id), None);
+    // After a restart too: the journal still holds the open restart, the bot does not.
+    drop(bot);
+    let mut bot = Bot::open(&paths).unwrap();
+    assert!(!bot.awaits_result(restart.command_id));
+    assert!(bot.interrupted(NOW).unwrap().is_empty());
+}
+
+#[test]
+fn rejecting_a_pending_device_deletes_it() {
+    let (_, mut bot) = setup();
+    let mut n = Next(1);
+    let code = code_in(&n.say(&mut bot, "/pair"));
+    let (env, id, key) = request(&code, "PC");
+    bot.accept_pair(&env, NOW).unwrap().unwrap();
+    let reply = n.say(&mut bot, &format!("/delete {id}"));
+    assert!(reply.starts_with("Deleted PC from the bot."), "{reply}");
+    assert_eq!(auth(&bot, id), None);
+    // The device may ask again with a new code.
+    let code = code_in(&n.say(&mut bot, "/pair"));
+    bot.accept_pair(&request_again(&code, id, &key), NOW)
+        .unwrap()
+        .unwrap();
+    assert_eq!(auth(&bot, id), Some(AuthState::Pending));
 }
 
 #[test]
@@ -305,7 +551,8 @@ fn mini_app_data_is_parsed_strictly() {
     let id = DeviceId::new();
     for (op, want) in [
         ("approve", AppAction::Approve(id)),
-        ("revoke", AppAction::Revoke(id)),
+        ("revoke", AppAction::Delete(id)),
+        ("delete", AppAction::Delete(id)),
         ("status", AppAction::Run(Op::Status, id)),
         ("uptime", AppAction::Run(Op::Uptime, id)),
         ("netdiag", AppAction::Run(Op::NetDiag, id)),
@@ -403,7 +650,7 @@ fn mini_app_data_is_parsed_strictly() {
 }
 
 #[test]
-fn mini_app_data_only_from_the_owner_approves_and_revokes() {
+fn mini_app_data_only_from_the_owner_approves_and_deletes() {
     use base64::Engine;
     let (_, mut bot) = setup();
     let mut n = Next(1);
@@ -454,10 +701,35 @@ fn mini_app_data_only_from_the_owner_approves_and_revokes() {
 
     let data = format!(r#"{{"v":2,"op":"revoke","dev":"{id}"}}"#);
     let done = bot.handle(&app(14, OWNER, &data), NOW).unwrap().unwrap().1;
-    assert!(done.starts_with("Revoked OFFICE-PC."), "{done}");
-    assert_eq!(auth(&bot, id), Some(AuthState::Revoked));
+    assert!(
+        done.starts_with("Deleted OFFICE-PC from the bot."),
+        "{done}"
+    );
+    assert_eq!(auth(&bot, id), None);
     let again = bot.handle(&app(15, OWNER, &data), NOW).unwrap().unwrap().1;
-    assert!(again.starts_with("No device to revoke"), "{again}");
+    assert!(again.starts_with("No device has this Device ID"), "{again}");
+    let snap = bot.app_url(base, NOW);
+    let frag = snap.strip_prefix(&format!("{base}#s=")).unwrap();
+    let snap: serde_json::Value = serde_json::from_slice(
+        &base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(frag)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        snap["d"],
+        serde_json::json!([]),
+        "a deleted device is not in the page"
+    );
+
+    // The new wire name does the same.
+    let code = code_in(&bot.handle(&msg(16, "/pair"), NOW).unwrap().unwrap().1);
+    let (env, id, _) = request(&code, "LAPTOP");
+    bot.accept_pair(&env, NOW).unwrap().unwrap();
+    let data = format!(r#"{{"v":2,"op":"delete","dev":"{id}"}}"#);
+    let done = bot.handle(&app(17, OWNER, &data), NOW).unwrap().unwrap().1;
+    assert!(done.starts_with("Deleted LAPTOP from the bot."), "{done}");
+    assert_eq!(auth(&bot, id), None);
 }
 
 #[test]
@@ -731,7 +1003,7 @@ fn device_command_is_journaled_then_dialed_with_the_registry_address() {
 }
 
 #[test]
-fn same_alias_asks_for_the_device_id_and_revoked_gets_nothing() {
+fn same_alias_asks_for_the_device_id_and_deleted_gets_nothing() {
     let (_, mut bot) = setup();
     let mut n = Next(1);
     let a = approved(&mut bot, &mut n, "PC");
@@ -751,7 +1023,7 @@ fn same_alias_asks_for_the_device_id_and_revoked_gets_nothing() {
     );
     assert_eq!(bot.take_dials()[0].target.device_id, b);
 
-    n.say(&mut bot, &format!("/revoke {b}"));
+    n.say(&mut bot, &format!("/delete {b}"));
     assert!(
         n.say(&mut bot, &format!("/status {b}"))
             .starts_with("No approved device")
@@ -1188,7 +1460,7 @@ fn a_full_journal_rotates_and_keeps_every_decision_and_open_command() {
     let mut n = Next(1);
     let kept = approved(&mut bot, &mut n, "OFFICE-PC");
     let gone = approved(&mut bot, &mut n, "OLD-PC");
-    n.say(&mut bot, &format!("/revoke {gone}"));
+    n.say(&mut bot, &format!("/delete {gone}"));
     let done = n.dial(&mut bot, "/uptime office-pc");
     bot.finish_dial(&done, Err(dial::DialError::Unreachable("x".into())), NOW)
         .unwrap();
@@ -1241,7 +1513,7 @@ fn a_full_journal_rotates_and_keeps_every_decision_and_open_command() {
     assert_eq!(bot.owner_user, Some(OWNER));
     assert_eq!(bot.offset(), Some(last_update + 1));
     assert_eq!(auth(&bot, kept), Some(AuthState::Authorized));
-    assert_eq!(auth(&bot, gone), Some(AuthState::Revoked));
+    assert_eq!(auth(&bot, gone), None);
     assert_eq!(
         bot.interrupted(NOW).unwrap(),
         [
@@ -1661,9 +1933,9 @@ fn a_bot_with_a_relay_gives_it_at_pairing_and_moves_devices_to_it() {
         .unwrap();
     assert!(bot.take_dials().is_empty());
 
-    // A revoked device leaves the relay.
-    n.say(&mut bot, &format!("/revoke {a}"));
-    assert_eq!(auth(&bot, a), Some(AuthState::Revoked));
+    // A deleted device leaves the relay.
+    n.say(&mut bot, &format!("/delete {a}"));
+    assert_eq!(auth(&bot, a), None);
     assert!(!bot.relay_keys().contains(&key.verifying_key().to_bytes()));
 }
 

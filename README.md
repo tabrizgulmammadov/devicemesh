@@ -79,6 +79,14 @@ In the Mini App, **Pair a device** shows these steps and the exact command for y
 
 From source, the install scripts are in `scripts/install/<os>/`.
 
+### Delete a device
+
+**Delete** on the device in the Mini App or in `/menu`, or `/delete DEVICE-ID` in the chat (`/revoke` is the older name), asks first, then removes the device from the bot: its record, keys and queued work go, it gets no commands, and its mail is refused as from an unknown key. **Reject** on a device that waits for approval does the same.
+
+To use the computer again, here or with another Telegram account, pair it again with a new identity: `sudo devicemesh-pair --reset` (add `--bot URL` for your own bot), or on Windows as administrator `powershell -ExecutionPolicy Bypass -File "C:\Program Files\DeviceMesh\devicemesh-pair.ps1" -Reset`. The pairing needs a new QR or `/pair` code, as the first time. If the device was lost, also change the mailbox app password: the device holds it.
+
+Devices that an older bot revoked are deleted when the bot updates.
+
 ### Remote desktop
 
 Setup asks how remote desktop works: on with no question at the screen (the default), on with the person at the screen allowing each session, or off. To change it later, as an administrator:

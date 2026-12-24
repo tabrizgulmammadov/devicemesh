@@ -161,7 +161,7 @@ mod tests {
             answer(&allowed, &post, "/other", Some(&hex(&known))),
             (404, "not found")
         );
-        // A revoked device leaves the set at the next main loop turn.
+        // A deleted device leaves the set at the next main loop turn.
         allowed.set(HashSet::new());
         assert_eq!(
             answer(&allowed, &post, PATH, Some(&hex(&known))),

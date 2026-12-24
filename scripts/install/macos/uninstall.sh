@@ -31,4 +31,4 @@ rmdir "$bindir" 2>/dev/null || true
 # The key that signs the desktop helper on this Mac (ADR 0037).
 rm -rf "/Library/Application Support/DeviceMesh/signing"
 pkgutil --forget io.github.tabrizgulmammadov.devicemesh.agent >/dev/null 2>&1 || true
-echo "devicemesh-agent removed. The device identity stays in $data; revoke the device in Telegram before you delete it."
+echo "devicemesh-agent removed. The device identity stays in $data; delete the device in Telegram (/delete) before you remove it."

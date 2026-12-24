@@ -1,7 +1,6 @@
 //! Device key rotation and the controller key change (ADR 0019), and the keys that sign viewer
 //! links (threat T31).
 
-use crate::registry::AuthState;
 use crate::{Bot, BotError, Record, dial};
 use devicemesh_protocol::{
     DeviceId, KeyRotation, SigningKey, VerifyingKey, fingerprint, key_from_text, key_to_text,
@@ -30,11 +29,11 @@ impl Bot {
             return Ok(Some(t!(
                 l,
                 "Security note: {name} reports a new key, but this bot did not ask for one. \
-                 Nothing changed. If you did not start a key rotation, revoke the device and pair it again.",
+                 Nothing changed. If you did not start a key rotation, delete the device and pair it again.",
                 "Təhlükəsizlik qeydi: {name} yeni açar bildirir, amma bot bunu istəməyib. \
-                 Heç nə dəyişmədi. Açar dəyişməsini siz başlatmamısınızsa, cihazı ləğv edib yenidən qoşun.",
+                 Heç nə dəyişmədi. Açar dəyişməsini siz başlatmamısınızsa, cihazı silib yenidən qoşun.",
                 "Замечание о безопасности: {name} сообщает о новом ключе, но бот его не запрашивал. \
-                 Ничего не изменилось. Если вы не начинали смену ключа, отзовите устройство и подключите заново.",
+                 Ничего не изменилось. Если вы не начинали смену ключа, удалите устройство и подключите заново.",
             )));
         }
         let checked = key_from_text(&rec.public_key)
@@ -155,7 +154,7 @@ impl Bot {
         self.state
             .registry
             .devices()
-            .filter(|d| d.auth != AuthState::Revoked && d.controller_key.as_ref() != Some(&new))
+            .filter(|d| d.controller_key.as_ref() != Some(&new))
             .map(|d| d.device_id)
             .collect()
     }

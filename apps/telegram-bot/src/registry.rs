@@ -5,7 +5,8 @@
 
 use devicemesh_protocol::{
     Addresses, DeviceId, DisplayInfo, Envelope, Error, Event, EventData, EventId, KeyRotation,
-    Kind, OpResult, OwnerId, PairRequest, SECURITY_STATE_RESET, VerifyingKey, key_from_text,
+    Kind, OpResult, OwnerId, PairRequest, PairingId, SECURITY_STATE_RESET, VerifyingKey,
+    key_from_text,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -46,8 +47,11 @@ pub struct DisplaySeen {
 pub enum AuthState {
     Pending,
     Authorized,
-    Revoked,
 }
+
+/// The `auth` of a device that an older bot revoked. Such a device is dropped when the registry
+/// loads: a deleted device is not in the registry at all.
+const REVOKED: &str = "revoked";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DeviceRecord {
@@ -80,6 +84,11 @@ pub struct DeviceRecord {
     /// settings again with the same key and Device ID.
     #[serde(default)]
     pub via_join: bool,
+    /// The pairing ID of the request this record came from: one per pairing code or QR join.
+    /// The journal replay tells this pairing from an earlier one of the same Device ID by it.
+    /// None in files of older bots.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pairing_id: Option<PairingId>,
     seen: BTreeSet<EventId>,
     /// Events received while the device was pending. Applied after approval.
     held: Vec<Envelope>,
@@ -135,9 +144,35 @@ impl From<Refused> for Outcome {
 }
 
 #[derive(Default, Serialize, Deserialize)]
+#[serde(try_from = "RegistryFile")]
 pub struct Registry {
     pub owner_id: Option<OwnerId>,
     devices: BTreeMap<DeviceId, DeviceRecord>,
+}
+
+/// The registry as `state.json` holds it. Files of older bots can hold revoked devices.
+#[derive(Deserialize)]
+struct RegistryFile {
+    owner_id: Option<OwnerId>,
+    devices: BTreeMap<DeviceId, serde_json::Value>,
+}
+
+impl TryFrom<RegistryFile> for Registry {
+    type Error = serde_json::Error;
+
+    /// Drop the devices an older bot revoked: they count as deleted (ADR 0008).
+    fn try_from(file: RegistryFile) -> Result<Self, Self::Error> {
+        let mut devices = BTreeMap::new();
+        for (id, rec) in file.devices {
+            if rec.get("auth").and_then(|a| a.as_str()) != Some(REVOKED) {
+                devices.insert(id, serde_json::from_value(rec)?);
+            }
+        }
+        Ok(Self {
+            owner_id: file.owner_id,
+            devices,
+        })
+    }
 }
 
 impl Registry {
@@ -154,6 +189,14 @@ impl Registry {
 
     pub fn devices(&self) -> impl Iterator<Item = &DeviceRecord> {
         self.devices.values()
+    }
+
+    /// Does the record of `id` come from the pairing `pairing`? Also true for a record without a
+    /// pairing ID (a file of an older bot) and for an unknown device.
+    pub fn from_pairing(&self, id: DeviceId, pairing: PairingId) -> bool {
+        self.devices
+            .get(&id)
+            .is_none_or(|d| d.pairing_id.is_none_or(|p| p == pairing))
     }
 
     /// Add a device from a pairing request that [`devicemesh_protocol::PairingCode::verify_request`] accepted.
@@ -208,6 +251,7 @@ impl Registry {
                 last_heartbeat_at: None,
                 display: None,
                 via_join: false,
+                pairing_id: Some(req.pairing_id),
                 seen: BTreeSet::new(),
                 held: Vec::new(),
             },
@@ -249,12 +293,13 @@ impl Registry {
         Ok(())
     }
 
-    /// Revoke one device. No other device changes.
-    pub fn revoke(&mut self, id: DeviceId) -> Result<(), String> {
-        let rec = self.devices.get_mut(&id).ok_or("unknown device")?;
-        rec.auth = AuthState::Revoked;
-        rec.held.clear();
-        Ok(())
+    /// Delete one device: its record, keys and held events go, so its events come from an
+    /// unknown signer from now on, and the same Device ID and key may pair again. No other
+    /// device changes.
+    pub fn delete(&mut self, id: DeviceId) -> Result<DeviceRecord, String> {
+        self.devices
+            .remove(&id)
+            .ok_or_else(|| "unknown device".into())
     }
 
     /// Verify one event envelope and apply it (docs/EMAIL_INTEGRATION.md, state rebuild).
@@ -389,7 +434,6 @@ impl Registry {
         let name = name.trim();
         self.devices
             .values()
-            .filter(|d| d.auth != AuthState::Revoked)
             .filter(|d| {
                 d.alias
                     .as_ref()
@@ -428,8 +472,9 @@ fn open_event(
 }
 
 impl DeviceRecord {
-    /// May this device send `ev` now? A pending device's event waits ([`Refused::Held`]); a
-    /// revoked device, the replaced key after its rotation and an event seen before are refused.
+    /// May this device send `ev` now? A pending device's event waits ([`Refused::Held`]); the
+    /// replaced key after its rotation and an event seen before are refused. A deleted device
+    /// has no record: [`Registry::signer`] refuses its events.
     /// `Ok` marks the event as seen.
     fn admit(
         &mut self,
@@ -439,12 +484,6 @@ impl DeviceRecord {
     ) -> Result<(), Refused> {
         let device = self.device_id;
         match self.auth {
-            AuthState::Revoked => {
-                return Err(Refused::Security {
-                    device,
-                    reason: "event from a revoked device".into(),
-                });
-            }
             AuthState::Pending => {
                 if !self.held.contains(env) {
                     if self.held.len() >= HELD_LIMIT {

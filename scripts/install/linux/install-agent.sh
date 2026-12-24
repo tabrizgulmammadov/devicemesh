@@ -24,7 +24,7 @@ if [ "${1:-}" = "--uninstall" ]; then
     systemctl disable --now devicemesh-agent.service 2>/dev/null || true
     rm -f "$unit" "$rule" "$bin"
     systemctl daemon-reload
-    echo "devicemesh-agent removed. The device identity stays in $data; revoke the device in Telegram before you delete it."
+    echo "devicemesh-agent removed. The device identity stays in $data; delete the device in Telegram (/delete) before you remove it."
     exit 0
 fi
 

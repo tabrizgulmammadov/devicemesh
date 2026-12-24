@@ -189,7 +189,7 @@ fn a_change_moves_each_device_at_its_dial_and_ends_itself_when_all_have_the_new_
 }
 
 #[test]
-fn a_revoked_device_does_not_hold_the_change_open_and_the_journal_keeps_the_keys() {
+fn a_deleted_device_does_not_hold_the_change_open_and_the_journal_keeps_the_keys() {
     let mut t = T::new();
     let (office, _) = t.pair("OFFICE-PC");
     let (gone, _) = t.pair("OLD-PC");
@@ -200,8 +200,8 @@ fn a_revoked_device_does_not_hold_the_change_open_and_the_journal_keeps_the_keys
     };
     t.bot.controller_switched(office, Ok(()), NOW).unwrap();
     assert!(!t.bot.controller_change_complete());
-    let r = t.say(&format!("/revoke {gone}")).unwrap();
-    assert!(r.starts_with("Revoked OLD-PC"), "{r}");
+    let r = t.say(&format!("/delete {gone}")).unwrap();
+    assert!(r.starts_with("Deleted OLD-PC from the bot."), "{r}");
     assert!(t.bot.controller_change_complete());
     assert!(
         rotate_controller_key(&t.paths, NOW)

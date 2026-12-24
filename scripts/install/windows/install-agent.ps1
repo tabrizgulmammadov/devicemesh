@@ -104,7 +104,7 @@ if ($Uninstall) {
     Set-ShutdownRight $sid $false
     Remove-Item -Force -ErrorAction SilentlyContinue $Exe, $HelperExe, $UpdateExe, "$UpdateExe.old"
     Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $UpdateDir
-    Write-Host "$Name removed. The device identity stays in $DataDir; revoke the device in Telegram before you delete it."
+    Write-Host "$Name removed. The device identity stays in $DataDir; delete the device in Telegram (/delete) before you remove it."
     exit 0
 }
 if ($Binary -and -not (Test-Path $Binary)) { throw "No file at $Binary." }

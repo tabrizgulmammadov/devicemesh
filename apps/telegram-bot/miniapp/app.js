@@ -68,14 +68,15 @@ const DANGER = {
     ["restart", "opRestart", "i-restart"],
     ["shutdown", "opShutdown", "i-power"],
     ["rotatekey", "opRotatekey", "i-key"],
-    ["revoke", "opRevoke", "i-ban"],
+    ["delete", "opDelete", "i-trash"],
   ],
-  pending: [["revoke", "reject", "i-ban"]],
+  pending: [["delete", "reject", "i-ban"]],
 };
 // The actions in WARN act at once in the bot, so the page asks first (ADR 0018).
 const WARN = {
   approve: (d) => t("warnApprove", { name: d.a, fp: d.f || t("unknown") }),
-  revoke: (d) => t(d.s === "pending" ? "warnReject" : "warnRevoke", { name: d.a }),
+  // Delete removes the device from the bot; it pairs again only with a new code or QR join.
+  delete: (d) => t(d.s === "pending" ? "warnReject" : "warnDelete", { name: d.a }),
   restart: (d) => t("warnRestart", { name: d.a }),
   shutdown: (d) => t("warnShutdown", { name: d.a }),
   rotatekey: (d) => t("warnRotatekey", { name: d.a }),
@@ -86,7 +87,7 @@ const WARN = {
   // ADR 0031: control from this page.
   screencontrol: (d) => t("warnScreenControl", { name: d.a }),
 };
-const STATE = { authorized: "stateActive", pending: "statePending", revoked: "stateRevoked" };
+const STATE = { authorized: "stateActive", pending: "statePending" };
 const stateText = (s) => (STATE[s] ? t(STATE[s]) : String(s));
 // A device not heard from for this long shows its "seen" time in amber.
 const STALE_MS = 24 * 60 * 60000;
@@ -222,8 +223,9 @@ function removeViewer(f) {
 function render() {
   const list = $("devices");
   list.replaceChildren();
-  const all = snap ? snap.d : [];
-  const count = { all: all.length, authorized: 0, pending: 0, revoked: 0 };
+  // A bot before delete still lists the devices it revoked: they count as deleted.
+  const all = snap ? snap.d.filter((d) => d.s !== "revoked") : [];
+  const count = { all: all.length, authorized: 0, pending: 0 };
   for (const d of all) if (d.s in count) count[d.s] += 1;
   for (const k of Object.keys(count)) $("n-" + k).textContent = String(count[k]);
   for (const b of document.querySelectorAll(".stat")) {
@@ -277,7 +279,7 @@ function card(d) {
   li.append(main);
   if (d.s === "pending") {
     const quick = el("div", "quick");
-    const reject = button(t("reject"), "btn danger", "i-ban", () => act("revoke", d));
+    const reject = button(t("reject"), "btn danger", "i-ban", () => act("delete", d));
     const approve = button(t("approve"), "btn primary", "i-check", () => act("approve", d));
     quick.append(reject, approve);
     li.append(quick);
@@ -328,7 +330,6 @@ function openSheet(d) {
   if (d.l && typeof d.l === "object") {
     fact(facts, t("factLast"), t("factLastText", { op: opText(d.l.op), r: resultText(d.l.r), at: clock(d.l.t) }));
   }
-  if (d.s === "revoked") fact(facts, t("factNote"), t("pairAgain"));
   const ops = $("sheet-ops");
   ops.replaceChildren();
   if (d.s === "pending") ops.append(button(t("approve"), "op op-primary", "i-check", () => act("approve", d)));
@@ -831,8 +832,11 @@ function send(op, dev, ver, extra) {
 
 // Cancel sends nothing. showConfirm needs Bot API 6.2; older clients get the browser dialog.
 // `desktopcontrol` is the warning for a desktop action in control mode.
+// The bot's name for some page actions: delete goes as "revoke", which every bot release knows.
+const WIRE = { desktopcontrol: "desktop", delete: "revoke" };
+
 function act(op, d, extra) {
-  const wire = op === "desktopcontrol" ? "desktop" : op;
+  const wire = WIRE[op] || op;
   const go =
     op === "screencontrol"
       ? () => openScreen(d, "control")

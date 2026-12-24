@@ -32,14 +32,16 @@ pub enum WebEvent {
     Failed(DeviceId, String),
 }
 
-/// One action from the Mini App. The page is untrusted (ADR 0011, T24): approve and
-/// revoke only ask; the owner confirms with a chat button (ADR 0013).
+/// One action from the Mini App. The page is untrusted (ADR 0011, T24): the page asks before
+/// approve and delete (ADR 0018), and the bot checks the state again.
 #[derive(Debug, PartialEq, Eq)]
 pub enum AppAction {
     Devices,
     Pair,
     Approve(DeviceId),
-    Revoke(DeviceId),
+    /// Delete a device from the bot, or reject a pending one. Wire name `revoke`, which the page
+    /// still sends so that older bots understand it, or `delete`.
+    Delete(DeviceId),
     /// An operation on an authorized device. The page confirmed restart and shutdown (ADR 0018).
     Run(Op, DeviceId),
     /// Spike check: the bot received `sendData`.
@@ -109,7 +111,7 @@ impl AppAction {
             ("pair", None) => Self::Pair,
             ("ping", None) => Self::Ping,
             ("approve", Some(id)) => Self::Approve(id),
-            ("revoke", Some(id)) => Self::Revoke(id),
+            ("revoke" | "delete", Some(id)) => Self::Delete(id),
             ("status", Some(id)) => Self::Run(Op::Status, id),
             ("uptime", Some(id)) => Self::Run(Op::Uptime, id),
             ("netdiag", Some(id)) => Self::Run(Op::NetDiag, id),
@@ -175,12 +177,12 @@ impl Bot {
             Some(AppAction::Approve(id)) => self
                 .approve(id, now_ms)?
                 .unwrap_or_else(|| no_pending(l).into()),
-            Some(AppAction::Revoke(id)) => self.revoke(id, now_ms)?.unwrap_or_else(|| {
+            Some(AppAction::Delete(id)) => self.delete(id, now_ms)?.unwrap_or_else(|| {
                 t!(
                     l,
-                    "No device to revoke has this Device ID. To see the devices, {open}.",
-                    "Bu Device ID ilə ləğv ediləcək cihaz yoxdur. Cihazları görmək üçün {open}.",
-                    "Нет устройства для отзыва с таким Device ID. Чтобы увидеть устройства, {open}.",
+                    "No device has this Device ID; it may be deleted already. To see the devices, {open}.",
+                    "Bu Device ID ilə cihaz yoxdur; bəlkə artıq silinib. Cihazları görmək üçün {open}.",
+                    "Нет устройства с таким Device ID; возможно, оно уже удалено. Чтобы увидеть устройства, {open}.",
                 )
             }),
             Some(AppAction::Run(op, id)) => {

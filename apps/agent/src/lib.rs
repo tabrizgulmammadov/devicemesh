@@ -349,7 +349,7 @@ pub fn write_identity(
     if !matches!(load_json::<Secret>(&paths.secret())?, Loaded::Missing) {
         return Err(AgentError::Usage(format!(
             "{} already holds a device identity. Pairing again needs a new identity: \
-             revoke the old device, then remove that directory.",
+             delete the old device in the bot, then remove that directory.",
             paths.dir.display()
         )));
     }

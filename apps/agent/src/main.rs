@@ -347,7 +347,7 @@ fn pair_cmd(paths: &Paths, mut args: Vec<String>) -> Result<(), Box<dyn std::err
     println!("Compare this fingerprint with the one the bot shows before you approve.");
     println!("Controller:  {}", out.controller_fingerprint);
     println!(
-        "This must match the controller fingerprint that the bot host printed. If not, revoke this device."
+        "This must match the controller fingerprint that the bot host printed. If not, delete this device in the bot."
     );
     let (_, config) = load(paths)?;
     for line in remote_desktop_lines(&config) {

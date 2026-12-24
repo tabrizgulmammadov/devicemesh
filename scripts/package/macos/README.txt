@@ -38,8 +38,8 @@ Pair this Mac
 
 To pair an already paired Mac again, for example with another bot, run
 sudo devicemesh-pair --reset. The old identity moves to
-"/Library/Application Support/DeviceMesh/agent.old-<time>". Revoke the device
-in the old bot, then delete that folder: it holds the old key and mailbox password.
+"/Library/Application Support/DeviceMesh/agent.old-<time>". Delete the device
+in the old bot (/delete), then remove that folder: it holds the old key and mailbox password.
 
 Screen access (once)
 --------------------

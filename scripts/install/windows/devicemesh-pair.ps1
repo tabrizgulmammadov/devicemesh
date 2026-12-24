@@ -37,11 +37,11 @@ try {
     if (-not $service) { throw "The service $Name does not exist. Install the agent first." }
 
     if ($Reset -and (Test-Path (Join-Path $DataDir "secret"))) {
-        # Moved, not deleted: the old bot still knows this device until it is revoked there.
+        # Moved, not deleted: the old bot still knows this device until it is deleted there.
         $old = "$DataDir.old-$(Get-Date -Format yyyyMMddHHmmss)"
         Stop-Service -Name $Name -Force
         Move-Item -LiteralPath $DataDir -Destination $old
-        Write-Host "The old identity is in $old. Revoke this device in the old bot, then delete that folder."
+        Write-Host "The old identity is in $old. Delete this device in the old bot (/delete), then remove that folder."
     }
     if (-not (Test-Path $DataDir)) {
         # The folder carries the service's rights (install-agent.ps1). A removed folder needs them again,

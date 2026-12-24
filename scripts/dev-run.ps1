@@ -1,7 +1,7 @@
 # Local test: the dev bot and one agent on this machine, each in its own window.
 # The first run pairs the agent with the bot (needs Telegram and the mailbox app password).
 # Run from anywhere: powershell -ExecutionPolicy Bypass -File scripts\dev-run.ps1
-# Pair again (failed or revoked pairing): add -Repair.
+# Pair again (failed pairing, or the device was deleted in the bot): add -Repair.
 param(
     [string]$BotDir = "$HOME\.config\devicemesh-bot-dev",
     [string]$AgentDir = "$HOME\.config\devicemesh-dev",
