@@ -12,7 +12,8 @@
 # Asks how remote desktop should work (or takes --remote-desktop), also when run again on a paired device.
 # With remote desktop on, asks whether to download Cisco's OpenH264 for H.264 video (or takes --openh264;
 # ADR 0036).
-# If the device is already paired, it only starts the service; the arguments are not needed.
+# If the device is already paired, it asks whether to pair it again (Enter keeps the pairing, and the run only
+# starts the service); --reset pairs again without asking.
 # A device deleted in the bot while it was online forgot its pairing then, and pairs again without --reset.
 # --reset pairs a paired device again, for example with another bot: the old identity moves to <data>.old-<time>.
 set -eu
@@ -139,6 +140,14 @@ case $openh264 in "" | on | off) ;; *) fail "--openh264 takes on or off" ;; esac
 [ -x "$bin" ] || fail "No agent at $bin."
 id -u $user >/dev/null 2>&1 || fail "The user $user does not exist. Install the agent package first."
 
+was_paired=no
+if [ -e "$data/secret" ] && [ $reset = no ] && [ -t 0 ]; then
+    # A second run usually means "pair again" (the device was deleted in the bot): ask, so no flag
+    # is needed. Enter keeps the pairing.
+    printf "This computer is already paired. Pair it again with a new QR code? It replaces the old pairing. [y/N]: "
+    read -r again
+    case $again in y | Y | yes | YES) reset=yes ;; esac
+fi
 if [ $reset = yes ] && [ -e "$data/secret" ]; then
     # Moved, not deleted: the old bot still knows this device until it is deleted there.
     old="$data.old-$(date +%Y%m%d%H%M%S)"
@@ -149,6 +158,7 @@ if [ $reset = yes ] && [ -e "$data/secret" ]; then
 fi
 joined=no
 if [ -e "$data/secret" ]; then
+    was_paired=yes
     # Said before anything else asks a question: a run without --reset changes no pairing.
     echo "This computer is already paired, so no QR code is shown and no pairing changes."
     echo "To pair it again (for example after you deleted it in the bot), run: sudo devicemesh-pair --reset"
@@ -218,9 +228,9 @@ find "$data" -user root \( -type d -o -type f -links 1 \) -exec chown -h $user:$
 choose_remote_desktop
 choose_openh264
 
-if [ $joined = yes ]; then
-    # QR pairing sends no mail: the bot paired the device already. A restart makes sure the service reads
-    # the new identity.
+if [ $joined = yes ] || [ $was_paired = yes ]; then
+    # QR pairing sends no mail: the bot paired the device already. A device that was paired before
+    # this run has no new pairing mail either. A restart makes sure the service reads the identity.
     echo "[2/2] Starting devicemesh-agent..."
     systemctl enable devicemesh-agent.service
     systemctl restart devicemesh-agent.service

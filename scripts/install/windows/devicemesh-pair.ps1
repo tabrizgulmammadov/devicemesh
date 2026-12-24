@@ -7,7 +7,8 @@
 # -Code pairs with a /pair code instead (agents and bots before QR pairing): asks for the code, the mailbox
 # app password and -Mail if not given; -Smtp is asked only for a mailbox that is not Gmail. -Mail or -Smtp
 # also choose -Code.
-# If the device is already paired, it only starts the service.
+# If the device is already paired, it asks whether to pair it again (Enter keeps the pairing, and the run only
+# starts the service); -Reset pairs again without asking.
 # A device deleted in the bot while it was online forgot its pairing then, and pairs again without -Reset.
 # -Reset pairs a paired device again, for example with another bot: the old identity moves to agent.old-<time>.
 # -Pause waits for Enter at the end; the setup .exe opens this script in its own window.
@@ -37,6 +38,13 @@ try {
     $service = Get-Service -Name $Name -ErrorAction SilentlyContinue
     if (-not $service) { throw "The service $Name does not exist. Install the agent first." }
 
+    $wasPaired = $false
+    if (-not $Reset -and (Test-Path (Join-Path $DataDir "secret")) -and [Environment]::UserInteractive) {
+        # A second run usually means "pair again" (the device was deleted in the bot): ask, so no flag
+        # is needed. Enter keeps the pairing.
+        $again = Read-Host "This computer is already paired. Pair it again with a new QR code? It replaces the old pairing. [y/N]"
+        if ($again -match '^\s*(y|yes)\s*$') { $Reset = [switch]$true }
+    }
     if ($Reset -and (Test-Path (Join-Path $DataDir "secret"))) {
         # Moved, not deleted: the old bot still knows this device until it is deleted there.
         $old = "$DataDir.old-$(Get-Date -Format yyyyMMddHHmmss)"
@@ -54,6 +62,7 @@ try {
     $pairedNow = $false
     $joined = $false
     if (Test-Path (Join-Path $DataDir "secret")) {
+        $wasPaired = $true
         # Said before anything else asks a question: a run without -Reset changes no pairing.
         Write-Host "This computer is already paired, so no QR code is shown and no pairing changes."
         Write-Host "To pair it again (for example after you deleted it in the bot), run as administrator:"
@@ -126,7 +135,7 @@ try {
             Remove-Item Env:DEVICEMESH_PAIR_CODE -ErrorAction SilentlyContinue
         }
     }
-    $step = if ($joined) { "[2/2]" } else { "[2/3]" }
+    $step = if ($joined -or $wasPaired) { "[2/2]" } else { "[2/3]" }
     Write-Host "$step Starting $Name..."
     $since = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     $wasRunning = (Get-Service -Name $Name).Status -eq "Running"
@@ -163,8 +172,9 @@ try {
     }
     Write-Host "      $Name is running."
 
-    if ($joined) {
-        # QR pairing sends no mail: the bot paired the device already.
+    if ($joined -or $wasPaired) {
+        # QR pairing sends no mail: the bot paired the device already. A device paired before this run
+        # has no new pairing mail either.
     } elseif ($wasRunning -and -not $pairedNow) {
         Write-Host "[3/3] $Name was already running; no new mail. Approve the device in Telegram if it is new."
     } else {
