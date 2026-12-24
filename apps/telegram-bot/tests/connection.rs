@@ -1245,3 +1245,62 @@ async fn set_relay_writes_the_relay_and_the_next_hello_names_it() {
             .is_err()
     );
 }
+
+/// The bot's delete (`unpair`): the agent answers, journals it, closes its endpoint and ends
+/// [`serve_keys`]; then its pairing files go and `devicemesh-pair` pairs it again with no reset.
+#[tokio::test(flavor = "multi_thread")]
+async fn unpair_answers_then_the_agent_stops_serving_and_its_pairing_can_be_deleted() {
+    let (controller, owner_id, paths) = paired();
+    let (secret, config) = load(&paths).unwrap();
+    let agent = Arc::new(Agent::open(&paths, &secret, &config).unwrap());
+    let endpoint = agent_bind(&agent.key().unwrap(), 0, None).await.unwrap();
+    let port = endpoint
+        .bound_sockets()
+        .into_iter()
+        .find(SocketAddr::is_ipv4)
+        .unwrap()
+        .port();
+    let served = tokio::spawn(serve_keys(agent.clone(), endpoint, |_: &iroh::Endpoint| {}));
+    let target = Target {
+        device_id: secret.device_id,
+        key: agent.key().unwrap().verifying_key(),
+        addrs: vec![SocketAddr::from((Ipv4Addr::LOCALHOST, port))],
+        relay: None,
+    };
+    let ep = dial::bind(&controller, None).await.unwrap();
+    let id = CommandId::new();
+    let answer = dial::run(
+        &ep,
+        &controller,
+        owner_id,
+        &target,
+        Op::Unpair,
+        id,
+        &[],
+        now_ms,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        (answer.result.op, answer.result.state),
+        (
+            Op::Unpair,
+            OpState::Completed {
+                output: Some("unpaired".into())
+            }
+        )
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(10), served)
+        .await
+        .expect("the agent still serves after unpair")
+        .unwrap()
+        .unwrap();
+    assert!(agent.unpaired());
+    let journal = std::fs::read_to_string(paths.ops()).unwrap();
+    assert!(journal.contains(&id.to_string()), "{journal}");
+    // What the agent process does next (main.rs): delete the pairing files.
+    drop(agent);
+    devicemesh_agent::forget(&paths).unwrap();
+    assert!(!devicemesh_agent::join::already_paired(&paths).unwrap());
+    assert!(devicemesh_agent::load_if_paired(&paths).unwrap().is_none());
+}

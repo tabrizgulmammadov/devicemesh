@@ -358,3 +358,72 @@ fn a_gmail_address_needs_no_smtp_server_and_others_do() {
         assert_eq!(mail::default_smtp(other), None, "{other}");
     }
 }
+
+/// `unpair` from the bot: every pairing file goes, the folder, the update folder and the log stay,
+/// and a plain pairing (no `--reset`) works on the same folder.
+#[test]
+fn forget_deletes_the_pairing_and_the_computer_pairs_again() {
+    let paths = Paths::new(temp_dir());
+    pair(&paths, input(&code().encode())).unwrap();
+    assert!(join::already_paired(&paths).unwrap());
+    // What a running agent leaves: state, the command journal, backups and a rotated journal.
+    for name in [
+        "state.json",
+        "state.json.bak",
+        "ops.jsonl",
+        "ops.jsonl.1",
+        "config.toml.bak",
+        "join-key",
+    ] {
+        std::fs::write(paths.dir.join(name), b"{}").unwrap();
+    }
+    std::fs::create_dir_all(paths.dir.join("update")).unwrap();
+    std::fs::write(paths.dir.join("update").join("confirmed"), b"").unwrap();
+    std::fs::write(paths.dir.join("service.log"), b"log\n").unwrap();
+
+    let deleted = forget(&paths).unwrap();
+    assert_eq!(deleted[0], paths.secret(), "the identity goes first");
+    for f in paths.pairing_files() {
+        assert!(!f.exists(), "{} is left", f.display());
+    }
+    assert!(!join::already_paired(&paths).unwrap());
+    assert!(load_if_paired(&paths).unwrap().is_none());
+    assert!(paths.dir.is_dir());
+    assert!(paths.dir.join("update").join("confirmed").exists());
+    assert!(paths.dir.join("service.log").exists());
+    // A second call finds nothing to delete.
+    assert!(forget(&paths).unwrap().is_empty());
+
+    // Pairing again, maybe with another bot, needs no reset and keeps nothing of the old owner.
+    let other = code();
+    let out = pair(&paths, input(&other.encode())).unwrap();
+    let (secret, config) = load(&paths).unwrap();
+    assert_eq!(secret.device_id, out.device_id);
+    assert_eq!(config.owner_id, other.owner_id);
+    let queued: Vec<String> = pending(&paths)
+        .unwrap()
+        .into_iter()
+        .map(|i| i.event_type)
+        .collect();
+    assert_eq!(queued, ["PAIR_REQUEST"], "no old outbox item stays");
+}
+
+/// An agent that starts without an identity waits (the service manager would start a failing one
+/// again and again); a damaged one is still an error.
+#[test]
+fn startup_without_an_identity_waits_and_a_damaged_one_fails() {
+    let paths = Paths::new(temp_dir());
+    assert!(load_if_paired(&paths).unwrap().is_none());
+    std::fs::create_dir_all(&paths.dir).unwrap();
+    std::fs::write(paths.config(), "remote_desktop = true\n").unwrap();
+    assert!(load_if_paired(&paths).unwrap().is_none());
+    std::fs::remove_file(paths.config()).unwrap();
+
+    let out = pair(&paths, input(&code().encode())).unwrap();
+    let (secret, _) = load_if_paired(&paths).unwrap().unwrap();
+    assert_eq!(secret.device_id, out.device_id);
+
+    std::fs::write(paths.secret(), b"garbage").unwrap();
+    assert!(load_if_paired(&paths).is_err());
+    assert!(NOT_PAIRED.contains("devicemesh-pair"));
+}
