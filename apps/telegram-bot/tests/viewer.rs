@@ -617,6 +617,40 @@ fn the_link_line_is_a_code_block() {
     assert!(code_entities("no link here").is_empty());
 }
 
+/// Telegram shows `devicemesh-pair.ps` as a web link unless the command is code.
+#[test]
+fn a_windows_pair_command_is_code_with_its_options() {
+    let cmd = r#"powershell -ExecutionPolicy Bypass -File "C:\Program Files\DeviceMesh\devicemesh-pair.ps1""#;
+    let span = |text: &str, part: &str| {
+        let at = text.find(part).unwrap();
+        (
+            text[..at].encode_utf16().count(),
+            part.encode_utf16().count(),
+        )
+    };
+    let check = |text: &str, parts: &[&str]| {
+        let e = code_entities(text);
+        assert_eq!(e.len(), parts.len(), "{e:?}");
+        for (e, part) in e.iter().zip(parts) {
+            let (offset, length) = span(text, part);
+            assert_eq!(e["type"], "code");
+            assert_eq!(e["offset"], offset, "{part}");
+            assert_eq!(e["length"], length, "{part}");
+        }
+    };
+    let reset = format!("{cmd} -Reset");
+    check(
+        &format!(
+            "Kompüterdə işlədin: sudo devicemesh-pair --reset\nWindows-da: {reset}\nCihaz itibsə…"
+        ),
+        &[&reset],
+    );
+    let bot = format!("{cmd} -Bot https://home.tail1.ts.net");
+    check(&format!("Windows (later: {bot}). macOS"), &[&bot]);
+    let code = format!("{cmd} -Code");
+    check(&format!("🖥 {cmd}\nthen {code}."), &[cmd, &code]);
+}
+
 /// A paired agent on localhost, remote desktop on or off. The helper sends one `Screen`, then
 /// waits until the session ends.
 async fn real_agent(t: &mut T, enabled: bool) -> DeviceId {

@@ -275,6 +275,10 @@ impl Telegram {
         if let Some(m) = markup {
             req["reply_markup"] = m.clone();
         }
+        let code = code_entities(text);
+        if !code.is_empty() {
+            req["entities"] = code.into();
+        }
         let _: serde_json::Value = self.call("editMessageText", &req).await?;
         Ok(())
     }
@@ -493,6 +497,8 @@ impl Telegram {
 
 /// A `pre` entity for each line that is a whole viewer link (ADR 0026). Telegram does not make
 /// a `devicemesh-view://` link clickable; a code block shows it whole and copies it with a tap.
+/// A `code` entity for each Windows pair command: without it Telegram shows
+/// `devicemesh-pair.ps` as a web link (`.ps` is a country domain) and cuts the command there.
 /// Offsets and lengths count UTF-16 code units (Bot API, `MessageEntity`).
 pub fn code_entities(text: &str) -> Vec<serde_json::Value> {
     let mut out = Vec::new();
@@ -501,8 +507,54 @@ pub fn code_entities(text: &str) -> Vec<serde_json::Value> {
         let length = line.encode_utf16().count();
         if devicemesh_protocol::SignedViewerLink::parse(line).is_ok() && line.trim() == line {
             out.push(serde_json::json!({ "type": "pre", "offset": offset, "length": length }));
+        } else {
+            for (start, end) in ps_commands(line) {
+                let at = offset + line[..start].encode_utf16().count();
+                let len = line[start..end].encode_utf16().count();
+                out.push(serde_json::json!({ "type": "code", "offset": at, "length": len }));
+            }
         }
         offset += length + 1;
+    }
+    out
+}
+
+/// Byte ranges of `powershell -ExecutionPolicy Bypass -File "...ps1"` with the `-Name` options
+/// that follow it, and the address after `-Bot`.
+fn ps_commands(line: &str) -> Vec<(usize, usize)> {
+    const HEAD: &str = "powershell -ExecutionPolicy Bypass -File \"";
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(i) = line[from..].find(HEAD) {
+        let start = from + i;
+        let Some(q) = line[start + HEAD.len()..].find('"') else {
+            break;
+        };
+        let mut end = start + HEAD.len() + q + 1;
+        loop {
+            let rest = &line[end..];
+            let Some(opt) = rest.strip_prefix(" -") else {
+                break;
+            };
+            let word = opt
+                .split(|c: char| !c.is_ascii_alphabetic())
+                .next()
+                .unwrap_or_default();
+            if word.is_empty() {
+                break;
+            }
+            end += 2 + word.len();
+            if word == "Bot" {
+                let tail = &line[end..];
+                if let Some(arg) = tail.strip_prefix(' ') {
+                    let n = arg.find(' ').unwrap_or(arg.len());
+                    let n = arg[..n].trim_end_matches([')', '.', ',']).len();
+                    end += 1 + n;
+                }
+            }
+        }
+        out.push((start, end));
+        from = end;
     }
     out
 }
