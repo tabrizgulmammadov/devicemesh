@@ -9,7 +9,8 @@
 # app password, so neither is in the shell history, and for a missing mailbox; --smtp only for a non-Gmail
 # mailbox. --mail or --smtp also choose --code.
 # Asks how remote desktop should work (or takes --remote-desktop), also when run again on a paired device.
-# If the device is already paired, it only (re)starts the daemon; the arguments are not needed.
+# If the device is already paired, it asks whether to pair it again (Enter keeps the pairing, and the run only
+# (re)starts the daemon); --reset pairs again without asking.
 # A device deleted in the bot while it was online forgot its pairing then, and pairs again without --reset.
 # --reset pairs a paired device again, for example with another bot: the old identity moves to <data>.old-<time>.
 set -eu
@@ -126,6 +127,14 @@ if [ -n "$mail" ] || [ -n "$smtp" ]; then with_code=yes; fi
 [ -f "$template" ] || fail "No daemon file at $template. Install the agent package first."
 dscl . -read /Users/$user >/dev/null 2>&1 || fail "The user $user does not exist. Install the agent package first."
 
+was_paired=no
+if [ -e "$data/secret" ] && [ $reset = no ] && [ -t 0 ]; then
+    # A second run usually means "pair again" (the device was deleted in the bot): ask, so no flag
+    # is needed. Enter keeps the pairing.
+    printf "This Mac is already paired. Pair it again with a new QR code? It replaces the old pairing. [y/N]: "
+    read -r again
+    case $again in y | Y | yes | YES) reset=yes ;; esac
+fi
 if [ $reset = yes ] && [ -e "$data/secret" ]; then
     # Moved, not deleted: the old bot still knows this device until it is deleted there.
     old="$data.old-$(date +%Y%m%d%H%M%S)"
@@ -136,6 +145,7 @@ if [ $reset = yes ] && [ -e "$data/secret" ]; then
 fi
 joined=no
 if [ -e "$data/secret" ]; then
+    was_paired=yes
     # Said before anything else asks a question: a run without --reset changes no pairing.
     echo "This Mac is already paired, so no QR code is shown and no pairing changes."
     echo "To pair it again (for example after you deleted it in the bot), run: sudo devicemesh-pair --reset"
@@ -207,14 +217,14 @@ choose_remote_desktop
 install -m 0644 -o root -g wheel "$template" "$plist"
 log=/Library/Logs/DeviceMesh/agent.log
 seen=$(wc -l < "$log" 2>/dev/null || echo 0)
-if [ $joined = yes ]; then step="[2/2]"; else step="[2/3]"; fi
+if [ $joined = yes ] || [ $was_paired = yes ]; then step="[2/2]"; else step="[2/3]"; fi
 echo "$step Starting devicemesh-agent..."
 load_daemon $label "$plist" || fail "launchd did not load $plist."
 sleep 5
 launchctl print system/$label >/dev/null 2>&1 || fail "devicemesh-agent did not start. See $log"
 echo "      devicemesh-agent is running."
 # QR pairing sends no mail: the bot paired the device already.
-if [ $joined = no ]; then
+if [ $joined = no ] && [ $was_paired = no ]; then
     # The service sends the queued mail at start: for a new device, the signed pairing request.
     printf "[3/3] Sending the device mail (up to 90 seconds)"
     wait_mail tail -n +$((seen + 1)) "$log"
