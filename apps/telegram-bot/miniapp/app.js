@@ -965,9 +965,11 @@ const JOIN_PARAM = (() => {
   return typeof p === "string" && /^j[A-Za-z0-9_-]{22}$/.test(p) ? p : null;
 })();
 const JOIN_EVERY = 2000;
+const JOIN_CLOSE_AFTER = 2000;
 let joinTimer = null;
 let joinShown = null;
 let joinLast = null;
+let joinSawCode = false;
 
 function joinStatus(text, kind) {
   const el = $("join-status");
@@ -992,6 +994,7 @@ function showJoin(j) {
   const panel = $("join");
   panel.hidden = false;
   panel.classList.toggle("done", j.st !== "code");
+  if (j.st === "code" || j.st === "setup") joinSawCode = true;
   const over = ["done", "refused", "taken", "gone", "nolive"].includes(j.st);
   $("join-close").hidden = !over;
   if (j.a) $("join-title").textContent = j.o ? t("joinTitle", { name: j.a, os: j.o }) : j.a;
@@ -1004,8 +1007,12 @@ function showJoin(j) {
     joinStatus(t("joinSetup"));
   } else if (j.st === "done") {
     $("join-title").textContent = t("joinDone", { name: j.a || joinShown || "" });
-    joinStatus(t("joinDoneSub"), "ok");
+    // A QR scan opens a second Mini App window (Telegram opens every startapp link anew): close it, so the
+    // person is back where they were. Only when this page showed the code first, not a page opened later.
+    const closing = joinSawCode && inTelegram;
+    joinStatus(closing ? `${t("joinDoneSub")} ${t("joinClosing")}` : t("joinDoneSub"), "ok");
     if (joinTimer) haptic("success");
+    if (closing) setTimeout(() => tg.close(), JOIN_CLOSE_AFTER);
   } else if (j.st === "refused") {
     joinStatus(refusedText(String(j.why || "")), "bad");
   } else if (j.st === "taken") {

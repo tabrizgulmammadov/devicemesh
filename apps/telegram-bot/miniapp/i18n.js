@@ -95,6 +95,7 @@ const S = {
   ],
   joinDone: ["{name} is paired", "{name} qoşuldu", "{name} подключено"],
   joinDoneSub: ["It is in your device list now.", "Artıq cihaz siyahınızdadır.", "Оно уже в списке устройств."],
+  joinClosing: ["This window closes in 2 seconds.", "Bu pəncərə 2 saniyəyə bağlanır.", "Это окно закроется через 2 секунды."],
   joinSetup: [
     "Set up DeviceMesh below first. The code shows here right after.",
     "Əvvəlcə aşağıda DeviceMesh-i quraşdırın. Kod dərhal sonra burada görünəcək.",
