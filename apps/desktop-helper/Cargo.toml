@@ -53,6 +53,9 @@ devicemesh-macvideo = { version = "1.1.16", path = "../../crates/macvideo" }
 # Video frames at 1x (points) on a Retina screen. Safe bindings, already in the tree through xcap
 # with these features, so no new crate.
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGDataProvider", "CGDirectDisplay", "CGImage", "CGWindow"] }
+# The windows' event loop as an accessory app: no Dock icon and no menu bar of its own. The same
+# winit as eframe's, already in the tree, for its macOS builder option only.
+winit = { version = "0.30.13", default-features = false }
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 xcap = "0.10.1"
