@@ -521,6 +521,153 @@ impl eframe::App for Panel {
     }
 }
 
+/// The "Send with DeviceMesh" window ([`crate::send`]). Returns when it closes.
+pub fn send_window(
+    view: crate::send::Shared,
+    picks: tokio::sync::mpsc::UnboundedSender<crate::send::Pick>,
+) {
+    let app = SendApp {
+        view,
+        picks,
+        chosen: None,
+    };
+    if let Err(e) = open(
+        options([460.0, 360.0], "Send with DeviceMesh", true),
+        Box::new(app),
+    ) {
+        log(&format!("send window: {e}"));
+    }
+}
+
+struct SendApp {
+    view: crate::send::Shared,
+    picks: tokio::sync::mpsc::UnboundedSender<crate::send::Pick>,
+    chosen: Option<devicemesh_protocol::DeviceId>,
+}
+
+impl eframe::App for SendApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        use crate::send::{Pick, View, size_text};
+        let ctx = ui.ctx().clone();
+        let view = self.view.lock().map(|v| v.clone()).unwrap_or(View::Quit);
+        let mut close = false;
+        egui::CentralPanel::default().show(ui, |ui| match &view {
+            View::Connecting => {
+                ui.add_space(8.0);
+                ui.label("Asking for your devices…");
+                ui.spinner();
+            }
+            View::Picking {
+                items,
+                skipped,
+                devices,
+            } => {
+                let total: u64 = items.iter().map(|i| i.size).sum();
+                ui.heading(match items.len() {
+                    1 => format!("1 file, {}", size_text(total)),
+                    n => format!("{n} files, {}", size_text(total)),
+                });
+                egui::ScrollArea::vertical()
+                    .id_salt("files")
+                    .max_height(90.0)
+                    .show(ui, |ui| {
+                        for i in items {
+                            ui.label(format!("{} · {}", i.name, size_text(i.size)));
+                        }
+                        for s in skipped {
+                            ui.weak(s.as_str());
+                        }
+                    });
+                ui.separator();
+                if devices.is_empty() {
+                    ui.label(
+                        "No other device can take files now. It needs DeviceMesh 1.1.18 or \
+                         newer with remote desktop on.",
+                    );
+                    ui.add_space(8.0);
+                    close = ui.button("Close").clicked();
+                } else {
+                    ui.label("Send to:");
+                    egui::ScrollArea::vertical()
+                        .id_salt("devices")
+                        .max_height(120.0)
+                        .show(ui, |ui| {
+                            for d in devices {
+                                let text = if d.os.is_empty() {
+                                    d.name.clone()
+                                } else {
+                                    format!("{} · {}", d.name, d.os)
+                                };
+                                ui.radio_value(&mut self.chosen, Some(d.id), text);
+                            }
+                        });
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_sized([120.0, 32.0], egui::Button::new("Cancel"))
+                            .clicked()
+                        {
+                            close = true;
+                        }
+                        let send = ui.add_enabled(
+                            self.chosen.is_some(),
+                            egui::Button::new("Send").min_size(egui::vec2(120.0, 32.0)),
+                        );
+                        if send.clicked()
+                            && let Some(id) = self.chosen
+                        {
+                            let _ = self.picks.send(Pick::Send(id));
+                        }
+                    });
+                }
+            }
+            View::Sending {
+                index,
+                count,
+                name,
+                sent,
+                size,
+            } => {
+                ui.heading(format!("{} / {count}: {name}", index + 1));
+                let p = if *size == 0 {
+                    1.0
+                } else {
+                    *sent as f32 / *size as f32
+                };
+                ui.add(egui::ProgressBar::new(p).show_percentage());
+                ui.label(format!("{} of {}", size_text(*sent), size_text(*size)));
+                ui.add_space(8.0);
+                close = ui.button("Stop").clicked();
+            }
+            View::Done(lines) => {
+                ui.heading("Done");
+                egui::ScrollArea::vertical()
+                    .max_height(240.0)
+                    .show(ui, |ui| {
+                        for l in lines {
+                            ui.label(l.as_str());
+                        }
+                    });
+                ui.add_space(8.0);
+                close = ui.button("Close").clicked();
+            }
+            View::Error(why) => {
+                ui.heading("Not sent");
+                ui.label(why.as_str());
+                ui.add_space(8.0);
+                close = ui.button("Close").clicked();
+            }
+            View::Quit => close = true,
+        });
+        if close || ctx.input(|i| i.viewport().close_requested()) {
+            let _ = self.picks.send(Pick::Cancel);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else {
+            ctx.request_repaint_after(POLL);
+        }
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {

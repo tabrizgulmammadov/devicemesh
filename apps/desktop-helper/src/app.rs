@@ -14,7 +14,7 @@ use crate::{log, ui};
 use std::process::ExitCode;
 use std::sync::Arc;
 
-const OPTIONS: &str = "[--socket PATH] [--session N] [--file-pipe NAME]
+const OPTIONS: &str = "[--socket PATH] [--session N] [--file-pipe NAME] [--send PATH...]
 
   --socket PATH  the agent's helper pipe (default: /run/devicemesh/desktop.sock on Linux,
                  /var/run/devicemesh/desktop.sock on macOS, \\\\.\\pipe\\devicemesh-desktop on Windows)
@@ -22,12 +22,15 @@ const OPTIONS: &str = "[--socket PATH] [--session N] [--file-pipe NAME]
                  Linux: default XDG_SESSION_ID)
   --file-pipe NAME
                  Windows: save one file from the agent in this user's Downloads and exit
-                 (the agent starts it as the signed-in user)";
+                 (the agent starts it as the signed-in user)
+  --send PATH... send these files to another of the owner's devices: a window asks which
+                 (the \"Send with DeviceMesh\" menu item runs this)";
 
 struct Args {
     socket: Option<String>,
     session: Option<String>,
     file_pipe: Option<String>,
+    send: Option<Vec<String>>,
 }
 
 fn parse(program: &str, mut args: impl Iterator<Item = String>) -> Result<Option<Args>, String> {
@@ -35,6 +38,7 @@ fn parse(program: &str, mut args: impl Iterator<Item = String>) -> Result<Option
         socket: None,
         session: None,
         file_pipe: None,
+        send: None,
     };
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -42,6 +46,11 @@ fn parse(program: &str, mut args: impl Iterator<Item = String>) -> Result<Option
             "--session" => out.session = Some(args.next().ok_or("--session needs a value")?),
             "--file-pipe" => {
                 out.file_pipe = Some(args.next().ok_or("--file-pipe needs a pipe name")?);
+            }
+            // The rest are file names, whatever they look like.
+            "--send" => {
+                out.send = Some(args.by_ref().collect());
+                break;
             }
             "--help" | "-h" => return Ok(None),
             "--version" | "-V" => {
@@ -115,6 +124,63 @@ fn save_one_file(pipe: &str) -> ExitCode {
     }
 }
 
+/// `--send`: the "Send with DeviceMesh" window. The agent work runs on its own thread; the
+/// window runs here, on the main thread.
+fn send_files(paths: Vec<String>) -> ExitCode {
+    use crate::send::{Shared, View};
+    if paths.is_empty() {
+        eprintln!("--send needs at least one file");
+        return ExitCode::from(2);
+    }
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(e) => {
+            log(&format!("runtime: {e}"));
+            return ExitCode::FAILURE;
+        }
+    };
+    let view: Shared = Arc::new(std::sync::Mutex::new(View::Connecting));
+    let (picks, picked) = tokio::sync::mpsc::unbounded_channel();
+    let worker = {
+        let view = view.clone();
+        std::thread::Builder::new()
+            .name("send".into())
+            .spawn(move || runtime.block_on(crate::send::run(paths, view, picked)))
+    };
+    let worker = match worker {
+        Ok(w) => w,
+        Err(e) => {
+            log(&format!("send thread: {e}"));
+            return ExitCode::FAILURE;
+        }
+    };
+    // A joining process hands its files to the first window and shows none of its own.
+    let quiet = std::time::Instant::now() + crate::send::GATHER * 3;
+    while std::time::Instant::now() < quiet {
+        if matches!(view.lock().map(|v| v.clone()), Ok(View::Quit)) || worker.is_finished() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    }
+    if !matches!(view.lock().map(|v| v.clone()), Ok(View::Quit)) {
+        ui::send_window(view.clone(), picks.clone());
+    }
+    // Closing the window cancels the work; it ends at its next step.
+    let _ = picks.send(crate::send::Pick::Cancel);
+    drop(picks);
+    let _ = worker.join();
+    match view.lock().map(|v| v.clone()) {
+        Ok(View::Error(e)) => {
+            log(&format!("not sent: {e}"));
+            ExitCode::FAILURE
+        }
+        _ => ExitCode::SUCCESS,
+    }
+}
+
 /// Run the helper `program` until an upgrade replaced it. `backend` makes the screen and input
 /// from the `--session` value, if one was given.
 pub fn main(program: &str, backend: impl FnOnce(Option<&str>) -> Arc<dyn Backend>) -> ExitCode {
@@ -133,6 +199,10 @@ pub fn main(program: &str, backend: impl FnOnce(Option<&str>) -> Arc<dyn Backend
     if let Some(pipe) = args.file_pipe {
         return save_one_file(&pipe);
     }
+    if let Some(paths) = args.send {
+        return send_files(paths);
+    }
+    crate::send::nautilus_script();
     let hello = match hello(args.session.as_deref()) {
         Ok(hello) => hello,
         Err(e) => {
@@ -188,6 +258,17 @@ mod tests {
 
     fn args(list: &[&str]) -> Result<Option<Args>, String> {
         parse("devicemesh-desktop", list.iter().map(|s| (*s).to_owned()))
+    }
+
+    #[test]
+    fn send_takes_every_later_argument_as_a_file() {
+        let a = args(&["--send", "a.txt", "--help", "b c.pdf"])
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            a.send.unwrap(),
+            vec!["a.txt".to_owned(), "--help".into(), "b c.pdf".into()]
+        );
     }
 
     #[test]
