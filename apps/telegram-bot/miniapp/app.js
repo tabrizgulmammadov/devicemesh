@@ -377,6 +377,7 @@ function renderFiles(d) {
   const list = $("sheet-files-list");
   list.replaceChildren();
   const files = live && d.s === "authorized" && d.fg === 1 && Array.isArray(d.fl) ? d.fl : null;
+  box.dataset.key = JSON.stringify([d.fl || null, d.fb || 0, (snap ? snap.d : []).filter((x) => x.fb === 1).map((x) => x.id)]);
   box.hidden = !files;
   if (!files) return;
   if (files.length === 0) {
@@ -417,6 +418,18 @@ function renderFileHelp(d) {
     closed = localStorage.getItem(FHELP_KEY) === "1";
   } catch (_) {}
   box.open = !closed;
+}
+
+// An open card gets a new listing as soon as the bot has it: the rest of the card stays as it
+// is (scroll place, an open device choice for a file that is still listed).
+function refreshSheetFiles() {
+  if ($("sheet").hidden || !snap) return;
+  const d = snap.d.find((x) => String(x.id) === $("sheet").dataset.dev);
+  if (!d) return;
+  const key = JSON.stringify([d.fl || null, d.fb || 0, snap.d.filter((x) => x.fb === 1).map((x) => x.id)]);
+  if ($("sheet-files").dataset.key === key) return;
+  renderFiles(d);
+  renderFileHelp(d);
 }
 
 function sizeText(bytes) {
@@ -837,8 +850,10 @@ async function postAction(wire) {
   if (!langSending && snap && typeof snap.lg === "string" && setLang(snap.lg, true)) relang();
   // The list is drawn again only when it changed, so a poll keeps focus, an open card and the
   // scroll place; otherwise only the "Updated" chip moves.
-  else if (snapKey(snap) !== was) render();
-  else renderFresh();
+  else if (snapKey(snap) !== was) {
+    render();
+    refreshSheetFiles();
+  } else renderFresh();
   return j;
 }
 
@@ -871,9 +886,13 @@ function watchResult(dev, before, maxTries, op) {
       haptic(d.l.r === "ok" ? "success" : "error");
       toast(t("resultToast", { name: d.a, op: opText(d.l.op), r: resultText(d.l.r) }), d.l.r === "ok" ? "ok" : "error");
       // The listing came: its files open in the device's card, with their buttons.
-      if (d.l.op === "files" && d.l.r === "ok" && Array.isArray(d.fl) && $("sheet").hidden && !busy) {
-        openSheet(d);
-        $("sheet-files").scrollIntoView({ block: "start" });
+      if (d.l.op === "files" && d.l.r === "ok" && Array.isArray(d.fl) && !busy) {
+        // Its card opens, or shows the list if the person opened it again while waiting.
+        if ($("sheet").hidden) openSheet(d);
+        if ($("sheet").dataset.dev === dev) {
+          refreshSheetFiles();
+          $("sheet-files").scrollIntoView({ block: "start" });
+        }
       }
     } else if (tries >= limit) {
       clearInterval(watch);
@@ -1022,7 +1041,8 @@ async function sendLive(op, dev, ver, extra) {
       toast(t("botUpdating"), "ok");
     } else if (op === "filelist" && !j.text) {
       toast(t("filesInChat"), "ok");
-      watchResult(dev, before);
+      // The bot waits up to 90 s for the device: watch a little longer, for the listing only.
+      watchResult(dev, before, 40, "files");
     } else if (DIALS.has(op) && !j.text) {
       const d = snap && snap.d.find((x) => String(x.id) === dev);
       toast(t("sentTo", { name: d ? d.a : t("theDevice") }));
