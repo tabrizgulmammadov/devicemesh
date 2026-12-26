@@ -656,3 +656,45 @@ async fn the_bot_name_is_set_only_when_telegram_has_another() {
     let seen = server.await.unwrap();
     assert_eq!(seen.iter().map(method).collect::<Vec<_>>(), ["getMyName"]);
 }
+
+/// A chat document: `getFile` gives its path, and the bytes come from the file address.
+#[tokio::test(flavor = "current_thread")]
+async fn a_chat_document_downloads_from_its_file_path() {
+    const GET_FILE: &str =
+        r#"{"ok":true,"result":{"file_id":"F1","file_path":"documents/file_1.txt"}}"#;
+    let (url, server) = fake_telegram(&[GET_FILE, "hello"]).await;
+    let tg = Telegram::with_api(&url, "123:TOKEN").unwrap();
+    let bytes = tg.download("F1", 5, 20 * 1024 * 1024).await.unwrap();
+    assert_eq!(bytes, b"hello");
+    let seen = server.await.unwrap();
+    let line = |r: &Vec<u8>| {
+        String::from_utf8_lossy(r)
+            .lines()
+            .next()
+            .unwrap()
+            .to_owned()
+    };
+    assert!(
+        line(&seen[0]).starts_with("POST /bot123:TOKEN/getFile "),
+        "{}",
+        line(&seen[0])
+    );
+    assert!(
+        line(&seen[1]).starts_with("GET /file/bot123:TOKEN/documents/file_1.txt "),
+        "{}",
+        line(&seen[1])
+    );
+
+    // Fewer bytes than the size said: refused.
+    let (url, _server) = fake_telegram(&[GET_FILE, "hello"]).await;
+    let tg = Telegram::with_api(&url, "123:TOKEN").unwrap();
+    let e = tg.download("F1", 6, 20 * 1024 * 1024).await.unwrap_err();
+    assert!(e.to_string().contains("5 of 6"), "{e}");
+
+    // A path that leaves the file folder is never fetched.
+    const ODD: &str = r#"{"ok":true,"result":{"file_id":"F1","file_path":"../x"}}"#;
+    let (url, _server) = fake_telegram(&[ODD]).await;
+    let tg = Telegram::with_api(&url, "123:TOKEN").unwrap();
+    let e = tg.download("F1", 5, 20 * 1024 * 1024).await.unwrap_err();
+    assert!(e.to_string().contains("odd file path"), "{e}");
+}

@@ -52,6 +52,8 @@ pub enum Tap {
     BotUpdate(Version),
     /// The chat and page language (`/lang`).
     Lang(Lang),
+    /// A document from the chat (by its message) goes to this device.
+    FileTo(i64, DeviceId),
 }
 
 const READS: [(&str, Op, bool); 5] = [
@@ -103,6 +105,7 @@ impl Tap {
             Self::ViewerNo => "vn".into(),
             Self::BotUpdate(v) => format!("b:{v}"),
             Self::Lang(l) => format!("l:{}", l.code()),
+            Self::FileTo(tag, id) => format!("g:{tag}:{id}"),
         }
     }
 
@@ -132,6 +135,11 @@ impl Tap {
             ("b", Some(v), None) => Self::BotUpdate(Version::parse(v)?),
             ("l", Some(l), None) => Self::Lang(Lang::parse(l)?),
             ("d", Some(id), None) => Self::Device(device(id)?),
+            ("g", Some(tag), Some(id)) => {
+                let t: i64 = tag.parse().ok()?;
+                (t.to_string() == tag).then_some(())?;
+                Self::FileTo(t, device(id)?)
+            }
             ("f", Some(id), None) => Self::Refresh(device(id)?),
             ("r", Some(code), Some(id)) => {
                 let (_, op, probe) = READS.iter().find(|r| r.0 == code)?;
@@ -649,6 +657,14 @@ impl Bot {
         let l = self.lang();
         Ok(match tap {
             Tap::Home => Press::page(self.menu_home(now_ms)),
+            Tap::FileTo(tag, id) => {
+                // The question becomes the note, without buttons, so it is not pressed twice.
+                let note = self.chat_file_to(chat, tag, id, now_ms);
+                Press {
+                    view: Some((note, Keys::Inline(Vec::new()))),
+                    ..Press::default()
+                }
+            }
             Tap::Lang(lang) => {
                 self.set_lang(lang, true)?;
                 self.lang_changed = true;

@@ -1,0 +1,386 @@
+//! A file that the owner sends in the chat (a Telegram document) for one device.
+//!
+//! The bot asks which device takes it, with a button for each device that takes files now
+//! ([`Bot::file_gate`]). On a press the main loop downloads the file from Telegram (Bot API
+//! `getFile`, at most 20 MB) into `uploads/`, hashes it, and hands it to [`Bot::live_file`]
+//! like a file from the Mini App.
+
+use crate::menu::Tap;
+use crate::registry::AuthState;
+use crate::text::alias;
+use crate::{Bot, Keys};
+use devicemesh_protocol::DeviceId;
+
+/// A bot downloads files of at most 20 MB (Bot API `getFile`).
+pub const CHAT_FILE_MAX: u64 = 20 * 1024 * 1024;
+/// A question about a file is answered within this, or the file must be sent again.
+const ASK_TTL_MS: u64 = 30 * 60 * 1000;
+/// Questions kept at once; the oldest goes first.
+const KEPT: usize = 5;
+
+/// A document from the chat that waits for the owner's pick. In memory: after a restart the
+/// owner sends the file again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatFile {
+    /// The chat message of the document, which names it in the buttons' data.
+    pub tag: i64,
+    pub file_id: String,
+    pub name: String,
+    pub size: u64,
+    pub at_ms: u64,
+}
+
+/// A picked file for the main loop to download and send.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatDownload {
+    pub user: i64,
+    pub device: DeviceId,
+    pub file_id: String,
+    pub name: String,
+    pub size: u64,
+}
+
+/// The size as people read it.
+pub fn size_text(size: u64) -> String {
+    if size >= 1024 * 1024 {
+        format!("{:.1} MB", size as f64 / (1024.0 * 1024.0))
+    } else {
+        format!("{} KB", size.div_ceil(1024))
+    }
+}
+
+impl Bot {
+    /// The owner sent a document: ask which device takes it. Returns the reply text; the
+    /// buttons are in [`Bot::take_keys`].
+    pub(crate) fn chat_file(
+        &mut self,
+        tag: i64,
+        doc: &crate::telegram::Document,
+        now_ms: u64,
+    ) -> String {
+        let l = self.lang();
+        let name = doc.file_name.clone().unwrap_or_else(|| "file".into());
+        let Some(size) = doc.file_size.filter(|s| *s > 0) else {
+            return t!(
+                l,
+                "{name}: Telegram did not give its size, so the bot cannot take it. Use Send file in the app.",
+                "{name}: Telegram ölçüsünü vermədi, bot onu qəbul edə bilmir. Tətbiqdə \"Fayl göndər\"-i işlədin.",
+                "{name}: Telegram не сообщил размер, бот не может принять файл. Используйте «Отправить файл» в приложении.",
+            );
+        };
+        if size > CHAT_FILE_MAX {
+            let shown = size_text(size);
+            return t!(
+                l,
+                "{name} is {shown}: the chat takes files up to 20 MB. Send it with Send file in the app, up to 500 MB.",
+                "{name} {shown}-dır: çat 20 MB-a qədər faylı qəbul edir. Onu tətbiqdə \"Fayl göndər\" ilə göndərin, 500 MB-a qədər.",
+                "{name}: {shown}, а чат принимает файлы до 20 МБ. Отправьте его через «Отправить файл» в приложении, до 500 МБ.",
+            );
+        }
+        let ready: Vec<_> = self
+            .state
+            .registry
+            .devices()
+            .filter(|d| d.auth == AuthState::Authorized)
+            .map(|d| (d.device_id, alias(d)))
+            .filter(|(id, _)| self.file_gate(*id).is_ok())
+            .collect();
+        if ready.is_empty() {
+            return ts!(
+                l,
+                "No device takes files now. A device needs DeviceMesh 1.1.15 or newer (1.1.17 on Windows), remote desktop on, and someone signed in at the screen.",
+                "İndi heç bir cihaz fayl qəbul etmir. Cihazda DeviceMesh 1.1.15 və ya daha yeni versiya (Windows-da 1.1.17), yanılı remote desktop və ekranda daxil olmuş istifadəçi lazımdır.",
+                "Сейчас ни одно устройство не принимает файлы. Нужны DeviceMesh 1.1.15 или новее (на Windows 1.1.17), включённый удалённый рабочий стол и вошедший пользователь.",
+            )
+            .into();
+        }
+        self.chat_files
+            .retain(|f| now_ms.saturating_sub(f.at_ms) < ASK_TTL_MS && f.tag != tag);
+        if self.chat_files.len() >= KEPT {
+            self.chat_files.remove(0);
+        }
+        self.chat_files.push(ChatFile {
+            tag,
+            file_id: doc.file_id.clone(),
+            name: name.clone(),
+            size,
+            at_ms: now_ms,
+        });
+        self.keys = Keys::Inline(
+            ready
+                .into_iter()
+                .map(|(id, a)| vec![(a, Tap::FileTo(tag, id).data())])
+                .collect(),
+        );
+        let shown = size_text(size);
+        t!(
+            l,
+            "Which device gets {name} ({shown})? It is saved in the Downloads folder of the person signed in there.",
+            "{name} ({shown}) hansı cihaza getsin? Orada daxil olmuş istifadəçinin Downloads qovluğunda saxlanacaq.",
+            "На какое устройство отправить {name} ({shown})? Он сохранится в папке «Загрузки» вошедшего пользователя.",
+        )
+    }
+
+    /// The owner picked a device for a document. Returns the note for the press.
+    pub(crate) fn chat_file_to(
+        &mut self,
+        user: i64,
+        tag: i64,
+        id: DeviceId,
+        now_ms: u64,
+    ) -> String {
+        let l = self.lang();
+        let pos = self
+            .chat_files
+            .iter()
+            .position(|f| f.tag == tag && now_ms.saturating_sub(f.at_ms) < ASK_TTL_MS);
+        let Some(pos) = pos else {
+            return ts!(
+                l,
+                "This question is old: send the file again.",
+                "Bu sual köhnədir: faylı yenidən göndərin.",
+                "Этот вопрос устарел: отправьте файл ещё раз.",
+            )
+            .into();
+        };
+        if let Err(why) = self.file_gate(id) {
+            return why;
+        }
+        let f = self.chat_files.remove(pos);
+        let device = self.name(id);
+        let name = f.name.clone();
+        self.downloads.push(ChatDownload {
+            user,
+            device: id,
+            file_id: f.file_id,
+            name: f.name,
+            size: f.size,
+        });
+        t!(
+            l,
+            "Getting {name} for {device}…",
+            "{name} {device} üçün götürülür…",
+            "{name} загружается для {device}…",
+        )
+    }
+
+    /// Picked files for the main loop to download.
+    pub fn take_downloads(&mut self) -> Vec<ChatDownload> {
+        std::mem::take(&mut self.downloads)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use crate::telegram::Update;
+    use crate::{InitInput, Paths, init};
+    use devicemesh_protocol::*;
+
+    const NOW: u64 = 1_800_000_000_000;
+    const OWNER: i64 = 111;
+
+    fn update(id: i64, body: serde_json::Value) -> Update {
+        let mut u = serde_json::json!({ "update_id": id });
+        for (k, v) in body.as_object().unwrap() {
+            u[k] = v.clone();
+        }
+        serde_json::from_value(u).unwrap()
+    }
+
+    fn text(id: i64, text: &str) -> Update {
+        update(
+            id,
+            serde_json::json!({ "message": {
+                "message_id": id, "from": { "id": OWNER },
+                "chat": { "id": OWNER, "type": "private" }, "text": text
+            }}),
+        )
+    }
+
+    fn document(id: i64, name: &str, size: u64) -> Update {
+        update(
+            id,
+            serde_json::json!({ "message": {
+                "message_id": 500 + id, "from": { "id": OWNER },
+                "chat": { "id": OWNER, "type": "private" },
+                "document": { "file_id": format!("F{id}"), "file_name": name, "file_size": size }
+            }}),
+        )
+    }
+
+    fn press(id: i64, data: &str) -> Update {
+        update(
+            id,
+            serde_json::json!({ "callback_query": {
+                "id": format!("cb{id}"), "from": { "id": OWNER },
+                "message": { "message_id": 9, "chat": { "id": OWNER, "type": "private" }, "date": 0 },
+                "data": data
+            }}),
+        )
+    }
+
+    /// A bot with one approved Mac; `ready`: it reports 1.1.16 and remote desktop on.
+    fn bot_with_mac(ready: bool) -> (Bot, DeviceId) {
+        bot_with("macos", ready)
+    }
+
+    /// A bot with one approved device of `os`; `ready`: it reports 1.1.16 and remote desktop on.
+    fn bot_with(os: &str, ready: bool) -> (Bot, DeviceId) {
+        let dir = std::env::temp_dir().join(format!("dm-chatfile-{}", Uuid::new_v4().simple()));
+        let paths = Paths::new(dir);
+        let out = init(
+            &paths,
+            InitInput {
+                bot_username: "devicemesh_test_bot",
+                mail_address: "owner@example.com",
+                bot_token: "123:token".into(),
+                mail_password: "app-password".into(),
+                now_ms: NOW,
+            },
+        )
+        .unwrap();
+        let token = out.start_link.rsplit_once("?start=").unwrap().1.to_owned();
+        let mut bot = Bot::open(&paths).unwrap();
+        bot.handle(&text(1, &format!("/start {token}")), NOW)
+            .unwrap();
+        let reply = bot.handle(&text(2, "/pair"), NOW).unwrap().unwrap().1;
+        let word = reply
+            .split_whitespace()
+            .find(|w| w.starts_with("dm1-"))
+            .unwrap();
+        let code = PairingCode::decode(word).unwrap();
+        let key = generate_signing_key().unwrap();
+        let id = DeviceId::new();
+        let req = PairRequest {
+            pairing_id: code.pairing_id,
+            owner_id: code.owner_id,
+            device_id: id,
+            device_public_key: key_to_text(&key.verifying_key()),
+            alias: "Mac".into(),
+            os: os.into(),
+            os_version: String::new(),
+            agent_version: "1.1.14".into(),
+            addresses: Addresses::default(),
+            created_at: NOW,
+            mac: pair_mac(&code, id, &key.verifying_key()),
+        };
+        let env = Envelope::seal(Kind::Pair, &req, &key).unwrap();
+        bot.accept_pair(&env, NOW + 1).unwrap().unwrap();
+        bot.handle(&text(3, &format!("/approve {id}")), NOW)
+            .unwrap();
+        if ready {
+            bot.state.registry.accept_hello(id, u64::MAX - 1, "1.1.16");
+            let info = DisplayInfo {
+                remote_desktop: true,
+                ..DisplayInfo::default()
+            };
+            bot.state
+                .registry
+                .accept_display(id, u64::MAX - 1, info, NOW);
+        }
+        bot.take_keys();
+        if ready && os == "macos" {
+            assert_eq!(bot.file_gate(id), Ok(()));
+        }
+        (bot, id)
+    }
+
+    #[test]
+    fn a_document_asks_for_a_device_and_a_press_hands_it_to_the_main_loop() {
+        let (mut bot, id) = bot_with_mac(true);
+        let reply = bot
+            .handle(&document(10, "hesabat.pdf", 3000), NOW)
+            .unwrap()
+            .unwrap()
+            .1;
+        assert!(reply.contains("hesabat.pdf (3 KB)"), "{reply}");
+        let Keys::Inline(rows) = bot.take_keys() else {
+            panic!("no buttons");
+        };
+        assert_eq!(rows, vec![vec![("Mac".into(), format!("g:510:{id}"))]]);
+        assert_eq!(
+            Tap::parse(&format!("g:510:{id}")),
+            Some(Tap::FileTo(510, id))
+        );
+
+        bot.handle(&press(11, &format!("g:510:{id}")), NOW + 5)
+            .unwrap();
+        let taps = bot.take_taps();
+        let view = taps[0].view.as_ref().unwrap();
+        assert!(view.text.contains("hesabat.pdf"), "{}", view.text);
+        assert_eq!(view.keys, Keys::Inline(Vec::new()), "no second press");
+        assert_eq!(
+            bot.take_downloads(),
+            vec![ChatDownload {
+                user: OWNER,
+                device: id,
+                file_id: "F10".into(),
+                name: "hesabat.pdf".into(),
+                size: 3000,
+            }]
+        );
+        // The same button again: the question is gone.
+        bot.handle(&press(12, &format!("g:510:{id}")), NOW + 6)
+            .unwrap();
+        let taps = bot.take_taps();
+        assert!(taps[0].view.as_ref().unwrap().text.contains("old"));
+        assert!(bot.take_downloads().is_empty());
+    }
+
+    #[test]
+    fn a_big_file_or_no_ready_device_gets_its_reason_and_no_buttons() {
+        let (mut bot, _) = bot_with_mac(true);
+        let reply = bot
+            .handle(&document(10, "film.mkv", CHAT_FILE_MAX + 1), NOW)
+            .unwrap()
+            .unwrap()
+            .1;
+        assert!(
+            reply.contains("20 MB") && reply.contains("500 MB"),
+            "{reply}"
+        );
+        assert!(!matches!(bot.take_keys(), Keys::Inline(r) if !r.is_empty()));
+
+        let (mut bot, _) = bot_with_mac(false);
+        let reply = bot
+            .handle(&document(10, "a.txt", 10), NOW)
+            .unwrap()
+            .unwrap()
+            .1;
+        assert!(reply.contains("No device takes files now"), "{reply}");
+    }
+
+    #[test]
+    fn windows_takes_files_from_agent_1_1_17() {
+        let (mut bot, id) = bot_with("windows", true);
+        assert!(bot.file_gate(id).unwrap_err().contains("1.1.17"));
+        bot.state.registry.accept_hello(id, u64::MAX, "1.1.17");
+        assert_eq!(bot.file_gate(id), Ok(()));
+    }
+
+    #[test]
+    fn an_old_question_asks_for_the_file_again() {
+        let (mut bot, id) = bot_with_mac(true);
+        bot.handle(&document(10, "a.txt", 10), NOW).unwrap();
+        bot.handle(&press(11, &format!("g:510:{id}")), NOW + ASK_TTL_MS + 1)
+            .unwrap();
+        assert!(
+            bot.take_taps()[0]
+                .view
+                .as_ref()
+                .unwrap()
+                .text
+                .contains("send the file again")
+        );
+        assert!(bot.take_downloads().is_empty());
+    }
+
+    #[test]
+    fn sizes_read_as_kb_and_mb() {
+        assert_eq!(size_text(1), "1 KB");
+        assert_eq!(size_text(1536), "2 KB");
+        assert_eq!(size_text(3 * 1024 * 1024 + 512 * 1024), "3.5 MB");
+    }
+}

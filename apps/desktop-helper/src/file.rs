@@ -252,6 +252,10 @@ async fn serve<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
         }
     }
     let dir = dir.ok_or("this user has no home folder")?;
+    // A fresh account may have no Downloads folder yet: make it, but never its parents.
+    if !dir.exists() {
+        std::fs::create_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
     let mut part = Part::create(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let ready = FromHelper::Ready.encode().map_err(|e| e.to_string())?;
     write_body(w, &ready, Limit::PIPE)
