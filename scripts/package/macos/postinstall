@@ -72,6 +72,19 @@ if [ "$console" != 0 ]; then
         echo "Could not load devicemesh.desktop for the user at the screen; it loads at the next sign-in." >&2
 fi
 
+# "Send with DeviceMesh" in Finder's right-click menu (Quick Actions), for every user of this Mac.
+service="/Library/Services/Send with DeviceMesh.workflow"
+if [ -d /usr/local/share/devicemesh/send-workflow/Contents ]; then
+    rm -rf "$service"
+    mkdir -p /Library/Services
+    ditto /usr/local/share/devicemesh/send-workflow "$service"
+    chown -R root:wheel "$service"
+    chmod -R go-w "$service"
+    if [ "$console" != 0 ]; then
+        launchctl asuser "$console" sudo -u "#$console" /System/Library/CoreServices/pbs -update 2>/dev/null || true
+    fi
+fi
+
 # The viewer app (ADR 0026 step 7): register its devicemesh-view:// links with Launch Services for the
 # user at the screen now. Launch Services keeps one list per user and also finds the app by itself.
 lsregister=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister

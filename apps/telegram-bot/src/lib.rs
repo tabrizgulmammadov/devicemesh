@@ -4,6 +4,7 @@
 #[macro_use]
 pub mod i18n;
 mod app;
+pub mod ask;
 pub mod backup;
 pub mod bigfile;
 pub mod chatfile;
@@ -505,6 +506,12 @@ pub struct Bot {
     /// Device-to-device copies whose grant is on its way. In memory: after a restart the grant
     /// expires unused.
     peer_sends: HashMap<CommandId, bigfile::PeerSend>,
+    /// Answers for devices' send requests (`Ask::Send`), taken by the main loop.
+    agent_replies: Vec<(CommandId, devicemesh_protocol::AskReply, Option<String>)>,
+    /// Copies that a device started and got `Go` for, until their `Sent`.
+    go_sent: HashMap<devicemesh_protocol::Uuid, bigfile::GoSent>,
+    /// Times of each device's recent requests, by kind (list, send), for the rate limit.
+    ask_times: HashMap<(DeviceId, u8), Vec<u64>>,
     /// The owner picked another language: the caller sets the chat's command list again.
     pub lang_changed: bool,
     /// Menu messages to redraw after a dial (the device page's Refresh).
@@ -611,6 +618,9 @@ impl Bot {
             dl_minted: None,
             sinks: HashMap::new(),
             peer_sends: HashMap::new(),
+            agent_replies: Vec::new(),
+            go_sent: HashMap::new(),
+            ask_times: HashMap::new(),
             lang_changed: false,
             redraws: Vec::new(),
             relay: None,

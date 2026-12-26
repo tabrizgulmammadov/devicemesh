@@ -87,6 +87,17 @@ contents:
   - src: scripts/package/linux/devicemesh-view.desktop
     dst: /usr/share/applications/devicemesh-view.desktop
     file_info: {mode: 0644}
+  # "Send with DeviceMesh" in the file managers' right-click menu: Dolphin, Nemo, and GNOME Files
+  # (the helper writes the GNOME Files script into the user's own scripts folder).
+  - src: scripts/package/linux/devicemesh-send.sh
+    dst: /usr/bin/devicemesh-send
+    file_info: {mode: 0755}
+  - src: scripts/package/linux/devicemesh-send.servicemenu
+    dst: /usr/share/kio/servicemenus/devicemesh-send.desktop
+    file_info: {mode: 0755}
+  - src: scripts/package/linux/devicemesh-send.nemo_action
+    dst: /usr/share/nemo/actions/devicemesh-send.nemo_action
+    file_info: {mode: 0644}
   - src: assets/brand/devicemesh.svg
     dst: /usr/share/icons/hicolor/scalable/apps/devicemesh.svg
     file_info: {mode: 0644}

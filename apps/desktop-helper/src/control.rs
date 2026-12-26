@@ -112,7 +112,7 @@ impl Endpoint {
 
 /// Open the agent's named pipe, waiting a little while all its instances are busy.
 #[cfg(windows)]
-async fn open_pipe(
+pub(crate) async fn open_pipe(
     name: &str,
 ) -> std::io::Result<tokio::net::windows::named_pipe::NamedPipeClient> {
     use tokio::net::windows::named_pipe::ClientOptions;

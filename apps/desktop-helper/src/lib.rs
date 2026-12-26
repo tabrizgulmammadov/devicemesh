@@ -27,6 +27,7 @@ pub mod file;
 pub mod input;
 pub mod keys;
 pub mod restore_token;
+pub mod send;
 pub mod stream;
 pub mod tiler;
 pub mod ui;

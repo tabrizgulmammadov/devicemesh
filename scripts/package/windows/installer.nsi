@@ -1,6 +1,6 @@
 ; Windows setup .exe of devicemesh-agent (ADR 0017), built by .github/workflows/release.yml:
 ;   makensis /DROOT=<repository root> /DVERSION=<x.y.z> /DOUT=<setup .exe> scripts\package\windows\installer.nsi
-; ROOT\target\pkg holds devicemesh-agent.exe, devicemesh-desktop.exe, devicemesh-view.exe, LICENSE.txt and
+; ROOT\target\pkg holds devicemesh-agent.exe, devicemesh-desktop.exe, devicemesh-view.exe, devicemesh-send.exe, LICENSE.txt and
 ; THIRD_PARTY_LICENSES.txt.
 ; Remote desktop (ADR 0026, ADR 0027): the agent starts devicemesh-desktop.exe in each session only when
 ; remote_desktop = true is in its config.toml. The viewer gets a Start menu entry and the devicemesh-view:// links.
@@ -23,6 +23,8 @@ SetCompressor zlib
 !define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\DeviceMeshAgent"
 ; The devicemesh-view:// scheme for every user of this computer (Software\Classes is the same in both views).
 !define SCHEME "Software\Classes\devicemesh-view"
+; "Send with DeviceMesh" on every file in Explorer's right-click menu (Windows 11: under Show more options).
+!define SEND_VERB "Software\Classes\*\shell\DeviceMeshSend"
 !define VIEWER_LINK "$SMPROGRAMS\DeviceMesh Viewer.lnk"
 !define PS '"$WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass'
 
@@ -96,6 +98,7 @@ Section "DeviceMesh agent" SecAgent
     File "${ROOT}\target\pkg\devicemesh-agent.exe"
     File "${ROOT}\target\pkg\devicemesh-desktop.exe"
     File "${ROOT}\target\pkg\devicemesh-view.exe"
+    File "${ROOT}\target\pkg\devicemesh-send.exe"
     ; The program files have no icon resource; the shortcut and the link handler use this file.
     File "${ROOT}\assets\brand\devicemesh.ico"
     File "${ROOT}\scripts\install\windows\install-agent.ps1"
@@ -117,6 +120,11 @@ Section "DeviceMesh agent" SecAgent
     WriteRegStr HKLM "${SCHEME}" "URL Protocol" ""
     WriteRegStr HKLM "${SCHEME}\DefaultIcon" "" "$INSTDIR\devicemesh.ico"
     WriteRegStr HKLM "${SCHEME}\shell\open\command" "" '"$INSTDIR\devicemesh-view.exe" "%1"'
+    ; Explorer starts one process per selected file; the agent gathers them into one window.
+    WriteRegStr HKLM "${SEND_VERB}" "MUIVerb" "Send with DeviceMesh"
+    WriteRegStr HKLM "${SEND_VERB}" "Icon" "$INSTDIR\devicemesh.ico"
+    WriteRegStr HKLM "${SEND_VERB}" "MultiSelectModel" "Player"
+    WriteRegStr HKLM "${SEND_VERB}\command" "" '"$INSTDIR\devicemesh-send.exe" "%1"'
     CreateShortcut "${VIEWER_LINK}" "$INSTDIR\devicemesh-view.exe" "" "$INSTDIR\devicemesh.ico"
 
     WriteRegStr HKLM "${KEY}" "DisplayName" "DeviceMesh Agent"
@@ -217,9 +225,11 @@ Section "Uninstall"
     ${EndIf}
     ; install-agent.ps1 -Uninstall removed devicemesh-agent.exe and devicemesh-desktop.exe.
     Delete "$INSTDIR\devicemesh-view.exe"
+    Delete "$INSTDIR\devicemesh-send.exe"
     Delete "${VIEWER_LINK}"
     Delete "$INSTDIR\devicemesh.ico"
     DeleteRegKey HKLM "${SCHEME}"
+    DeleteRegKey HKLM "${SEND_VERB}"
     Delete "$INSTDIR\install-agent.ps1"
     Delete "$INSTDIR\devicemesh-pair.ps1"
     Delete "$INSTDIR\devicemesh-remote-desktop.ps1"

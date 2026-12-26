@@ -3,6 +3,7 @@
 //! Both applications must use this crate for signing and verification, so that
 //! the two sides can never disagree about what a valid message is.
 
+mod ask;
 mod desktop;
 mod desktop_pipe;
 mod display;
@@ -19,6 +20,10 @@ mod rules;
 mod sealed;
 mod viewer_link;
 
+pub use ask::{
+    ASK_ALPN, Ask, AskReply, FromSender, MAX_PEER_NAME, MAX_SEND_FILES, PeerDevice, T_SEND,
+    ToSender, cut_text,
+};
 pub use desktop::{
     Button, DESKTOP_ALPN, DesktopGrant, DesktopMode, EndReason, GRANT_TTL_MS, GrantRefusal,
     MAX_DESKTOP_MESSAGE, MAX_FPS, MAX_MONITORS, MAX_NAME, MAX_TARGETS, MAX_TILE_BYTES, Monitor,

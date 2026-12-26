@@ -336,8 +336,43 @@ pub use windows::start;
 
 /// Not Windows: nothing to start.
 #[cfg(not(windows))]
-pub fn start(_enabled: bool) -> Option<Arc<dyn crate::desktop::Helpers>> {
+pub fn start(
+    _enabled: bool,
+    _send: crate::send::SendSink,
+) -> Option<Arc<dyn crate::desktop::Helpers>> {
     None
+}
+
+/// The send pipe of a session (`\\.\pipe\devicemesh-send-<session>`).
+pub fn send_pipe_name(session: u32) -> String {
+    format!(r"\\.\pipe\devicemesh-send-{session}")
+}
+
+/// Which send pipes to make and to drop: a pipe for each session where a person is signed in at
+/// a screen (console or remote), for that user only. A session whose user or kind changed is
+/// dropped and made again. `have`: the sessions with a pipe now, and its user.
+pub fn send_pipes_wanted(
+    sessions: &[OsSession],
+    have: &BTreeMap<u32, String>,
+) -> (Vec<(u32, String)>, Vec<u32>) {
+    let want: BTreeMap<u32, &str> = sessions
+        .iter()
+        .filter(|s| {
+            !s.user.is_empty() && matches!(s.kind, SessionKind::Console | SessionKind::Remote)
+        })
+        .map(|s| (s.id, s.user.as_str()))
+        .collect();
+    let close = have
+        .iter()
+        .filter(|(id, user)| want.get(id) != Some(&user.as_str()))
+        .map(|(id, _)| *id)
+        .collect();
+    let open = want
+        .iter()
+        .filter(|(id, user)| have.get(id).map(String::as_str) != Some(**user))
+        .map(|(id, user)| (*id, (*user).to_owned()))
+        .collect();
+    (open, close)
 }
 
 #[cfg(windows)]
@@ -347,7 +382,7 @@ mod windows {
     use devicemesh_protocol::{DisplaySession, Target};
     use devicemesh_winsession::{
         Child, Job, UserToken, client_session_and_pid, pipe_server, sessions, spawn_as_user,
-        spawn_in_session, user_pipe_server,
+        spawn_in_session, user_pipe_next, user_pipe_server,
     };
     use std::path::PathBuf;
     use tokio::net::windows::named_pipe::NamedPipeServer;
@@ -538,7 +573,7 @@ mod windows {
 
     /// The helpers for the session relay when `remote_desktop` is on. Errors are logged; then
     /// the relay has no helper and a viewer gets `HelperGone`.
-    pub fn start(enabled: bool) -> Option<Arc<dyn Helpers>> {
+    pub fn start(enabled: bool, send: crate::send::SendSink) -> Option<Arc<dyn Helpers>> {
         if !enabled {
             return None;
         }
@@ -546,7 +581,7 @@ mod windows {
             devicemesh_store::log_line!("Desktop helper pipe not started: no async runtime");
             return None;
         }
-        match server() {
+        match server(send) {
             Ok(server) => Some(Arc::new(server)),
             Err(e) => {
                 devicemesh_store::log_line!("Desktop helper pipe {PIPE_NAME}: {e}");
@@ -555,7 +590,7 @@ mod windows {
         }
     }
 
-    fn server() -> Result<WinServer, String> {
+    fn server(send: crate::send::SendSink) -> Result<WinServer, String> {
         let exe = std::env::current_exe()
             .map_err(|e| format!("own program path: {e}"))?
             .with_file_name(HELPER_EXE);
@@ -576,7 +611,8 @@ mod windows {
         let hub = Hub::new(supervisor.clone());
         let (stop, stopped) = watch::channel(());
         tokio::spawn(accept(pipe, hub.clone(), stopped.clone()));
-        tokio::spawn(supervise(supervisor.clone(), hub.clone(), stopped));
+        tokio::spawn(supervise(supervisor.clone(), hub.clone(), stopped.clone()));
+        tokio::spawn(send_pipes(send, stopped));
         Ok(WinServer {
             hub,
             supervisor,
@@ -584,6 +620,119 @@ mod windows {
             file_job,
             _stop: stop,
         })
+    }
+
+    /// Keep a send pipe for each session where a person is signed in ([`send_pipes_wanted`]),
+    /// until the agent stops.
+    async fn send_pipes(send: crate::send::SendSink, mut stopped: watch::Receiver<()>) {
+        let mut have: BTreeMap<u32, (String, watch::Sender<()>)> = BTreeMap::new();
+        loop {
+            if let Ok(list) = WtsSessions.sessions() {
+                let users = have.iter().map(|(id, (u, _))| (*id, u.clone())).collect();
+                let (open, close) = send_pipes_wanted(&list, &users);
+                for id in close {
+                    have.remove(&id);
+                }
+                for (id, user) in open {
+                    match open_send_pipe(id) {
+                        Ok((pipe, sid)) => {
+                            let (stop, stop_rx) = watch::channel(());
+                            tokio::spawn(accept_send(id, sid, pipe, send.clone(), stop_rx));
+                            have.insert(id, (user, stop));
+                        }
+                        Err(e) => devicemesh_store::log_line!("Send pipe of session {id}: {e}"),
+                    }
+                }
+            }
+            tokio::select! {
+                _ = stopped.changed() => return,
+                () = tokio::time::sleep(POLL) => {}
+            }
+        }
+    }
+
+    /// The first instance of the session's send pipe, for its user only. It fails when another
+    /// process holds the name: then the next poll tries again.
+    fn open_send_pipe(session: u32) -> Result<(NamedPipeServer, String), String> {
+        let sid = UserToken::of_session(session)
+            .and_then(|t| t.sid())
+            .map_err(|e| format!("user: {e}"))?;
+        let pipe = user_pipe_server(&send_pipe_name(session), &sid)
+            .map_err(|e| format!("the name is taken or refused: {e}"))?;
+        Ok((pipe, sid))
+    }
+
+    /// Serve one session's send pipe until its sender drops.
+    async fn accept_send(
+        session: u32,
+        sid: String,
+        mut pipe: NamedPipeServer,
+        send: crate::send::SendSink,
+        mut stopped: watch::Receiver<()>,
+    ) {
+        let name = send_pipe_name(session);
+        loop {
+            let connected = tokio::select! {
+                _ = stopped.changed() => return,
+                r = pipe.connect() => r,
+            };
+            // The next instance first, so the name is never free for another process.
+            let next = loop {
+                match user_pipe_next(&name, &sid) {
+                    Ok(next) => break next,
+                    Err(e) => devicemesh_store::log_line!("Send pipe of session {session}: {e}"),
+                }
+                tokio::select! {
+                    _ = stopped.changed() => return,
+                    () = tokio::time::sleep(Duration::from_secs(1)) => {}
+                }
+            };
+            let client = std::mem::replace(&mut pipe, next);
+            if connected.is_err() {
+                continue;
+            }
+            match client_session_and_pid(&client) {
+                Ok((s, _)) if s == session => {
+                    let send = send.clone();
+                    tokio::spawn(async move {
+                        if let Err(e) = send_hello(session, Box::new(client), &send).await {
+                            devicemesh_store::log_line!("Send window in session {session}: {e}");
+                        }
+                    });
+                }
+                Ok((s, pid)) => devicemesh_store::log_line!(
+                    "Send pipe of session {session}: refused pid {pid} of session {s}"
+                ),
+                Err(e) => devicemesh_store::log_line!("Send pipe: no client id: {e}"),
+            }
+        }
+    }
+
+    /// The window's `Hello` must name the pipe's session; then [`crate::send::arrive`].
+    async fn send_hello(
+        session: u32,
+        mut io: Box<dyn crate::desktop::HelperIo>,
+        send: &crate::send::SendSink,
+    ) -> Result<(), String> {
+        use devicemesh_framing::{Limit, read_body};
+        use devicemesh_protocol::FromSender;
+        let body = tokio::time::timeout(
+            crate::desktop_pipe::FIRST_BODY_WAIT,
+            read_body(&mut io, Limit::FIRST),
+        )
+        .await
+        .map_err(|_| "no first message".to_owned())?
+        .map_err(|e| e.to_string())?
+        .ok_or("closed before its first message")?;
+        match FromSender::decode(&body) {
+            Ok(FromSender::Hello { os_session, .. }) if os_session == session.to_string() => {
+                crate::send::arrive(send, &os_session, io).await
+            }
+            _ => {
+                crate::send::refuse(io, "the first message must be Hello for this session").await;
+                Err("bad first message".into())
+            }
+        }
     }
 
     /// A new pipe instance, tried again every second until it is made. The old instance stays
@@ -632,6 +781,30 @@ mod windows {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_send_pipe_follows_each_person_at_a_screen() {
+        let s = |id, kind, user: &str| OsSession {
+            id,
+            kind,
+            user: user.into(),
+        };
+        let list = [
+            s(1, SessionKind::Console, "tabriz"),
+            s(2, SessionKind::Remote, "ali"),
+            s(3, SessionKind::SignIn, ""),
+            s(4, SessionKind::Other, "gone"),
+        ];
+        let (open, close) = send_pipes_wanted(&list, &BTreeMap::new());
+        assert_eq!(open, vec![(1, "tabriz".into()), (2, "ali".into())]);
+        assert!(close.is_empty());
+        // The user of session 2 changed, session 1 ended.
+        let have = BTreeMap::from([(1, "tabriz".to_owned()), (2, "ali".to_owned())]);
+        let (open, close) = send_pipes_wanted(&[s(2, SessionKind::Console, "vali")], &have);
+        assert_eq!(open, vec![(2, "vali".into())]);
+        assert_eq!(close, vec![1, 2]);
+        assert_eq!(send_pipe_name(7), r"\\.\pipe\devicemesh-send-7");
+    }
     use crate::desktop_pipe::FIRST_BODY_WAIT;
     use devicemesh_framing::{Limit, read_body, write_body};
     use devicemesh_protocol::{FromHelper, Monitor, ToHelper};

@@ -167,6 +167,13 @@ impl Desktop {
         }
     }
 
+    /// Hold the one-file-at-a-time flag for a file that a person at this device sends
+    /// ([`crate::send`]). None: another file is on its way.
+    pub fn busy(&self) -> Option<Busy<'_>> {
+        use std::sync::atomic::Ordering;
+        (!self.receiving.swap(true, Ordering::SeqCst)).then_some(Busy(&self.receiving))
+    }
+
     /// `file_put`: give the file to the helper of the signed-in user (see [`crate::file`]).
     /// Ok: the name the file got in Downloads.
     pub async fn receive_file<R, F>(
@@ -812,6 +819,15 @@ pub mod testing {
         fn video(&self, session: u32) -> bool {
             self.video && session == self.target.session
         }
+    }
+}
+
+/// The one-file-at-a-time flag, held until dropped ([`Desktop::busy`]).
+pub struct Busy<'a>(&'a std::sync::atomic::AtomicBool);
+
+impl Drop for Busy<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, std::sync::atomic::Ordering::SeqCst);
     }
 }
 

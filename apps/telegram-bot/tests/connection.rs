@@ -1637,3 +1637,181 @@ async fn a_file_goes_from_one_device_straight_to_another() {
         other => panic!("{other:?}"),
     }
 }
+
+/// "Send with DeviceMesh" end to end: a window on A asks A's agent for the devices, the agent
+/// asks the bot over `ASK_ALPN`, the bot grants B and answers Go, and the bytes go from the
+/// window straight to B's helper. The outcome comes back to the bot, and a refused file leaves
+/// the window able to send the next one.
+#[tokio::test]
+async fn a_file_from_a_window_on_one_device_reaches_another_through_its_agent() {
+    use devicemesh_framing::{Limit, read_body, write_body};
+    let data: Vec<u8> = (0..1_300_000u32).map(|i| (i % 239) as u8).collect();
+    let b_got = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (cb, ob, b) = file_agent("send-b", MemHelper { got: b_got.clone() }).await;
+
+    // A: an agent with a helper, whose bot is the test's endpoint below.
+    let (ca, _oa, paths) = paired_in(temp_dir("send-a"));
+    let (secret, config) = load(&paths).unwrap();
+    let mut agent = Agent::open(&paths, &secret, &config).unwrap();
+    agent.desktop = devicemesh_agent::desktop::Desktop::new(
+        true,
+        Some(Arc::new(MemHelper {
+            got: Arc::default(),
+        })),
+    );
+    let a_key = secret.signing_key().unwrap().verifying_key();
+    let ep_a = agent_bind(&secret.signing_key().unwrap(), 0, None)
+        .await
+        .unwrap();
+
+    // The bot: A's controller key, taking requests from A only.
+    let ep_bot = dial::bind(&ca, None).await.unwrap();
+    let bot_port = ep_bot
+        .bound_sockets()
+        .into_iter()
+        .find(SocketAddr::is_ipv4)
+        .unwrap()
+        .port();
+    agent.set_bot_addr(
+        iroh::EndpointAddr::new(
+            iroh::PublicKey::from_bytes(ca.verifying_key().as_bytes()).unwrap(),
+        )
+        .with_ip_addr(SocketAddr::from((Ipv4Addr::LOCALHOST, bot_port))),
+    );
+    let agent = Arc::new(agent);
+    tokio::spawn(serve(agent.clone(), ep_a.clone()));
+    let allowed: devicemesh_bot::ask::Allowed =
+        Arc::new(std::sync::RwLock::new([*a_key.as_bytes()].into()));
+    let (calls_tx, mut calls) = tokio::sync::mpsc::channel(8);
+    tokio::spawn(devicemesh_bot::ask::serve(
+        ep_bot.clone(),
+        ca.verifying_key(),
+        allowed,
+        calls_tx,
+    ));
+    let notes = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let no_one = DeviceId::new();
+    {
+        let (notes, b) = (notes.clone(), clone_target(&b));
+        let ep_b = dial::bind(&cb, None).await.unwrap();
+        tokio::spawn(async move {
+            while let Some(call) = calls.recv().await {
+                assert_eq!(call.device_key, *a_key.as_bytes());
+                let reply = match call.ask {
+                    Ask::Devices => AskReply::Devices {
+                        devices: vec![PeerDevice {
+                            id: b.device_id,
+                            name: "B".into(),
+                            os: "linux".into(),
+                        }],
+                    },
+                    Ask::Send { to, .. } if to == no_one => AskReply::No {
+                        reason: "that device is gone".into(),
+                    },
+                    Ask::Send { to, name, .. } => {
+                        assert_eq!(to, b.device_id);
+                        let transfer_id = Uuid::new_v4();
+                        let grant = FileGrant {
+                            sender: PeerKey(*a_key.as_bytes()),
+                            transfer_id,
+                            name,
+                            expires_at: now_ms() + 60_000,
+                        };
+                        let r = dial::run(
+                            &ep_b,
+                            &cb,
+                            ob,
+                            &b,
+                            Op::FileGrant(grant),
+                            CommandId::new(),
+                            &[],
+                            now_ms,
+                        )
+                        .await
+                        .unwrap();
+                        assert!(matches!(r.result.state, OpState::Completed { .. }));
+                        AskReply::Go {
+                            to: FileSendTo {
+                                name,
+                                to,
+                                key: PeerKey(*b.key.as_bytes()),
+                                addrs: PeerAddrs::new(&b.addrs),
+                                transfer_id,
+                            },
+                        }
+                    }
+                    Ask::Sent { ok, text, .. } => {
+                        notes.lock().unwrap().push((ok, text));
+                        AskReply::Noted
+                    }
+                };
+                let _ = call.reply.send(reply);
+            }
+        });
+    }
+
+    // The window: what devicemesh-desktop --send says to the agent.
+    let (sink, leaders) = devicemesh_agent::send::channel();
+    let (_ep_tx, ep_rx) = tokio::sync::watch::channel(Some(ep_a.clone()));
+    tokio::spawn(devicemesh_agent::send::run(agent.clone(), leaders, ep_rx));
+    let (ours, theirs) = tokio::io::duplex(1 << 20);
+    let (mut r, mut w) = tokio::io::split(ours);
+    devicemesh_agent::send::arrive(&sink, "1", Box::new(theirs))
+        .await
+        .unwrap();
+    let mut next = async || {
+        let body = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            read_body(&mut r, Limit::PIPE),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+        ToSender::decode(&body).unwrap()
+    };
+    assert_eq!(next().await, ToSender::Welcome);
+    write_body(&mut w, &FromSender::AskPeers.encode(), Limit::PIPE)
+        .await
+        .unwrap();
+    let ToSender::Peers { devices } = next().await else {
+        panic!("no device list");
+    };
+    assert_eq!(devices[0].id, b.device_id);
+
+    // A device the bot refuses: the window hears why and goes on.
+    let name = FileName::new("a.bin").unwrap();
+    let file = |to| FromSender::File {
+        to,
+        name,
+        size: data.len() as u64,
+    };
+    write_body(&mut w, &file(no_one).encode(), Limit::PIPE)
+        .await
+        .unwrap();
+    assert_eq!(
+        next().await,
+        ToSender::Result {
+            ok: false,
+            text: "that device is gone".into()
+        }
+    );
+
+    // B: Go, then the bytes, then the result.
+    write_body(&mut w, &file(b.device_id).encode(), Limit::PIPE)
+        .await
+        .unwrap();
+    assert_eq!(next().await, ToSender::Go);
+    for part in data.chunks(FILE_CHUNK) {
+        write_body(&mut w, &encode_file_data(part).unwrap(), Limit::PIPE)
+            .await
+            .unwrap();
+    }
+    let ToSender::Result { ok, text } = next().await else {
+        panic!("no result");
+    };
+    assert!(ok, "{text}");
+    assert!(text.contains("a (1).bin"), "{text}");
+    assert!(*b_got.lock().unwrap() == data, "B got the same bytes");
+    assert_eq!(notes.lock().unwrap().clone(), vec![(true, text)]);
+}

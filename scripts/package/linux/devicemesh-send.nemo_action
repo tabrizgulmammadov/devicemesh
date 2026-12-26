@@ -1,0 +1,7 @@
+[Nemo Action]
+Name=Send with DeviceMesh
+Comment=Send these files to another of your devices
+Exec=/usr/bin/devicemesh-send %F
+Icon-Name=devicemesh
+Selection=notnone
+Extensions=nodirs;

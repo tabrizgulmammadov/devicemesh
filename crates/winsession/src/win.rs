@@ -7,7 +7,7 @@ use std::path::Path;
 use std::ptr::{null, null_mut};
 
 use devicemesh_protocol::SessionKind;
-use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
+use tokio::net::windows::named_pipe::{NamedPipeClient, NamedPipeServer, ServerOptions};
 use windows_sys::Win32::Foundation::{
     ERROR_INSUFFICIENT_BUFFER, ERROR_NOT_ALL_ASSIGNED, HANDLE, LUID, LocalFree, WAIT_OBJECT_0,
     WAIT_TIMEOUT,
@@ -33,11 +33,13 @@ use windows_sys::Win32::System::JobObjects::{
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
     SetInformationJobObject,
 };
-use windows_sys::Win32::System::Pipes::{GetNamedPipeClientProcessId, GetNamedPipeClientSessionId};
+use windows_sys::Win32::System::Pipes::{
+    GetNamedPipeClientProcessId, GetNamedPipeClientSessionId, GetNamedPipeServerSessionId,
+};
 use windows_sys::Win32::System::RemoteDesktop::{
-    WTS_CURRENT_SERVER_HANDLE, WTS_INFO_CLASS, WTS_SESSION_INFOW, WTSActive, WTSClientProtocolType,
-    WTSConnected, WTSEnumerateSessionsW, WTSFreeMemory, WTSGetActiveConsoleSessionId,
-    WTSQuerySessionInformationW, WTSQueryUserToken, WTSUserName,
+    ProcessIdToSessionId, WTS_CURRENT_SERVER_HANDLE, WTS_INFO_CLASS, WTS_SESSION_INFOW, WTSActive,
+    WTSClientProtocolType, WTSConnected, WTSEnumerateSessionsW, WTSFreeMemory,
+    WTSGetActiveConsoleSessionId, WTSQuerySessionInformationW, WTSQueryUserToken, WTSUserName,
 };
 use windows_sys::Win32::System::StationsAndDesktops::{
     CloseDesktop, DESKTOP_ACCESS_FLAGS, DESKTOP_JOURNALPLAYBACK, DESKTOP_READOBJECTS,
@@ -46,8 +48,9 @@ use windows_sys::Win32::System::StationsAndDesktops::{
 };
 use windows_sys::Win32::System::Threading::{
     CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW,
-    GetCurrentProcess, GetCurrentThreadId, GetExitCodeProcess, INFINITE, OpenProcessToken,
-    PROCESS_INFORMATION, ResumeThread, STARTUPINFOW, TerminateProcess, WaitForSingleObject,
+    GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId, GetExitCodeProcess, INFINITE,
+    OpenProcessToken, PROCESS_INFORMATION, ResumeThread, STARTUPINFOW, TerminateProcess,
+    WaitForSingleObject,
 };
 use windows_sys::Win32::UI::Shell::{FOLDERID_Downloads, SHGetKnownFolderPath};
 
@@ -266,6 +269,50 @@ pub fn user_pipe_server(name: &str, sid: &str) -> io::Result<NamedPipeServer> {
     }
     let sddl = format!("D:P(A;;GA;;;SY)(A;;GRGW;;;{sid})");
     pipe_with(name, true, &sddl)
+}
+
+/// Another instance of a pipe made with [`user_pipe_server`] (same rights).
+///
+/// # Errors
+///
+/// As [`user_pipe_server`], except that the name may exist.
+pub fn user_pipe_next(name: &str, sid: &str) -> io::Result<NamedPipeServer> {
+    if !rules::sid_like(sid) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a SID"));
+    }
+    let sddl = format!("D:P(A;;GA;;;SY)(A;;GRGW;;;{sid})");
+    pipe_with(name, false, &sddl)
+}
+
+/// The session this process runs in.
+///
+/// # Errors
+///
+/// Fails when Windows cannot tell.
+pub fn current_session() -> io::Result<u32> {
+    let mut session = 0u32;
+    // SAFETY: GetCurrentProcessId takes nothing; `session` is a valid out pointer.
+    if unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(session)
+}
+
+/// The session of the process that made the pipe `client` is connected to. Only services
+/// run in session 0.
+///
+/// # Errors
+///
+/// Fails when Windows cannot tell.
+pub fn pipe_server_session(client: &NamedPipeClient) -> io::Result<u32> {
+    let handle: HANDLE = client.as_raw_handle();
+    let mut session = 0u32;
+    // SAFETY: `handle` is the open pipe handle borrowed from `client` for this call, and
+    // `session` is a valid out pointer.
+    if unsafe { GetNamedPipeServerSessionId(handle, &mut session) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(session)
 }
 
 /// The Downloads folder of the user this process runs as (`FOLDERID_Downloads`),
