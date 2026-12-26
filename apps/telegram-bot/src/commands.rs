@@ -408,6 +408,7 @@ impl Bot {
             controller: pinned,
             switch_to,
             menu: None,
+            file: None,
         });
         Ok(())
     }

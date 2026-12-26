@@ -151,6 +151,10 @@ pub enum Op {
     /// Forget this pairing: the agent deletes its identity and stops serving. An older agent fails
     /// to parse it and closes the connection.
     Unpair,
+    /// Save this file in the Downloads folder of the user at the device's screen. The bytes
+    /// follow on a QUIC stream of the same connection. An older agent fails to parse it and
+    /// closes the connection.
+    FilePut(crate::FileOffer),
 }
 
 impl Op {

@@ -299,16 +299,147 @@ async fn endpoint_with_screen() -> (
         users,
         tx,
         join,
+        uploads_dir(addr),
     ));
     tokio::spawn(async move {
         while let Some(call) = rx.recv().await {
-            let body = serde_json::json!({
+            let mut body = serde_json::json!({
                 "ok": true, "seen": call.action, "n": call.init_data.len(), "user": call.user
             });
+            if let Some(f) = &call.file {
+                body["file"] = serde_json::json!({
+                    "dev": f.device.to_string(),
+                    "name": f.offer.name.to_string(),
+                    "size": f.offer.size,
+                    "sha": serde_json::to_value(f.offer.sha256).unwrap(),
+                    "stored": std::fs::read(f.upload.path()).ok().map(|b| b.len()),
+                });
+            }
             let _ = call.answer.send((200, body.to_string()));
         }
     });
     (addr, screen)
+}
+
+/// The uploads folder of one test endpoint.
+fn uploads_dir(addr: std::net::SocketAddr) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("dm-live-uploads-{}", addr.port()))
+}
+
+fn files_in(dir: &std::path::Path) -> usize {
+    std::fs::read_dir(dir).map_or(0, |d| d.count())
+}
+
+/// A file upload request; `length` None leaves out Content-Length.
+fn upload(key: &str, init: &str, query: &str, length: Option<usize>, body: &[u8]) -> Vec<u8> {
+    let mut head = format!(
+        "POST /v1/file?{query} HTTP/1.1\r\nHost: localhost\r\nOrigin: {ORIGIN}\r\n\
+         x-dm-key: {key}\r\nx-dm-init: {init}\r\n"
+    );
+    if let Some(n) = length {
+        head.push_str(&format!("Content-Length: {n}\r\n"));
+    }
+    head.push_str("\r\n");
+    let mut out = head.into_bytes();
+    out.extend(body);
+    out
+}
+
+async fn http_bytes(addr: std::net::SocketAddr, request: Vec<u8>) -> String {
+    let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+    s.write_all(&request).await.unwrap();
+    let mut out = String::new();
+    s.read_to_string(&mut out).await.unwrap();
+    out
+}
+
+fn owner_init() -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    signed(TOKEN, &fields(&user(OWNER), now))
+}
+
+#[tokio::test]
+async fn a_file_upload_is_checked_before_its_body_and_reaches_the_main_loop() {
+    use sha2::Digest;
+    let addr = endpoint().await;
+    let dir = uploads_dir(addr);
+    let dev = "6f9619ff-8b86-4d01-b42d-00c04fc964ff";
+    let query = format!("dev={dev}&name=..%2F..%2Fhesabat%3A1.pdf&lang=az");
+    let key = live::page_key(TOKEN);
+    // A wrong key: refused before any byte of the body, and no file.
+    let out = http_bytes(
+        addr,
+        upload("wrong", &owner_init(), &query, Some(3), b"abc"),
+    )
+    .await;
+    assert!(out.starts_with("HTTP/1.1 403"), "{out}");
+    assert_eq!(files_in(&dir), 0);
+    // initData of another bot.
+    let other = signed("999:other", &fields(&user(OWNER), NOW / 1000));
+    let out = http_bytes(addr, upload(&key, &other, &query, Some(3), b"abc")).await;
+    assert!(out.starts_with("HTTP/1.1 401"), "{out}");
+    // An account without a setup.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let stranger = signed(TOKEN, &fields(&user(4444), now));
+    let out = http_bytes(addr, upload(&key, &stranger, &query, Some(3), b"abc")).await;
+    assert!(out.starts_with("HTTP/1.1 403"), "{out}");
+    // No size, an empty file, a file too large: refused before the body.
+    let out = http_bytes(addr, upload(&key, &owner_init(), &query, None, b"")).await;
+    assert!(out.starts_with("HTTP/1.1 411"), "{out}");
+    let out = http_bytes(addr, upload(&key, &owner_init(), &query, Some(0), b"")).await;
+    assert!(out.starts_with("HTTP/1.1 413"), "{out}");
+    let big = 500 * 1024 * 1024 + 1;
+    let out = http_bytes(addr, upload(&key, &owner_init(), &query, Some(big), b"")).await;
+    assert!(out.starts_with("HTTP/1.1 413"), "{out}");
+    // A bad device.
+    let out = http_bytes(
+        addr,
+        upload(&key, &owner_init(), "dev=x&name=a", Some(3), b"abc"),
+    )
+    .await;
+    assert!(out.starts_with("HTTP/1.1 400"), "{out}");
+    assert_eq!(files_in(&dir), 0);
+    // The owner's file: stored, hashed, named safely, then deleted with the call.
+    let data: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
+    let out = http_bytes(
+        addr,
+        upload(&key, &owner_init(), &query, Some(data.len()), &data),
+    )
+    .await;
+    assert!(out.starts_with("HTTP/1.1 200"), "{out}");
+    let json: serde_json::Value =
+        serde_json::from_str(out.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    let f = &json["file"];
+    assert_eq!(f["dev"], dev);
+    assert_eq!(f["name"], "hesabat_1.pdf");
+    assert_eq!(f["size"], data.len());
+    assert_eq!(f["stored"], data.len());
+    let sha: [u8; 32] = sha2::Sha256::digest(&data).into();
+    assert_eq!(
+        f["sha"],
+        serde_json::to_value(devicemesh_protocol::Sha256Text(sha)).unwrap()
+    );
+    assert_eq!(json["seen"], "");
+    assert_eq!(files_in(&dir), 0, "the file goes with the call");
+    // A body shorter than its size.
+    let mut short = upload(&key, &owner_init(), &query, Some(10), b"abc");
+    short.truncate(short.len());
+    let out = {
+        let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+        s.write_all(&short).await.unwrap();
+        s.shutdown().await.unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).await.unwrap();
+        out
+    };
+    assert!(out.starts_with("HTTP/1.1 400"), "{out}");
+    assert_eq!(files_in(&dir), 0);
 }
 
 /// Another account with its own setup on the bot.
@@ -777,6 +908,7 @@ async fn join_endpoint() -> (std::net::SocketAddr, devicemesh_bot::join::Joins) 
         std::sync::Arc::new(live::Users::default()),
         tx,
         api,
+        std::env::temp_dir().join("dm-live-uploads-join"),
     ));
     tokio::spawn(async move {
         // Keep the page channel open for the endpoint.

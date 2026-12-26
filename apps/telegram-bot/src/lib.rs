@@ -30,6 +30,7 @@ mod state;
 pub mod telegram;
 mod text;
 mod updates;
+pub mod upload;
 
 pub use app::{AppAction, Live, WebEvent};
 pub(crate) use journal::Record;
@@ -369,7 +370,12 @@ pub struct Dial {
     /// From the device page's Refresh: the menu message (chat, message) that shows the answer,
     /// redrawn in place of a new message.
     pub menu: Option<(i64, i64)>,
+    /// `file_put`: the uploaded file to send after the command; deleted when the dial is dropped.
+    pub file: Option<upload::Upload>,
 }
+
+/// The first agent that takes `file_put`.
+pub const FIRST_FILE_AGENT: &str = "1.1.15";
 
 /// An update the device took and has not shown in `Hello` yet (ADR 0024).
 struct PendingUpdate {

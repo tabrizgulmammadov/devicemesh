@@ -23,6 +23,7 @@ pub mod consent;
 pub mod control;
 pub mod desktop;
 pub mod evdev;
+pub mod file;
 pub mod input;
 pub mod keys;
 pub mod restore_token;

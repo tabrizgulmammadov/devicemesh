@@ -704,7 +704,7 @@ impl Agent {
                 let _ = tokio::time::timeout(Duration::from_secs(5), send.stopped()).await;
                 continue;
             }
-            let (result, after) = self.command(&env, &nonce, endpoint).await?;
+            let (result, after) = self.command(&env, &nonce, endpoint, &conn).await?;
             // Sealed with the key of this connection: after a rotation, the old one (ADR 0019).
             let sent = async {
                 let env = Envelope::seal(Kind::Result, &result, &key)?;
@@ -815,6 +815,7 @@ impl Agent {
         env: &Envelope,
         nonce: &str,
         endpoint: &Endpoint,
+        conn: &Connection,
     ) -> Result<(OpResult, After), AgentError> {
         let cmd: Command = env.open(Kind::Command, &self.controller()?)?;
         let now = crate::now_ms();
@@ -885,7 +886,7 @@ impl Agent {
                 return Ok((result, After::Unpair));
             }
         }
-        let (state, after) = self.run_op(&cmd, endpoint, now).await;
+        let (state, after) = self.run_op(&cmd, endpoint, conn, now).await;
         let mut inner = self.lock()?;
         let result = self.finish(&mut inner, cmd.command_id, cmd.op, state)?;
         Ok((result, after))
@@ -893,7 +894,13 @@ impl Agent {
 
     /// Run an accepted command that is neither a power operation nor a key rotation: those
     /// have their own path in [`Agent::command`]. `After` says what follows the answer.
-    async fn run_op(&self, cmd: &Command, endpoint: &Endpoint, now: u64) -> (OpState, After) {
+    async fn run_op(
+        &self,
+        cmd: &Command,
+        endpoint: &Endpoint,
+        conn: &Connection,
+        now: u64,
+    ) -> (OpState, After) {
         let mut after = After::Nothing;
         let state = match cmd.op {
             Op::Status => ops::status(&self.alias, endpoint, &crate::display::info(&self.desktop)),
@@ -926,6 +933,20 @@ impl Agent {
                     reason: e.to_string(),
                 },
             },
+            Op::FilePut(offer) => {
+                // The controller sends the bytes on a stream of this connection, after the command.
+                let bytes = async {
+                    conn.accept_uni()
+                        .await
+                        .map_err(|e| format!("the file's bytes: {e}"))
+                };
+                match self.desktop.receive_file(offer, bytes).await {
+                    Ok(name) => OpState::Completed {
+                        output: Some(format!("saved {name}")),
+                    },
+                    Err(reason) => OpState::Failed { reason },
+                }
+            }
             // Answered above; never runs here.
             Op::Restart | Op::Shutdown | Op::RotateKey | Op::Unpair => OpState::Failed {
                 reason: "operation outside its own path".into(),

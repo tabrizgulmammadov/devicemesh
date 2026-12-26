@@ -463,6 +463,14 @@ mod server {
         fn open(&self, session: u32) -> HelperFuture {
             self.hub.open(session)
         }
+
+        fn files(&self, session: u32) -> bool {
+            self.hub.files(session)
+        }
+
+        fn receive(&self, session: u32) -> HelperFuture {
+            self.hub.receive(session)
+        }
     }
 
     /// Bind `path` now; if that fails, log once and try again every `every` in the background
@@ -535,6 +543,17 @@ mod server {
         fn open(&self, session: u32) -> HelperFuture {
             match self.0.get() {
                 Some(server) => server.open(session),
+                None => Box::pin(async { None }),
+            }
+        }
+
+        fn files(&self, session: u32) -> bool {
+            self.0.get().is_some_and(|s| s.files(session))
+        }
+
+        fn receive(&self, session: u32) -> HelperFuture {
+            match self.0.get() {
+                Some(server) => server.receive(session),
                 None => Box::pin(async { None }),
             }
         }

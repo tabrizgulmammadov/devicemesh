@@ -61,6 +61,15 @@ pub trait Helpers: Send + Sync {
     fn video(&self, _session: u32) -> bool {
         false
     }
+    /// `true` when the helper of `session` said it saves files (`FromHelper::Files`).
+    fn files(&self, _session: u32) -> bool {
+        false
+    }
+    /// A file stream to the helper of `session`: the server sent `ToHelper::Receive` and got the
+    /// matching `FromHelper::Stream`. `None` when the helper does not save files or did not answer.
+    fn receive(&self, _session: u32) -> HelperFuture {
+        Box::pin(async { None })
+    }
 }
 
 /// How often a running session looks for changed targets, to send them to the viewer again.
@@ -128,6 +137,8 @@ pub struct Desktop {
     grants: Mutex<Vec<Pending>>,
     running: Mutex<Option<Uuid>>,
     stop: watch::Sender<u64>,
+    /// A file is being received (`file_put`): one at a time.
+    receiving: std::sync::atomic::AtomicBool,
 }
 
 /// What the viewer gets when the agent does not start a session.
@@ -146,7 +157,37 @@ impl Desktop {
             grants: Mutex::new(Vec::new()),
             running: Mutex::new(None),
             stop: watch::channel(0).0,
+            receiving: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    /// `file_put`: give the file to the helper of the signed-in user (see [`crate::file`]).
+    /// Ok: the name the file got in Downloads.
+    pub async fn receive_file<R, F>(
+        &self,
+        offer: devicemesh_protocol::FileOffer,
+        bytes: F,
+    ) -> Result<String, String>
+    where
+        R: AsyncRead + Unpin,
+        F: Future<Output = Result<R, String>>,
+    {
+        use std::sync::atomic::Ordering;
+        let helpers = match (&self.helpers, self.enabled) {
+            (Some(h), true) => h.clone(),
+            _ => {
+                return Err(
+                    "remote desktop is off; files go to the signed-in user through the desktop helper"
+                        .into(),
+                );
+            }
+        };
+        if self.receiving.swap(true, Ordering::SeqCst) {
+            return Err("another file is being received".into());
+        }
+        let outcome = crate::file::receive(helpers.as_ref(), self.consent, offer, bytes).await;
+        self.receiving.store(false, Ordering::SeqCst);
+        outcome
     }
 
     /// The device's consent setting, sent to the helper with every stream.

@@ -7,6 +7,7 @@ mod desktop;
 mod desktop_pipe;
 mod display;
 mod envelope;
+mod file;
 mod ids;
 mod join;
 mod msg;
@@ -22,12 +23,16 @@ pub use desktop::{
     MAX_DESKTOP_MESSAGE, MAX_FPS, MAX_MONITORS, MAX_NAME, MAX_TARGETS, MAX_TILE_BYTES, Monitor,
     SessionKind, TAG_WANT_VIDEO, TILE_SIZE, Target, Tile, ToAgent, ToViewer, ViewerKey,
 };
-pub use desktop_pipe::{Consent, FromHelper, ToHelper};
+pub use desktop_pipe::{
+    Consent, FILE_CHUNK, FromHelper, MAX_REASON, ToHelper, decode_file_data, encode_file_data,
+    short_reason,
+};
 pub use display::{DisplayInfo, DisplayKind, DisplaySession, MAX_DISPLAY_SESSIONS, ScreenSize};
 pub use ed25519_dalek::{SigningKey, VerifyingKey};
 pub use envelope::{
     ARMOR_BEGIN, ARMOR_END, Envelope, FromDevice, Kind, MAX_ENVELOPE_BYTES, SCHEMA_VERSION,
 };
+pub use file::{FileName, FileOffer, MAX_FILE_BYTES, MAX_FILE_NAME, Sha256Text};
 pub use ids::{CommandId, DeviceId, EventId, OwnerId, PairingId};
 pub use join::{
     DEFAULT_BOT_URL, JOIN_CLAIMED_MS, JOIN_DONE_KEEP_MS, JOIN_MAX_WRONG, JOIN_SKEW_MS,

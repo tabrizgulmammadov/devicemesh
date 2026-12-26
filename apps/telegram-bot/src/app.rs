@@ -5,7 +5,7 @@ use crate::i18n::Lang;
 use crate::pairing::no_pending;
 use crate::registry::AuthState;
 use crate::text::{alias, op_name, shown};
-use crate::{Bot, BotError, desktop, live};
+use crate::{Bot, BotError, FIRST_FILE_AGENT, desktop, live};
 use devicemesh_protocol::{DeviceId, Op, ViewerLink, bytes_to_text, fingerprint, key_from_text};
 use serde::Deserialize;
 
@@ -333,6 +333,106 @@ impl Bot {
         })
     }
 
+    /// Why this device cannot take a file now, or Ok. The agent checks again: this is what the
+    /// bot knows from the newest `Hello`.
+    pub(crate) fn file_gate(&self, id: DeviceId) -> Result<(), String> {
+        let l = self.lang();
+        let d = self.state.registry.get(id).ok_or_else(|| {
+            ts!(
+                l,
+                "This device is not in the list.",
+                "Bu cihaz siyahıda yoxdur.",
+                "Этого устройства нет в списке."
+            )
+            .to_owned()
+        })?;
+        if d.auth != AuthState::Authorized {
+            return Err(ts!(
+                l,
+                "Only an approved device gets files.",
+                "Faylı yalnız təsdiqlənmiş cihaz alır.",
+                "Файлы получает только одобренное устройство.",
+            )
+            .into());
+        }
+        let os =
+            d.os.as_ref()
+                .map(|f| f.value.to_ascii_lowercase())
+                .unwrap_or_default();
+        if !(os.contains("mac") || os.contains("linux")) {
+            return Err(ts!(
+                l,
+                "Files go to macOS and Linux for now.",
+                "Fayl hələlik yalnız macOS və Linux-a gedir.",
+                "Пока файлы можно отправлять только на macOS и Linux.",
+            )
+            .into());
+        }
+        let version = d
+            .agent_version
+            .as_ref()
+            .map(|f| f.value.as_str())
+            .unwrap_or_default();
+        if !crate::updates::version_at_least(version, FIRST_FILE_AGENT) {
+            return Err(t!(
+                l,
+                "This device needs DeviceMesh {FIRST_FILE_AGENT} or newer for files; update it first.",
+                "Fayl üçün bu cihazda DeviceMesh {FIRST_FILE_AGENT} və ya daha yeni versiya lazımdır; əvvəl onu yeniləyin.",
+                "Для файлов на устройстве нужен DeviceMesh {FIRST_FILE_AGENT} или новее; сначала обновите его.",
+            ));
+        }
+        if !d.display.as_ref().is_some_and(|s| s.info.remote_desktop) {
+            return Err(ts!(
+                l,
+                "Files go through remote desktop, which is off on this device.",
+                "Fayl remote desktop ilə gedir, bu cihazda isə o söndürülüb.",
+                "Файлы идут через удалённый рабочий стол, а он на устройстве выключен.",
+            )
+            .into());
+        }
+        Ok(())
+    }
+
+    /// A file that the owner uploaded from the live page for one device. The endpoint checked
+    /// the `initData` when the upload began; here only the account is compared, so a long
+    /// upload is not refused at its end.
+    pub fn live_file(
+        &mut self,
+        user: i64,
+        file: crate::live::FileCall,
+        now_ms: u64,
+    ) -> Result<Live, BotError> {
+        if self.owner_user != Some(user) {
+            return Ok(Live::Denied(
+                403,
+                "this Telegram account is not the owner".into(),
+            ));
+        }
+        let id = file.device;
+        if let Err(why) = self.file_gate(id) {
+            return Ok(Live::Denied(409, why));
+        }
+        let l = self.lang();
+        let (name, shown) = (self.name(id), file.offer.name.to_string());
+        let update_id = self.last_update_id.unwrap_or(0);
+        self.queue_dial(update_id, user, Op::FilePut(file.offer), id, now_ms, false)?;
+        if let Some(d) = self.dials.last_mut() {
+            d.file = Some(file.upload);
+        }
+        let text = t!(
+            l,
+            "Sending {shown} to {name}…",
+            "{shown} {name} cihazına göndərilir…",
+            "{shown} отправляется на {name}…",
+        );
+        Ok(Live::Done {
+            text: Some(text.clone()),
+            chat: Some((user, text)),
+            snapshot: self.app_snapshot(now_ms),
+            screen: None,
+        })
+    }
+
     /// The Mini App address with a display snapshot in the fragment (ADR 0011).
     /// The fragment never reaches the static host.
     pub fn app_url(&self, base: &str, now_ms: u64) -> String {
@@ -366,6 +466,10 @@ impl Bot {
                         "t": l.at,
                     })),
                 });
+                // The page shows "Send file" (live mode only); the agent decides in the end.
+                if self.file_gate(d.device_id).is_ok() {
+                    j["fs"] = 1.into();
+                }
                 // A newer release for the page's update button (ADR 0024). Absent otherwise,
                 // so the fragment stays short.
                 if d.auth == AuthState::Authorized

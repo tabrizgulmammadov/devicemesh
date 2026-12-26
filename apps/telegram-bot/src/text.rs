@@ -163,6 +163,20 @@ pub(crate) fn reject_text(reason: Reject, l: Lang) -> &'static str {
 pub(crate) fn describe(name: &str, r: &OpResult, l: Lang) -> (&'static str, String) {
     let op = op_label(r.op, l);
     match &r.state {
+        OpState::Completed { output: Some(out) }
+            if matches!(r.op, Op::FilePut(_)) && out.starts_with("saved ") =>
+        {
+            let file = shown_text(&out["saved ".len()..]);
+            (
+                "ok",
+                t!(
+                    l,
+                    "{name}: the file is saved in the Downloads folder as {file}.",
+                    "{name}: fayl Downloads qovluğunda {file} adı ilə saxlandı.",
+                    "{name}: файл сохранён в папке «Загрузки» как {file}.",
+                ),
+            )
+        }
         OpState::Completed { output: Some(out) } => {
             let out = shown_text(out);
             ("ok", format!("{name} {op}:\n{out}"))
@@ -308,6 +322,7 @@ pub(crate) fn op_name(op: Op) -> &'static str {
         Op::DesktopStop => "desktop stop",
         Op::SetRelay(_) => "setrelay",
         Op::Unpair => "delete",
+        Op::FilePut(_) => "file",
     }
 }
 
@@ -328,6 +343,7 @@ pub(crate) fn op_label(op: Op, l: Lang) -> &'static str {
             Op::DesktopStop => "sessiyanın bitməsi",
             Op::SetRelay(_) => "relay",
             Op::Unpair => "silinmə",
+            Op::FilePut(_) => "fayl",
         },
         Lang::Ru => match op {
             Op::Status => "состояние",
@@ -342,6 +358,7 @@ pub(crate) fn op_label(op: Op, l: Lang) -> &'static str {
             Op::DesktopStop => "завершение сеанса",
             Op::SetRelay(_) => "relay",
             Op::Unpair => "удаление",
+            Op::FilePut(_) => "файл",
         },
     }
 }

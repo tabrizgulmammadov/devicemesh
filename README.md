@@ -107,6 +107,16 @@ Setup asks how remote desktop works: on with no question at the screen (the defa
 - **Linux H.264:** `devicemesh-pair` offers to download Cisco's OpenH264 binary and checks its pinned SHA-256. Change it later with `sudo devicemesh-openh264 on` or `off`. Without it, the screen uses JPEG pictures.
 - **Wayland:** the Wayland helper shares the screen through the desktop portal: view and control on GNOME and KDE Plasma, view only on wlroots desktops. It was tested in CI only, not by hand.
 
+### Send a file
+
+In the Mini App (live mode), open a device and press **Send file**. The page uploads the file to your bot, the bot sends it to the device over the same QUIC connection as commands, and the desktop helper of the user signed in at the screen saves it in their Downloads folder (on Linux, `XDG_DOWNLOAD_DIR`). A name that is taken gets ` (1)`, ` (2)` and so on; no file is ever replaced.
+
+- **Needs:** macOS or Linux, agent 1.1.15 or newer, remote desktop on and someone signed in at the screen. Windows comes later: its helper runs as LocalSystem, not as the user.
+- **Size:** up to 500 MB. The bot keeps the file in `uploads/` in its data folder only until the device has it.
+- **Consent:** with `--consent ask` the person at the screen gets Allow or Deny first; with `allow` the file arrives without a question.
+- **macOS:** the Mac may ask once to let `devicemesh-desktop` use the Downloads folder.
+- **Checks:** the device checks the size and the SHA-256 that the signed command names, and the file name is one path component with no characters that an OS refuses.
+
 ## Run your own bot
 
 1. Create a bot with BotFather and keep the token. Make an app password for the mailbox that the bot and the devices use.

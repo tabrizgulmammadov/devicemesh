@@ -95,7 +95,7 @@ const stateText = (s) => (STATE[s] ? t(STATE[s]) : String(s));
 // A device not heard from for this long shows its "seen" time in amber.
 const STALE_MS = 24 * 60 * 60000;
 const OS = { windows: ["Windows", "i-windows"], linux: ["Linux", "i-linux"], macos: ["macOS", "i-apple"] };
-const OP_NAME = { status: "opStatus", uptime: "opUptime", netdiag: "opNetdiag", publicip: "opPublicip", restart: "opRestart", shutdown: "opShutdown", rotatekey: "opRotatekey", update: "opUpdate", desktop: "opDesktop", "desktop stop": "opDesktopStop" };
+const OP_NAME = { status: "opStatus", uptime: "opUptime", netdiag: "opNetdiag", publicip: "opPublicip", restart: "opRestart", shutdown: "opShutdown", rotatekey: "opRotatekey", update: "opUpdate", desktop: "opDesktop", "desktop stop": "opDesktopStop", file: "opFile" };
 const RESULT = { ok: "resultOk", failed: "resultFailed", rejected: "resultRejected", unreachable: "resultUnreachable", uncertain: "resultUncertain", executing: "resultExecuting" };
 const opText = (op) => (OP_NAME[op] ? t(OP_NAME[op]) : String(op));
 const resultText = (r) => (RESULT[r] ? t(RESULT[r]) : String(r));
@@ -338,6 +338,10 @@ function openSheet(d) {
   // The bot sends `u` only when a newer release is known (ADR 0024).
   if (d.s === "authorized" && typeof d.u === "string") {
     ops.append(button(t("updateTo", { v: d.u }), "op op-update", "i-download", () => act("update", d)));
+  }
+  // The bot sends `fs` when the device can take a file; the upload needs the live endpoint.
+  if (live && d.s === "authorized" && d.fs === 1) {
+    ops.append(button(t("sendFile"), "op", "i-upload", () => pickFile(d)));
   }
   $("sheet-ops-head").hidden = d.s !== "authorized";
   // An update is not a check: the title names it when the button is there.
@@ -711,10 +715,12 @@ function lastAt(dev) {
   return d && d.l && typeof d.l.t === "number" ? d.l.t : 0;
 }
 
-// Ask for the list until the device has a newer result, up to one minute.
-function watchResult(dev, before) {
+// Ask for the list until the device has a newer result, up to one minute (or `maxTries` × 3 s),
+// only a result of `op` when it is given.
+function watchResult(dev, before, maxTries, op) {
   clearInterval(watch);
   let tries = 0;
+  const limit = maxTries || 20;
   watch = setInterval(async () => {
     tries += 1;
     try {
@@ -723,15 +729,98 @@ function watchResult(dev, before) {
       // The next try or the chat has the answer.
     }
     const d = snap && snap.d.find((x) => String(x.id) === dev);
-    if (lastAt(dev) > before && d) {
+    if (lastAt(dev) > before && d && (!op || (d.l && d.l.op === op))) {
       clearInterval(watch);
       haptic(d.l.r === "ok" ? "success" : "error");
       toast(t("resultToast", { name: d.a, op: opText(d.l.op), r: resultText(d.l.r) }), d.l.r === "ok" ? "ok" : "error");
-    } else if (tries >= 20) {
+    } else if (tries >= limit) {
       clearInterval(watch);
       toast(t("noResultYet"));
     }
   }, 3000);
+}
+
+const MAX_FILE = 500 * 1024 * 1024;
+
+// "Send file": the person picks a file, the page uploads it to the bot (POST /v1/file), the bot
+// sends it to the device, and the device's helper saves it in the user's Downloads folder.
+function pickFile(d) {
+  const input = $("file-pick");
+  input.value = "";
+  input.dataset.dev = String(d.id);
+  input.click();
+}
+
+$("file-pick").addEventListener("change", () => {
+  const input = $("file-pick");
+  const file = input.files && input.files[0];
+  const d = snap && snap.d.find((x) => String(x.id) === input.dataset.dev);
+  if (!file || !d) return;
+  if (file.size === 0) return toast(t("fileEmpty"), "error");
+  if (file.size > MAX_FILE) return toast(t("fileTooBig"), "error");
+  uploadFile(d, file);
+});
+
+function uploadFile(d, file) {
+  if (busy) return;
+  busy = true;
+  document.body.classList.add("busy");
+  const dev = String(d.id);
+  const before = lastAt(dev);
+  const q = new URLSearchParams({ dev, name: file.name, lang: LANG });
+  const x = new XMLHttpRequest();
+  x.open("POST", `${API}/v1/file?${q}`);
+  x.setRequestHeader("x-dm-key", PAGE_KEY);
+  x.setRequestHeader("x-dm-init", tg.initData);
+  let shown = -1;
+  x.upload.onprogress = (e) => {
+    if (!e.lengthComputable) return;
+    const p = Math.floor((e.loaded / e.total) * 100);
+    // A toast per 10 % keeps the screen calm.
+    if (p - shown >= 10 || p === 100) {
+      shown = p;
+      toast(t("fileUploading", { name: file.name, p }));
+    }
+  };
+  const done = () => {
+    busy = false;
+    document.body.classList.remove("busy");
+  };
+  x.onerror = () => {
+    done();
+    haptic("error");
+    toast(t("notDone", { why: t("botAnswered", { status: 0 }) }), "error");
+  };
+  x.onload = () => {
+    done();
+    let j = null;
+    try {
+      j = JSON.parse(x.responseText);
+    } catch (_) {
+      j = null;
+    }
+    if (x.status === 504) {
+      toast(t("fileStillWorking"));
+      return;
+    }
+    if (x.status !== 200 || !j || !j.ok) {
+      haptic("error");
+      const why = j && typeof j.error === "string" ? j.error : t("botAnswered", { status: x.status });
+      toast(t("notDone", { why }), "error");
+      return;
+    }
+    if (j.s && j.s.v === 1 && Array.isArray(j.s.d)) {
+      snap = j.s;
+      render();
+    }
+    closeSheet();
+    haptic("success");
+    if (j.text) toast(j.text, "ok");
+    // The copy to the device takes a while: 10 minutes, plus 1 minute for each 20 MB.
+    const minutes = 10 + Math.ceil(file.size / (20 * 1024 * 1024));
+    watchResult(dev, before, minutes * 20, "file");
+  };
+  x.send(file);
 }
 
 async function sendLive(op, dev, ver, extra) {

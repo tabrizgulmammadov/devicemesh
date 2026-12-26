@@ -3,7 +3,9 @@
 //! bot checks the `initData` signature with its bot token and acts only for the owner.
 
 use std::convert::Infallible;
+use std::future::Future;
 use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -40,6 +42,12 @@ const MAX_CONNECTIONS: usize = 32;
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// A screen stream ends after this; the grant behind it lasts 10 minutes.
 const STREAM_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+/// A connection ends after this: one request each, and a file upload may take this long.
+const CONN_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+/// An upload that sends no byte for this long ends.
+const UPLOAD_IDLE: Duration = Duration::from_secs(60);
+/// The path of a file upload (`POST /v1/file?dev=<Device ID>&name=<name>&lang=<en|az|ru>`).
+pub const FILE_PATH: &str = "/v1/file";
 
 /// Where the bot serves the Mini App page in live mode (ADR 0035).
 pub const PAGE_PATH: &str = "/app/";
@@ -357,6 +365,17 @@ pub struct Call {
     /// The page's language, for an account without a setup (a setup has its own).
     pub lang: Lang,
     pub answer: oneshot::Sender<(u16, String)>,
+    /// A file from `POST /v1/file`: the endpoint checked the account and stored the bytes.
+    /// `action` is empty then.
+    pub file: Option<FileCall>,
+}
+
+/// An uploaded file for one device, from the endpoint to the main loop.
+pub struct FileCall {
+    pub device: devicemesh_protocol::DeviceId,
+    pub offer: devicemesh_protocol::FileOffer,
+    /// Dropped: the file is deleted.
+    pub upload: crate::upload::Upload,
 }
 
 /// A fixed one-minute window for the whole endpoint.
@@ -468,8 +487,17 @@ impl ScreenCall {
     }
 }
 
-/// The picture stream as a response body.
-struct StreamBody(mpsc::Receiver<Bytes>);
+/// The picture stream as a response body. It ends after [`STREAM_TIMEOUT`].
+struct StreamBody(
+    mpsc::Receiver<Bytes>,
+    std::pin::Pin<Box<tokio::time::Sleep>>,
+);
+
+impl StreamBody {
+    fn new(rx: mpsc::Receiver<Bytes>) -> Self {
+        Self(rx, Box::pin(tokio::time::sleep(STREAM_TIMEOUT)))
+    }
+}
 
 impl Body for StreamBody {
     type Data = Bytes;
@@ -479,6 +507,9 @@ impl Body for StreamBody {
         mut self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Option<Result<Frame<Bytes>, Infallible>>> {
+        if self.1.as_mut().poll(cx).is_ready() {
+            return std::task::Poll::Ready(None);
+        }
         self.0.poll_recv(cx).map(|b| b.map(|b| Ok(Frame::data(b))))
     }
 }
@@ -505,9 +536,15 @@ pub async fn serve(
     users: Arc<Users>,
     calls: mpsc::Sender<Call>,
     join: JoinApi,
+    uploads: PathBuf,
 ) {
     let Ok(origin) = HeaderValue::from_str(&origin) else {
         return;
+    };
+    crate::upload::clean(&uploads);
+    let files = Files {
+        dir: uploads.into(),
+        slots: Arc::default(),
     };
     let key: Arc<str> = page_key(&bot_token).into();
     let bot_token: Arc<str> = bot_token.into();
@@ -526,7 +563,7 @@ pub async fn serve(
         let Ok(permit) = gate.clone().try_acquire_owned() else {
             continue;
         };
-        let (origin, token, key, users, calls, window, join) = (
+        let (origin, token, key, users, calls, window, join, files) = (
             origin.clone(),
             bot_token.clone(),
             key.clone(),
@@ -534,6 +571,7 @@ pub async fn serve(
             calls.clone(),
             window.clone(),
             join.clone(),
+            files.clone(),
         );
         tokio::spawn(async move {
             let service = hyper::service::service_fn(move |req| {
@@ -546,6 +584,7 @@ pub async fn serve(
                     calls.clone(),
                     window.clone(),
                     join.clone(),
+                    files.clone(),
                 )
             });
             let conn = hyper::server::conn::http1::Builder::new()
@@ -553,8 +592,9 @@ pub async fn serve(
                 .header_read_timeout(Duration::from_secs(10))
                 .keep_alive(false)
                 .serve_connection(hyper_util::rt::TokioIo::new(stream), service);
-            // Each request bounds its own wait (CALL_TIMEOUT); a screen stream ends by itself.
-            let _ = tokio::time::timeout(STREAM_TIMEOUT, conn).await;
+            // Each request bounds its own wait (CALL_TIMEOUT); a screen stream ends after
+            // STREAM_TIMEOUT by itself, an upload at the latest here.
+            let _ = tokio::time::timeout(CONN_TIMEOUT, conn).await;
             drop(permit);
         });
     }
@@ -599,6 +639,7 @@ async fn handle(
     calls: mpsc::Sender<Call>,
     window: Arc<Windows>,
     join: JoinApi,
+    files: Files,
 ) -> Result<Answer, Infallible> {
     let reply = |status: u16, body: BoxBody<Bytes, Infallible>, kind: &'static str| {
         let mut r = Response::new(body);
@@ -649,6 +690,11 @@ async fn handle(
     // copy and other sites' pages get nothing (ADR 0035).
     if req.headers().get(header::ORIGIN) != Some(&origin) {
         return answer(403, error("wrong origin"));
+    }
+    if req.method() == Method::POST && req.uri().path() == FILE_PATH {
+        let (status, body) =
+            file_upload(req, &bot_token, &key, &users, &calls, &window, &files).await;
+        return answer(status, body);
     }
     if req.method() != Method::POST || req.uri().path() != "/v1" {
         return answer(404, error("not found"));
@@ -747,7 +793,7 @@ async fn handle(
             };
             return reply(
                 200,
-                BodyExt::boxed(StreamBody(rx)),
+                BodyExt::boxed(StreamBody::new(rx)),
                 "application/octet-stream",
             );
         }
@@ -769,6 +815,7 @@ async fn handle(
         action: wire.action,
         lang: l,
         answer: tx,
+        file: None,
     };
     if calls.try_send(call).is_err() {
         return answer(
@@ -797,6 +844,194 @@ async fn handle(
             )),
         ),
     }
+}
+
+/// Where uploads go and who uploads now.
+#[derive(Clone)]
+struct Files {
+    dir: Arc<Path>,
+    slots: Arc<crate::upload::Slots>,
+}
+
+/// `POST /v1/file`: every check runs before the first byte of the body is read; then the
+/// bytes go to a file in `uploads/`, and the main loop gets a [`Call`] with it.
+async fn file_upload(
+    req: Request<Incoming>,
+    bot_token: &str,
+    key: &str,
+    users: &Users,
+    calls: &mpsc::Sender<Call>,
+    window: &Windows,
+    files: &Files,
+) -> (u16, String) {
+    let error = |text: &str| serde_json::json!({ "ok": false, "error": text }).to_string();
+    let query: std::collections::HashMap<String, String> =
+        form_urlencoded::parse(req.uri().query().unwrap_or_default().as_bytes())
+            .into_owned()
+            .collect();
+    let l = Lang::from_code(query.get("lang").map_or("", String::as_str));
+    let header = |name: &str| req.headers().get(name).and_then(|v| v.to_str().ok());
+    let page_key = header("x-dm-key").unwrap_or_default();
+    if !same_bytes(page_key.as_bytes(), key.as_bytes()) {
+        return (
+            403,
+            error(ts!(
+                l,
+                "open DeviceMesh from the menu button of the bot chat",
+                "DeviceMesh-i bot çatının menyu düyməsindən açın",
+                "откройте DeviceMesh кнопкой меню в чате бота",
+            )),
+        );
+    }
+    let init = header("x-dm-init").unwrap_or_default();
+    if init.len() > MAX_INIT_DATA {
+        return (400, error("bad request"));
+    }
+    let user = match verify_init_data(init, bot_token, now_ms()) {
+        Ok(user) => user,
+        Err(e) => return (401, error(&e.text(l))),
+    };
+    if users.screen(user).is_none() {
+        return (403, error(no_setup(l)));
+    }
+    if !window.allow(user, false) {
+        return (
+            429,
+            error(ts!(
+                l,
+                "too many requests; wait a minute",
+                "çox sorğu var; bir dəqiqə gözləyin",
+                "слишком много запросов; подождите минуту",
+            )),
+        );
+    }
+    let Some(device) = query
+        .get("dev")
+        .and_then(|d| devicemesh_protocol::Uuid::parse_str(d).ok())
+        .map(devicemesh_protocol::DeviceId)
+    else {
+        return (400, error("bad request"));
+    };
+    let name =
+        devicemesh_protocol::FileName::sanitize(query.get("name").map_or("", String::as_str));
+    let size = match header("content-length").map(str::parse::<u64>) {
+        None => return (411, error("the file's size is missing")),
+        Some(Ok(n)) if (1..=devicemesh_protocol::MAX_FILE_BYTES).contains(&n) => n,
+        Some(_) => {
+            return (
+                413,
+                error(ts!(
+                    l,
+                    "the file must be 1 byte to 500 MB",
+                    "fayl 1 baytdan 500 MB-a qədər olmalıdır",
+                    "файл должен быть от 1 байта до 500 МБ",
+                )),
+            );
+        }
+    };
+    let slot = match files.slots.take(user) {
+        Ok(slot) => slot,
+        Err(why) => return (429, error(why)),
+    };
+    let (upload, file) = match crate::upload::Upload::create(&files.dir, slot) {
+        Ok(pair) => pair,
+        Err(e) => {
+            devicemesh_store::log_line!("upload file: {e}");
+            return (507, error("the bot could not store the file"));
+        }
+    };
+    let sha = match store_body(req.into_body(), file, size).await {
+        Ok(sha) => sha,
+        Err((status, why)) => return (status, error(&why)),
+    };
+    let Ok(offer) = devicemesh_protocol::FileOffer::new(name, size, sha) else {
+        return (400, error("bad request"));
+    };
+    let (tx, rx) = oneshot::channel();
+    let call = Call {
+        user,
+        init_data: String::new(),
+        action: String::new(),
+        lang: l,
+        answer: tx,
+        file: Some(FileCall {
+            device,
+            offer,
+            upload,
+        }),
+    };
+    // Dropped with the call when the main loop is busy: the file goes too.
+    if calls.try_send(call).is_err() {
+        return (
+            503,
+            error(ts!(
+                l,
+                "the bot is busy; try again",
+                "bot məşğuldur; yenidən cəhd edin",
+                "бот занят; попробуйте ещё раз",
+            )),
+        );
+    }
+    match tokio::time::timeout(CALL_TIMEOUT, rx).await {
+        Ok(Ok(answer)) => answer,
+        Ok(Err(_)) => (
+            503,
+            error(ts!(l, "the bot stopped", "bot dayandı", "бот остановился")),
+        ),
+        // The main loop has the file now and may still send it.
+        Err(_) => (
+            504,
+            error(ts!(
+                l,
+                "the bot is still working; the result comes in the chat",
+                "bot hələ işləyir; nəticə çata gələcək",
+                "бот ещё работает; результат придёт в чат",
+            )),
+        ),
+    }
+}
+
+/// Write exactly `size` bytes of `body` to `file`, with their SHA-256. A body that stops for
+/// [`UPLOAD_IDLE`], ends early or goes on past `size` is refused.
+async fn store_body(
+    mut body: Incoming,
+    file: std::fs::File,
+    size: u64,
+) -> Result<[u8; 32], (u16, String)> {
+    use sha2::Digest;
+    let mut hash = sha2::Sha256::new();
+    let mut got: u64 = 0;
+    let mut file = Some(file);
+    loop {
+        let frame = match tokio::time::timeout(UPLOAD_IDLE, body.frame()).await {
+            Err(_) => return Err((408, "the upload stopped".into())),
+            Ok(None) => break,
+            Ok(Some(Err(e))) => return Err((400, format!("the upload broke off: {e}"))),
+            Ok(Some(Ok(frame))) => frame,
+        };
+        let Ok(data) = frame.into_data() else {
+            continue;
+        };
+        got += data.len() as u64;
+        if got > size {
+            return Err((400, "more bytes than the size said".into()));
+        }
+        hash.update(&data);
+        let f = file.take().ok_or((500, "no file".to_owned()))?;
+        let written = tokio::task::spawn_blocking(move || {
+            let mut f = f;
+            std::io::Write::write_all(&mut f, &data).map(|()| f)
+        })
+        .await;
+        match written {
+            Ok(Ok(f)) => file = Some(f),
+            _ => return Err((507, "the bot could not store the file".into())),
+        }
+    }
+    if got != size {
+        return Err((400, format!("the upload ended after {got} of {size} bytes")));
+    }
+    Ok(hash.finalize().into())
 }
 
 fn no_setup(l: Lang) -> &'static str {

@@ -38,7 +38,9 @@ fn icon() -> Option<egui::IconData> {
 
 enum Job {
     Ask {
-        mode: DesktopMode,
+        /// The question in the dialog's heading, and the window title.
+        text: String,
+        title: &'static str,
         deadline: Instant,
         answer: oneshot::Sender<Result<Answer, String>>,
     },
@@ -69,9 +71,23 @@ pub fn windows() -> (Windows, UiLoop) {
 
 impl ConsentDialog for Windows {
     fn ask(&self, mode: DesktopMode) -> AnswerFuture {
+        self.job(
+            question(mode).to_owned(),
+            "DeviceMesh: remote desktop request",
+        )
+    }
+
+    fn ask_text(&self, text: String) -> AnswerFuture {
+        self.job(text, "DeviceMesh: a file from the owner")
+    }
+}
+
+impl Windows {
+    fn job(&self, text: String, title: &'static str) -> AnswerFuture {
         let (tx, rx) = oneshot::channel();
         let job = Job::Ask {
-            mode,
+            text,
+            title,
             deadline: Instant::now() + ASK_WAIT,
             answer: tx,
         };
@@ -118,19 +134,17 @@ impl UiLoop {
                 // The stream stopped waiting while the job was queued.
                 Job::Ask { answer, .. } if answer.is_closed() => continue,
                 Job::Ask {
-                    mode,
+                    text,
+                    title,
                     deadline,
                     answer,
                 } => {
                     let app = Dialog {
-                        mode,
+                        text,
                         deadline,
                         answer: Some(answer),
                     };
-                    open(
-                        options([440.0, 170.0], "DeviceMesh: remote desktop request", true),
-                        Box::new(app),
-                    )
+                    open(options([440.0, 170.0], title, true), Box::new(app))
                 }
                 Job::Indicate {
                     mode,
@@ -299,7 +313,7 @@ fn panel_step(hidden: bool, stop_clicked: bool, close_requested: bool) -> PanelS
 }
 
 struct Dialog {
-    mode: DesktopMode,
+    text: String,
     deadline: Instant,
     answer: Option<oneshot::Sender<Result<Answer, String>>>,
 }
@@ -312,7 +326,7 @@ impl eframe::App for Dialog {
         egui::CentralPanel::default().show(ui, |ui| {
             ui.vertical_centered(|ui| {
                 ui.add_space(8.0);
-                ui.heading(question(self.mode));
+                ui.heading(self.text.as_str());
                 ui.add_space(4.0);
                 ui.label(format!(
                     "Denied in {} s if nobody answers.",
