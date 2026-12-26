@@ -753,74 +753,117 @@ function pickFile(d) {
 
 $("file-pick").addEventListener("change", () => {
   const input = $("file-pick");
-  const file = input.files && input.files[0];
+  const files = input.files ? [...input.files] : [];
   const d = snap && snap.d.find((x) => String(x.id) === input.dataset.dev);
-  if (!file || !d) return;
-  if (file.size === 0) return toast(t("fileEmpty"), "error");
-  if (file.size > MAX_FILE) return toast(t("fileTooBig"), "error");
-  uploadFile(d, file);
+  if (files.length === 0 || !d) return;
+  sendFiles(d, files);
 });
 
-function uploadFile(d, file) {
+// The panel above the toasts: which file, how many, and the upload's progress.
+function xfer(title, sub, p) {
+  $("xfer").hidden = false;
+  $("xfer-title").textContent = title;
+  $("xfer-sub").textContent = sub;
+  const bar = $("xfer-bar");
+  // No value: the bar moves without a number (the device's part has no progress).
+  if (typeof p === "number") bar.value = p;
+  else bar.removeAttribute("value");
+}
+
+// Files go one after the other: the device takes one at a time, and the bot one per account.
+async function sendFiles(d, files) {
   if (busy) return;
   busy = true;
   document.body.classList.add("busy");
+  closeSheet();
   const dev = String(d.id);
-  const before = lastAt(dev);
-  const q = new URLSearchParams({ dev, name: file.name, lang: LANG });
-  const x = new XMLHttpRequest();
-  x.open("POST", `${API}/v1/file?${q}`);
-  x.setRequestHeader("x-dm-key", PAGE_KEY);
-  x.setRequestHeader("x-dm-init", tg.initData);
-  let shown = -1;
-  x.upload.onprogress = (e) => {
-    if (!e.lengthComputable) return;
-    const p = Math.floor((e.loaded / e.total) * 100);
-    // A toast per 10 % keeps the screen calm.
-    if (p - shown >= 10 || p === 100) {
-      shown = p;
-      toast(t("fileUploading", { name: file.name, p }));
+  let ok = 0;
+  const failed = [];
+  for (let i = 0; i < files.length; i++) {
+    const file = files[i];
+    const title = t("fileCount", { i: i + 1, n: files.length, file: file.name });
+    if (file.size === 0 || file.size > MAX_FILE) {
+      failed.push(t("fileSkipped", { file: file.name, why: t(file.size === 0 ? "fileEmpty" : "fileTooBig") }));
+      continue;
     }
-  };
-  const done = () => {
-    busy = false;
-    document.body.classList.remove("busy");
-  };
-  x.onerror = () => {
-    done();
-    haptic("error");
-    toast(t("notDone", { why: t("botAnswered", { status: 0 }) }), "error");
-  };
-  x.onload = () => {
-    done();
-    let j = null;
+    const before = lastAt(dev);
     try {
-      j = JSON.parse(x.responseText);
-    } catch (_) {
-      j = null;
+      const took = await uploadFile(dev, file, (p) => xfer(title, t("fileUploading", { p }), p));
+      // null: the bot answered 504 and goes on sending; the result still comes.
+      xfer(title, took === null ? t("fileStillWorking") : t("fileToDevice", { name: d.a }));
+      // The copy to the device takes a while: 10 minutes, plus 1 minute for each 20 MB.
+      const minutes = 10 + Math.ceil(file.size / (20 * 1024 * 1024));
+      const r = await fileResult(dev, before, minutes * 20);
+      if (r === "ok") ok += 1;
+      else failed.push(t("fileSkipped", { file: file.name, why: r ? resultText(r) : t("noResultYet") }));
+    } catch (e) {
+      failed.push(t("fileSkipped", { file: file.name, why: e.message || e }));
     }
-    if (x.status === 504) {
-      toast(t("fileStillWorking"));
-      return;
-    }
-    if (x.status !== 200 || !j || !j.ok) {
-      haptic("error");
-      const why = j && typeof j.error === "string" ? j.error : t("botAnswered", { status: x.status });
-      toast(t("notDone", { why }), "error");
-      return;
-    }
-    if (j.s && j.s.v === 1 && Array.isArray(j.s.d)) {
-      snap = j.s;
-      render();
-    }
-    closeSheet();
-    haptic("success");
-    if (j.text) toast(j.text, "ok");
-    // The copy to the device takes a while: 10 minutes, plus 1 minute for each 20 MB.
-    const minutes = 10 + Math.ceil(file.size / (20 * 1024 * 1024));
-    watchResult(dev, before, minutes * 20, "file");
-  };
-  x.send(file);
+  }
+  $("xfer").hidden = true;
+  busy = false;
+  document.body.classList.remove("busy");
+  const summary = t("filesDone", { ok, n: files.length, name: d.a });
+  haptic(failed.length ? "error" : "success");
+  toast(failed.length ? [summary, ...failed].join("\n") : summary, failed.length ? "error" : "ok");
+}
+
+// The outcome word of the device's next `file` result, or null after `maxTries` × 3 s.
+function fileResult(dev, before, maxTries) {
+  return new Promise((resolve) => {
+    let tries = 0;
+    const timer = setInterval(async () => {
+      tries += 1;
+      try {
+        await post("devices");
+      } catch (_) {
+        // The next try or the chat has the answer.
+      }
+      const d = snap && snap.d.find((x) => String(x.id) === dev);
+      if (d && d.l && d.l.op === "file" && lastAt(dev) > before) {
+        clearInterval(timer);
+        resolve(d.l.r);
+      } else if (tries >= maxTries) {
+        clearInterval(timer);
+        resolve(null);
+      }
+    }, 3000);
+  });
+}
+
+// POST one file to the bot; `progress` gets whole percents. Resolves once the bot took it.
+function uploadFile(dev, file, progress) {
+  return new Promise((resolve, reject) => {
+    const q = new URLSearchParams({ dev, name: file.name, lang: LANG });
+    const x = new XMLHttpRequest();
+    x.open("POST", `${API}/v1/file?${q}`);
+    x.setRequestHeader("x-dm-key", PAGE_KEY);
+    x.setRequestHeader("x-dm-init", tg.initData);
+    progress(0);
+    x.upload.onprogress = (e) => {
+      if (e.lengthComputable) progress(Math.floor((e.loaded / e.total) * 100));
+    };
+    x.onerror = () => reject(new Error(t("botAnswered", { status: 0 })));
+    x.onload = () => {
+      let j = null;
+      try {
+        j = JSON.parse(x.responseText);
+      } catch (_) {
+        j = null;
+      }
+      // The bot has the file and may still send it; the result comes in the chat.
+      if (x.status === 504) return resolve(null);
+      if (x.status !== 200 || !j || !j.ok) {
+        return reject(new Error(j && typeof j.error === "string" ? j.error : t("botAnswered", { status: x.status })));
+      }
+      if (j.s && j.s.v === 1 && Array.isArray(j.s.d)) {
+        snap = j.s;
+        render();
+      }
+      resolve(j);
+    };
+    x.send(file);
+  });
 }
 
 async function sendLive(op, dev, ver, extra) {

@@ -109,11 +109,11 @@ Setup asks how remote desktop works: on with no question at the screen (the defa
 
 ### Send a file
 
-In the Mini App (live mode), open a device and press **Send file**. The page uploads the file to your bot, the bot sends it to the device over the same QUIC connection as commands, and the desktop helper of the user signed in at the screen saves it in their Downloads folder (on Linux, `XDG_DOWNLOAD_DIR`). A name that is taken gets ` (1)`, ` (2)` and so on; no file is ever replaced.
+In the Mini App (live mode), open a device and press **Send file**. You can pick several files at once: they go one after the other, the page shows which file it is on ("2 / 5") with an upload bar, and at the end one message says how many were saved and why any were not. The page uploads the file to your bot, the bot sends it to the device over the same QUIC connection as commands, and the desktop helper of the user signed in at the screen saves it in their Downloads folder (on Linux, `XDG_DOWNLOAD_DIR`). A name that is taken gets ` (1)`, ` (2)` and so on; no file is ever replaced.
 
 - **Needs:** macOS or Linux, agent 1.1.15 or newer, remote desktop on and someone signed in at the screen. Windows comes later: its helper runs as LocalSystem, not as the user.
 - **Size:** up to 500 MB. The bot keeps the file in `uploads/` in its data folder only until the device has it.
-- **Consent:** with `--consent ask` the person at the screen gets Allow or Deny first; with `allow` the file arrives without a question.
+- **Consent:** with `--consent ask` the person at the screen gets Allow or Deny first, for each file; with `allow` the file arrives without a question and a short note says that it is in Downloads.
 - **macOS:** the Mac may ask once to let `devicemesh-desktop` use the Downloads folder.
 - **Checks:** the device checks the size and the SHA-256 that the signed command names, and the file name is one path component with no characters that an OS refuses.
 

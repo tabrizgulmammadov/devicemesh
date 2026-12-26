@@ -217,6 +217,11 @@
 </footer>
 
 <!-- Live mode: the bot's answer. -->
+<section id="xfer" class="xfer" role="status" aria-live="polite" hidden>
+  <p id="xfer-title" class="xfer-title"></p>
+  <progress id="xfer-bar" max="100" value="0"></progress>
+  <p id="xfer-sub" class="sub"></p>
+</section>
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
 <!-- Device details and actions. -->
@@ -257,7 +262,7 @@
   <div class="ops-group">
     <h3 id="sheet-ops-head" class="group-title" hidden>Checks</h3>
     <div id="sheet-ops" class="ops"></div>
-    <input id="file-pick" type="file" hidden>
+    <input id="file-pick" type="file" multiple hidden>
   </div>
   <h3 id="sheet-danger-head" class="group-title" hidden data-i18n="power">Power and access</h3>
   <div id="sheet-danger" class="danger-zone"></div>
