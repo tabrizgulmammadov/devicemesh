@@ -619,6 +619,139 @@ impl Agent {
         Ok(event.data.type_name())
     }
 
+    /// A file from another device of the owner (`file_grant` let it in). Reads the hello (at
+    /// most `Limit::FIRST`: anyone may dial), saves the bytes through the helper and answers.
+    async fn peer_file(&self, conn: Connection) -> Result<(), AgentError> {
+        use devicemesh_framing::{Limit, read_body, write_body};
+        use devicemesh_protocol::{PeerAnswer, PeerHello, PeerKey};
+        let net = |e: &dyn std::fmt::Display| AgentError::Net(e.to_string());
+        let sender = PeerKey(*conn.remote_id().as_bytes());
+        let wait = Duration::from_secs(10);
+        let (mut send, mut recv) = tokio::time::timeout(wait, conn.accept_bi())
+            .await
+            .map_err(|e| net(&e))?
+            .map_err(|e| net(&e))?;
+        let body = tokio::time::timeout(wait, read_body(&mut recv, Limit::FIRST))
+            .await
+            .map_err(|e| net(&e))?
+            .map_err(|e| net(&e))?
+            .ok_or_else(|| net(&"the peer stream ended before its hello"))?;
+        // First the grant: the sender waits for this answer before it sends a byte.
+        let checked = PeerHello::decode(&body)
+            .map_err(|e| e.to_string())
+            .and_then(|hello| {
+                self.desktop
+                    .take_file_grant(&sender, &hello, crate::now_ms())
+                    .map(|()| hello)
+            });
+        let ready = PeerAnswer {
+            ok: checked.is_ok(),
+            text: checked
+                .as_ref()
+                .err()
+                .cloned()
+                .unwrap_or_else(|| "ready".into()),
+        };
+        write_body(&mut send, &ready.encode(), Limit::FIRST)
+            .await
+            .map_err(|e| net(&e))?;
+        let outcome = match checked {
+            Err(reason) => {
+                devicemesh_store::log_line!("File from another device refused: {reason}");
+                send.finish().map_err(|e| net(&e))?;
+                let _ = tokio::time::timeout(Duration::from_secs(5), conn.closed()).await;
+                return Ok(());
+            }
+            Ok(hello) => self.desktop.receive_peer(hello, &mut recv).await,
+        };
+        match &outcome {
+            Ok(name) => devicemesh_store::log_line!("File from another device saved as {name}"),
+            Err(reason) => {
+                devicemesh_store::log_line!("File from another device refused: {reason}")
+            }
+        }
+        let answer = match outcome {
+            Ok(name) => PeerAnswer {
+                ok: true,
+                text: name,
+            },
+            Err(reason) => PeerAnswer {
+                ok: false,
+                text: reason,
+            },
+        };
+        write_body(&mut send, &answer.encode(), Limit::FIRST)
+            .await
+            .map_err(|e| net(&e))?;
+        send.finish().map_err(|e| net(&e))?;
+        let _ = tokio::time::timeout(Duration::from_secs(5), conn.closed()).await;
+        Ok(())
+    }
+
+    /// `file_send_to`: dial the other device once the helper knows the size, send the hello, the
+    /// bytes and their SHA-256, and wait for its answer. Ok: the name the file got there.
+    async fn send_to(
+        &self,
+        to: devicemesh_protocol::FileSendTo,
+        endpoint: &Endpoint,
+    ) -> Result<String, String> {
+        use devicemesh_framing::{Limit, write_body};
+        use devicemesh_protocol::{PEER_FILE_ALPN, PeerHello};
+        let id = iroh::PublicKey::from_bytes(&to.key.0).map_err(|e| format!("device key: {e}"))?;
+        let mut addr = to
+            .addrs
+            .iter()
+            .fold(iroh::EndpointAddr::new(id), |a, s| a.with_ip_addr(s));
+        let relay = self.relay().map_err(|e| e.to_string())?;
+        if to.addrs.is_empty() && relay.is_none() {
+            return Err("no address is known for the other device".into());
+        }
+        if let Some(url) = relay {
+            addr = addr.with_relay_url(url);
+        }
+        let (transfer_id, name) = (to.transfer_id, to.name);
+        let start = |size: u64| async move {
+            let conn = tokio::time::timeout(
+                Duration::from_secs(30),
+                endpoint.connect(addr, PEER_FILE_ALPN),
+            )
+            .await
+            .map_err(|_| "the other device did not answer within 30 s".to_owned())?
+            .map_err(|e| format!("the other device: {e}"))?;
+            let (mut send, recv) = conn
+                .open_bi()
+                .await
+                .map_err(|e| format!("the other device: {e}"))?;
+            let hello = PeerHello {
+                transfer_id,
+                name,
+                size,
+            };
+            write_body(&mut send, &hello.encode(), Limit::FIRST)
+                .await
+                .map_err(|e| format!("the other device: {e}"))?;
+            let mut recv = recv;
+            let ready = peer_answer(&mut recv, Duration::from_secs(10)).await?;
+            if !ready.ok {
+                return Err(ready.text);
+            }
+            Ok(PeerOut { conn, send, recv })
+        };
+        let (_, sha, mut out) = self.desktop.send_file(name, start).await?;
+        let net = |e: &dyn std::fmt::Display| format!("the other device: {e}");
+        tokio::io::AsyncWriteExt::write_all(&mut out.send, &sha)
+            .await
+            .map_err(|e| net(&e))?;
+        out.send.finish().map_err(|e| net(&e))?;
+        let answer = peer_answer(&mut out.recv, Duration::from_secs(90)).await?;
+        out.conn.close(0u32.into(), b"done");
+        if answer.ok {
+            Ok(answer.text)
+        } else {
+            Err(answer.text)
+        }
+    }
+
     /// Serve one connection until the controller closes it.
     /// A viewer connection (ADR 0026). The grant check is in [`crate::desktop::Desktop::session`].
     async fn desktop_session(&self, conn: Connection) -> Result<(), AgentError> {
@@ -649,6 +782,10 @@ impl Agent {
         let net = |e: &dyn std::fmt::Display| AgentError::Net(e.to_string());
         if conn.alpn() == devicemesh_protocol::DESKTOP_ALPN {
             return self.desktop_session(conn).await;
+        }
+        // Another device of the owner with a file: the grant check is in `receive_peer`.
+        if conn.alpn() == devicemesh_protocol::PEER_FILE_ALPN {
+            return self.peer_file(conn).await;
         }
         if conn.remote_id().as_bytes() != self.controller()?.as_bytes() {
             conn.close(1u32.into(), b"not the controller");
@@ -918,6 +1055,13 @@ impl Agent {
             Op::Update(version) => self.update(version).await,
             Op::DesktopGrant(grant) => desktop_state(self.desktop.grant(grant, cmd.issued_at)),
             Op::DesktopStop => desktop_state(self.desktop.stop()),
+            Op::FileGrant(grant) => desktop_state(self.desktop.file_grant(grant, cmd.issued_at)),
+            Op::FileSendTo(to) => match self.send_to(to, endpoint).await {
+                Ok(name) => OpState::Completed {
+                    output: Some(format!("sent {} to {}: saved {name}", to.name, to.to)),
+                },
+                Err(reason) => OpState::Failed { reason },
+            },
             Op::SetRelay(url) => match self.set_relay(url) {
                 Ok(changed) => {
                     if changed {
@@ -1171,6 +1315,52 @@ pub async fn serve_keys(
         );
         bound(&endpoint);
     }
+}
+
+/// The stream to the other device in `file_send_to`: the bytes go to `send`; the answer comes on
+/// `recv`.
+struct PeerOut {
+    conn: Connection,
+    send: iroh::endpoint::SendStream,
+    recv: iroh::endpoint::RecvStream,
+}
+
+impl tokio::io::AsyncWrite for PeerOut {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        tokio::io::AsyncWrite::poll_write(std::pin::Pin::new(&mut self.send), cx, buf)
+    }
+
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        tokio::io::AsyncWrite::poll_flush(std::pin::Pin::new(&mut self.send), cx)
+    }
+
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        tokio::io::AsyncWrite::poll_shutdown(std::pin::Pin::new(&mut self.send), cx)
+    }
+}
+
+/// One framed [`devicemesh_protocol::PeerAnswer`] from the other device.
+async fn peer_answer(
+    recv: &mut iroh::endpoint::RecvStream,
+    wait: Duration,
+) -> Result<devicemesh_protocol::PeerAnswer, String> {
+    use devicemesh_framing::{Limit, read_body};
+    let body = tokio::time::timeout(wait, read_body(recv, Limit::FIRST))
+        .await
+        .map_err(|_| "the other device did not answer".to_owned())?
+        .map_err(|e| format!("the other device: {e}"))?
+        .ok_or("the other device closed without an answer")?;
+    devicemesh_protocol::PeerAnswer::decode(&body).map_err(|e| format!("the other device: {e}"))
 }
 
 #[cfg(test)]

@@ -187,9 +187,9 @@ impl<'de> Deserialize<'de> for Sha256Text {
     }
 }
 
-/// A file that the bot gets from a device (`file_get`): Telegram takes uploads of at most 50 MB
-/// from a bot.
-pub const MAX_GET_BYTES: u64 = 50 * 1024 * 1024;
+/// A file that the bot gets from a device (`file_get`): the same as [`MAX_FILE_BYTES`]. The bot
+/// sends at most 50 MB of it to the chat (a Telegram limit); the Mini App downloads the rest.
+pub const MAX_GET_BYTES: u64 = MAX_FILE_BYTES;
 /// Files in one Downloads listing (`file_list`), the newest first.
 pub const MAX_LISTING: usize = 40;
 

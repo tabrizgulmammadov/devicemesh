@@ -341,6 +341,8 @@ pub(crate) fn op_name(op: Op) -> &'static str {
         Op::FilePut(_) => "file",
         Op::FileList => "files",
         Op::FileGet(_) => "getfile",
+        Op::FileGrant(_) => "filegrant",
+        Op::FileSendTo(_) => "sendfile",
     }
 }
 
@@ -364,6 +366,8 @@ pub(crate) fn op_label(op: Op, l: Lang) -> &'static str {
             Op::FilePut(_) => "fayl",
             Op::FileList => "fayllar",
             Op::FileGet(_) => "fayl götür",
+            Op::FileGrant(_) => "fayl icazəsi",
+            Op::FileSendTo(_) => "cihaza fayl",
         },
         Lang::Ru => match op {
             Op::Status => "состояние",
@@ -381,6 +385,8 @@ pub(crate) fn op_label(op: Op, l: Lang) -> &'static str {
             Op::FilePut(_) => "файл",
             Op::FileList => "файлы",
             Op::FileGet(_) => "получить файл",
+            Op::FileGrant(_) => "разрешение на файл",
+            Op::FileSendTo(_) => "файл на устройство",
         },
     }
 }
