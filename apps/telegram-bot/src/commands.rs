@@ -73,6 +73,15 @@ impl Bot {
             }
             return self.app_action(update.update_id, msg.chat.id, &app.data, now_ms);
         }
+        if let Some(doc) = &msg.document {
+            if self.owner_user != Some(from.id) {
+                return Ok(self.ignore());
+            }
+            return Ok(Some((
+                msg.chat.id,
+                self.chat_file(msg.message_id, doc, now_ms),
+            )));
+        }
         let Some(text) = &msg.text else {
             return Ok(self.ignore());
         };
