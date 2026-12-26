@@ -3,9 +3,6 @@
 //!
 //! [`app`]: devicemesh_desktop::app
 
-// Windows: no console window behind the dialogs and the send window.
-#![cfg_attr(windows, windows_subsystem = "windows")]
-
 use std::process::ExitCode;
 
 fn main() -> ExitCode {

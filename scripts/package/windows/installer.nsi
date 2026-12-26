@@ -1,6 +1,6 @@
 ; Windows setup .exe of devicemesh-agent (ADR 0017), built by .github/workflows/release.yml:
 ;   makensis /DROOT=<repository root> /DVERSION=<x.y.z> /DOUT=<setup .exe> scripts\package\windows\installer.nsi
-; ROOT\target\pkg holds devicemesh-agent.exe, devicemesh-desktop.exe, devicemesh-view.exe, LICENSE.txt and
+; ROOT\target\pkg holds devicemesh-agent.exe, devicemesh-desktop.exe, devicemesh-view.exe, devicemesh-send.exe, LICENSE.txt and
 ; THIRD_PARTY_LICENSES.txt.
 ; Remote desktop (ADR 0026, ADR 0027): the agent starts devicemesh-desktop.exe in each session only when
 ; remote_desktop = true is in its config.toml. The viewer gets a Start menu entry and the devicemesh-view:// links.
@@ -98,6 +98,7 @@ Section "DeviceMesh agent" SecAgent
     File "${ROOT}\target\pkg\devicemesh-agent.exe"
     File "${ROOT}\target\pkg\devicemesh-desktop.exe"
     File "${ROOT}\target\pkg\devicemesh-view.exe"
+    File "${ROOT}\target\pkg\devicemesh-send.exe"
     ; The program files have no icon resource; the shortcut and the link handler use this file.
     File "${ROOT}\assets\brand\devicemesh.ico"
     File "${ROOT}\scripts\install\windows\install-agent.ps1"
@@ -123,7 +124,7 @@ Section "DeviceMesh agent" SecAgent
     WriteRegStr HKLM "${SEND_VERB}" "MUIVerb" "Send with DeviceMesh"
     WriteRegStr HKLM "${SEND_VERB}" "Icon" "$INSTDIR\devicemesh.ico"
     WriteRegStr HKLM "${SEND_VERB}" "MultiSelectModel" "Player"
-    WriteRegStr HKLM "${SEND_VERB}\command" "" '"$INSTDIR\devicemesh-desktop.exe" --send "%1"'
+    WriteRegStr HKLM "${SEND_VERB}\command" "" '"$INSTDIR\devicemesh-send.exe" "%1"'
     CreateShortcut "${VIEWER_LINK}" "$INSTDIR\devicemesh-view.exe" "" "$INSTDIR\devicemesh.ico"
 
     WriteRegStr HKLM "${KEY}" "DisplayName" "DeviceMesh Agent"
@@ -224,6 +225,7 @@ Section "Uninstall"
     ${EndIf}
     ; install-agent.ps1 -Uninstall removed devicemesh-agent.exe and devicemesh-desktop.exe.
     Delete "$INSTDIR\devicemesh-view.exe"
+    Delete "$INSTDIR\devicemesh-send.exe"
     Delete "${VIEWER_LINK}"
     Delete "$INSTDIR\devicemesh.ico"
     DeleteRegKey HKLM "${SCHEME}"

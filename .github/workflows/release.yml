@@ -837,7 +837,7 @@ jobs:
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           $dumpbin = & $vswhere -latest -products * -find "VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe" | Select-Object -First 1
           if (-not $dumpbin) { throw "dumpbin.exe not found." }
-          foreach ($b in "devicemesh-agent", "devicemesh-desktop", "devicemesh-view", "devicemesh-bot") {
+          foreach ($b in "devicemesh-agent", "devicemesh-desktop", "devicemesh-send", "devicemesh-view", "devicemesh-bot") {
             $deps = & $dumpbin /nologo /dependents "target\release\$b.exe"
             if ($LASTEXITCODE -ne 0) { throw "dumpbin failed on $b.exe ($LASTEXITCODE)." }
             $vc = @($deps | Where-Object { $_ -match '(?i)^\s*(vcruntime|msvcp)\w*\.dll\s*$' })
@@ -845,7 +845,7 @@ jobs:
             Write-Host "$b.exe: no Visual C++ runtime DLL."
           }
           New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item target\release\devicemesh-agent.exe, target\release\devicemesh-desktop.exe, target\release\devicemesh-view.exe target\pkg\
+          Copy-Item target\release\devicemesh-agent.exe, target\release\devicemesh-desktop.exe, target\release\devicemesh-send.exe, target\release\devicemesh-view.exe target\pkg\
           Get-Content LICENSE-MIT, LICENSE-APACHE | Set-Content -Encoding utf8 target\pkg\LICENSE.txt
           & "$env:RUNNER_TEMP\nsis-3.13\makensis.exe" /V3 "/DROOT=$PWD" "/DVERSION=$env:VERSION" `
             "/DOUT=$PWD\dist\devicemesh-agent-$env:VERSION-setup.exe" scripts\package\windows\installer.nsi
@@ -933,6 +933,13 @@ jobs:
           $version = @(& "$dir\devicemesh-desktop.exe" --version)
           if ($version -notcontains "devicemesh-desktop $env:VERSION") { throw "Helper version is '$($version[0])'." }
           if (Get-Process -Name devicemesh-desktop -ErrorAction SilentlyContinue) { throw "A desktop helper runs." }
+          # "Send with DeviceMesh" in Explorer: a GUI program (subsystem 2), so the menu opens no console.
+          $send = "$dir\devicemesh-send.exe"
+          $pe = [IO.File]::ReadAllBytes($send)
+          $sub = [BitConverter]::ToUInt16($pe, [BitConverter]::ToInt32($pe, 0x3C) + 24 + 68)
+          if ($sub -ne 2) { throw "devicemesh-send.exe has subsystem $sub, not 2 (GUI)." }
+          $verb = (Get-Item -LiteralPath "HKLM:\Software\Classes\*\shell\DeviceMeshSend\command").GetValue("")
+          if ($verb -ne "`"$send`" `"%1`"") { throw "Send menu command is '$verb'." }
           if ((Get-Item $scheme).GetValue("URL Protocol") -ne "") { throw "No URL Protocol value." }
           $command = (Get-Item "$scheme\shell\open\command").GetValue("")
           if ($command -ne "`"$dir\devicemesh-view.exe`" `"%1`"") { throw "Link command is '$command'." }
@@ -984,10 +991,11 @@ jobs:
           if (Test-Right $sid) { throw "The shutdown right is still granted." }
           if (Test-Path $key) { throw "Uninstall entry still exists." }
           if (Test-Path "$dir\devicemesh-agent.exe") { throw "Binary still exists." }
-          foreach ($f in "devicemesh-desktop.exe", "devicemesh-view.exe", "devicemesh-remote-desktop.ps1", "devicemesh.ico") {
+          foreach ($f in "devicemesh-desktop.exe", "devicemesh-send.exe", "devicemesh-view.exe", "devicemesh-remote-desktop.ps1", "devicemesh.ico") {
             if (Test-Path "$dir\$f") { throw "$f still exists." }
           }
           if (Test-Path $scheme) { throw "The devicemesh-view link scheme is still registered." }
+          if (Test-Path -LiteralPath "HKLM:\Software\Classes\*\shell\DeviceMeshSend") { throw "The send menu item is still there." }
           if (Test-Path $viewerLink) { throw "The viewer's Start menu entry still exists." }
           if (-not (Test-Path $data)) { throw "The identity folder was removed." }
 

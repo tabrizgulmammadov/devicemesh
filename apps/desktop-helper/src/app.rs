@@ -124,6 +124,15 @@ fn save_one_file(pipe: &str) -> ExitCode {
     }
 }
 
+/// `devicemesh-send FILE...`: the files, or `--version`.
+pub fn send_main(args: Vec<String>) -> ExitCode {
+    if args.len() == 1 && matches!(args[0].as_str(), "--version" | "-V") {
+        println!("devicemesh-send {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
+    send_files(args)
+}
+
 /// `--send`: the "Send with DeviceMesh" window. The agent work runs on its own thread; the
 /// window runs here, on the main thread.
 fn send_files(paths: Vec<String>) -> ExitCode {
