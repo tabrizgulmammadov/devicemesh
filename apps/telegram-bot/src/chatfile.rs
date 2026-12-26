@@ -88,9 +88,9 @@ impl Bot {
         if ready.is_empty() {
             return ts!(
                 l,
-                "No device takes files now. A device needs macOS or Linux, DeviceMesh 1.1.15 or newer, remote desktop on, and someone signed in at the screen.",
-                "İndi heç bir cihaz fayl qəbul etmir. Cihazda macOS və ya Linux, DeviceMesh 1.1.15 və ya daha yeni versiya, yanılı remote desktop və ekranda daxil olmuş istifadəçi lazımdır.",
-                "Сейчас ни одно устройство не принимает файлы. Нужны macOS или Linux, DeviceMesh 1.1.15 или новее, включённый удалённый рабочий стол и вошедший пользователь.",
+                "No device takes files now. A device needs DeviceMesh 1.1.15 or newer (1.1.17 on Windows), remote desktop on, and someone signed in at the screen.",
+                "İndi heç bir cihaz fayl qəbul etmir. Cihazda DeviceMesh 1.1.15 və ya daha yeni versiya (Windows-da 1.1.17), yanılı remote desktop və ekranda daxil olmuş istifadəçi lazımdır.",
+                "Сейчас ни одно устройство не принимает файлы. Нужны DeviceMesh 1.1.15 или новее (на Windows 1.1.17), включённый удалённый рабочий стол и вошедший пользователь.",
             )
             .into();
         }
@@ -223,6 +223,11 @@ mod tests {
 
     /// A bot with one approved Mac; `ready`: it reports 1.1.16 and remote desktop on.
     fn bot_with_mac(ready: bool) -> (Bot, DeviceId) {
+        bot_with("macos", ready)
+    }
+
+    /// A bot with one approved device of `os`; `ready`: it reports 1.1.16 and remote desktop on.
+    fn bot_with(os: &str, ready: bool) -> (Bot, DeviceId) {
         let dir = std::env::temp_dir().join(format!("dm-chatfile-{}", Uuid::new_v4().simple()));
         let paths = Paths::new(dir);
         let out = init(
@@ -254,7 +259,7 @@ mod tests {
             device_id: id,
             device_public_key: key_to_text(&key.verifying_key()),
             alias: "Mac".into(),
-            os: "macos".into(),
+            os: os.into(),
             os_version: String::new(),
             agent_version: "1.1.14".into(),
             addresses: Addresses::default(),
@@ -276,7 +281,7 @@ mod tests {
                 .accept_display(id, u64::MAX - 1, info, NOW);
         }
         bot.take_keys();
-        if ready {
+        if ready && os == "macos" {
             assert_eq!(bot.file_gate(id), Ok(()));
         }
         (bot, id)
@@ -345,6 +350,14 @@ mod tests {
             .unwrap()
             .1;
         assert!(reply.contains("No device takes files now"), "{reply}");
+    }
+
+    #[test]
+    fn windows_takes_files_from_agent_1_1_17() {
+        let (mut bot, id) = bot_with("windows", true);
+        assert!(bot.file_gate(id).unwrap_err().contains("1.1.17"));
+        bot.state.registry.accept_hello(id, u64::MAX, "1.1.17");
+        assert_eq!(bot.file_gate(id), Ok(()));
     }
 
     #[test]

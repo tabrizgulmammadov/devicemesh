@@ -346,7 +346,8 @@ mod windows {
     use crate::desktop::{HelperFuture, Helpers};
     use devicemesh_protocol::{DisplaySession, Target};
     use devicemesh_winsession::{
-        Child, Job, client_session_and_pid, pipe_server, sessions, spawn_in_session,
+        Child, Job, UserToken, client_session_and_pid, pipe_server, sessions, spawn_as_user,
+        spawn_in_session, user_pipe_server,
     };
     use std::path::PathBuf;
     use tokio::net::windows::named_pipe::NamedPipeServer;
@@ -401,6 +402,10 @@ mod windows {
     struct WinServer {
         hub: Arc<Hub<WinPeer>>,
         supervisor: Arc<Supervisor>,
+        /// The helper program, which also saves files as the user (`--file-pipe`).
+        exe: PathBuf,
+        /// The processes that save files; they end with the agent.
+        file_job: Arc<Job>,
         _stop: watch::Sender<()>,
     }
 
@@ -425,6 +430,109 @@ mod windows {
 
         fn open(&self, session: u32) -> HelperFuture {
             self.hub.open(session)
+        }
+
+        /// A signed-in user's session takes files: they are written by a helper process that
+        /// runs as that user, not by the LocalSystem helper.
+        fn files(&self, session: u32) -> bool {
+            self.hub.targets().iter().any(|t| {
+                t.session == session && t.kind != SessionKind::SignIn && !t.user.is_empty()
+            })
+        }
+
+        fn receive(&self, session: u32) -> HelperFuture {
+            let (exe, job) = (self.exe.clone(), self.file_job.clone());
+            Box::pin(async move {
+                match file_process(session, &exe, &job).await {
+                    Ok(io) => Some(io),
+                    Err(e) => {
+                        devicemesh_store::log_line!("File helper in session {session}: {e}");
+                        None
+                    }
+                }
+            })
+        }
+    }
+
+    /// Start `devicemesh-desktop.exe --file-pipe NAME` as the session's user and connect to it
+    /// through a pipe that only LocalSystem and that user may open. The process speaks the
+    /// helper's file stream (Consent, File, Ready, data, FileEnd, Saved) and then exits.
+    async fn file_process(
+        session: u32,
+        exe: &std::path::Path,
+        job: &Job,
+    ) -> Result<Box<dyn crate::desktop::HelperIo>, String> {
+        let token = UserToken::of_session(session).map_err(|e| format!("user token: {e}"))?;
+        let sid = token.sid().map_err(|e| format!("user SID: {e}"))?;
+        let id: [u8; 8] = devicemesh_protocol::random_bytes().map_err(|e| e.to_string())?;
+        let hex: String = id.iter().map(|b| format!("{b:02x}")).collect();
+        let name = format!(r"\\.\pipe\devicemesh-file-{hex}");
+        let pipe = user_pipe_server(&name, &sid).map_err(|e| format!("file pipe: {e}"))?;
+        let child = spawn_as_user(&token, exe, &["--file-pipe", &name], Some(job))
+            .map_err(|e| format!("{}: {e}", exe.display()))?;
+        match tokio::time::timeout(FILE_CONNECT, pipe.connect()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => return Err(format!("file pipe: {e}")),
+            Err(_) => {
+                let _ = child.kill();
+                return Err("the file helper did not connect".into());
+            }
+        }
+        // Only the process that was started may hold the other end.
+        let (_, pid) = client_session_and_pid(&pipe).map_err(|e| format!("file pipe: {e}"))?;
+        if pid != child.pid() {
+            let _ = child.kill();
+            return Err(format!(
+                "file pipe: client {pid} is not the helper {}",
+                child.pid()
+            ));
+        }
+        Ok(Box::new(FileIo {
+            pipe,
+            _child: child,
+        }))
+    }
+
+    /// How long the file helper has to start and connect.
+    const FILE_CONNECT: Duration = Duration::from_secs(30);
+
+    /// The pipe to one file helper; the process handle stays open while the stream lives.
+    struct FileIo {
+        pipe: NamedPipeServer,
+        _child: Child,
+    }
+
+    impl tokio::io::AsyncRead for FileIo {
+        fn poll_read(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+            buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::pin::Pin::new(&mut self.pipe).poll_read(cx, buf)
+        }
+    }
+
+    impl tokio::io::AsyncWrite for FileIo {
+        fn poll_write(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+            buf: &[u8],
+        ) -> std::task::Poll<std::io::Result<usize>> {
+            std::pin::Pin::new(&mut self.pipe).poll_write(cx, buf)
+        }
+
+        fn poll_flush(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::pin::Pin::new(&mut self.pipe).poll_flush(cx)
+        }
+
+        fn poll_shutdown(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::pin::Pin::new(&mut self.pipe).poll_shutdown(cx)
         }
     }
 
@@ -457,9 +565,13 @@ mod windows {
         // First instance: fails when another process already holds the name.
         let pipe = pipe_server(PIPE_NAME, true).map_err(|e| e.to_string())?;
         let job = Job::kill_on_close().map_err(|e| format!("job object: {e}"))?;
+        let file_job = Arc::new(Job::kill_on_close().map_err(|e| format!("job object: {e}"))?);
         let supervisor = Arc::new(Supervisor::new(
             Box::new(WtsSessions),
-            Box::new(HelperSpawn { exe, job }),
+            Box::new(HelperSpawn {
+                exe: exe.clone(),
+                job,
+            }),
         ));
         let hub = Hub::new(supervisor.clone());
         let (stop, stopped) = watch::channel(());
@@ -468,6 +580,8 @@ mod windows {
         Ok(WinServer {
             hub,
             supervisor,
+            exe,
+            file_job,
             _stop: stop,
         })
     }
