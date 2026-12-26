@@ -198,16 +198,16 @@ impl Bot {
         self.file_lists.insert(id, (files, now_ms));
         let mut text = t!(
             l,
-            "{device}: files in Downloads, newest first. Tap one to get it here.",
-            "{device}: Downloads qovluğundakı fayllar, ən yenisi əvvəldə. Buraya gəlməsi üçün birinə toxunun.",
-            "{device}: файлы в «Загрузках», новые сверху. Нажмите на файл, чтобы получить его здесь.",
+            "{device}: files in Downloads, newest first. Tap one and it comes to this chat; to send it on, forward that message. In the app, Files on device can also save a file on your phone or copy it to another device.",
+            "{device}: Downloads qovluğundakı fayllar, ən yenisi əvvəldə. Birinə toxunun, fayl bu çata gəlir; başqa yerə göndərmək üçün o mesajı ötürün. Tətbiqdə \"Cihazdakı fayllar\" faylı telefona saxlaya və ya başqa cihaza köçürə də bilər.",
+            "{device}: файлы в «Загрузках», новые сверху. Нажмите на файл, и он придёт в этот чат; чтобы отправить его дальше, перешлите это сообщение. В приложении «Файлы на устройстве» могут также сохранить файл на телефон или скопировать на другое устройство.",
         );
         if big > 0 {
             text.push_str(&t!(
                 l,
-                "\nNot shown: {big} over 50 MB. Telegram takes up to 50 MB from a bot; download them in the app instead (up to 500 MB).",
-                "\nGöstərilmir: 50 MB-dan böyük {big} fayl. Telegram botdan 50 MB-a qədər qəbul edir; onları tətbiqdə \"Endir\" ilə yükləyin (500 MB-a qədər).",
-                "\nНе показано: {big} больше 50 МБ. Telegram принимает от бота до 50 МБ; скачайте их в приложении (до 500 МБ).",
+                "\nNot shown: {big} over 50 MB. Telegram takes up to 50 MB from a bot; in the app, use To phone instead (up to 500 MB).",
+                "\nGöstərilmir: 50 MB-dan böyük {big} fayl. Telegram botdan 50 MB-a qədər qəbul edir; onları tətbiqdə \"Telefona\" ilə yükləyin (500 MB-a qədər).",
+                "\nНе показано: {big} больше 50 МБ. Telegram принимает от бота до 50 МБ; в приложении используйте «На телефон» (до 500 МБ).",
             ));
         }
         (text, Keys::Inline(rows))
@@ -230,9 +230,9 @@ impl Bot {
         if entry.size > crate::bigfile::TELEGRAM_SEND_MAX {
             return Ok(ts!(
                 l,
-                "Telegram takes up to 50 MB from a bot. Download this file in the app instead.",
-                "Telegram botdan 50 MB-a qədər qəbul edir. Bu faylı tətbiqdə \"Endir\" ilə yükləyin.",
-                "Telegram принимает от бота до 50 МБ. Скачайте этот файл в приложении.",
+                "Telegram takes up to 50 MB from a bot. In the app, use To phone for this file instead.",
+                "Telegram botdan 50 MB-a qədər qəbul edir. Bu faylı tətbiqdə \"Telefona\" ilə yükləyin.",
+                "Telegram принимает от бота до 50 МБ. Для этого файла используйте «На телефон» в приложении.",
             )
             .into());
         }

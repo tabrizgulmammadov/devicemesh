@@ -119,9 +119,9 @@ impl Bot {
             .ok_or_else(|| {
                 ts!(
                     self.lang(),
-                    "This list is old: open Get a file again.",
-                    "Bu siyahı köhnədir: \"Fayl götür\"-ü yenidən açın.",
-                    "Этот список устарел: откройте «Получить файл» ещё раз.",
+                    "This list is old: open Files on device again.",
+                    "Bu siyahı köhnədir: \"Cihazdakı fayllar\"-ı yenidən açın.",
+                    "Этот список устарел: откройте «Файлы на устройстве» ещё раз.",
                 )
                 .into()
             })
