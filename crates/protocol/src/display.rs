@@ -1,6 +1,6 @@
 //! What a device has for a screen, as its agent sees it. The agent puts it in every `Hello`
-//! (docs/ARCHITECTURE.md, "Display information"). It is a report for the owner, not a check: no
-//! decision of the bot or the agent depends on it.
+//! (docs/ARCHITECTURE.md, "Display information"). It is a report for the owner, not a check: the
+//! bot uses it only to show or hide buttons (such as "Send file"); the agent decides.
 
 use crate::Monitor;
 use serde::{Deserialize, Serialize};

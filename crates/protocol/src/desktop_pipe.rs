@@ -57,6 +57,15 @@ pub enum FromHelper {
     /// On the control connection after `Hello`: what this helper can do beyond tiles. `video`:
     /// it encodes H.264 when the viewer asks (ADR 0034). An older helper never sends it.
     Features { video: bool },
+    /// On the control connection: this helper saves files ([`ToHelper::Receive`]). An older
+    /// agent skips it; a helper in a sign-in session never sends it.
+    Files,
+    /// On a file stream, after [`ToHelper::File`]: the helper can write the file; send the bytes.
+    Ready,
+    /// On a file stream, after [`ToHelper::FileEnd`] `ok`: the file's name in the folder.
+    Saved { name: String },
+    /// On a file stream: the helper did not save the file, and why. It may come at any time.
+    NotSaved { reason: String },
 }
 
 /// Agent to helper.
@@ -75,16 +84,66 @@ pub enum ToHelper {
     },
     /// On a stream connection: show another monitor.
     Monitor { id: u32 },
+    /// On the control connection: open a file stream with this nonce. Sent only to a helper
+    /// that sent [`FromHelper::Files`]: an older helper ends the control connection on it.
+    Receive { nonce: u64 },
+    /// On a file stream, after [`ToHelper::Consent`]: the file that comes. Data bodies
+    /// ([`encode_file_data`]) follow once the helper sent [`FromHelper::Ready`].
+    File { name: crate::FileName, size: u64 },
+    /// Last body on a file stream: `ok` keeps the file, otherwise the helper deletes it.
+    FileEnd { ok: bool },
 }
 
 const T_HELPER_HELLO: u8 = 0x30;
 const T_MONITORS: u8 = 0x31;
 const T_STREAM: u8 = 0x32;
 const T_FEATURES: u8 = 0x33;
+const T_FILES: u8 = 0x34;
+const T_SAVED: u8 = 0x35;
+const T_NOT_SAVED: u8 = 0x36;
+const T_READY: u8 = 0x37;
 const T_OPEN: u8 = 0x40;
 const T_START: u8 = 0x41;
 const T_MONITOR: u8 = 0x42;
 const T_CONSENT: u8 = 0x43;
+const T_RECEIVE: u8 = 0x44;
+const T_FILE: u8 = 0x45;
+const T_FILE_DATA: u8 = 0x46;
+const T_FILE_END: u8 = 0x47;
+
+/// Bytes of a file in one data body.
+pub const FILE_CHUNK: usize = 64 * 1024;
+/// A `NotSaved` reason is cut to this before it is sent.
+pub const MAX_REASON: usize = 200;
+
+/// One data body of a file stream: at most [`FILE_CHUNK`] bytes.
+pub fn encode_file_data(bytes: &[u8]) -> Result<Vec<u8>, Error> {
+    if bytes.len() > FILE_CHUNK {
+        return Err(Error::TooLarge);
+    }
+    let mut out = Vec::with_capacity(bytes.len() + 1);
+    out.push(T_FILE_DATA);
+    out.extend(bytes);
+    Ok(out)
+}
+
+/// The bytes of a data body, or an error for any other body.
+pub fn decode_file_data(body: &[u8]) -> Result<&[u8], Error> {
+    match body.split_first() {
+        Some((&T_FILE_DATA, rest)) if rest.len() <= FILE_CHUNK => Ok(rest),
+        Some((&T_FILE_DATA, _)) => Err(Error::TooLarge),
+        _ => Err(malformed("file data tag")),
+    }
+}
+
+/// `text` cut to [`MAX_REASON`] bytes on a character boundary.
+pub fn short_reason(text: &str) -> String {
+    let mut end = text.len().min(MAX_REASON);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_owned()
+}
 
 impl FromHelper {
     pub fn encode(&self) -> Result<Vec<u8>, Error> {
@@ -112,6 +171,16 @@ impl FromHelper {
                 out.push(T_FEATURES);
                 out.push(u8::from(*video));
             }
+            FromHelper::Files => out.push(T_FILES),
+            FromHelper::Ready => out.push(T_READY),
+            FromHelper::Saved { name } => {
+                out.push(T_SAVED);
+                put_name(&mut out, name)?;
+            }
+            FromHelper::NotSaved { reason } => {
+                out.push(T_NOT_SAVED);
+                put_name(&mut out, &short_reason(reason))?;
+            }
         }
         Ok(out)
     }
@@ -127,6 +196,10 @@ impl FromHelper {
             T_MONITORS => FromHelper::Monitors(r.monitors()?),
             T_STREAM => FromHelper::Stream { nonce: r.u64()? },
             T_FEATURES => FromHelper::Features { video: r.bool()? },
+            T_FILES => FromHelper::Files,
+            T_READY => FromHelper::Ready,
+            T_SAVED => FromHelper::Saved { name: r.name()? },
+            T_NOT_SAVED => FromHelper::NotSaved { reason: r.name()? },
             _ => return Err(malformed("helper message tag")),
         };
         r.finish()?;
@@ -163,6 +236,22 @@ impl ToHelper {
                     Consent::Allow => 1,
                 });
             }
+            ToHelper::Receive { nonce } => {
+                out.push(T_RECEIVE);
+                out.extend(nonce.to_be_bytes());
+            }
+            ToHelper::File { name, size } => {
+                out.push(T_FILE);
+                // A file name is at most MAX_FILE_NAME (128) bytes, under MAX_NAME.
+                let name = name.as_str();
+                out.extend((name.len() as u16).to_be_bytes());
+                out.extend(name.as_bytes());
+                out.extend(size.to_be_bytes());
+            }
+            ToHelper::FileEnd { ok } => {
+                out.push(T_FILE_END);
+                out.push(u8::from(ok));
+            }
         }
         out
     }
@@ -190,9 +279,82 @@ impl ToHelper {
                 1 => Consent::Allow,
                 _ => return Err(malformed("consent setting")),
             }),
+            T_RECEIVE => ToHelper::Receive { nonce: r.u64()? },
+            T_FILE => ToHelper::File {
+                name: crate::FileName::new(&r.name()?)?,
+                size: r.u64()?,
+            },
+            T_FILE_END => ToHelper::FileEnd { ok: r.bool()? },
             _ => return Err(malformed("helper message tag")),
         };
         r.finish()?;
         Ok(msg)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_messages_round_trip() {
+        for m in [
+            FromHelper::Files,
+            FromHelper::Ready,
+            FromHelper::Saved {
+                name: "a (1).txt".into(),
+            },
+            FromHelper::NotSaved {
+                reason: "no space".into(),
+            },
+        ] {
+            assert_eq!(FromHelper::decode(&m.encode().unwrap()).unwrap(), m);
+        }
+        let name = crate::FileName::new("Hesabat.pdf").unwrap();
+        for m in [
+            ToHelper::Receive { nonce: 9 },
+            ToHelper::File { name, size: 12345 },
+            ToHelper::FileEnd { ok: true },
+            ToHelper::FileEnd { ok: false },
+        ] {
+            assert_eq!(ToHelper::decode(&m.encode()).unwrap(), m);
+        }
+        // An older `Features` still decodes the same.
+        let f = FromHelper::Features { video: true };
+        assert_eq!(FromHelper::decode(&f.encode().unwrap()).unwrap(), f);
+    }
+
+    #[test]
+    fn a_file_message_with_a_bad_name_does_not_decode() {
+        let mut body = vec![T_FILE];
+        body.extend(5u16.to_be_bytes());
+        body.extend(b"../ab");
+        body.extend(1u64.to_be_bytes());
+        assert!(ToHelper::decode(&body).is_err());
+    }
+
+    #[test]
+    fn data_bodies_hold_at_most_one_chunk() {
+        let body = encode_file_data(b"abc").unwrap();
+        assert_eq!(decode_file_data(&body).unwrap(), b"abc");
+        assert!(encode_file_data(&vec![0; FILE_CHUNK + 1]).is_err());
+        assert!(encode_file_data(&vec![0; FILE_CHUNK]).is_ok());
+        let mut big = vec![T_FILE_DATA];
+        big.extend(vec![0; FILE_CHUNK + 1]);
+        assert!(decode_file_data(&big).is_err());
+        assert!(decode_file_data(&ToHelper::FileEnd { ok: true }.encode()).is_err());
+        assert!(decode_file_data(&[]).is_err());
+    }
+
+    #[test]
+    fn a_long_reason_is_cut_on_a_character_boundary() {
+        let reason = "я".repeat(300);
+        let body = FromHelper::NotSaved { reason }.encode().unwrap();
+        let FromHelper::NotSaved { reason } = FromHelper::decode(&body).unwrap() else {
+            panic!("not NotSaved");
+        };
+        assert!(reason.len() <= MAX_REASON);
+        assert!(reason.chars().all(|c| c == 'я'));
     }
 }
