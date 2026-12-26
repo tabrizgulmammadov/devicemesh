@@ -15,8 +15,8 @@ use devicemesh_protocol::DeviceId;
 pub const CHAT_FILE_MAX: u64 = 20 * 1024 * 1024;
 /// A question about a file is answered within this, or the file must be sent again.
 pub(crate) const ASK_TTL_MS: u64 = 30 * 60 * 1000;
-/// Questions kept at once; the oldest goes first.
-const KEPT: usize = 5;
+/// Files kept for a pick at once (questions and files the bot sent); the oldest goes first.
+const KEPT: usize = 10;
 
 /// A document from the chat that waits for the owner's pick. In memory: after a restart the
 /// owner sends the file again.
@@ -94,12 +94,7 @@ impl Bot {
             )
             .into();
         }
-        self.chat_files
-            .retain(|f| now_ms.saturating_sub(f.at_ms) < ASK_TTL_MS && f.tag != tag);
-        if self.chat_files.len() >= KEPT {
-            self.chat_files.remove(0);
-        }
-        self.chat_files.push(ChatFile {
+        self.keep_chat_file(ChatFile {
             tag,
             file_id: doc.file_id.clone(),
             name: name.clone(),
@@ -121,6 +116,53 @@ impl Bot {
         )
     }
 
+    /// The bot sent `doc`, a file from device `from`, to the chat as message `tag`: buttons to
+    /// send it on to each other device that takes files now, with no forward. None: it is over
+    /// 20 MB (the bot cannot get it back from Telegram) or no other device takes files.
+    pub fn offer_sent_file(
+        &mut self,
+        tag: i64,
+        from: DeviceId,
+        doc: &crate::telegram::Document,
+        now_ms: u64,
+    ) -> Option<Keys> {
+        let size = doc.file_size.filter(|s| (1..=CHAT_FILE_MAX).contains(s))?;
+        let l = self.lang();
+        let rows: Vec<_> = self
+            .state
+            .registry
+            .devices()
+            .filter(|d| d.auth == AuthState::Authorized && d.device_id != from)
+            .filter(|d| self.file_gate(d.device_id).is_ok())
+            .map(|d| {
+                let name = alias(d);
+                let label = t!(l, "➜ To {name}", "➜ {name} cihazına", "➜ На {name}");
+                vec![(label, Tap::FileOn(tag, d.device_id).data())]
+            })
+            .collect();
+        if rows.is_empty() {
+            return None;
+        }
+        self.keep_chat_file(ChatFile {
+            tag,
+            file_id: doc.file_id.clone(),
+            name: doc.file_name.clone().unwrap_or_else(|| "file".into()),
+            size,
+            at_ms: now_ms,
+        });
+        Some(Keys::Inline(rows))
+    }
+
+    fn keep_chat_file(&mut self, f: ChatFile) {
+        let now_ms = f.at_ms;
+        self.chat_files
+            .retain(|x| now_ms.saturating_sub(x.at_ms) < ASK_TTL_MS && x.tag != f.tag);
+        if self.chat_files.len() >= KEPT {
+            self.chat_files.remove(0);
+        }
+        self.chat_files.push(f);
+    }
+
     /// The owner picked a device for a document. Returns the note for the press.
     pub(crate) fn chat_file_to(
         &mut self,
@@ -129,24 +171,60 @@ impl Bot {
         id: DeviceId,
         now_ms: u64,
     ) -> String {
+        self.pick_chat_file(user, tag, id, now_ms, false)
+    }
+
+    /// The owner sends a file that the bot sent on to device `id`. The file stays, so it can go
+    /// to another device too. Returns the note for the press.
+    pub(crate) fn chat_file_on(
+        &mut self,
+        user: i64,
+        tag: i64,
+        id: DeviceId,
+        now_ms: u64,
+    ) -> String {
+        self.pick_chat_file(user, tag, id, now_ms, true)
+    }
+
+    fn pick_chat_file(
+        &mut self,
+        user: i64,
+        tag: i64,
+        id: DeviceId,
+        now_ms: u64,
+        keep: bool,
+    ) -> String {
         let l = self.lang();
         let pos = self
             .chat_files
             .iter()
             .position(|f| f.tag == tag && now_ms.saturating_sub(f.at_ms) < ASK_TTL_MS);
         let Some(pos) = pos else {
-            return ts!(
-                l,
-                "This question is old: send the file again.",
-                "Bu sual köhnədir: faylı yenidən göndərin.",
-                "Этот вопрос устарел: отправьте файл ещё раз.",
-            )
+            return if keep {
+                ts!(
+                    l,
+                    "This file is older than 30 minutes: get it from the device again.",
+                    "Bu fayl 30 dəqiqədən köhnədir: onu cihazdan yenidən götürün.",
+                    "Этому файлу больше 30 минут: получите его с устройства ещё раз.",
+                )
+            } else {
+                ts!(
+                    l,
+                    "This question is old: send the file again.",
+                    "Bu sual köhnədir: faylı yenidən göndərin.",
+                    "Этот вопрос устарел: отправьте файл ещё раз.",
+                )
+            }
             .into();
         };
         if let Err(why) = self.file_gate(id) {
             return why;
         }
-        let f = self.chat_files.remove(pos);
+        let f = if keep {
+            self.chat_files[pos].clone()
+        } else {
+            self.chat_files.remove(pos)
+        };
         let device = self.name(id);
         let name = f.name.clone();
         self.downloads.push(ChatDownload {
@@ -198,9 +276,9 @@ impl Bot {
         self.file_lists.insert(id, (files, now_ms));
         let mut text = t!(
             l,
-            "{device}: files in Downloads, newest first. Tap one and it comes to this chat; to send it on, forward that message. In the app, Files on device can also save a file on your phone or copy it to another device.",
-            "{device}: Downloads qovluğundakı fayllar, ən yenisi əvvəldə. Birinə toxunun, fayl bu çata gəlir; başqa yerə göndərmək üçün o mesajı ötürün. Tətbiqdə \"Cihazdakı fayllar\" faylı telefona saxlaya və ya başqa cihaza köçürə də bilər.",
-            "{device}: файлы в «Загрузках», новые сверху. Нажмите на файл, и он придёт в этот чат; чтобы отправить его дальше, перешлите это сообщение. В приложении «Файлы на устройстве» могут также сохранить файл на телефон или скопировать на другое устройство.",
+            "{device}: files in Downloads, newest first. Tap one and it comes to this chat, with a button for each of your other devices that sends it on there. In the app, Files on device can also save a file on your phone.",
+            "{device}: Downloads qovluğundakı fayllar, ən yenisi əvvəldə. Birinə toxunun, fayl bu çata gəlir; altındakı düymələr onu digər cihazlarınıza göndərir. Tətbiqdə \"Cihazdakı fayllar\" faylı telefona da saxlaya bilər.",
+            "{device}: файлы в «Загрузках», новые сверху. Нажмите на файл, и он придёт в этот чат; кнопки под ним отправят его на другие ваши устройства. В приложении «Файлы на устройстве» могут также сохранить файл на телефон.",
         );
         if big > 0 {
             text.push_str(&t!(
@@ -534,5 +612,79 @@ pub(crate) mod tests {
         bot.handle(&press(21, &format!("h:0:{id}")), NOW + ASK_TTL_MS + 1)
             .unwrap();
         assert!(bot.take_dials().is_empty());
+    }
+
+    /// A file from one device in the chat gets a button for each other device that takes files;
+    /// a press sends it on, and the file stays for another device.
+    #[test]
+    fn a_device_file_in_the_chat_goes_on_to_another_device() {
+        let (mut bot, mac) = bot_with_mac(true);
+        // Linux takes files at 1.1.16; Windows needs 1.1.17.
+        let lin = add_device(&mut bot, "linux", true, 30);
+        let old = add_device(&mut bot, "windows", true, 40);
+        let doc = |size| crate::telegram::Document {
+            file_id: "FD".into(),
+            file_name: Some("photo.jpg".into()),
+            file_size: Some(size),
+        };
+        // Over 20 MB: the bot cannot get it back from Telegram.
+        assert!(
+            bot.offer_sent_file(900, mac, &doc(CHAT_FILE_MAX + 1), NOW)
+                .is_none()
+        );
+        let Some(Keys::Inline(rows)) = bot.offer_sent_file(900, mac, &doc(4000), NOW) else {
+            panic!("no buttons");
+        };
+        // Not the device it came from, not a device that takes no files.
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0][0].1, format!("j:900:{lin}"));
+        assert!(rows[0][0].0.contains(&bot.name(lin)), "{:?}", rows[0][0].0);
+        assert_eq!(Tap::parse(&rows[0][0].1), Some(Tap::FileOn(900, lin)));
+        assert!(
+            !rows
+                .iter()
+                .flatten()
+                .any(|(_, d)| d.contains(&old.to_string()))
+        );
+
+        // A press: a note, no edit of the file's message, and the download for Linux.
+        bot.handle(&press(50, &format!("j:900:{lin}")), NOW + 5)
+            .unwrap();
+        let taps = bot.take_taps();
+        assert!(
+            taps[0].view.is_none(),
+            "the file keeps its caption and buttons"
+        );
+        assert!(taps[0].notice.as_deref().unwrap().contains("photo.jpg"));
+        let want = ChatDownload {
+            user: OWNER,
+            device: lin,
+            file_id: "FD".into(),
+            name: "photo.jpg".into(),
+            size: 4000,
+        };
+        assert_eq!(bot.take_downloads(), vec![want.clone()]);
+        // The file stays: a second press sends it again.
+        bot.handle(&press(51, &format!("j:900:{lin}")), NOW + 6)
+            .unwrap();
+        bot.take_taps();
+        assert_eq!(bot.take_downloads(), vec![want]);
+        // After 30 minutes it is gone.
+        bot.handle(&press(52, &format!("j:900:{lin}")), NOW + ASK_TTL_MS + 1)
+            .unwrap();
+        let taps = bot.take_taps();
+        assert!(taps[0].notice.as_deref().unwrap().contains("30"));
+        assert!(bot.take_downloads().is_empty());
+    }
+
+    #[test]
+    fn a_device_file_with_no_other_device_gets_no_buttons() {
+        let (mut bot, mac) = bot_with_mac(true);
+        let doc = crate::telegram::Document {
+            file_id: "FD".into(),
+            file_name: Some("a.txt".into()),
+            file_size: Some(10),
+        };
+        assert!(bot.offer_sent_file(901, mac, &doc, NOW).is_none());
     }
 }

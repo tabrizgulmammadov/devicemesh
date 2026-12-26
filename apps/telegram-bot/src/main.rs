@@ -946,13 +946,26 @@ fn hex(b: &[u8]) -> String {
         })
 }
 
+/// A device's file that the bot sent to the chat: (tenant, chat, message, source device, the
+/// document), for the buttons that send it on.
+type SentFiles = tokio::sync::mpsc::UnboundedSender<(
+    usize,
+    i64,
+    i64,
+    devicemesh_protocol::DeviceId,
+    devicemesh_bot::telegram::Document,
+)>;
+
+#[allow(clippy::too_many_arguments)]
 fn dial_finished(
     t: &mut Tenant,
+    i: usize,
     d: &devicemesh_bot::Dial,
     switched: Option<Result<(), dial::DialError>>,
     result: Result<dial::Answer, dial::DialError>,
     sent: Option<Result<(String, Vec<u8>), String>>,
     tg: &Arc<Telegram>,
+    sent_files: &SentFiles,
 ) -> Result<(), BotError> {
     let (paths, bot, outbox, web, controllers) = (
         &t.paths,
@@ -980,18 +993,31 @@ fn dial_finished(
     } else if let Some(Ok((name, bytes))) = sent {
         // The file itself, with the result as its caption, on a task of its own: an upload of up
         // to 50 MB must not hold the loop.
-        let (tg, chat) = (tg.clone(), d.chat_id);
+        let (tg, chat, from, back) = (
+            tg.clone(),
+            d.chat_id,
+            d.target.device_id,
+            sent_files.clone(),
+        );
         tokio::spawn(async move {
-            if let Err(e) = tg.send_document(chat, &name, bytes, &text).await {
-                devicemesh_store::log_line!("file not sent to the chat: {e}");
-                let why = devicemesh_bot::t!(
-                    l,
-                    "{name} came from the device, but Telegram did not take it: {e}",
-                    "{name} cihazdan gəldi, amma Telegram onu qəbul etmədi: {e}",
-                    "{name} пришёл с устройства, но Telegram его не принял: {e}",
-                );
-                if let Err(e) = tg.send_message(chat, &why, None).await {
-                    devicemesh_store::log_line!("{e}");
+            match tg.send_document(chat, &name, bytes, &text).await {
+                // The main loop adds a button for each other device that takes files.
+                Ok(m) => {
+                    if let Some(doc) = m.document {
+                        let _ = back.send((i, chat, m.message_id, from, doc));
+                    }
+                }
+                Err(e) => {
+                    devicemesh_store::log_line!("file not sent to the chat: {e}");
+                    let why = devicemesh_bot::t!(
+                        l,
+                        "{name} came from the device, but Telegram did not take it: {e}",
+                        "{name} cihazdan gəldi, amma Telegram onu qəbul etmədi: {e}",
+                        "{name} пришёл с устройства, но Telegram его не принял: {e}",
+                    );
+                    if let Err(e) = tg.send_message(chat, &why, None).await {
+                        devicemesh_store::log_line!("{e}");
+                    }
                 }
             }
         });
@@ -1918,6 +1944,8 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
     }
     let (done_tx, mut done_rx) = tokio::sync::mpsc::unbounded_channel();
     let done_tx: Done = done_tx;
+    let (sent_tx, mut sent_rx) = tokio::sync::mpsc::unbounded_channel();
+    let sent_tx: SentFiles = sent_tx;
     let (api_tx, mut api_rx) = tokio::sync::mpsc::channel::<live::Call>(16);
     // QR pairing: the live API keeps the joins; the main loop claims and pairs them.
     let joins = JoinStore::shared(&config.bot_username);
@@ -2114,10 +2142,24 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
                 flush(&tg, &config, &mut tenants).await?;
                 continue;
             }
+            Some((i, chat, message, from, doc)) = sent_rx.recv() => {
+                if let Some(t) = tenants.get_mut(i).filter(|t| !t.gone)
+                    && let Some(keys) = t.bot.offer_sent_file(message, from, &doc, now_ms())
+                    && let Some(markup) = telegram::markup(&keys, None, t.bot.lang())
+                {
+                    let tg = chat_files.tg.clone();
+                    tokio::spawn(async move {
+                        if let Err(e) = tg.edit_reply_markup(chat, message, &markup).await {
+                            devicemesh_store::log_line!("buttons under the file: {e}");
+                        }
+                    });
+                }
+                continue;
+            }
             Some((i, d, switched, result, fetched)) = done_rx.recv() => {
                 if let Some(t) = tenants.get_mut(i).filter(|t| !t.gone) {
                     let sent = fetched_file(&d, &result, fetched);
-                    dial_finished(t, &d, switched, result, sent, &chat_files.tg)?;
+                    dial_finished(t, i, &d, switched, result, sent, &chat_files.tg, &sent_tx)?;
                     answer_asks(t);
                     // A file grant for a device's own send must go out now, not at the next tick.
                     start_dials(t, i, &done_tx);

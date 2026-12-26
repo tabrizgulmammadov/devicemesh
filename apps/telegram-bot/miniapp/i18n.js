@@ -199,9 +199,9 @@ const S = {
   ],
   fhelpDown: ["Saves the file on this phone. Up to 500 MB.", "Faylı bu telefonda saxlayır. 500 MB-a qədər.", "Сохраняет файл на этом телефоне. До 500 МБ."],
   fhelpToChat: [
-    "Sends the file to this chat as a message, so you can forward it. Up to 50 MB.",
-    "Faylı bu çata mesaj kimi göndərir, sonra onu başqasına ötürə bilərsiniz. 50 MB-a qədər.",
-    "Отправляет файл в этот чат сообщением, чтобы его можно было переслать. До 50 МБ.",
+    "Sends the file to this chat as a message, up to 50 MB. Buttons under it send it on to your other devices (up to 20 MB).",
+    "Faylı bu çata mesaj kimi göndərir, 50 MB-a qədər. Altındakı düymələr onu digər cihazlarınıza göndərir (20 MB-a qədər).",
+    "Отправляет файл в этот чат сообщением, до 50 МБ. Кнопки под ним отправят его на другие ваши устройства (до 20 МБ).",
   ],
   fhelpPeer: [
     "Copies the file straight to another of your devices, into its Downloads folder. The bot only gives permission; the file does not pass through it. Nobody is asked on either device.",
