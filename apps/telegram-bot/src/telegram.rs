@@ -332,6 +332,41 @@ impl Telegram {
         Ok(sent.message_id)
     }
 
+    /// Send a file to the chat (Bot API `sendDocument`), with `caption` under it. Telegram takes up
+    /// to 50 MB from a bot. The body is built by hand: one file part.
+    pub async fn send_document(
+        &self,
+        chat_id: i64,
+        name: &str,
+        bytes: Vec<u8>,
+        caption: &str,
+    ) -> Result<i64, TelegramError> {
+        // From the file's own hash: the file cannot hold a line made of its own hash.
+        let boundary = {
+            use sha2::Digest;
+            let h = sha2::Sha256::digest(&bytes);
+            h.iter()
+                .take(16)
+                .fold(String::from("devicemesh"), |mut s, x| {
+                    use std::fmt::Write;
+                    let _ = write!(s, "{x:02x}");
+                    s
+                })
+        };
+        let body = multipart(&boundary, chat_id, name, &bytes, caption);
+        let req = self
+            .post("sendDocument")
+            .header(
+                "content-type",
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            // About 50 MB on a slow uplink.
+            .timeout(Duration::from_secs(600))
+            .body(body);
+        let sent: Message = self.send("sendDocument", req).await?;
+        Ok(sent.message_id)
+    }
+
     /// Replace the text of a message the bot sent. Telegram does not notify the user about an edit.
     /// `markup`: new inline buttons; None removes them.
     pub async fn edit_message_text(
@@ -708,5 +743,58 @@ fn language_code(lang: Lang) -> &'static str {
     match lang {
         Lang::En => "",
         l => l.code(),
+    }
+}
+
+/// A `multipart/form-data` body: `chat_id`, `caption` and one `document` part.
+fn multipart(boundary: &str, chat_id: i64, name: &str, bytes: &[u8], caption: &str) -> Vec<u8> {
+    // A header value: no quote, backslash or line break from the file name.
+    let name: String = name
+        .chars()
+        .map(|c| {
+            if matches!(c, '"' | '\\' | '\r' | '\n') || c.is_control() {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let mut b = Vec::with_capacity(bytes.len() + 512);
+    for (field, value) in [
+        ("chat_id", chat_id.to_string()),
+        ("caption", caption.to_owned()),
+    ] {
+        b.extend_from_slice(
+            format!(
+                "--{boundary}\r\ncontent-disposition: form-data; name=\"{field}\"\r\n\r\n{value}\r\n"
+            )
+            .as_bytes(),
+        );
+    }
+    b.extend_from_slice(
+        format!(
+            "--{boundary}\r\ncontent-disposition: form-data; name=\"document\"; filename=\"{name}\"\r\ncontent-type: application/octet-stream\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    b.extend_from_slice(bytes);
+    b.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    b
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod multipart_tests {
+    #[test]
+    fn the_body_has_three_parts_and_a_safe_file_name() {
+        let b = super::multipart("XX", 42, "a\"b\r\n.txt", b"hi", "cap");
+        let s = String::from_utf8(b).unwrap();
+        assert_eq!(
+            s,
+            "--XX\r\ncontent-disposition: form-data; name=\"chat_id\"\r\n\r\n42\r\n\
+             --XX\r\ncontent-disposition: form-data; name=\"caption\"\r\n\r\ncap\r\n\
+             --XX\r\ncontent-disposition: form-data; name=\"document\"; filename=\"a_b__.txt\"\r\n\
+             content-type: application/octet-stream\r\n\r\nhi\r\n--XX--\r\n"
+        );
     }
 }

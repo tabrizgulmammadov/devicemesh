@@ -180,6 +180,19 @@ impl Bot {
                 (Ok(a.result), lines, said)
             }
         };
+        // A listing: its text and a button per file.
+        let text = match (&result, dial.op) {
+            (Ok(r), Op::FileList) => match &r.state {
+                OpState::Completed { output: Some(json) } => {
+                    let files = serde_json::from_str(json).unwrap_or_default();
+                    let (text, keys) = self.file_menu(device, files, now_ms);
+                    self.result_keys.push((dial.command_id, keys));
+                    text
+                }
+                _ => text,
+            },
+            _ => text,
+        };
         // A push that did not arrive goes again at the next contact.
         if matches!(dial.op, Op::SetRelay(_)) && result.is_err() {
             self.relay_pushed.remove(&device);

@@ -9,12 +9,13 @@
 use crate::desktop::{HelperIo, Helpers};
 use devicemesh_framing::{Limit, read_body, write_body};
 use devicemesh_protocol::{
-    Consent, FILE_CHUNK, FileOffer, FromHelper, SessionKind, Target, ToHelper, encode_file_data,
+    Consent, FILE_CHUNK, FileEntry, FileName, FileOffer, FromHelper, MAX_GET_BYTES, SessionKind,
+    Target, ToHelper, decode_file_data, encode_file_data,
 };
 use sha2::{Digest, Sha256};
 use std::future::Future;
 use std::time::Duration;
-use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 /// Steps from the helper's stream to its last answer, at most.
 pub const FILE_DEADLINE: Duration = Duration::from_secs(30 * 60);
@@ -48,6 +49,82 @@ pub fn pick(targets: &[Target], files: impl Fn(u32) -> bool) -> Result<u32, Stri
         [only] => Ok(only.session),
         _ => Err("several people are signed in and none is on the screen".into()),
     }
+}
+
+/// The helper's file stream of the signed-in user.
+async fn open(helpers: &dyn Helpers) -> Result<Box<dyn HelperIo>, String> {
+    let session = pick(&helpers.targets(), |s| helpers.files(s))?;
+    helpers
+        .receive(session)
+        .await
+        .ok_or_else(|| "the desktop helper did not open a file stream".to_owned())
+}
+
+/// `file_list`: the newest files in the signed-in user's Downloads folder. With `Ask` the
+/// person at the screen is asked first.
+pub async fn list(helpers: &dyn Helpers, consent: Consent) -> Result<Vec<FileEntry>, String> {
+    let mut io = open(helpers).await?;
+    send(&mut io, &ToHelper::Consent(consent).encode()).await?;
+    send(&mut io, &ToHelper::List.encode()).await?;
+    match answer(&mut io, READY_WAIT).await? {
+        FromHelper::Listing(files) => Ok(files),
+        FromHelper::NotSaved { reason } => Err(reason),
+        other => Err(format!("the desktop helper answered {other:?}")),
+    }
+}
+
+/// `file_get`: copy one file from the signed-in user's Downloads folder into `out`, at most
+/// [`MAX_GET_BYTES`]. Ok: its size and SHA-256.
+pub async fn get<W: AsyncWrite + Unpin>(
+    helpers: &dyn Helpers,
+    consent: Consent,
+    name: FileName,
+    out: &mut W,
+) -> Result<(u64, [u8; 32]), String> {
+    let mut io = open(helpers).await?;
+    tokio::time::timeout(FILE_DEADLINE, copy_out(&mut io, consent, name, out))
+        .await
+        .unwrap_or_else(|_| Err("the file took longer than 30 minutes".into()))
+}
+
+async fn copy_out<W: AsyncWrite + Unpin>(
+    io: &mut Box<dyn HelperIo>,
+    consent: Consent,
+    name: FileName,
+    out: &mut W,
+) -> Result<(u64, [u8; 32]), String> {
+    send(io, &ToHelper::Consent(consent).encode()).await?;
+    send(io, &ToHelper::Get { name }.encode()).await?;
+    let size = match answer(io, READY_WAIT).await? {
+        FromHelper::Sending { size } if size <= MAX_GET_BYTES => size,
+        FromHelper::Sending { .. } => return Err("the file is larger than 50 MB".into()),
+        FromHelper::NotSaved { reason } => return Err(reason),
+        other => return Err(format!("the desktop helper answered {other:?}")),
+    };
+    let mut hash = Sha256::new();
+    let mut total: u64 = 0;
+    while total < size {
+        let body = tokio::time::timeout(END_WAIT, read_body(io, Limit::PIPE))
+            .await
+            .map_err(|_| "the desktop helper stopped sending".to_owned())?
+            .map_err(|e| format!("desktop helper: {e}"))?
+            .ok_or("the desktop helper closed the file stream")?;
+        let Ok(bytes) = decode_file_data(&body) else {
+            return Err(match FromHelper::decode(&body) {
+                Ok(FromHelper::NotSaved { reason }) => reason,
+                other => format!("the desktop helper answered {other:?}"),
+            });
+        };
+        total += bytes.len() as u64;
+        if total > size {
+            return Err("more bytes than the file's size".into());
+        }
+        hash.update(bytes);
+        out.write_all(bytes)
+            .await
+            .map_err(|e| format!("the bot stopped the file: {e}"))?;
+    }
+    Ok((size, hash.finalize().into()))
 }
 
 /// Relay one file to the helper. `bytes` gives the controller's stream; it is asked for only

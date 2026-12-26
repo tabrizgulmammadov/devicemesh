@@ -177,6 +177,22 @@ pub(crate) fn describe(name: &str, r: &OpResult, l: Lang) -> (&'static str, Stri
                 ),
             )
         }
+        OpState::Completed { output: Some(out) }
+            if matches!(r.op, Op::FileGet(_)) && out.starts_with("sent ") =>
+        {
+            let Op::FileGet(file) = r.op else {
+                unreachable!()
+            };
+            (
+                "ok",
+                t!(
+                    l,
+                    "{name}: {file} from the Downloads folder.",
+                    "{name}: Downloads qovluğundan {file}.",
+                    "{name}: {file} из папки «Загрузки».",
+                ),
+            )
+        }
         OpState::Completed { output: Some(out) } => {
             let out = shown_text(out);
             ("ok", format!("{name} {op}:\n{out}"))
@@ -323,6 +339,8 @@ pub(crate) fn op_name(op: Op) -> &'static str {
         Op::SetRelay(_) => "setrelay",
         Op::Unpair => "delete",
         Op::FilePut(_) => "file",
+        Op::FileList => "files",
+        Op::FileGet(_) => "getfile",
     }
 }
 
@@ -344,6 +362,8 @@ pub(crate) fn op_label(op: Op, l: Lang) -> &'static str {
             Op::SetRelay(_) => "relay",
             Op::Unpair => "silinmə",
             Op::FilePut(_) => "fayl",
+            Op::FileList => "fayllar",
+            Op::FileGet(_) => "fayl götür",
         },
         Lang::Ru => match op {
             Op::Status => "состояние",
@@ -359,6 +379,8 @@ pub(crate) fn op_label(op: Op, l: Lang) -> &'static str {
             Op::SetRelay(_) => "relay",
             Op::Unpair => "удаление",
             Op::FilePut(_) => "файл",
+            Op::FileList => "файлы",
+            Op::FileGet(_) => "получить файл",
         },
     }
 }

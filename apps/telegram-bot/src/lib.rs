@@ -377,6 +377,9 @@ pub struct Dial {
 
 /// The first agent that takes `file_put`.
 pub const FIRST_FILE_AGENT: &str = "1.1.15";
+/// The first agent that lists its Downloads folder and sends a file from it (`file_list`,
+/// `file_get`).
+pub const FIRST_GET_AGENT: &str = "1.1.17";
 /// The first agent on Windows that saves a file as the signed-in user (`file_put`).
 pub const FIRST_WINDOWS_FILE_AGENT: &str = "1.1.17";
 
@@ -490,6 +493,10 @@ pub struct Bot {
     chat_files: Vec<chatfile::ChatFile>,
     /// Picked documents for the caller to download ([`Bot::take_downloads`]).
     downloads: Vec<chatfile::ChatDownload>,
+    /// The last Downloads listing of each device, for its buttons. In memory.
+    file_lists: HashMap<DeviceId, (Vec<devicemesh_protocol::FileEntry>, u64)>,
+    /// Buttons for the reply of a finished dial ([`Bot::take_result_keys`]).
+    result_keys: Vec<(CommandId, Keys)>,
     /// The owner picked another language: the caller sets the chat's command list again.
     pub lang_changed: bool,
     /// Menu messages to redraw after a dial (the device page's Refresh).
@@ -591,6 +598,8 @@ impl Bot {
             taps: Vec::new(),
             chat_files: Vec::new(),
             downloads: Vec::new(),
+            file_lists: HashMap::new(),
+            result_keys: Vec::new(),
             lang_changed: false,
             redraws: Vec::new(),
             relay: None,

@@ -95,7 +95,7 @@ const stateText = (s) => (STATE[s] ? t(STATE[s]) : String(s));
 // A device not heard from for this long shows its "seen" time in amber.
 const STALE_MS = 24 * 60 * 60000;
 const OS = { windows: ["Windows", "i-windows"], linux: ["Linux", "i-linux"], macos: ["macOS", "i-apple"] };
-const OP_NAME = { status: "opStatus", uptime: "opUptime", netdiag: "opNetdiag", publicip: "opPublicip", restart: "opRestart", shutdown: "opShutdown", rotatekey: "opRotatekey", update: "opUpdate", desktop: "opDesktop", "desktop stop": "opDesktopStop", file: "opFile" };
+const OP_NAME = { status: "opStatus", uptime: "opUptime", netdiag: "opNetdiag", publicip: "opPublicip", restart: "opRestart", shutdown: "opShutdown", rotatekey: "opRotatekey", update: "opUpdate", desktop: "opDesktop", "desktop stop": "opDesktopStop", file: "opFile", files: "opFiles", getfile: "opGetFile" };
 const RESULT = { ok: "resultOk", failed: "resultFailed", rejected: "resultRejected", unreachable: "resultUnreachable", uncertain: "resultUncertain", executing: "resultExecuting" };
 const opText = (op) => (OP_NAME[op] ? t(OP_NAME[op]) : String(op));
 const resultText = (r) => (RESULT[r] ? t(RESULT[r]) : String(r));
@@ -342,6 +342,10 @@ function openSheet(d) {
   // The bot sends `fs` when the device can take a file; the upload needs the live endpoint.
   if (live && d.s === "authorized" && d.fs === 1) {
     ops.append(button(t("sendFile"), "op", "i-upload", () => pickFile(d)));
+  }
+  // `fg`: the device lists its Downloads folder; the list and the files come in the chat.
+  if (live && d.s === "authorized" && d.fg === 1) {
+    ops.append(button(t("getFile"), "op", "i-download", () => act("filelist", d)));
   }
   $("sheet-ops-head").hidden = d.s !== "authorized";
   // An update is not a check: the title names it when the button is there.
@@ -878,6 +882,9 @@ async function sendLive(op, dev, ver, extra) {
       toast(t("listUpdated"), "ok");
     } else if (op === "updatebot" && !j.text) {
       toast(t("botUpdating"), "ok");
+    } else if (op === "filelist" && !j.text) {
+      toast(t("filesInChat"), "ok");
+      watchResult(dev, before);
     } else if (DIALS.has(op) && !j.text) {
       const d = snap && snap.d.find((x) => String(x.id) === dev);
       toast(t("sentTo", { name: d ? d.a : t("theDevice") }));

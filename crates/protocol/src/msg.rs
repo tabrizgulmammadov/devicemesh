@@ -155,6 +155,12 @@ pub enum Op {
     /// follow on a QUIC stream of the same connection. An older agent fails to parse it and
     /// closes the connection.
     FilePut(crate::FileOffer),
+    /// List the files in the Downloads folder of the user at the screen ([`crate::FileEntry`] as
+    /// JSON in the output). An older agent fails to parse it and closes the connection.
+    FileList,
+    /// Send this file from that Downloads folder: the bytes come on a QUIC stream from the agent,
+    /// and the output is `sent <size> <sha256 hex>`. An older agent fails to parse it.
+    FileGet(crate::FileName),
 }
 
 impl Op {

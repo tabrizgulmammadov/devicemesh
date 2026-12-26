@@ -5,10 +5,17 @@
 //! takes the data bodies and, on `FileEnd { ok: true }`, gives the file its name without
 //! replacing any other file (`name (1).ext`, …) and answers `Saved`. Anything else deletes the
 //! hidden file.
+//!
+//! The same stream also lists the folder (`List` → `Listing`) and sends one of its files back
+//! (`Get` → `Sending` and data bodies), for `file_list` and `file_get`. With `Ask` the person
+//! is asked first; with `Allow` a note tells them that the owner took a copy.
 
 use crate::consent::{ASK_WAIT, Answer, Ui};
 use devicemesh_framing::{Bodies, Limit, write_body};
-use devicemesh_protocol::{Consent, FileName, FromHelper, ToHelper, decode_file_data};
+use devicemesh_protocol::{
+    Consent, FILE_CHUNK, FileEntry, FileName, FromHelper, MAX_GET_BYTES, MAX_LISTING, ToHelper,
+    decode_file_data, encode_file_data,
+};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -186,12 +193,16 @@ impl Drop for Part {
 
 /// The question for the person at the screen.
 pub fn question(name: &FileName, size: u64) -> String {
-    let shown = if size >= 1024 * 1024 {
+    let shown = size_text(size);
+    format!("The owner wants to send you a file: {name} ({shown}).")
+}
+
+fn size_text(size: u64) -> String {
+    if size >= 1024 * 1024 {
         format!("{:.1} MiB", size as f64 / (1024.0 * 1024.0))
     } else {
         format!("{} KiB", size.div_ceil(1024))
-    };
-    format!("The owner wants to send you a file: {name} ({shown}).")
+    }
 }
 
 /// The note after a file arrived without a question.
@@ -239,17 +250,12 @@ async fn serve<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
     };
     let (name, size) = match ToHelper::decode(&next(bodies).await?) {
         Ok(ToHelper::File { name, size }) => (name, size),
+        Ok(ToHelper::List) => return list(w, dir, ui, consent).await,
+        Ok(ToHelper::Get { name }) => return get(w, dir, ui, consent, name).await,
         other => return Err(format!("expected a file, got {other:?}")),
     };
     if consent == Consent::Ask {
-        let asked = tokio::time::timeout(ASK_WAIT, ui.dialog.ask_text(question(&name, size))).await;
-        match asked {
-            Ok(Ok(Answer::Allow)) => {}
-            Ok(Ok(Answer::Deny)) | Err(_) => {
-                return Err("the person at the device said no".into());
-            }
-            Ok(Err(e)) => return Err(format!("the question could not be shown: {e}")),
-        }
+        ask(ui, question(&name, size)).await?;
     }
     let dir = dir.ok_or("this user has no home folder")?;
     // A fresh account may have no Downloads folder yet: make it, but never its parents.
@@ -296,6 +302,147 @@ async fn serve<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
             other => Err(format!("unexpected {other:?} on the file stream")),
         };
     }
+}
+
+/// Ask the person at the screen; Ok only for Allow.
+async fn ask(ui: &Ui, text: String) -> Result<(), String> {
+    match tokio::time::timeout(ASK_WAIT, ui.dialog.ask_text(text)).await {
+        Ok(Ok(Answer::Allow)) => Ok(()),
+        Ok(Ok(Answer::Deny)) | Err(_) => Err("the person at the device said no".into()),
+        Ok(Err(e)) => Err(format!("the question could not be shown: {e}")),
+    }
+}
+
+async fn reply<W: AsyncWrite + Unpin>(w: &mut W, msg: &FromHelper) -> Result<(), String> {
+    let body = msg.encode().map_err(|e| e.to_string())?;
+    write_body(w, &body, Limit::PIPE)
+        .await
+        .map_err(|e| format!("file stream: {e}"))
+}
+
+/// The newest plain files of `dir` whose names a `Get` can carry: no links, folders or hidden
+/// transfer files.
+pub fn listing(dir: &Path) -> std::io::Result<Vec<FileEntry>> {
+    let mut files = Vec::new();
+    for e in std::fs::read_dir(dir)?.flatten() {
+        let Ok(meta) = std::fs::symlink_metadata(e.path()) else {
+            continue;
+        };
+        let name = e.file_name().to_string_lossy().into_owned();
+        if !meta.is_file() || name.starts_with(PART_PREFIX) || FileName::new(&name).is_err() {
+            continue;
+        }
+        let modified = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_secs());
+        files.push(FileEntry {
+            name,
+            size: meta.len(),
+            modified,
+        });
+    }
+    files.sort_by(|a, b| {
+        b.modified
+            .cmp(&a.modified)
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    files.truncate(MAX_LISTING);
+    Ok(files)
+}
+
+async fn list<W: AsyncWrite + Unpin>(
+    w: &mut W,
+    dir: Option<PathBuf>,
+    ui: &Ui,
+    consent: Consent,
+) -> Result<String, String> {
+    if consent == Consent::Ask {
+        ask(
+            ui,
+            "The owner wants to see the names of the files in your Downloads folder.".into(),
+        )
+        .await?;
+    }
+    let dir = dir.ok_or("this user has no home folder")?;
+    let files = if dir.exists() {
+        listing(&dir).map_err(|e| format!("{}: {e}", dir.display()))?
+    } else {
+        Vec::new()
+    };
+    let n = files.len();
+    reply(w, &FromHelper::Listing(files)).await?;
+    Ok(format!("listed {n} files"))
+}
+
+/// Open `name` in `dir` for reading: a plain file, never through a link.
+fn open_plain(dir: &Path, name: FileName) -> Result<(std::fs::File, u64), String> {
+    let path = dir.join(name.as_str());
+    let shown = name.as_str();
+    let meta =
+        std::fs::symlink_metadata(&path).map_err(|_| format!("{shown} is not in Downloads"))?;
+    if !meta.is_file() {
+        return Err(format!("{shown} is not a plain file"));
+    }
+    // The helper runs as the user: a link would reach only what the user may read anyway.
+    let file = std::fs::File::open(&path).map_err(|e| format!("{shown}: {e}"))?;
+    // The file opened is the one checked: still plain, and its size now.
+    let meta = file.metadata().map_err(|e| format!("{shown}: {e}"))?;
+    if !meta.is_file() {
+        return Err(format!("{shown} is not a plain file"));
+    }
+    Ok((file, meta.len()))
+}
+
+async fn get<W: AsyncWrite + Unpin>(
+    w: &mut W,
+    dir: Option<PathBuf>,
+    ui: &Ui,
+    consent: Consent,
+    name: FileName,
+) -> Result<String, String> {
+    let dir = dir.ok_or("this user has no home folder")?;
+    let (mut file, size) = open_plain(&dir, name)?;
+    let shown = name.as_str();
+    if size > MAX_GET_BYTES {
+        return Err(format!(
+            "{shown} is {} MB; Telegram takes files up to 50 MB from the bot",
+            size.div_ceil(1024 * 1024)
+        ));
+    }
+    if consent == Consent::Ask {
+        ask(
+            ui,
+            format!(
+                "The owner wants a copy of {shown} ({}) from your Downloads folder.",
+                size_text(size)
+            ),
+        )
+        .await?;
+    }
+    reply(w, &FromHelper::Sending { size }).await?;
+    let mut sent: u64 = 0;
+    let mut buf = vec![0u8; FILE_CHUNK];
+    while sent < size {
+        let want = usize::try_from((size - sent).min(FILE_CHUNK as u64)).unwrap_or(FILE_CHUNK);
+        let n = std::io::Read::read(&mut file, &mut buf[..want])
+            .map_err(|e| format!("{shown}: {e}"))?;
+        if n == 0 {
+            return Err(format!("{shown} became shorter while it was sent"));
+        }
+        let body = encode_file_data(&buf[..n]).map_err(|e| e.to_string())?;
+        write_body(w, &body, Limit::PIPE)
+            .await
+            .map_err(|e| format!("file stream: {e}"))?;
+        sent += n as u64;
+    }
+    if consent == Consent::Allow {
+        ui.dialog.notify(format!(
+            "The owner took a copy of {shown} from your Downloads folder."
+        ));
+    }
+    Ok(format!("sent {shown}"))
 }
 
 #[cfg(test)]
@@ -582,5 +729,125 @@ mod tests {
         clean(&d);
         // Both are new: nothing goes.
         assert_eq!(names(&d).len(), 2);
+    }
+
+    /// The agent's side of a list or get: send `Consent` and `msg`, read every body until the
+    /// helper closes the stream. Data bodies are joined into the returned bytes.
+    async fn ask_helper(
+        consent: Consent,
+        script: Script,
+        d: &Path,
+        msg: ToHelper,
+    ) -> (
+        Result<String, String>,
+        Vec<FromHelper>,
+        Vec<u8>,
+        Vec<String>,
+        Vec<String>,
+    ) {
+        let (ui, dialog, _) = ui(script);
+        let (ours, theirs) = tokio::io::duplex(1 << 20);
+        let agent = tokio::spawn(async move {
+            let (r, mut w) = tokio::io::split(theirs);
+            for m in [ToHelper::Consent(consent), msg] {
+                write_body(&mut w, &m.encode(), Limit::PIPE).await.unwrap();
+            }
+            let mut bodies = Bodies::new(r, Limit::PIPE);
+            let (mut msgs, mut data) = (Vec::new(), Vec::new());
+            while let Ok(Some(body)) = bodies.next().await {
+                match decode_file_data(&body) {
+                    Ok(bytes) => data.extend_from_slice(bytes),
+                    Err(_) => msgs.push(FromHelper::decode(&body).unwrap()),
+                }
+            }
+            (msgs, data)
+        });
+        let r = receive(ours, Some(d.to_path_buf()), &ui).await;
+        let (msgs, data) = agent.await.unwrap();
+        (r, msgs, data, dialog.texts(), dialog.notes())
+    }
+
+    #[tokio::test]
+    async fn the_listing_has_plain_files_only_and_a_get_sends_one() {
+        let d = dir();
+        std::fs::write(d.join("old.txt"), b"old").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        let data: Vec<u8> = (0..150_000u32).map(|i| (i % 7) as u8).collect();
+        std::fs::write(d.join("new.bin"), &data).unwrap();
+        std::fs::write(d.join(".devicemesh-00.part"), b"x").unwrap();
+        std::fs::create_dir(d.join("folder")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(d.join("old.txt"), d.join("link.txt")).unwrap();
+
+        let (r, msgs, _, texts, _) = ask_helper(
+            Consent::Allow,
+            Script::Answer(Answer::Allow),
+            &d,
+            ToHelper::List,
+        )
+        .await;
+        assert_eq!(r, Ok("listed 2 files".into()));
+        assert!(texts.is_empty());
+        let FromHelper::Listing(files) = &msgs[0] else {
+            panic!("{msgs:?}");
+        };
+        let names: Vec<_> = files.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec!["new.bin", "old.txt"],
+            "newest first, no link or part file"
+        );
+        assert_eq!(files[0].size, 150_000);
+
+        let get = ToHelper::Get {
+            name: FileName::new("new.bin").unwrap(),
+        };
+        let (r, msgs, got, _, notes) =
+            ask_helper(Consent::Allow, Script::Answer(Answer::Allow), &d, get).await;
+        assert_eq!(r, Ok("sent new.bin".into()));
+        assert_eq!(msgs, vec![FromHelper::Sending { size: 150_000 }]);
+        assert_eq!(got, data);
+        assert_eq!(notes.len(), 1, "allow mode says that the owner took a copy");
+
+        #[cfg(unix)]
+        {
+            let link = ToHelper::Get {
+                name: FileName::new("link.txt").unwrap(),
+            };
+            let (r, msgs, got, _, _) =
+                ask_helper(Consent::Allow, Script::Answer(Answer::Allow), &d, link).await;
+            assert!(r.unwrap_err().contains("not a plain file"));
+            assert!(matches!(msgs[0], FromHelper::NotSaved { .. }));
+            assert!(got.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn ask_mode_asks_before_a_listing_or_a_copy_and_no_means_nothing() {
+        let d = dir();
+        std::fs::write(d.join("a.txt"), b"secret").unwrap();
+        let (r, msgs, _, texts, _) = ask_helper(
+            Consent::Ask,
+            Script::Answer(Answer::Deny),
+            &d,
+            ToHelper::List,
+        )
+        .await;
+        assert!(r.unwrap_err().contains("said no"));
+        assert!(matches!(msgs[0], FromHelper::NotSaved { .. }));
+        assert_eq!(texts.len(), 1);
+        let get = ToHelper::Get {
+            name: FileName::new("a.txt").unwrap(),
+        };
+        let (r, _, got, texts, notes) =
+            ask_helper(Consent::Ask, Script::Answer(Answer::Deny), &d, get).await;
+        assert!(r.is_err());
+        assert!(got.is_empty(), "no byte before a yes");
+        assert!(texts[0].contains("a.txt"), "{texts:?}");
+        assert!(notes.is_empty());
+        let (r, _, got, _, _) =
+            ask_helper(Consent::Ask, Script::Answer(Answer::Allow), &d, get).await;
+        assert_eq!(r, Ok("sent a.txt".into()));
+        assert_eq!(got, b"secret");
     }
 }

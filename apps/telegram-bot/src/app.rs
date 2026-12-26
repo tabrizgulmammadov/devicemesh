@@ -61,6 +61,8 @@ pub enum AppAction {
     ViewerRevoke(String),
     /// The language of the chat and the page.
     Lang(Lang),
+    /// List the device's Downloads folder in the chat, with a button per file (`file_list`).
+    FileList(DeviceId),
 }
 
 impl AppAction {
@@ -127,6 +129,7 @@ impl AppAction {
             ("viewers", None) => Self::Viewers,
             ("viewerrevoke", None) => Self::ViewerRevoke(fp?),
             ("lang", None) => Self::Lang(Lang::parse(w.lang.as_deref()?)?),
+            ("filelist", Some(id)) => Self::FileList(id),
             _ => return None,
         })
     }
@@ -185,6 +188,13 @@ impl Bot {
                     "Нет устройства с таким Device ID; возможно, оно уже удалено. Чтобы увидеть устройства, {open}.",
                 )
             }),
+            Some(AppAction::FileList(id)) => match self.file_get_gate(id) {
+                Err(why) => why,
+                Ok(()) => {
+                    self.queue_dial(update_id, chat_id, Op::FileList, id, now_ms, false)?;
+                    return Ok(None);
+                }
+            },
             Some(AppAction::Run(op, id)) => {
                 let cmd = format!("/{}", op_name(op));
                 let reply = self.command(update_id, chat_id, op, &cmd, &id.to_string(), now_ms)?;
@@ -335,6 +345,29 @@ impl Bot {
 
     /// Why this device cannot take a file now, or Ok. The agent checks again: this is what the
     /// bot knows from the newest `Hello`.
+    /// Can the bot list this device's Downloads and get a file from it now? The same as
+    /// [`Bot::file_gate`], with agent [`crate::FIRST_GET_AGENT`] on every OS.
+    pub(crate) fn file_get_gate(&self, id: DeviceId) -> Result<(), String> {
+        let l = self.lang();
+        let version = self
+            .state
+            .registry
+            .get(id)
+            .and_then(|d| d.agent_version.as_ref())
+            .map(|f| f.value.as_str())
+            .unwrap_or_default();
+        if !crate::updates::version_at_least(version, crate::FIRST_GET_AGENT) {
+            let first = crate::FIRST_GET_AGENT;
+            return Err(t!(
+                l,
+                "To get files from this device, update it to DeviceMesh {first} or newer.",
+                "Bu cihazdan fayl götürmək üçün onu DeviceMesh {first} və ya daha yeni versiyaya yeniləyin.",
+                "Чтобы получать файлы с этого устройства, обновите его до DeviceMesh {first} или новее.",
+            ));
+        }
+        self.file_gate(id)
+    }
+
     pub(crate) fn file_gate(&self, id: DeviceId) -> Result<(), String> {
         let l = self.lang();
         let d = self.state.registry.get(id).ok_or_else(|| {
@@ -476,6 +509,9 @@ impl Bot {
                 // The page shows "Send file" (live mode only); the agent decides in the end.
                 if self.file_gate(d.device_id).is_ok() {
                     j["fs"] = 1.into();
+                }
+                if self.file_get_gate(d.device_id).is_ok() {
+                    j["fg"] = 1.into();
                 }
                 // A newer release for the page's update button (ADR 0024). Absent otherwise,
                 // so the fragment stays short.

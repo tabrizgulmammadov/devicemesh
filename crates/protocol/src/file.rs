@@ -187,6 +187,21 @@ impl<'de> Deserialize<'de> for Sha256Text {
     }
 }
 
+/// A file that the bot gets from a device (`file_get`): Telegram takes uploads of at most 50 MB
+/// from a bot.
+pub const MAX_GET_BYTES: u64 = 50 * 1024 * 1024;
+/// Files in one Downloads listing (`file_list`), the newest first.
+pub const MAX_LISTING: usize = 40;
+
+/// One file in a Downloads listing: a name that [`FileName::new`] takes, its size and when it
+/// last changed (Unix seconds).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileEntry {
+    pub name: String,
+    pub size: u64,
+    pub modified: u64,
+}
+
 /// What `file_put` sends: the bytes follow on their own stream.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct FileOffer {

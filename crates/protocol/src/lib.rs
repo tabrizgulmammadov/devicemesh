@@ -32,7 +32,10 @@ pub use ed25519_dalek::{SigningKey, VerifyingKey};
 pub use envelope::{
     ARMOR_BEGIN, ARMOR_END, Envelope, FromDevice, Kind, MAX_ENVELOPE_BYTES, SCHEMA_VERSION,
 };
-pub use file::{FileName, FileOffer, MAX_FILE_BYTES, MAX_FILE_NAME, Sha256Text};
+pub use file::{
+    FileEntry, FileName, FileOffer, MAX_FILE_BYTES, MAX_FILE_NAME, MAX_GET_BYTES, MAX_LISTING,
+    Sha256Text,
+};
 pub use ids::{CommandId, DeviceId, EventId, OwnerId, PairingId};
 pub use join::{
     DEFAULT_BOT_URL, JOIN_CLAIMED_MS, JOIN_DONE_KEEP_MS, JOIN_MAX_WRONG, JOIN_SKEW_MS,

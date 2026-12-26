@@ -66,6 +66,12 @@ pub enum FromHelper {
     Saved { name: String },
     /// On a file stream: the helper did not save the file, and why. It may come at any time.
     NotSaved { reason: String },
+    /// On a file stream, after [`ToHelper::List`]: the newest files, at most
+    /// [`crate::MAX_LISTING`].
+    Listing(Vec<crate::FileEntry>),
+    /// On a file stream, after [`ToHelper::Get`]: the file is open; `size` bytes follow in data
+    /// bodies. [`FromHelper::NotSaved`] may still come instead of the rest.
+    Sending { size: u64 },
 }
 
 /// Agent to helper.
@@ -92,6 +98,10 @@ pub enum ToHelper {
     File { name: crate::FileName, size: u64 },
     /// Last body on a file stream: `ok` keeps the file, otherwise the helper deletes it.
     FileEnd { ok: bool },
+    /// On a file stream, after [`ToHelper::Consent`]: list the user's Downloads folder.
+    List,
+    /// On a file stream, after [`ToHelper::Consent`]: send this file from the Downloads folder.
+    Get { name: crate::FileName },
 }
 
 const T_HELPER_HELLO: u8 = 0x30;
@@ -102,6 +112,8 @@ const T_FILES: u8 = 0x34;
 const T_SAVED: u8 = 0x35;
 const T_NOT_SAVED: u8 = 0x36;
 const T_READY: u8 = 0x37;
+const T_LISTING: u8 = 0x38;
+const T_SENDING: u8 = 0x39;
 const T_OPEN: u8 = 0x40;
 const T_START: u8 = 0x41;
 const T_MONITOR: u8 = 0x42;
@@ -110,6 +122,8 @@ const T_RECEIVE: u8 = 0x44;
 const T_FILE: u8 = 0x45;
 const T_FILE_DATA: u8 = 0x46;
 const T_FILE_END: u8 = 0x47;
+const T_LIST: u8 = 0x48;
+const T_GET: u8 = 0x49;
 
 /// Bytes of a file in one data body.
 pub const FILE_CHUNK: usize = 64 * 1024;
@@ -181,6 +195,22 @@ impl FromHelper {
                 out.push(T_NOT_SAVED);
                 put_name(&mut out, &short_reason(reason))?;
             }
+            FromHelper::Listing(files) => {
+                if files.len() > crate::MAX_LISTING {
+                    return Err(Error::TooLarge);
+                }
+                out.push(T_LISTING);
+                out.push(files.len() as u8);
+                for f in files {
+                    put_name(&mut out, &f.name)?;
+                    out.extend(f.size.to_be_bytes());
+                    out.extend(f.modified.to_be_bytes());
+                }
+            }
+            FromHelper::Sending { size } => {
+                out.push(T_SENDING);
+                out.extend(size.to_be_bytes());
+            }
         }
         Ok(out)
     }
@@ -200,6 +230,25 @@ impl FromHelper {
             T_READY => FromHelper::Ready,
             T_SAVED => FromHelper::Saved { name: r.name()? },
             T_NOT_SAVED => FromHelper::NotSaved { reason: r.name()? },
+            T_LISTING => {
+                let n = usize::from(r.u8()?);
+                if n > crate::MAX_LISTING {
+                    return Err(malformed("listing"));
+                }
+                let mut files = Vec::with_capacity(n);
+                for _ in 0..n {
+                    let name = r.name()?;
+                    // Only names that a `Get` can carry back.
+                    crate::FileName::new(&name)?;
+                    files.push(crate::FileEntry {
+                        name,
+                        size: r.u64()?,
+                        modified: r.u64()?,
+                    });
+                }
+                FromHelper::Listing(files)
+            }
+            T_SENDING => FromHelper::Sending { size: r.u64()? },
             _ => return Err(malformed("helper message tag")),
         };
         r.finish()?;
@@ -252,6 +301,13 @@ impl ToHelper {
                 out.push(T_FILE_END);
                 out.push(u8::from(ok));
             }
+            ToHelper::List => out.push(T_LIST),
+            ToHelper::Get { name } => {
+                out.push(T_GET);
+                let name = name.as_str();
+                out.extend((name.len() as u16).to_be_bytes());
+                out.extend(name.as_bytes());
+            }
         }
         out
     }
@@ -285,6 +341,10 @@ impl ToHelper {
                 size: r.u64()?,
             },
             T_FILE_END => ToHelper::FileEnd { ok: r.bool()? },
+            T_LIST => ToHelper::List,
+            T_GET => ToHelper::Get {
+                name: crate::FileName::new(&r.name()?)?,
+            },
             _ => return Err(malformed("helper message tag")),
         };
         r.finish()?;
@@ -320,6 +380,33 @@ mod tests {
         ] {
             assert_eq!(ToHelper::decode(&m.encode()).unwrap(), m);
         }
+        let listing = FromHelper::Listing(vec![crate::FileEntry {
+            name: "IMG_5702.jpeg".into(),
+            size: 2_345_678,
+            modified: 1_798_000_000,
+        }]);
+        assert_eq!(
+            FromHelper::decode(&listing.encode().unwrap()).unwrap(),
+            listing
+        );
+        let sending = FromHelper::Sending { size: 7 };
+        assert_eq!(
+            FromHelper::decode(&sending.encode().unwrap()).unwrap(),
+            sending
+        );
+        let get = ToHelper::Get {
+            name: crate::FileName::new("a.txt").unwrap(),
+        };
+        for m in [ToHelper::List, get] {
+            assert_eq!(ToHelper::decode(&m.encode()).unwrap(), m);
+        }
+        // A listing with a name that a Get could not carry back does not decode.
+        let bad = FromHelper::Listing(vec![crate::FileEntry {
+            name: "a/b".into(),
+            size: 1,
+            modified: 0,
+        }]);
+        assert!(FromHelper::decode(&bad.encode().unwrap()).is_err());
         // An older `Features` still decodes the same.
         let f = FromHelper::Features { video: true };
         assert_eq!(FromHelper::decode(&f.encode().unwrap()).unwrap(), f);
