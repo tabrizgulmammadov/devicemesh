@@ -41,6 +41,8 @@ pub trait ConsentDialog: Send + Sync {
     fn ask(&self, mode: DesktopMode) -> AnswerFuture;
     /// The same dialog with another question: a file from the owner (`file_put`).
     fn ask_text(&self, text: String) -> AnswerFuture;
+    /// A short note that closes by itself, for example that a file arrived. Nothing waits on it.
+    fn notify(&self, _text: String) {}
 }
 
 /// Shows that a session runs, with Stop.
@@ -117,6 +119,8 @@ pub mod testing {
         asked: Mutex<Vec<DesktopMode>>,
         /// The questions of [`ConsentDialog::ask_text`].
         texts: Mutex<Vec<String>>,
+        /// The notes of [`ConsentDialog::notify`].
+        notes: Mutex<Vec<String>>,
         /// Number of open dialogs: a dropped question closes its dialog.
         open: Arc<Mutex<usize>>,
     }
@@ -127,6 +131,7 @@ pub mod testing {
                 script,
                 asked: Mutex::new(Vec::new()),
                 texts: Mutex::new(Vec::new()),
+                notes: Mutex::new(Vec::new()),
                 open: Arc::new(Mutex::new(0)),
             })
         }
@@ -137,6 +142,10 @@ pub mod testing {
 
         pub fn texts(&self) -> Vec<String> {
             self.texts.lock().map(|a| a.clone()).unwrap_or_default()
+        }
+
+        pub fn notes(&self) -> Vec<String> {
+            self.notes.lock().map(|a| a.clone()).unwrap_or_default()
         }
 
         pub fn open(&self) -> usize {
@@ -177,6 +186,12 @@ pub mod testing {
                 a.push(text);
             }
             self.answer()
+        }
+
+        fn notify(&self, text: String) {
+            if let Ok(mut a) = self.notes.lock() {
+                a.push(text);
+            }
         }
     }
 

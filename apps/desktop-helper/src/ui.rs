@@ -44,6 +44,8 @@ enum Job {
         deadline: Instant,
         answer: oneshot::Sender<Result<Answer, String>>,
     },
+    /// A short note with OK that closes by itself at `until`.
+    Notice { text: String, until: Instant },
     Indicate {
         mode: DesktopMode,
         shown: oneshot::Sender<()>,
@@ -80,7 +82,20 @@ impl ConsentDialog for Windows {
     fn ask_text(&self, text: String) -> AnswerFuture {
         self.job(text, "DeviceMesh: a file from the owner")
     }
+
+    fn notify(&self, text: String) {
+        let job = Job::Notice {
+            text,
+            until: Instant::now() + NOTICE_TIME,
+        };
+        if self.tx.send(job).is_err() {
+            log("notice: the window thread is gone");
+        }
+    }
 }
+
+/// A notice closes by itself after this.
+const NOTICE_TIME: Duration = Duration::from_secs(15);
 
 impl Windows {
     fn job(&self, text: String, title: &'static str) -> AnswerFuture {
@@ -146,6 +161,10 @@ impl UiLoop {
                     };
                     open(options([440.0, 170.0], title, true), Box::new(app))
                 }
+                Job::Notice { text, until } => open(
+                    options([440.0, 120.0], "DeviceMesh: a file from the owner", true),
+                    Box::new(Notice { text, until }),
+                ),
                 Job::Indicate {
                     mode,
                     shown,
@@ -365,6 +384,33 @@ impl eframe::App for Dialog {
                 self.answer = None;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
+        }
+    }
+}
+
+struct Notice {
+    text: String,
+    until: Instant,
+}
+
+impl eframe::App for Notice {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        let mut ok = false;
+        egui::CentralPanel::default().show(ui, |ui| {
+            ui.vertical_centered(|ui| {
+                ui.add_space(8.0);
+                ui.label(egui::RichText::new(self.text.as_str()).strong());
+                ui.add_space(12.0);
+                ok = ui
+                    .add_sized([120.0, 32.0], egui::Button::new("OK"))
+                    .clicked();
+            });
+        });
+        if ok || Instant::now() >= self.until {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else {
+            ctx.request_repaint_after(POLL);
         }
     }
 }

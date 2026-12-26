@@ -183,6 +183,11 @@ pub fn question(name: &FileName, size: u64) -> String {
     format!("The owner wants to send you a file: {name} ({shown}).")
 }
 
+/// The note after a file arrived without a question.
+pub fn notice(saved: &str) -> String {
+    format!("The owner sent you a file: {saved}. It is in your Downloads folder.")
+}
+
 /// Serve one file stream, after `FromHelper::Stream`. Errors are what the agent was told.
 pub async fn receive<S: AsyncRead + AsyncWrite + Unpin>(
     io: S,
@@ -265,6 +270,10 @@ async fn serve<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
                 write_body(w, &body, Limit::PIPE)
                     .await
                     .map_err(|e| format!("file stream: {e}"))?;
+                // Without a question first, the person at the screen still learns of the file.
+                if consent == Consent::Allow {
+                    ui.dialog.notify(notice(&saved));
+                }
                 Ok(saved)
             }
             Ok(ToHelper::FileEnd { ok: true }) => Err(format!("got {got} of {size} bytes")),
@@ -357,21 +366,26 @@ mod tests {
         size: u64,
         data: Vec<u8>,
         end: Option<bool>,
-    ) -> (Result<String, String>, Vec<FromHelper>, Vec<String>) {
+    ) -> (
+        Result<String, String>,
+        Vec<FromHelper>,
+        Vec<String>,
+        Vec<String>,
+    ) {
         let (ui, dialog, _) = ui(script);
         let (ours, theirs) = tokio::io::duplex(1 << 20);
         let name = name.to_owned();
         let a = tokio::spawn(async move { agent(theirs, consent, &name, size, data, end).await });
         let r = receive(ours, Some(d.to_path_buf()), &ui).await;
         let got = a.await.unwrap();
-        (r, got, dialog.texts())
+        (r, got, dialog.texts(), dialog.notes())
     }
 
     #[tokio::test]
     async fn saves_the_file_and_numbers_a_taken_name() {
         let d = dir();
         let data: Vec<u8> = (0..5000u32).map(|i| i as u8).collect();
-        let (r, got, texts) = run(
+        let (r, got, texts, notes) = run(
             Consent::Allow,
             Script::Answer(Answer::Allow),
             &d,
@@ -389,6 +403,11 @@ mod tests {
             })
         );
         assert!(texts.is_empty(), "allow asks nothing");
+        assert_eq!(
+            notes,
+            vec![notice("a.txt")],
+            "allow says that the file came"
+        );
         assert_eq!(std::fs::read(d.join("a.txt")).unwrap(), data);
         let (r, ..) = run(
             Consent::Allow,
@@ -412,7 +431,7 @@ mod tests {
     #[tokio::test]
     async fn ask_shows_the_question_and_no_means_no_file() {
         let d = dir();
-        let (r, got, texts) = run(
+        let (r, got, texts, notes) = run(
             Consent::Ask,
             Script::Answer(Answer::Deny),
             &d,
@@ -423,13 +442,14 @@ mod tests {
         )
         .await;
         assert!(r.unwrap_err().contains("said no"));
+        assert!(notes.is_empty());
         assert!(matches!(got[0], FromHelper::NotSaved { .. }));
         assert_eq!(
             texts,
             vec!["The owner wants to send you a file: b.pdf (1 KiB).".to_owned()]
         );
         assert!(names(&d).is_empty());
-        let (r, _, texts) = run(
+        let (r, _, texts, notes2) = run(
             Consent::Ask,
             Script::Answer(Answer::Allow),
             &d,
@@ -441,6 +461,7 @@ mod tests {
         .await;
         assert_eq!(r, Ok("b.pdf".into()));
         assert_eq!(texts.len(), 1);
+        assert!(notes2.is_empty(), "asked already: no second window");
     }
 
     #[tokio::test]
@@ -491,7 +512,7 @@ mod tests {
         let d = dir();
         let blocker = d.join("not-a-folder");
         std::fs::write(&blocker, b"x").unwrap();
-        let (r, got, _) = run(
+        let (r, got, _, _) = run(
             Consent::Allow,
             Script::Answer(Answer::Allow),
             &blocker,
