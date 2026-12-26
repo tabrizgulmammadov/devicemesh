@@ -1202,6 +1202,28 @@ mod tests {
         assert!(check.check("self", 1000).is_err());
     }
 
+    #[test]
+    fn loginctl_finds_the_session_a_user_is_at_for_a_send_window() {
+        let run: Run = Arc::new(|_, args| match args {
+            ["list-sessions", "--no-legend"] => {
+                Ok("5 1000 tabriz - pts/1\n2 1000 tabriz seat0 tty2\n".into())
+            }
+            ["show-session", "5", ..] => {
+                Ok("Name=tabriz\nUser=1000\nRemote=yes\nType=x11\nClass=user\nActive=yes\n".into())
+            }
+            ["show-session", "2", ..] => Ok(
+                "Name=tabriz\nUser=1000\nRemote=no\nType=wayland\nClass=user\nActive=yes\n".into(),
+            ),
+            _ => Err(format!("unexpected {args:?}")),
+        });
+        let check = Loginctl::new(run);
+        // Not the remote one: the one at the screen.
+        assert_eq!(check.active_session_of(1000).as_deref(), Some("2"));
+        assert_eq!(check.active_session_of(4242), None);
+        let broken = Loginctl::new(Arc::new(|_, _| Err("no loginctl".into())));
+        assert_eq!(broken.active_session_of(1000), None);
+    }
+
     const WHO: &str = "tabriz   console  Dec 14 09:12
 tabriz   ttys000  Dec 14 09:13
 bob      ttys001  Dec 14 10:02 \t(192.168.1.5)

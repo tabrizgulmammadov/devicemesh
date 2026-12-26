@@ -516,6 +516,92 @@ mod tests {
         duplex(1 << 16)
     }
 
+    /// Session "c" is at the screen, "r" remote, "s" the sign-in screen, "o" not on the screen;
+    /// peer 9 falls back to "c".
+    struct Kinds;
+
+    impl Gate<Id> for Kinds {
+        fn check(&self, os_session: &str, _peer: &Id) -> Result<Checked, String> {
+            let kind = match os_session {
+                "c" => SessionKind::Console,
+                "r" => SessionKind::Remote,
+                "s" => SessionKind::SignIn,
+                "o" => SessionKind::Other,
+                _ => return Err("no such session".into()),
+            };
+            Ok(Checked {
+                kind,
+                user: "ann".into(),
+                display: DisplayKind::X11,
+            })
+        }
+
+        fn fallback_session(&self, peer: &Id) -> Option<String> {
+            (peer.0 == 9).then(|| "c".to_owned())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_send_window_comes_in_only_from_a_person_at_a_screen() {
+        use devicemesh_protocol::{FromSender, ToSender};
+        let (sink, mut leaders) = crate::send::channel();
+        let hub = Hub::with_send(Arc::new(Kinds), Some(sink));
+        let (_stop, stopped) = watch::channel(());
+        let mut n = 0;
+        for (session, peer, welcome) in [
+            ("c", 1, true),
+            ("r", 2, true),
+            ("s", 3, false),
+            ("o", 4, false),
+            ("x", 5, false),
+            ("", 6, false),
+            // No session named, but the OS says which one this user is at.
+            ("", 9, true),
+        ] {
+            let (mut ours, theirs) = pipe();
+            hub.serve(theirs, Id(peer), stopped.clone());
+            let hello = FromSender::Hello {
+                os_session: session.into(),
+                user: "ann".into(),
+            };
+            write_body(&mut ours, &hello.encode(), Limit::PIPE)
+                .await
+                .unwrap();
+            let body = read_body(&mut ours, Limit::PIPE).await.unwrap().unwrap();
+            let answer = ToSender::decode(&body).unwrap();
+            if welcome {
+                assert_eq!(answer, ToSender::Welcome, "{session:?}");
+                n += 1;
+                let conn = leaders.recv().await.unwrap();
+                assert_eq!(conn.session, if session.is_empty() { "c" } else { session });
+                // The leader's room ends with it, so the next window leads too.
+                drop(conn);
+            } else {
+                assert!(
+                    matches!(answer, ToSender::Refused { .. }),
+                    "{session:?}: {answer:?}"
+                );
+            }
+        }
+        assert_eq!(n, 3);
+        // A hub with no send sink refuses every send window.
+        let hub = Hub::new(Arc::new(Kinds));
+        let (mut ours, theirs) = pipe();
+        hub.serve(theirs, Id(1), stopped);
+        let hello = FromSender::Hello {
+            os_session: "c".into(),
+            user: "ann".into(),
+        };
+        write_body(&mut ours, &hello.encode(), Limit::PIPE)
+            .await
+            .unwrap();
+        let body = read_body(&mut ours, Limit::PIPE).await.unwrap().unwrap();
+        assert!(matches!(
+            ToSender::decode(&body).unwrap(),
+            ToSender::Refused { .. }
+        ));
+    }
+
     #[tokio::test]
     async fn a_stream_from_another_peer_is_refused_and_the_wait_stays() {
         let hub = Hub::new(Arc::new(SameNumber));

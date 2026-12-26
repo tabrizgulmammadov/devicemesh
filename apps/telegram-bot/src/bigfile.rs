@@ -725,6 +725,126 @@ mod flow_tests {
     }
 
     #[test]
+    fn a_device_asks_for_the_list_a_grant_per_file_and_tells_the_outcome() {
+        let (mut bot, a) = bot_with("macos", true);
+        let b = add_device(&mut bot, "linux", true, 20);
+        let key_a = bot.device_key(a).unwrap();
+        let name = FileName::new("photo.jpg").unwrap();
+        // A key the bot does not know gets nothing.
+        let r = bot.agent_ask([7; 32], Ask::Devices, NOW).unwrap();
+        assert!(matches!(r.reply, Some(AskReply::No { .. })), "{r:?}");
+        // B is too old to take a file: not in the list, and a send to it is refused.
+        let r = bot.agent_ask(key_a, Ask::Devices, NOW).unwrap();
+        assert_eq!(r.reply, Some(AskReply::Devices { devices: vec![] }));
+        let send = Ask::Send {
+            to: b,
+            name,
+            size: 10,
+        };
+        let r = bot.agent_ask(key_a, send.clone(), NOW).unwrap();
+        assert!(matches!(r.reply, Some(AskReply::No { .. })), "{r:?}");
+        bot.state
+            .registry
+            .accept_hello(b, u64::MAX - 3000 + 2005, "1.1.18");
+        let r = bot.agent_ask(key_a, Ask::Devices, NOW).unwrap();
+        let Some(AskReply::Devices { devices }) = r.reply else {
+            panic!("{r:?}");
+        };
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].id, b);
+        // Not to itself, and 1 byte to 500 MB.
+        for bad in [
+            Ask::Send {
+                to: a,
+                name,
+                size: 10,
+            },
+            Ask::Send {
+                to: b,
+                name,
+                size: 0,
+            },
+            Ask::Send {
+                to: b,
+                name,
+                size: devicemesh_protocol::MAX_FILE_BYTES + 1,
+            },
+        ] {
+            let r = bot.agent_ask(key_a, bad, NOW).unwrap();
+            assert!(matches!(r.reply, Some(AskReply::No { .. })), "{r:?}");
+        }
+        assert!(bot.take_dials().is_empty());
+        // A good send waits on B's grant, which goes out first.
+        let r = bot.agent_ask(key_a, send.clone(), NOW).unwrap();
+        let wait = r.wait.unwrap();
+        assert!(r.reply.is_none());
+        let dials = bot.take_dials();
+        assert_eq!(dials.len(), 1);
+        assert_eq!(dials[0].command_id, wait);
+        assert_eq!(dials[0].target.device_id, b);
+        let Op::FileGrant(grant) = dials[0].op else {
+            panic!("{:?}", dials[0].op);
+        };
+        // B said yes: the answer is Go with B's key, and no dial to A (A asked itself).
+        assert_eq!(
+            bot.peer_granted(wait, Ok(()), NOW + 1).unwrap(),
+            Some(String::new())
+        );
+        assert!(bot.take_dials().is_empty());
+        let replies = bot.take_agent_replies();
+        assert_eq!(replies.len(), 1);
+        let (id, AskReply::Go { to }, Some(chat)) = &replies[0] else {
+            panic!("{replies:?}");
+        };
+        assert_eq!(*id, wait);
+        assert_eq!(to.to, b);
+        assert_eq!(to.transfer_id, grant.transfer_id);
+        assert_eq!(Some(to.key.0), bot.device_key(b));
+        assert!(chat.contains("photo.jpg"), "{chat}");
+        assert!(bot.take_agent_replies().is_empty());
+        // The outcome goes in the chat once; only A may tell it.
+        let sent = |ok| Ask::Sent {
+            transfer_id: grant.transfer_id,
+            ok,
+            text: "photo.jpg".into(),
+        };
+        let key_b = bot.device_key(b).unwrap();
+        let r = bot.agent_ask(key_b, sent(true), NOW + 2).unwrap();
+        assert!(matches!(r.reply, Some(AskReply::No { .. })), "{r:?}");
+        let r = bot.agent_ask(key_a, sent(true), NOW + 2).unwrap();
+        assert_eq!(r.reply, Some(AskReply::Noted));
+        assert!(r.chat.unwrap().contains("photo.jpg"));
+        let r = bot.agent_ask(key_a, sent(true), NOW + 3).unwrap();
+        assert!(matches!(r.reply, Some(AskReply::No { .. })), "{r:?}");
+        // B said no to another file: the answer is No with the reason.
+        let r = bot.agent_ask(key_a, send, NOW + 4).unwrap();
+        bot.take_dials();
+        bot.peer_granted(r.wait.unwrap(), Err("no helper".into()), NOW + 5)
+            .unwrap();
+        let replies = bot.take_agent_replies();
+        assert!(
+            matches!(&replies[0].1, AskReply::No { reason } if reason.contains("no helper")),
+            "{replies:?}"
+        );
+    }
+
+    #[test]
+    fn a_device_may_ask_only_so_often() {
+        let (mut bot, a) = bot_with("macos", true);
+        let key_a = bot.device_key(a).unwrap();
+        for i in 0..MAX_LIST_ASKS as u64 {
+            let r = bot.agent_ask(key_a, Ask::Devices, NOW + i).unwrap();
+            assert!(matches!(r.reply, Some(AskReply::Devices { .. })), "{r:?}");
+        }
+        let r = bot.agent_ask(key_a, Ask::Devices, NOW + 100).unwrap();
+        assert!(matches!(r.reply, Some(AskReply::No { .. })), "{r:?}");
+        // A minute later it may ask again.
+        let r = bot.agent_ask(key_a, Ask::Devices, NOW + 60_001).unwrap();
+        assert!(matches!(r.reply, Some(AskReply::Devices { .. })), "{r:?}");
+        assert!(bot.device_keys().contains(&key_a));
+    }
+
+    #[test]
     fn the_page_actions_carry_their_entry_and_receiver() {
         use crate::app::AppAction;
         let (a, b) = (DeviceId::new(), DeviceId::new());
