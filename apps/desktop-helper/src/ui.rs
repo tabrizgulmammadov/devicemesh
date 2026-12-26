@@ -144,7 +144,15 @@ impl Indicator for Windows {
 impl UiLoop {
     /// Show dialogs and indicators until every [`Windows`] handle is gone.
     pub fn run(self) {
-        while let Ok(job) = self.rx.recv() {
+        let mut next: Option<Job> = None;
+        loop {
+            let job = match next.take() {
+                Some(job) => job,
+                None => match self.rx.recv() {
+                    Ok(job) => job,
+                    Err(_) => break,
+                },
+            };
             let result = match job {
                 // The stream stopped waiting while the job was queued.
                 Job::Ask { answer, .. } if answer.is_closed() => continue,
@@ -191,8 +199,64 @@ impl UiLoop {
             if let Err(e) = result {
                 log(&format!("window: {e}"));
             }
+            // macOS closes a window only when its event loop runs again. While the thread
+            // waits for the next job, the last window would stay on the screen and hang
+            // (seen with the note after 5 files). So with no job waiting, the loop runs once
+            // more with a 1-pixel window that closes at once.
+            if cfg!(target_os = "macos") {
+                match self.rx.try_recv() {
+                    Ok(job) => next = Some(job),
+                    Err(_) => {
+                        if let Err(e) = open(flush_options(), Box::new(Flush)) {
+                            log(&format!("window: {e}"));
+                        }
+                    }
+                }
+            }
         }
     }
+}
+
+/// A transparent 1-pixel window that closes on its first frame: running it lets macOS finish
+/// closing the window before it.
+struct Flush;
+
+impl eframe::App for Flush {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+}
+
+fn flush_options() -> eframe::NativeOptions {
+    let viewport = egui::ViewportBuilder::default()
+        .with_title("DeviceMesh")
+        .with_inner_size([1.0, 1.0])
+        .with_position([0.0, 0.0])
+        .with_decorations(false)
+        .with_transparent(true)
+        .with_mouse_passthrough(true)
+        .with_taskbar(false)
+        .with_active(false);
+    eframe::NativeOptions {
+        viewport,
+        renderer: renderer(),
+        event_loop_builder: accessory(),
+        ..Default::default()
+    }
+}
+
+/// macOS: run as an accessory app, so the helper puts no icon in the Dock while a window shows
+/// and none stays there after. Used when the event loop is made, at the first window.
+fn accessory() -> Option<eframe::EventLoopBuilderHook> {
+    #[cfg(target_os = "macos")]
+    {
+        use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
+        Some(Box::new(|builder| {
+            builder.with_activation_policy(ActivationPolicy::Accessory);
+        }))
+    }
+    #[cfg(not(target_os = "macos"))]
+    None
 }
 
 /// Run one window until it closes. A missing OS library makes winit panic (for example
@@ -223,6 +287,7 @@ fn options(size: [f32; 2], title: &str, centered: bool) -> eframe::NativeOptions
         viewport,
         centered,
         renderer: renderer(),
+        event_loop_builder: accessory(),
         ..Default::default()
     }
 }
