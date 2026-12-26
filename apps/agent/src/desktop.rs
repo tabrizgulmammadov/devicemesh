@@ -190,6 +190,38 @@ impl Desktop {
         outcome
     }
 
+    /// `file_list` through the signed-in user's helper.
+    pub async fn list_files(&self) -> Result<Vec<devicemesh_protocol::FileEntry>, String> {
+        let helpers = self.file_helpers()?;
+        crate::file::list(helpers.as_ref(), self.consent).await
+    }
+
+    /// `file_get` through the signed-in user's helper, one file at a time with `file_put`.
+    pub async fn get_file<W: tokio::io::AsyncWrite + Unpin>(
+        &self,
+        name: devicemesh_protocol::FileName,
+        out: &mut W,
+    ) -> Result<(u64, [u8; 32]), String> {
+        use std::sync::atomic::Ordering;
+        let helpers = self.file_helpers()?;
+        if self.receiving.swap(true, Ordering::SeqCst) {
+            return Err("another file is on its way".into());
+        }
+        let outcome = crate::file::get(helpers.as_ref(), self.consent, name, out).await;
+        self.receiving.store(false, Ordering::SeqCst);
+        outcome
+    }
+
+    fn file_helpers(&self) -> Result<Arc<dyn Helpers>, String> {
+        match (&self.helpers, self.enabled) {
+            (Some(h), true) => Ok(h.clone()),
+            _ => Err(
+                "remote desktop is off; files go through the desktop helper of the signed-in user"
+                    .into(),
+            ),
+        }
+    }
+
     /// The device's consent setting, sent to the helper with every stream.
     pub fn with_consent(mut self, consent: Consent) -> Self {
         self.consent = consent;

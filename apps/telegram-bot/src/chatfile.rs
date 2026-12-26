@@ -164,6 +164,106 @@ impl Bot {
         )
     }
 
+    /// The text and buttons for a device's Downloads listing (`file_list`), kept for the presses.
+    pub(crate) fn file_menu(
+        &mut self,
+        id: DeviceId,
+        files: Vec<devicemesh_protocol::FileEntry>,
+        now_ms: u64,
+    ) -> (String, Keys) {
+        let l = self.lang();
+        let device = self.name(id);
+        if files.is_empty() {
+            return (
+                t!(
+                    l,
+                    "{device}: the Downloads folder has no files.",
+                    "{device}: Downloads qovluğunda fayl yoxdur.",
+                    "{device}: в папке «Загрузки» нет файлов.",
+                ),
+                Keys::App,
+            );
+        }
+        let rows: Vec<Vec<(String, String)>> = files
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| f.size <= devicemesh_protocol::MAX_GET_BYTES)
+            .filter_map(|(i, f)| {
+                let n = u8::try_from(i).ok()?;
+                let label = format!("{} · {}", f.name, size_text(f.size));
+                Some(vec![(label, Tap::FileFrom(n, id).data())])
+            })
+            .collect();
+        let big = files.len() - rows.len();
+        self.file_lists.insert(id, (files, now_ms));
+        let mut text = t!(
+            l,
+            "{device}: files in Downloads, newest first. Tap one to get it here.",
+            "{device}: Downloads qovluğundakı fayllar, ən yenisi əvvəldə. Buraya gəlməsi üçün birinə toxunun.",
+            "{device}: файлы в «Загрузках», новые сверху. Нажмите на файл, чтобы получить его здесь.",
+        );
+        if big > 0 {
+            text.push_str(&t!(
+                l,
+                "\nNot shown: {big} over 50 MB. Telegram takes up to 50 MB from a bot.",
+                "\nGöstərilmir: 50 MB-dan böyük {big} fayl. Telegram botdan 50 MB-a qədər qəbul edir.",
+                "\nНе показано: {big} больше 50 МБ. Telegram принимает от бота до 50 МБ.",
+            ));
+        }
+        (text, Keys::Inline(rows))
+    }
+
+    /// The owner pressed a file of a listing: get it from the device. Returns the note.
+    pub(crate) fn file_from(
+        &mut self,
+        update_id: i64,
+        chat_id: i64,
+        n: u8,
+        id: DeviceId,
+        now_ms: u64,
+    ) -> Result<String, crate::BotError> {
+        let l = self.lang();
+        let name = self
+            .file_lists
+            .get(&id)
+            .filter(|(_, at)| now_ms.saturating_sub(*at) < ASK_TTL_MS)
+            .and_then(|(files, _)| files.get(usize::from(n)))
+            .and_then(|f| devicemesh_protocol::FileName::new(&f.name).ok());
+        let Some(name) = name else {
+            return Ok(ts!(
+                l,
+                "This list is old: open Get a file again.",
+                "Bu siyahı köhnədir: \"Fayl götür\"-ü yenidən açın.",
+                "Этот список устарел: откройте «Получить файл» ещё раз.",
+            )
+            .into());
+        };
+        if let Err(why) = self.file_get_gate(id) {
+            return Ok(why);
+        }
+        self.queue_dial(
+            update_id,
+            chat_id,
+            devicemesh_protocol::Op::FileGet(name),
+            id,
+            now_ms,
+            false,
+        )?;
+        let device = self.name(id);
+        Ok(t!(
+            l,
+            "Getting {name} from {device}…",
+            "{name} {device} cihazından götürülür…",
+            "{name} загружается с {device}…",
+        ))
+    }
+
+    /// Buttons for the reply of this finished dial, if it has any.
+    pub fn take_result_keys(&mut self, id: devicemesh_protocol::CommandId) -> Option<Keys> {
+        let i = self.result_keys.iter().position(|(c, _)| *c == id)?;
+        Some(self.result_keys.remove(i).1)
+    }
+
     /// Picked files for the main loop to download.
     pub fn take_downloads(&mut self) -> Vec<ChatDownload> {
         std::mem::take(&mut self.downloads)
@@ -369,5 +469,44 @@ mod tests {
         assert_eq!(size_text(1), "1 KB");
         assert_eq!(size_text(1536), "2 KB");
         assert_eq!(size_text(3 * 1024 * 1024 + 512 * 1024), "3.5 MB");
+    }
+
+    #[test]
+    fn a_listing_gives_a_button_per_file_and_a_press_queues_the_copy() {
+        let (mut bot, id) = bot_with_mac(true);
+        // 1.1.16 lists nothing yet.
+        assert!(bot.file_get_gate(id).is_err());
+        bot.state.registry.accept_hello(id, u64::MAX, "1.1.17");
+        assert_eq!(bot.file_get_gate(id), Ok(()));
+        let entry = |name: &str, size| FileEntry {
+            name: name.into(),
+            size,
+            modified: NOW,
+        };
+        let files = vec![
+            entry("a.txt", 10),
+            entry("film.mp4", MAX_GET_BYTES + 1),
+            entry("b.pdf", 2048),
+        ];
+        let (text, keys) = bot.file_menu(id, files, NOW);
+        assert!(text.contains("Not shown: 1 over 50 MB"), "{text}");
+        assert_eq!(
+            keys,
+            Keys::Inline(vec![
+                vec![("a.txt · 1 KB".into(), format!("h:0:{id}"))],
+                vec![("b.pdf · 2 KB".into(), format!("h:2:{id}"))],
+            ])
+        );
+        assert_eq!(Tap::parse(&format!("h:2:{id}")), Some(Tap::FileFrom(2, id)));
+
+        bot.handle(&press(20, &format!("h:2:{id}")), NOW + 5)
+            .unwrap();
+        let dials = bot.take_dials();
+        assert_eq!(dials.len(), 1);
+        assert_eq!(dials[0].op, Op::FileGet(FileName::new("b.pdf").unwrap()));
+        // An old list asks for a new one.
+        bot.handle(&press(21, &format!("h:0:{id}")), NOW + ASK_TTL_MS + 1)
+            .unwrap();
+        assert!(bot.take_dials().is_empty());
     }
 }

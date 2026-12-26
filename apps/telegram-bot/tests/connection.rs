@@ -1375,6 +1375,22 @@ impl devicemesh_agent::desktop::Helpers for MemHelper {
                     ToHelper::FileEnd { ok: true } => FromHelper::Saved {
                         name: "a (1).bin".into(),
                     },
+                    // `file_get`: the bytes this helper got so far, in pieces.
+                    ToHelper::Get { .. } => {
+                        let data = got.lock().unwrap().clone();
+                        let sending = FromHelper::Sending {
+                            size: data.len() as u64,
+                        };
+                        write_body(&mut w, &sending.encode().unwrap(), Limit::PIPE)
+                            .await
+                            .unwrap();
+                        for part in data.chunks(60_000) {
+                            write_body(&mut w, &encode_file_data(part).unwrap(), Limit::PIPE)
+                                .await
+                                .unwrap();
+                        }
+                        continue;
+                    }
                     _ => continue,
                 };
                 write_body(&mut w, &reply.encode().unwrap(), Limit::PIPE)
@@ -1449,4 +1465,26 @@ async fn a_file_reaches_the_helper_of_the_signed_in_user() {
         *got.lock().unwrap() == data,
         "the helper got the same bytes"
     );
+
+    // `file_get` back: the same bytes come on the agent's stream, and the result names them.
+    let (answer, fetched) = dial::run_fetch(
+        &ep,
+        &controller,
+        owner_id,
+        &target,
+        Op::FileGet(FileName::new("a.bin").unwrap()),
+        CommandId::new(),
+        &[],
+        now_ms,
+    )
+    .await;
+    let sha = sha2::Sha256::digest(&data);
+    let hex: String = sha.iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(
+        answer.unwrap().result.state,
+        OpState::Completed {
+            output: Some(format!("sent {} {hex}", data.len()))
+        }
+    );
+    assert!(fetched.unwrap() == data, "the bot got the same bytes");
 }

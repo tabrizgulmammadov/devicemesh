@@ -234,6 +234,36 @@ pub async fn run_file(
     .await
 }
 
+/// [`run`] for `file_get`: the file comes on a stream from the agent while the bot waits for the
+/// result. Returns the answer and the bytes, at most [`devicemesh_protocol::MAX_GET_BYTES`].
+#[allow(clippy::too_many_arguments)]
+pub async fn run_fetch(
+    endpoint: &Endpoint,
+    controller: &SigningKey,
+    owner_id: OwnerId,
+    target: &Target,
+    op: Op,
+    command_id: CommandId,
+    ack: &[CommandId],
+    now_ms: impl Fn() -> u64,
+) -> (Result<Answer, DialError>, Option<Vec<u8>>) {
+    let got = std::sync::Mutex::new(None);
+    let r = run_inner(
+        endpoint,
+        controller,
+        owner_id,
+        target,
+        op,
+        command_id,
+        ack,
+        now_ms,
+        None,
+        Some(&got),
+    )
+    .await;
+    (r, got.into_inner().ok().flatten())
+}
+
 /// Copy `path` into `send`; the agent may stop the stream when it refuses the file.
 async fn send_file(
     mut send: iroh::endpoint::SendStream,
@@ -290,11 +320,33 @@ async fn run_with(
     now_ms: impl Fn() -> u64,
     file: Option<&std::path::Path>,
 ) -> Result<Answer, DialError> {
+    run_inner(
+        endpoint, controller, owner_id, target, op, command_id, ack, now_ms, file, None,
+    )
+    .await
+}
+
+/// `fetch`: for `file_get`, where the bytes from the agent go.
+#[allow(clippy::too_many_arguments)]
+async fn run_inner(
+    endpoint: &Endpoint,
+    controller: &SigningKey,
+    owner_id: OwnerId,
+    target: &Target,
+    op: Op,
+    command_id: CommandId,
+    ack: &[CommandId],
+    now_ms: impl Fn() -> u64,
+    file: Option<&std::path::Path>,
+    fetch: Option<&std::sync::Mutex<Option<Vec<u8>>>>,
+) -> Result<Answer, DialError> {
     let addr = endpoint_addr(target)?;
     let sent = AtomicBool::new(false);
     let limit = match op {
         Op::Update(_) => UPDATE_TIMEOUT,
-        Op::FilePut(_) => FILE_TIMEOUT,
+        Op::FilePut(_) | Op::FileGet(_) => FILE_TIMEOUT,
+        // The person at the screen may be asked first.
+        Op::FileList => Duration::from_secs(90),
         _ => TIMEOUT,
     };
     let outcome = tokio::time::timeout(limit, async {
@@ -341,9 +393,49 @@ async fn run_with(
             .map_err(|e| err("send")(&e))?;
         send.finish().map_err(|e| err("send")(&e))?;
         let read = recv.read_to_end(MAX_ENVELOPE_BYTES);
-        let bytes = match file {
-            None => read.await,
-            Some(path) => {
+        let bytes = match (file, fetch) {
+            (None, Some(slot)) => {
+                let take = async {
+                    let mut uni = conn.accept_uni().await.map_err(|e| e.to_string())?;
+                    let max =
+                        usize::try_from(devicemesh_protocol::MAX_GET_BYTES).unwrap_or(usize::MAX);
+                    uni.read_to_end(max).await.map_err(|e| e.to_string())
+                };
+                tokio::pin!(read, take);
+                let keep = |t: Result<Vec<u8>, String>| match t {
+                    Ok(bytes) => {
+                        if let Ok(mut s) = slot.lock() {
+                            *s = Some(bytes);
+                        }
+                    }
+                    Err(e) => devicemesh_store::log_line!("file from {}: {e}", target.device_id),
+                };
+                // Both at once: the agent writes the result after the last byte, and the result
+                // can come first; a failed copy has its reason there.
+                let mut taking = true;
+                let r = loop {
+                    tokio::select! {
+                        r = &mut read => break r,
+                        t = &mut take, if taking => {
+                            taking = false;
+                            keep(t);
+                        }
+                    }
+                };
+                let sent = matches!(&r, Ok(b) if !b.is_empty());
+                if taking && sent {
+                    match tokio::time::timeout(Duration::from_secs(30), &mut take).await {
+                        Ok(t) => keep(t),
+                        Err(_) => devicemesh_store::log_line!(
+                            "file from {}: the stream stopped",
+                            target.device_id
+                        ),
+                    }
+                }
+                r
+            }
+            (None, None) => read.await,
+            (Some(path), _) => {
                 let uni = conn.open_uni().await.map_err(|e| err("file")(&e))?;
                 let copy = send_file(uni, path.to_path_buf());
                 tokio::pin!(read, copy);

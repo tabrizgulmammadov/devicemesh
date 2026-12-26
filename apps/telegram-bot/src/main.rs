@@ -117,6 +117,7 @@ type Done = tokio::sync::mpsc::UnboundedSender<(
     devicemesh_bot::Dial,
     Option<Result<(), dial::DialError>>,
     Result<dial::Answer, dial::DialError>,
+    Option<Vec<u8>>,
 )>;
 
 /// A dial can take dial::TIMEOUT, so each runs beside the main loop.
@@ -125,8 +126,8 @@ fn start_dials(t: &mut Tenant, i: usize, done: &Done) {
         let (c, tx) = (t.controllers.clone(), done.clone());
         let owner_id = t.bot.owner_id;
         tokio::spawn(async move {
-            let (switched, r) = dial_one(c, owner_id, &d).await;
-            let _ = tx.send((i, d, switched, r));
+            let (switched, r, fetched) = dial_one(c, owner_id, &d).await;
+            let _ = tx.send((i, d, switched, r, fetched));
         });
     }
 }
@@ -572,6 +573,7 @@ async fn dial_one(
 ) -> (
     Option<Result<(), dial::DialError>>,
     Result<dial::Answer, dial::DialError>,
+    Option<Vec<u8>>,
 ) {
     let mut key = d.controller;
     let mut switched = None;
@@ -590,8 +592,23 @@ async fn dial_one(
             Err(dial::DialError::Unreachable(
                 "this device has a controller key that the bot deleted; pair it again".into(),
             )),
+            None,
         );
     };
+    if matches!(d.op, devicemesh_protocol::Op::FileGet(_)) {
+        let (r, got) = dial::run_fetch(
+            ep,
+            sk,
+            owner_id,
+            &d.target,
+            d.op,
+            d.command_id,
+            &d.ack,
+            now_ms,
+        )
+        .await;
+        return (switched, r, got);
+    }
     let r = match &d.file {
         Some(file) => {
             dial::run_file(
@@ -621,7 +638,7 @@ async fn dial_one(
             .await
         }
     };
-    (switched, r)
+    (switched, r, None)
 }
 
 /// Read the newest release now and every few hours, for the update button (ADR 0024).
@@ -769,11 +786,57 @@ async fn self_update_step(
 
 /// One dial ended: journal it, queue its reply and pass a Mini App screen grant on. When the last
 /// device has the new controller key, the change ends and the old key's endpoint closes (ADR 0019).
+/// A `file_get` whose bytes match the agent's "sent <size> <sha>": the name and the bytes.
+/// Err: the reason the file does not go to the chat.
+fn fetched_file(
+    d: &devicemesh_bot::Dial,
+    result: &Result<dial::Answer, dial::DialError>,
+    fetched: Option<Vec<u8>>,
+) -> Option<Result<(String, Vec<u8>), String>> {
+    use devicemesh_protocol::{Op, OpState};
+    use sha2::Digest;
+    let Op::FileGet(name) = d.op else {
+        return None;
+    };
+    let Ok(a) = result else { return None };
+    let OpState::Completed { output: Some(out) } = &a.result.state else {
+        return None;
+    };
+    let mut words = out.split(' ');
+    let (Some("sent"), Some(size), Some(sha), None) =
+        (words.next(), words.next(), words.next(), words.next())
+    else {
+        return None;
+    };
+    Some(match fetched {
+        None => Err("the file did not come from the device".into()),
+        Some(bytes) => {
+            let got = hex(&sha2::Sha256::digest(&bytes));
+            if size.parse::<usize>().ok() != Some(bytes.len()) || got != sha {
+                Err("the file came damaged".into())
+            } else {
+                Ok((name.to_string(), bytes))
+            }
+        }
+    })
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter()
+        .fold(String::with_capacity(b.len() * 2), |mut s, x| {
+            use std::fmt::Write;
+            let _ = write!(s, "{x:02x}");
+            s
+        })
+}
+
 fn dial_finished(
     t: &mut Tenant,
     d: &devicemesh_bot::Dial,
     switched: Option<Result<(), dial::DialError>>,
     result: Result<dial::Answer, dial::DialError>,
+    sent: Option<Result<(String, Vec<u8>), String>>,
+    tg: &Arc<Telegram>,
 ) -> Result<(), BotError> {
     let (paths, bot, outbox, web, controllers) = (
         &t.paths,
@@ -794,12 +857,43 @@ fn dial_finished(
             _ => {}
         }
     }
+    let keys = bot.take_result_keys(d.command_id).unwrap_or(Keys::App);
+    let l = bot.lang();
     // Empty: a version check that found nothing new (ADR 0024).
     if text.is_empty() {
+    } else if let Some(Ok((name, bytes))) = sent {
+        // The file itself, with the result as its caption, on a task of its own: an upload of up
+        // to 50 MB must not hold the loop.
+        let (tg, chat) = (tg.clone(), d.chat_id);
+        tokio::spawn(async move {
+            if let Err(e) = tg.send_document(chat, &name, bytes, &text).await {
+                devicemesh_store::log_line!("file not sent to the chat: {e}");
+                let why = devicemesh_bot::t!(
+                    l,
+                    "{name} came from the device, but Telegram did not take it: {e}",
+                    "{name} cihazdan gəldi, amma Telegram onu qəbul etmədi: {e}",
+                    "{name} пришёл с устройства, но Telegram его не принял: {e}",
+                );
+                if let Err(e) = tg.send_message(chat, &why, None).await {
+                    devicemesh_store::log_line!("{e}");
+                }
+            }
+        });
+    } else if let Some(Err(why)) = sent {
+        let devicemesh_protocol::Op::FileGet(name) = d.op else {
+            unreachable!()
+        };
+        let text = devicemesh_bot::t!(
+            l,
+            "{name} did not come: {why}",
+            "{name} gəlmədi: {why}",
+            "{name} не пришёл: {why}",
+        );
+        outbox.push(d.chat_id, text, keys);
     } else if bot.awaits_result(d.command_id) {
-        outbox.push_op(d.chat_id, text, Keys::App, d.command_id);
+        outbox.push_op(d.chat_id, text, keys, d.command_id);
     } else {
-        outbox.push(d.chat_id, text, Keys::App);
+        outbox.push(d.chat_id, text, keys);
     }
     if let Some(note) = note {
         outbox.push(d.chat_id, note, Keys::App);
@@ -1883,9 +1977,10 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
                 flush(&tg, &config, &mut tenants).await?;
                 continue;
             }
-            Some((i, d, switched, result)) = done_rx.recv() => {
+            Some((i, d, switched, result, fetched)) = done_rx.recv() => {
                 if let Some(t) = tenants.get_mut(i).filter(|t| !t.gone) {
-                    dial_finished(t, &d, switched, result)?;
+                    let sent = fetched_file(&d, &result, fetched);
+                    dial_finished(t, &d, switched, result, sent, &chat_files.tg)?;
                 }
                 flush(&tg, &config, &mut tenants).await?;
                 continue;

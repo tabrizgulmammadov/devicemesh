@@ -947,6 +947,31 @@ impl Agent {
                     Err(reason) => OpState::Failed { reason },
                 }
             }
+            Op::FileList => match self.desktop.list_files().await {
+                Ok(files) => OpState::Completed {
+                    output: Some(serde_json::to_string(&files).unwrap_or_default()),
+                },
+                Err(reason) => OpState::Failed { reason },
+            },
+            Op::FileGet(name) => match conn.open_uni().await {
+                Err(e) => OpState::Failed {
+                    reason: format!("the file's stream: {e}"),
+                },
+                Ok(mut out) => match self.desktop.get_file(name, &mut out).await {
+                    Ok((size, sha)) => {
+                        let _ = out.finish();
+                        let hex: String = sha.iter().map(|b| format!("{b:02x}")).collect();
+                        OpState::Completed {
+                            output: Some(format!("sent {size} {hex}")),
+                        }
+                    }
+                    Err(reason) => {
+                        // The bot drops what it got.
+                        let _ = out.reset(0u32.into());
+                        OpState::Failed { reason }
+                    }
+                },
+            },
             // Answered above; never runs here.
             Op::Restart | Op::Shutdown | Op::RotateKey | Op::Unpair => OpState::Failed {
                 reason: "operation outside its own path".into(),

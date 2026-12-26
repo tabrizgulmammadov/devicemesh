@@ -54,6 +54,8 @@ pub enum Tap {
     Lang(Lang),
     /// A document from the chat (by its message) goes to this device.
     FileTo(i64, DeviceId),
+    /// Get this file (by its place in the device's last listing) from the device's Downloads.
+    FileFrom(u8, DeviceId),
 }
 
 const READS: [(&str, Op, bool); 5] = [
@@ -106,6 +108,7 @@ impl Tap {
             Self::BotUpdate(v) => format!("b:{v}"),
             Self::Lang(l) => format!("l:{}", l.code()),
             Self::FileTo(tag, id) => format!("g:{tag}:{id}"),
+            Self::FileFrom(n, id) => format!("h:{n}:{id}"),
         }
     }
 
@@ -135,6 +138,10 @@ impl Tap {
             ("b", Some(v), None) => Self::BotUpdate(Version::parse(v)?),
             ("l", Some(l), None) => Self::Lang(Lang::parse(l)?),
             ("d", Some(id), None) => Self::Device(device(id)?),
+            ("h", Some(n), Some(id)) => {
+                let n: u8 = n.parse().ok()?;
+                Self::FileFrom(n, device(id)?)
+            }
             ("g", Some(tag), Some(id)) => {
                 let t: i64 = tag.parse().ok()?;
                 (t.to_string() == tag).then_some(())?;
@@ -657,6 +664,10 @@ impl Bot {
         let l = self.lang();
         Ok(match tap {
             Tap::Home => Press::page(self.menu_home(now_ms)),
+            Tap::FileFrom(n, id) => Press {
+                notice: Some(self.file_from(update_id, chat, n, id, now_ms)?),
+                ..Press::default()
+            },
             Tap::FileTo(tag, id) => {
                 // The question becomes the note, without buttons, so it is not pressed twice.
                 let note = self.chat_file_to(chat, tag, id, now_ms);
