@@ -39,6 +39,8 @@ pub trait ConsentDialog: Send + Sync {
     /// Show the dialog for `mode`. The stream drops the future when it stops waiting (after
     /// [`ASK_WAIT`], or when the agent closes the stream); the dialog must close then.
     fn ask(&self, mode: DesktopMode) -> AnswerFuture;
+    /// The same dialog with another question: a file from the owner (`file_put`).
+    fn ask_text(&self, text: String) -> AnswerFuture;
 }
 
 /// Shows that a session runs, with Stop.
@@ -113,6 +115,8 @@ pub mod testing {
     pub struct FakeDialog {
         script: Script,
         asked: Mutex<Vec<DesktopMode>>,
+        /// The questions of [`ConsentDialog::ask_text`].
+        texts: Mutex<Vec<String>>,
         /// Number of open dialogs: a dropped question closes its dialog.
         open: Arc<Mutex<usize>>,
     }
@@ -122,12 +126,17 @@ pub mod testing {
             Arc::new(Self {
                 script,
                 asked: Mutex::new(Vec::new()),
+                texts: Mutex::new(Vec::new()),
                 open: Arc::new(Mutex::new(0)),
             })
         }
 
         pub fn asked(&self) -> Vec<DesktopMode> {
             self.asked.lock().map(|a| a.clone()).unwrap_or_default()
+        }
+
+        pub fn texts(&self) -> Vec<String> {
+            self.texts.lock().map(|a| a.clone()).unwrap_or_default()
         }
 
         pub fn open(&self) -> usize {
@@ -160,6 +169,19 @@ pub mod testing {
             if let Ok(mut a) = self.asked.lock() {
                 a.push(mode);
             }
+            self.answer()
+        }
+
+        fn ask_text(&self, text: String) -> AnswerFuture {
+            if let Ok(mut a) = self.texts.lock() {
+                a.push(text);
+            }
+            self.answer()
+        }
+    }
+
+    impl FakeDialog {
+        fn answer(&self) -> AnswerFuture {
             let script = self.script;
             let dialog = OpenDialog::new(&self.open);
             Box::pin(async move {

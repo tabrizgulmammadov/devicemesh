@@ -201,6 +201,11 @@ pub async fn run(
     program: Program,
 ) -> Replaced {
     let streams = Streams::default();
+    if cfg!(not(windows))
+        && let Some(dir) = crate::file::downloads()
+    {
+        crate::file::clean(&dir);
+    }
     tokio::select! {
         () = serve(&endpoint, &hello, &backend, &ui, &streams) => {}
         () = program.replaced(&streams) => {}
@@ -257,6 +262,11 @@ pub async fn control(
     if backend.encodes_video() {
         send(&mut w, &FromHelper::Features { video: true }).await?;
     }
+    // Files go to the user's Downloads. Not on Windows: there the helper runs as LocalSystem,
+    // not as the user, and has no Downloads of the user's own.
+    if cfg!(not(windows)) {
+        send(&mut w, &FromHelper::Files).await?;
+    }
     let mut sent: Option<Vec<Monitor>> = None;
     let mut poll = tokio::time::interval(MONITOR_POLL);
     poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -286,6 +296,11 @@ pub async fn control(
                         // already sees it.
                         let guard = streams.start();
                         open_stream(endpoint.clone(), nonce, backend.clone(), ui.clone(), guard);
+                    }
+                    Ok(ToHelper::Receive { nonce }) if cfg!(not(windows)) => {
+                        // Counted like a stream: an upgrade waits until the file is saved.
+                        let guard = streams.start();
+                        open_file(endpoint.clone(), nonce, ui.clone(), guard);
                     }
                     Ok(other) => log(&format!("unexpected {other:?} on the control connection")),
                     Err(e) => return Err(format!("control: bad body: {e}")),
@@ -329,6 +344,42 @@ fn open_stream(
         });
     if let Err(e) = spawned {
         log(&format!("stream thread: {e}"));
+    }
+}
+
+/// Receive a file on its own thread, so writing it never holds up the control connection.
+fn open_file(endpoint: Endpoint, nonce: u64, ui: Ui, guard: StreamGuard) {
+    let spawned = std::thread::Builder::new()
+        .name("file".into())
+        .spawn(move || {
+            let _counted = guard;
+            let runtime = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(rt) => rt,
+                Err(e) => return log(&format!("file runtime: {e}")),
+            };
+            let done = runtime.block_on(async {
+                let mut io = endpoint
+                    .connect()
+                    .await
+                    .map_err(|e| format!("connect: {e}"))?;
+                let body = FromHelper::Stream { nonce }
+                    .encode()
+                    .map_err(|e| format!("encode: {e}"))?;
+                write_body(&mut io, &body, Limit::FIRST)
+                    .await
+                    .map_err(|e| format!("file stream: {e}"))?;
+                crate::file::receive(io, crate::file::downloads(), &ui).await
+            });
+            match done {
+                Ok(name) => log(&format!("file saved as {name}")),
+                Err(e) => log(&format!("file not saved: {e}")),
+            }
+        });
+    if let Err(e) = spawned {
+        log(&format!("file thread: {e}"));
     }
 }
 
@@ -534,6 +585,11 @@ mod tests {
                         kind: SessionKind::Console,
                         user: "alice".into(),
                     }
+                );
+                // A helper on Linux and macOS says it saves files, before its monitors.
+                assert_eq!(
+                    FromHelper::decode(&next(&mut bodies).await).unwrap(),
+                    FromHelper::Files
                 );
                 let FromHelper::Monitors(monitors) =
                     FromHelper::decode(&next(&mut bodies).await).unwrap()
