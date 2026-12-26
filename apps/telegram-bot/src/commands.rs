@@ -215,7 +215,7 @@ impl Bot {
         match self.resolve(cmd, arg) {
             Ok(id) => self
                 .queue_dial(update_id, chat_id, op, id, now_ms, cmd == "/connect")
-                .map(|()| None),
+                .map(|_| None),
             Err(text) => Ok(Some(text)),
         }
     }
@@ -374,7 +374,7 @@ impl Bot {
         id: DeviceId,
         now_ms: u64,
         probe: bool,
-    ) -> Result<(), BotError> {
+    ) -> Result<CommandId, BotError> {
         let Some(rec) = self.state.registry.get(id) else {
             return Err(BotError::Usage(format!("device {id} not in the registry")));
         };
@@ -419,7 +419,7 @@ impl Bot {
             menu: None,
             file: None,
         });
-        Ok(())
+        Ok(command_id)
     }
 
     fn device_list(&self) -> String {

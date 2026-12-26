@@ -14,7 +14,7 @@ use devicemesh_protocol::DeviceId;
 /// A bot downloads files of at most 20 MB (Bot API `getFile`).
 pub const CHAT_FILE_MAX: u64 = 20 * 1024 * 1024;
 /// A question about a file is answered within this, or the file must be sent again.
-const ASK_TTL_MS: u64 = 30 * 60 * 1000;
+pub(crate) const ASK_TTL_MS: u64 = 30 * 60 * 1000;
 /// Questions kept at once; the oldest goes first.
 const KEPT: usize = 5;
 
@@ -187,7 +187,7 @@ impl Bot {
         let rows: Vec<Vec<(String, String)>> = files
             .iter()
             .enumerate()
-            .filter(|(_, f)| f.size <= devicemesh_protocol::MAX_GET_BYTES)
+            .filter(|(_, f)| f.size <= crate::bigfile::TELEGRAM_SEND_MAX)
             .filter_map(|(i, f)| {
                 let n = u8::try_from(i).ok()?;
                 let label = format!("{} · {}", f.name, size_text(f.size));
@@ -205,9 +205,9 @@ impl Bot {
         if big > 0 {
             text.push_str(&t!(
                 l,
-                "\nNot shown: {big} over 50 MB. Telegram takes up to 50 MB from a bot.",
-                "\nGöstərilmir: 50 MB-dan böyük {big} fayl. Telegram botdan 50 MB-a qədər qəbul edir.",
-                "\nНе показано: {big} больше 50 МБ. Telegram принимает от бота до 50 МБ.",
+                "\nNot shown: {big} over 50 MB. Telegram takes up to 50 MB from a bot; download them in the app instead (up to 500 MB).",
+                "\nGöstərilmir: 50 MB-dan böyük {big} fayl. Telegram botdan 50 MB-a qədər qəbul edir; onları tətbiqdə \"Endir\" ilə yükləyin (500 MB-a qədər).",
+                "\nНе показано: {big} больше 50 МБ. Telegram принимает от бота до 50 МБ; скачайте их в приложении (до 500 МБ).",
             ));
         }
         (text, Keys::Inline(rows))
@@ -223,21 +223,21 @@ impl Bot {
         now_ms: u64,
     ) -> Result<String, crate::BotError> {
         let l = self.lang();
-        let name = self
-            .file_lists
-            .get(&id)
-            .filter(|(_, at)| now_ms.saturating_sub(*at) < ASK_TTL_MS)
-            .and_then(|(files, _)| files.get(usize::from(n)))
-            .and_then(|f| devicemesh_protocol::FileName::new(&f.name).ok());
-        let Some(name) = name else {
+        let entry = match self.listed(id, n, now_ms) {
+            Ok(e) => e,
+            Err(why) => return Ok(why),
+        };
+        if entry.size > crate::bigfile::TELEGRAM_SEND_MAX {
             return Ok(ts!(
                 l,
-                "This list is old: open Get a file again.",
-                "Bu siyahı köhnədir: \"Fayl götür\"-ü yenidən açın.",
-                "Этот список устарел: откройте «Получить файл» ещё раз.",
+                "Telegram takes up to 50 MB from a bot. Download this file in the app instead.",
+                "Telegram botdan 50 MB-a qədər qəbul edir. Bu faylı tətbiqdə \"Endir\" ilə yükləyin.",
+                "Telegram принимает от бота до 50 МБ. Скачайте этот файл в приложении.",
             )
             .into());
-        };
+        }
+        let name = devicemesh_protocol::FileName::new(&entry.name)
+            .map_err(|e| crate::BotError::Usage(e.to_string()))?;
         if let Err(why) = self.file_get_gate(id) {
             return Ok(why);
         }
@@ -272,13 +272,13 @@ impl Bot {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::telegram::Update;
     use crate::{InitInput, Paths, init};
     use devicemesh_protocol::*;
 
-    const NOW: u64 = 1_800_000_000_000;
+    pub(crate) const NOW: u64 = 1_800_000_000_000;
     const OWNER: i64 = 111;
 
     fn update(id: i64, body: serde_json::Value) -> Update {
@@ -321,13 +321,60 @@ mod tests {
         )
     }
 
+    /// Pair and approve one more device of `os` (updates `first`, `first + 1`); `ready`: it
+    /// reports 1.1.16 and remote desktop on.
+    pub(crate) fn add_device(bot: &mut Bot, os: &str, ready: bool, first: i64) -> DeviceId {
+        let reply = bot.handle(&text(first, "/pair"), NOW).unwrap().unwrap().1;
+        let word = reply
+            .split_whitespace()
+            .find(|w| w.starts_with("dm1-"))
+            .unwrap();
+        let code = PairingCode::decode(word).unwrap();
+        let key = generate_signing_key().unwrap();
+        let id = DeviceId::new();
+        let req = PairRequest {
+            pairing_id: code.pairing_id,
+            owner_id: code.owner_id,
+            device_id: id,
+            device_public_key: key_to_text(&key.verifying_key()),
+            alias: if first == 2 {
+                "Mac".into()
+            } else {
+                format!("PC{first}")
+            },
+            os: os.into(),
+            os_version: String::new(),
+            agent_version: "1.1.14".into(),
+            addresses: Addresses::default(),
+            created_at: NOW,
+            mac: pair_mac(&code, id, &key.verifying_key()),
+        };
+        let env = Envelope::seal(Kind::Pair, &req, &key).unwrap();
+        bot.accept_pair(&env, NOW + 1).unwrap().unwrap();
+        bot.handle(&text(first + 1, &format!("/approve {id}")), NOW)
+            .unwrap();
+        if ready {
+            bot.state
+                .registry
+                .accept_hello(id, u64::MAX - 1000, "1.1.16");
+            let info = DisplayInfo {
+                remote_desktop: true,
+                ..DisplayInfo::default()
+            };
+            bot.state
+                .registry
+                .accept_display(id, u64::MAX - 1, info, NOW);
+        }
+        id
+    }
+
     /// A bot with one approved Mac; `ready`: it reports 1.1.16 and remote desktop on.
     fn bot_with_mac(ready: bool) -> (Bot, DeviceId) {
         bot_with("macos", ready)
     }
 
     /// A bot with one approved device of `os`; `ready`: it reports 1.1.16 and remote desktop on.
-    fn bot_with(os: &str, ready: bool) -> (Bot, DeviceId) {
+    pub(crate) fn bot_with(os: &str, ready: bool) -> (Bot, DeviceId) {
         let dir = std::env::temp_dir().join(format!("dm-chatfile-{}", Uuid::new_v4().simple()));
         let paths = Paths::new(dir);
         let out = init(
@@ -345,41 +392,7 @@ mod tests {
         let mut bot = Bot::open(&paths).unwrap();
         bot.handle(&text(1, &format!("/start {token}")), NOW)
             .unwrap();
-        let reply = bot.handle(&text(2, "/pair"), NOW).unwrap().unwrap().1;
-        let word = reply
-            .split_whitespace()
-            .find(|w| w.starts_with("dm1-"))
-            .unwrap();
-        let code = PairingCode::decode(word).unwrap();
-        let key = generate_signing_key().unwrap();
-        let id = DeviceId::new();
-        let req = PairRequest {
-            pairing_id: code.pairing_id,
-            owner_id: code.owner_id,
-            device_id: id,
-            device_public_key: key_to_text(&key.verifying_key()),
-            alias: "Mac".into(),
-            os: os.into(),
-            os_version: String::new(),
-            agent_version: "1.1.14".into(),
-            addresses: Addresses::default(),
-            created_at: NOW,
-            mac: pair_mac(&code, id, &key.verifying_key()),
-        };
-        let env = Envelope::seal(Kind::Pair, &req, &key).unwrap();
-        bot.accept_pair(&env, NOW + 1).unwrap().unwrap();
-        bot.handle(&text(3, &format!("/approve {id}")), NOW)
-            .unwrap();
-        if ready {
-            bot.state.registry.accept_hello(id, u64::MAX - 1, "1.1.16");
-            let info = DisplayInfo {
-                remote_desktop: true,
-                ..DisplayInfo::default()
-            };
-            bot.state
-                .registry
-                .accept_display(id, u64::MAX - 1, info, NOW);
-        }
+        let id = add_device(&mut bot, os, ready, 2);
         bot.take_keys();
         if ready && os == "macos" {
             assert_eq!(bot.file_gate(id), Ok(()));

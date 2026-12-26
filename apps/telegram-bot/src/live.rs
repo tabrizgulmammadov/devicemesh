@@ -368,7 +368,40 @@ pub struct Call {
     /// A file from `POST /v1/file`: the endpoint checked the account and stored the bytes.
     /// `action` is empty then.
     pub file: Option<FileCall>,
+    /// `GET /v1/dl/<token>`: the phone came for a download that the page asked for. `action` is
+    /// empty then; the bytes go to `sink`.
+    pub download: Option<DownloadCall>,
 }
+
+/// A download that the phone started, for the main loop.
+pub struct DownloadCall {
+    pub ticket: crate::bigfile::DownloadTicket,
+    pub sink: crate::bigfile::Sink,
+}
+
+/// Download addresses that the page asked for, by token, with the account. Each works once.
+#[derive(Clone, Default)]
+pub struct Downloads(
+    Arc<Mutex<std::collections::HashMap<String, (i64, crate::bigfile::DownloadTicket)>>>,
+);
+
+impl Downloads {
+    /// Keep a new address; old ones that expired go.
+    pub fn add(&self, user: i64, ticket: crate::bigfile::DownloadTicket, now_ms: u64) {
+        if let Ok(mut m) = self.0.lock() {
+            m.retain(|_, (_, t)| t.expires_at > now_ms);
+            m.insert(ticket.token.clone(), (user, ticket));
+        }
+    }
+
+    /// Take an address (once).
+    fn take(&self, token: &str) -> Option<(i64, crate::bigfile::DownloadTicket)> {
+        self.0.lock().ok()?.remove(token)
+    }
+}
+
+/// The path prefix of a download (`GET /v1/dl/<token>`).
+pub const DOWNLOAD_PATH: &str = "/v1/dl/";
 
 /// An uploaded file for one device, from the endpoint to the main loop.
 pub struct FileCall {
@@ -514,7 +547,33 @@ impl Body for StreamBody {
     }
 }
 
-type Answer = Response<BoxBody<Bytes, Infallible>>;
+type Answer = Response<BoxBody<Bytes, std::io::Error>>;
+
+/// A download as a response body: the pieces as they come from the device. An `Err` ends the
+/// response with an error, so the phone does not keep a broken file.
+struct DownloadBody(mpsc::Receiver<crate::bigfile::Chunk>);
+
+impl Body for DownloadBody {
+    type Data = Bytes;
+    type Error = std::io::Error;
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<Frame<Bytes>, std::io::Error>>> {
+        self.0.poll_recv(cx).map(|c| {
+            c.map(|c| match c {
+                Ok(bytes) => Ok(Frame::data(Bytes::from(bytes))),
+                Err(why) => Err(std::io::Error::other(why)),
+            })
+        })
+    }
+}
+
+/// `Full` and the screen stream never fail; the answer type allows a failing download.
+fn never(e: Infallible) -> std::io::Error {
+    match e {}
+}
 
 /// Bind the endpoint. Only a loopback address: Tailscale Funnel proxies to 127.0.0.1.
 pub async fn bind(addr: SocketAddr) -> std::io::Result<TcpListener> {
@@ -529,6 +588,7 @@ pub async fn bind(addr: SocketAddr) -> std::io::Result<TcpListener> {
 /// Serve the page (`GET /app/...`) and `POST /v1` until the process stops. Each request with
 /// valid `initData` goes to the main loop as a [`Call`]. `origin` is the endpoint's own
 /// (`api_url`): only the page that the bot serves may call it (ADR 0035).
+#[allow(clippy::too_many_arguments)]
 pub async fn serve(
     listener: TcpListener,
     origin: String,
@@ -537,6 +597,7 @@ pub async fn serve(
     calls: mpsc::Sender<Call>,
     join: JoinApi,
     uploads: PathBuf,
+    downloads: Downloads,
 ) {
     let Ok(origin) = HeaderValue::from_str(&origin) else {
         return;
@@ -563,7 +624,7 @@ pub async fn serve(
         let Ok(permit) = gate.clone().try_acquire_owned() else {
             continue;
         };
-        let (origin, token, key, users, calls, window, join, files) = (
+        let (origin, token, key, users, calls, window, join, files, downloads) = (
             origin.clone(),
             bot_token.clone(),
             key.clone(),
@@ -572,6 +633,7 @@ pub async fn serve(
             window.clone(),
             join.clone(),
             files.clone(),
+            downloads.clone(),
         );
         tokio::spawn(async move {
             let service = hyper::service::service_fn(move |req| {
@@ -585,6 +647,7 @@ pub async fn serve(
                     window.clone(),
                     join.clone(),
                     files.clone(),
+                    downloads.clone(),
                 )
             });
             let conn = hyper::server::conn::http1::Builder::new()
@@ -605,7 +668,11 @@ fn page_file(path: &str) -> Option<Answer> {
     let name = path.strip_prefix(PAGE_PATH)?;
     let name = if name.is_empty() { "index.html" } else { name };
     let file = PAGE_FILES.iter().find(|f| f.name == name)?;
-    let mut r = Response::new(Full::new(Bytes::from_static(file.body)).boxed());
+    let mut r = Response::new(
+        Full::new(Bytes::from_static(file.body))
+            .map_err(never)
+            .boxed(),
+    );
     let h = r.headers_mut();
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static(file.kind));
     h.insert(
@@ -640,8 +707,9 @@ async fn handle(
     window: Arc<Windows>,
     join: JoinApi,
     files: Files,
+    downloads: Downloads,
 ) -> Result<Answer, Infallible> {
-    let reply = |status: u16, body: BoxBody<Bytes, Infallible>, kind: &'static str| {
+    let reply = |status: u16, body: BoxBody<Bytes, std::io::Error>, kind: &'static str| {
         let mut r = Response::new(body);
         *r.status_mut() = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST);
         let h = r.headers_mut();
@@ -661,11 +729,21 @@ async fn handle(
     let answer = |status: u16, body: String| {
         reply(
             status,
-            Full::new(Bytes::from(body)).boxed(),
+            Full::new(Bytes::from(body)).map_err(never).boxed(),
             "application/json",
         )
     };
     let error = |text: &str| serde_json::json!({ "ok": false, "error": text }).to_string();
+    // A download (`GET /v1/dl/<token>`): Telegram's client fetches it, with no Origin and no
+    // initData; the one-time token is the key.
+    if let Some(token) = req.uri().path().strip_prefix(DOWNLOAD_PATH) {
+        if req.method() != Method::GET {
+            return answer(405, error("GET only"));
+        }
+        let token = token.to_owned();
+        let origin = req.headers().get(header::ORIGIN).cloned();
+        return Ok(download(&token, origin, &downloads, &calls, &window).await);
+    }
     // The page itself (ADR 0035). A top-level load sends no Origin; the files hold no data.
     if req.method() == Method::GET {
         return match page_file(req.uri().path()) {
@@ -793,7 +871,7 @@ async fn handle(
             };
             return reply(
                 200,
-                BodyExt::boxed(StreamBody::new(rx)),
+                BodyExt::boxed(StreamBody::new(rx).map_err(never)),
                 "application/octet-stream",
             );
         }
@@ -816,6 +894,7 @@ async fn handle(
         lang: l,
         answer: tx,
         file: None,
+        download: None,
     };
     if calls.try_send(call).is_err() {
         return answer(
@@ -844,6 +923,124 @@ async fn handle(
             )),
         ),
     }
+}
+
+/// Telegram's web clients may fetch a download from another origin.
+const DOWNLOAD_ORIGINS: [&str; 3] = [
+    "https://web.telegram.org",
+    "https://webk.telegram.org",
+    "https://webz.telegram.org",
+];
+
+/// `GET /v1/dl/<token>`: take the address (once), hand the download to the main loop, and
+/// stream the device's bytes as they come.
+async fn download(
+    token: &str,
+    origin: Option<HeaderValue>,
+    downloads: &Downloads,
+    calls: &mpsc::Sender<Call>,
+    window: &Windows,
+) -> Answer {
+    let plain = |status: u16, text: &str| {
+        let mut r = Response::new(
+            Full::new(Bytes::from(text.to_owned()))
+                .map_err(never)
+                .boxed(),
+        );
+        *r.status_mut() = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST);
+        r.headers_mut().insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/plain; charset=utf-8"),
+        );
+        r
+    };
+    if token.len() != 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return plain(404, "not found");
+    }
+    let Some((user, ticket)) = downloads.take(token) else {
+        return plain(404, "this download address was used or is unknown");
+    };
+    if ticket.expires_at <= now_ms() {
+        return plain(410, "this download address expired; press Download again");
+    }
+    if !window.allow(user, false) {
+        return plain(429, "too many requests; wait a minute");
+    }
+    let (sink, rx) = mpsc::channel(8);
+    let (tx, answer) = oneshot::channel();
+    let call = Call {
+        user,
+        init_data: String::new(),
+        action: String::new(),
+        lang: Lang::default(),
+        answer: tx,
+        file: None,
+        download: Some(DownloadCall {
+            ticket: ticket.clone(),
+            sink,
+        }),
+    };
+    if calls.try_send(call).is_err() {
+        return plain(503, "the bot is busy; try again");
+    }
+    match tokio::time::timeout(CALL_TIMEOUT, answer).await {
+        Ok(Ok((200, _))) => {}
+        Ok(Ok((status, body))) => return plain(status, &body),
+        _ => return plain(503, "the bot did not start the download"),
+    }
+    let mut r = Response::new(BodyExt::boxed(DownloadBody(rx)));
+    let h = r.headers_mut();
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/octet-stream"),
+    );
+    h.insert(header::CONTENT_LENGTH, HeaderValue::from(ticket.size));
+    if let Ok(v) = HeaderValue::from_str(&attachment(ticket.name.as_str())) {
+        h.insert(header::CONTENT_DISPOSITION, v);
+    }
+    let allowed = origin
+        .filter(|o| {
+            DOWNLOAD_ORIGINS
+                .iter()
+                .any(|a| o.as_bytes() == a.as_bytes())
+        })
+        .unwrap_or_else(|| HeaderValue::from_static(DOWNLOAD_ORIGINS[0]));
+    h.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, allowed);
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    h.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    r
+}
+
+/// `Content-Disposition` for a download: an ASCII fallback name and the UTF-8 name (RFC 6266).
+fn attachment(name: &str) -> String {
+    let ascii: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_graphic() && c != '"' && c != '\\' || c == ' ' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let encoded: String = name
+        .bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect();
+    format!("attachment; filename=\"{ascii}\"; filename*=UTF-8''{encoded}")
 }
 
 /// Where uploads go and who uploads now.
@@ -959,6 +1156,7 @@ async fn file_upload(
             offer,
             upload,
         }),
+        download: None,
     };
     // Dropped with the call when the main loop is busy: the file goes too.
     if calls.try_send(call).is_err() {
