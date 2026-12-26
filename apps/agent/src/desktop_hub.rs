@@ -44,6 +44,8 @@ struct Entry<P> {
     monitors: Vec<Monitor>,
     /// The helper said it encodes video (ADR 0034).
     video: bool,
+    /// The helper said it saves files (`FromHelper::Files`).
+    files: bool,
     control: Arc<tokio::sync::Mutex<Writer>>,
 }
 
@@ -137,9 +139,37 @@ impl<P: Peer> Hub<P> {
 
     /// A stream to the helper of `session` (`Helpers::open`). Failures are logged.
     pub fn open(self: &Arc<Self>, session: u32) -> HelperFuture {
+        self.stream(session, |nonce| ToHelper::Open { nonce })
+    }
+
+    /// A file stream to the helper of `session` (`Helpers::receive`), only when it said
+    /// `Files`: an older helper ends its control connection on `Receive`.
+    pub fn receive(self: &Arc<Self>, session: u32) -> HelperFuture {
+        if !self.files(session) {
+            return Box::pin(async { None });
+        }
+        self.stream(session, |nonce| ToHelper::Receive { nonce })
+    }
+
+    /// `true` when the helper of `session` said it saves files.
+    pub fn files(&self, session: u32) -> bool {
+        self.table
+            .lock()
+            .is_ok_and(|t| t.entries.iter().any(|e| e.session == session && e.files))
+    }
+
+    fn set_files(&self, session: u32) {
+        if let Ok(mut table) = self.table.lock()
+            && let Some(e) = table.entries.iter_mut().find(|e| e.session == session)
+        {
+            e.files = true;
+        }
+    }
+
+    fn stream(self: &Arc<Self>, session: u32, ask: fn(u64) -> ToHelper) -> HelperFuture {
         let hub = self.clone();
         Box::pin(async move {
-            match hub.open_stream(session).await {
+            match hub.open_stream(session, ask).await {
                 Ok(io) => Some(io),
                 Err(e) => {
                     devicemesh_store::log_line!("Desktop helper stream not opened: {e}");
@@ -169,7 +199,11 @@ impl<P: Peer> Hub<P> {
         self.waiting.lock().map_or(0, |w| w.len())
     }
 
-    async fn open_stream(&self, session: u32) -> Result<Box<dyn HelperIo>, String> {
+    async fn open_stream(
+        &self,
+        session: u32,
+        ask: fn(u64) -> ToHelper,
+    ) -> Result<Box<dyn HelperIo>, String> {
         let (peer, control) = {
             let table = self.table.lock().map_err(|_| "lock poisoned")?;
             let e = table
@@ -188,7 +222,7 @@ impl<P: Peer> Hub<P> {
         let opened = tokio::time::timeout(STREAM_WAIT, async {
             {
                 let mut w = control.lock().await;
-                write_body(&mut *w, &ToHelper::Open { nonce }.encode(), Limit::PIPE)
+                write_body(&mut *w, &ask(nonce).encode(), Limit::PIPE)
                     .await
                     .map_err(|e| format!("Open to session {session}: {e}"))?;
             }
@@ -252,6 +286,7 @@ impl<P: Peer> Hub<P> {
             checked,
             monitors: Vec::new(),
             video: false,
+            files: false,
             control: Arc::new(tokio::sync::Mutex::new(control)),
         });
         Ok(session)
@@ -318,9 +353,14 @@ impl<P: Peer> Hub<P> {
                 drop(permit);
                 self.deliver(nonce, &peer, Box::new(stream))
             }
-            Ok(FromHelper::Monitors(_) | FromHelper::Features { .. }) => {
-                Err(format!("{peer} sent a control message before Hello"))
-            }
+            Ok(
+                FromHelper::Monitors(_)
+                | FromHelper::Features { .. }
+                | FromHelper::Files
+                | FromHelper::Ready
+                | FromHelper::Saved { .. }
+                | FromHelper::NotSaved { .. },
+            ) => Err(format!("{peer} sent a control message before Hello")),
             Err(e) => Err(format!("bad first message from {peer}: {e}")),
         }
     }
@@ -352,6 +392,7 @@ impl<P: Peer> Hub<P> {
                 Ok(Some(body)) => match FromHelper::decode(&body) {
                     Ok(FromHelper::Monitors(monitors)) => self.set_monitors(session, monitors),
                     Ok(FromHelper::Features { video }) => self.set_video(session, video),
+                    Ok(FromHelper::Files) => self.set_files(session),
                     Ok(_) => break Err(format!("session {os_session}: unexpected message")),
                     // A newer helper may say more (ADR 0034): skip what this agent does not know.
                     Err(_) => {}
@@ -452,6 +493,55 @@ mod tests {
         let session = session.expect("the helper is in the table");
         assert!(hub.video(session));
         assert!(!hub.video(session + 1));
+    }
+
+    #[tokio::test]
+    async fn only_a_helper_that_said_files_gets_receive() {
+        let hub = Hub::new(Arc::new(SameNumber));
+        let (_stop, stopped) = watch::channel(());
+        let (mut ours, theirs) = pipe();
+        hub.serve(theirs, Id(5), stopped);
+        let hello = FromHelper::Hello {
+            os_session: "5".into(),
+            kind: SessionKind::Console,
+            user: "ann".into(),
+        };
+        write_body(&mut ours, &hello.encode().unwrap(), Limit::PIPE)
+            .await
+            .unwrap();
+        let mut session = None;
+        for _ in 0..500 {
+            session = hub.targets().first().map(|t| t.session);
+            if session.is_some() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let session = session.expect("the helper is in the table");
+        // Without `Files`, no `Receive` goes out: an older helper would close the connection.
+        assert!(!hub.files(session));
+        assert!(hub.receive(session).await.is_none());
+        assert_eq!(hub.waiting_count(), 0);
+        write_body(&mut ours, &FromHelper::Files.encode().unwrap(), Limit::PIPE)
+            .await
+            .unwrap();
+        for _ in 0..500 {
+            if hub.files(session) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(hub.files(session));
+        // Now `Receive` goes out on the control connection, with a nonce.
+        let waiting = hub.receive(session);
+        let opened = tokio::spawn(waiting);
+        let mut bodies = devicemesh_framing::Bodies::new(&mut ours, Limit::PIPE);
+        let body = bodies.next().await.unwrap().unwrap();
+        assert!(matches!(
+            ToHelper::decode(&body).unwrap(),
+            ToHelper::Receive { .. }
+        ));
+        opened.abort();
     }
 
     #[tokio::test]
