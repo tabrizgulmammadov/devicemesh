@@ -161,6 +161,12 @@ pub enum Op {
     /// Send this file from that Downloads folder: the bytes come on a QUIC stream from the agent,
     /// and the output is `sent <size> <sha256 hex>`. An older agent fails to parse it.
     FileGet(crate::FileName),
+    /// Take one file from this sender on [`crate::PEER_FILE_ALPN`] (device to device). An older
+    /// agent fails to parse it and closes the connection.
+    FileGrant(crate::FileGrant),
+    /// Send this file from the Downloads folder straight to another device of the owner, which
+    /// holds a [`crate::FileGrant`] for this device. An older agent fails to parse it.
+    FileSendTo(crate::FileSendTo),
 }
 
 impl Op {

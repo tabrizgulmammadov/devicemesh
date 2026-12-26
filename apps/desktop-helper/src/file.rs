@@ -407,7 +407,7 @@ async fn get<W: AsyncWrite + Unpin>(
     let shown = name.as_str();
     if size > MAX_GET_BYTES {
         return Err(format!(
-            "{shown} is {} MB; Telegram takes files up to 50 MB from the bot",
+            "{shown} is {} MB; DeviceMesh sends files up to 500 MB",
             size.div_ceil(1024 * 1024)
         ));
     }

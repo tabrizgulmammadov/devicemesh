@@ -81,26 +81,49 @@ pub async fn get<W: AsyncWrite + Unpin>(
     name: FileName,
     out: &mut W,
 ) -> Result<(u64, [u8; 32]), String> {
+    let (size, sha, _) = get_with(helpers, consent, name, |_| async { Ok(out) }).await?;
+    Ok((size, sha))
+}
+
+/// [`get`] where `start(size)` makes the writer once the helper said how big the file is (a
+/// device-to-device copy dials the other device only then). Ok: size, SHA-256 and the writer.
+pub async fn get_with<W, S, F>(
+    helpers: &dyn Helpers,
+    consent: Consent,
+    name: FileName,
+    start: S,
+) -> Result<(u64, [u8; 32], W), String>
+where
+    W: AsyncWrite + Unpin,
+    S: FnOnce(u64) -> F,
+    F: Future<Output = Result<W, String>>,
+{
     let mut io = open(helpers).await?;
-    tokio::time::timeout(FILE_DEADLINE, copy_out(&mut io, consent, name, out))
+    tokio::time::timeout(FILE_DEADLINE, copy_out(&mut io, consent, name, start))
         .await
         .unwrap_or_else(|_| Err("the file took longer than 30 minutes".into()))
 }
 
-async fn copy_out<W: AsyncWrite + Unpin>(
+async fn copy_out<W, S, F>(
     io: &mut Box<dyn HelperIo>,
     consent: Consent,
     name: FileName,
-    out: &mut W,
-) -> Result<(u64, [u8; 32]), String> {
+    start: S,
+) -> Result<(u64, [u8; 32], W), String>
+where
+    W: AsyncWrite + Unpin,
+    S: FnOnce(u64) -> F,
+    F: Future<Output = Result<W, String>>,
+{
     send(io, &ToHelper::Consent(consent).encode()).await?;
     send(io, &ToHelper::Get { name }.encode()).await?;
     let size = match answer(io, READY_WAIT).await? {
         FromHelper::Sending { size } if size <= MAX_GET_BYTES => size,
-        FromHelper::Sending { .. } => return Err("the file is larger than 50 MB".into()),
+        FromHelper::Sending { .. } => return Err("the file is larger than 500 MB".into()),
         FromHelper::NotSaved { reason } => return Err(reason),
         other => return Err(format!("the desktop helper answered {other:?}")),
     };
+    let mut out = start(size).await?;
     let mut hash = Sha256::new();
     let mut total: u64 = 0;
     while total < size {
@@ -122,9 +145,9 @@ async fn copy_out<W: AsyncWrite + Unpin>(
         hash.update(bytes);
         out.write_all(bytes)
             .await
-            .map_err(|e| format!("the bot stopped the file: {e}"))?;
+            .map_err(|e| format!("the other side stopped the file: {e}"))?;
     }
-    Ok((size, hash.finalize().into()))
+    Ok((size, hash.finalize().into(), out))
 }
 
 /// Relay one file to the helper. `bytes` gives the controller's stream; it is asked for only
@@ -144,9 +167,13 @@ where
         .receive(session)
         .await
         .ok_or("the desktop helper did not open a file stream")?;
-    let outcome = tokio::time::timeout(FILE_DEADLINE, relay(&mut io, consent, offer, bytes))
-        .await
-        .unwrap_or_else(|_| Err("the file took longer than 30 minutes".into()));
+    let expect = Expect::Sha(offer.sha256.0);
+    let outcome = tokio::time::timeout(
+        FILE_DEADLINE,
+        relay(&mut io, consent, offer.name, offer.size, expect, bytes),
+    )
+    .await
+    .unwrap_or_else(|_| Err("the file took longer than 30 minutes".into()));
     if outcome.is_err() {
         // The helper deletes what it wrote; a closed stream does the same.
         let _ = send(&mut io, &ToHelper::FileEnd { ok: false }.encode()).await;
@@ -154,10 +181,47 @@ where
     outcome
 }
 
+/// Device to device: `src` holds exactly `size` bytes, then their SHA-256 (32 bytes). The helper
+/// saves them as for `file_put`. Ok: the name the file got in Downloads.
+pub async fn receive_peer<R: AsyncRead + Unpin>(
+    helpers: &dyn Helpers,
+    consent: Consent,
+    name: FileName,
+    size: u64,
+    src: R,
+) -> Result<String, String> {
+    let session = pick(&helpers.targets(), |s| helpers.files(s))?;
+    let mut io = helpers
+        .receive(session)
+        .await
+        .ok_or("the desktop helper did not open a file stream")?;
+    let bytes = async { Ok(src) };
+    let outcome = tokio::time::timeout(
+        FILE_DEADLINE,
+        relay(&mut io, consent, name, size, Expect::Trailer, bytes),
+    )
+    .await
+    .unwrap_or_else(|_| Err("the file took longer than 30 minutes".into()));
+    if outcome.is_err() {
+        let _ = send(&mut io, &ToHelper::FileEnd { ok: false }.encode()).await;
+    }
+    outcome
+}
+
+/// Where the expected SHA-256 comes from.
+enum Expect {
+    /// The command named it; the stream ends after the bytes.
+    Sha([u8; 32]),
+    /// It follows the `size` bytes on the same stream.
+    Trailer,
+}
+
 async fn relay<R, F>(
     io: &mut Box<dyn HelperIo>,
     consent: Consent,
-    offer: FileOffer,
+    name: FileName,
+    size: u64,
+    expect: Expect,
     bytes: F,
 ) -> Result<String, String>
 where
@@ -165,10 +229,7 @@ where
     F: Future<Output = Result<R, String>>,
 {
     send(io, &ToHelper::Consent(consent).encode()).await?;
-    let file = ToHelper::File {
-        name: offer.name,
-        size: offer.size,
-    };
+    let file = ToHelper::File { name, size };
     send(io, &file.encode()).await?;
     match answer(io, READY_WAIT).await? {
         FromHelper::Ready => {}
@@ -181,16 +242,27 @@ where
     let mut hash = Sha256::new();
     let mut total: u64 = 0;
     let mut buf = vec![0u8; FILE_CHUNK];
+    let exact = matches!(expect, Expect::Trailer);
     loop {
+        // With a trailer, read no further than the file's last byte.
+        let want = if exact {
+            let left = usize::try_from(size - total).unwrap_or(usize::MAX);
+            if left == 0 {
+                break;
+            }
+            left.min(buf.len())
+        } else {
+            buf.len()
+        };
         let n = src
-            .read(&mut buf)
+            .read(&mut buf[..want])
             .await
             .map_err(|e| format!("the file's bytes stopped: {e}"))?;
         if n == 0 {
             break;
         }
         total += n as u64;
-        if total > offer.size {
+        if total > size {
             return Err("more bytes than the file's size".into());
         }
         hash.update(&buf[..n]);
@@ -203,13 +275,20 @@ where
             });
         }
     }
-    if total != offer.size {
-        return Err(format!(
-            "the file ended after {total} of {} bytes",
-            offer.size
-        ));
+    if total != size {
+        return Err(format!("the file ended after {total} of {size} bytes"));
     }
-    let ok = hash.finalize().as_slice() == offer.sha256.0.as_slice();
+    let expected = match expect {
+        Expect::Sha(sha) => sha,
+        Expect::Trailer => {
+            let mut sha = [0u8; 32];
+            src.read_exact(&mut sha)
+                .await
+                .map_err(|e| format!("the file's checksum did not come: {e}"))?;
+            sha
+        }
+    };
+    let ok = hash.finalize().as_slice() == expected.as_slice();
     send(io, &ToHelper::FileEnd { ok }.encode()).await?;
     if !ok {
         return Err("the file changed on the way (sha256)".into());
@@ -432,5 +511,53 @@ mod tests {
         let bytes = b"hello".to_vec();
         let (r, ..) = run(Helper::Saves, offer(&bytes), bytes, false).await;
         assert!(r.unwrap_err().contains("older"));
+    }
+
+    async fn run_peer(
+        sent: Vec<u8>,
+        size: u64,
+    ) -> (Result<String, String>, Vec<ToHelper>, Vec<u8>, Option<bool>) {
+        let (ours, theirs) = tokio::io::duplex(1 << 20);
+        let helpers = FakeHelpers {
+            files: true,
+            stream: Mutex::new(Some(ours)),
+        };
+        let fake = tokio::spawn(helper(theirs, Helper::Saves));
+        let name = FileName::new("a.txt").unwrap();
+        let r = receive_peer(
+            &helpers,
+            Consent::Allow,
+            name,
+            size,
+            std::io::Cursor::new(sent),
+        )
+        .await;
+        let (got, data, end) = fake.await.unwrap();
+        (r, got, data, end)
+    }
+
+    #[tokio::test]
+    async fn a_peer_file_reads_its_size_then_the_checksum_trailer() {
+        let bytes: Vec<u8> = (0..150_000u32).map(|i| (i % 251) as u8).collect();
+        let sha: [u8; 32] = Sha256::digest(&bytes).into();
+        let mut sent = bytes.clone();
+        sent.extend(sha);
+        let (r, got, data, end) = run_peer(sent, bytes.len() as u64).await;
+        assert_eq!(r, Ok("a (1).txt".into()));
+        assert_eq!(got[0], ToHelper::Consent(Consent::Allow));
+        assert_eq!(data, bytes, "the trailer is not part of the file");
+        assert_eq!(end, Some(true));
+
+        // A wrong trailer: the helper deletes what it wrote.
+        let mut bad = bytes.clone();
+        bad.extend([0u8; 32]);
+        let (r, _, _, end) = run_peer(bad, bytes.len() as u64).await;
+        assert!(r.unwrap_err().contains("sha256"));
+        assert_eq!(end, Some(false));
+
+        // No trailer at all.
+        let (r, _, _, end) = run_peer(bytes.clone(), bytes.len() as u64).await;
+        assert!(r.unwrap_err().contains("checksum"));
+        assert_eq!(end, Some(false));
     }
 }

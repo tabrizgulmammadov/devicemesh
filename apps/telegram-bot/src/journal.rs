@@ -11,6 +11,8 @@ use std::collections::{HashMap, HashSet};
 /// One line of `journal.jsonl`. Security decisions are written here first (ADR 0008).
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "rec", rename_all = "snake_case")]
+// `Op` is `Copy` and holds a device-to-device target inline; records are written one at a time.
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum Record {
     Init {
         owner_id: OwnerId,

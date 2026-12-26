@@ -35,6 +35,9 @@ pub enum WebEvent {
 /// One action from the Mini App. The page is untrusted (ADR 0011, T24): the page asks before
 /// approve and delete (ADR 0018), and the bot checks the state again.
 #[derive(Debug, PartialEq, Eq)]
+// `Op` is `Copy` and holds a device-to-device target inline; one action at a time, so its size is
+// not worth a box.
+#[allow(clippy::large_enum_variant)]
 pub enum AppAction {
     Devices,
     Pair,

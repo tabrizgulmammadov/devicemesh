@@ -139,7 +139,12 @@ pub struct Desktop {
     stop: watch::Sender<u64>,
     /// A file is being received (`file_put`): one at a time.
     receiving: std::sync::atomic::AtomicBool,
+    /// Device-to-device file grants, each used once (`file_grant`).
+    file_grants: Mutex<Vec<(devicemesh_protocol::FileGrant, u64)>>,
 }
+
+/// At most this many unused file grants wait at once; a new one drops the oldest.
+const MAX_FILE_GRANTS: usize = 8;
 
 /// What the viewer gets when the agent does not start a session.
 #[derive(Debug, PartialEq, Eq)]
@@ -158,6 +163,7 @@ impl Desktop {
             running: Mutex::new(None),
             stop: watch::channel(0).0,
             receiving: std::sync::atomic::AtomicBool::new(false),
+            file_grants: Mutex::new(Vec::new()),
         }
     }
 
@@ -193,7 +199,9 @@ impl Desktop {
     /// `file_list` through the signed-in user's helper.
     pub async fn list_files(&self) -> Result<Vec<devicemesh_protocol::FileEntry>, String> {
         let helpers = self.file_helpers()?;
-        crate::file::list(helpers.as_ref(), self.consent).await
+        // Reading files asks nobody: the owner may be far from both devices. The helper shows a
+        // notice for a copy.
+        crate::file::list(helpers.as_ref(), Consent::Allow).await
     }
 
     /// `file_get` through the signed-in user's helper, one file at a time with `file_put`.
@@ -207,7 +215,92 @@ impl Desktop {
         if self.receiving.swap(true, Ordering::SeqCst) {
             return Err("another file is on its way".into());
         }
-        let outcome = crate::file::get(helpers.as_ref(), self.consent, name, out).await;
+        let outcome = crate::file::get(helpers.as_ref(), Consent::Allow, name, out).await;
+        self.receiving.store(false, Ordering::SeqCst);
+        outcome
+    }
+
+    /// `file_send_to`: copy one file from Downloads into the stream that `start(size)` opens to
+    /// the other device. Nobody is asked; the helper shows a notice.
+    pub async fn send_file<W, S, F>(
+        &self,
+        name: devicemesh_protocol::FileName,
+        start: S,
+    ) -> Result<(u64, [u8; 32], W), String>
+    where
+        W: tokio::io::AsyncWrite + Unpin,
+        S: FnOnce(u64) -> F,
+        F: Future<Output = Result<W, String>>,
+    {
+        use std::sync::atomic::Ordering;
+        let helpers = self.file_helpers()?;
+        if self.receiving.swap(true, Ordering::SeqCst) {
+            return Err("another file is on its way".into());
+        }
+        let outcome = crate::file::get_with(helpers.as_ref(), Consent::Allow, name, start).await;
+        self.receiving.store(false, Ordering::SeqCst);
+        outcome
+    }
+
+    /// Store a device-to-device file grant from a verified command.
+    pub fn file_grant(
+        &self,
+        grant: devicemesh_protocol::FileGrant,
+        issued_at: u64,
+    ) -> Result<&'static str, String> {
+        self.file_helpers()?;
+        let mut grants = self
+            .file_grants
+            .lock()
+            .map_err(|_| "lock poisoned".to_owned())?;
+        grants.retain(|(g, _)| g.transfer_id != grant.transfer_id);
+        if grants.len() >= MAX_FILE_GRANTS {
+            grants.remove(0);
+        }
+        grants.push((grant, issued_at));
+        Ok("file grant")
+    }
+
+    /// Take the grant for this sender and hello (single use) and check it.
+    pub fn take_file_grant(
+        &self,
+        sender: &devicemesh_protocol::PeerKey,
+        hello: &devicemesh_protocol::PeerHello,
+        now_ms: u64,
+    ) -> Result<(), String> {
+        let mut grants = self
+            .file_grants
+            .lock()
+            .map_err(|_| "lock poisoned".to_owned())?;
+        let i = grants
+            .iter()
+            .position(|(g, _)| g.transfer_id == hello.transfer_id && g.sender == *sender)
+            .ok_or("this device has no permission for that file")?;
+        let (g, issued_at) = grants.remove(i);
+        g.check(issued_at, sender, hello, now_ms)
+            .map_err(|r| format!("the permission for that file does not fit: {r:?}"))
+    }
+
+    /// A file from another device of the owner, after [`Desktop::take_file_grant`]: save it
+    /// through the helper. Nobody is asked; the helper shows a notice. Ok: the name in Downloads.
+    pub async fn receive_peer<R: AsyncRead + Unpin>(
+        &self,
+        hello: devicemesh_protocol::PeerHello,
+        src: R,
+    ) -> Result<String, String> {
+        use std::sync::atomic::Ordering;
+        let helpers = self.file_helpers()?;
+        if self.receiving.swap(true, Ordering::SeqCst) {
+            return Err("another file is being received".into());
+        }
+        let outcome = crate::file::receive_peer(
+            helpers.as_ref(),
+            Consent::Allow,
+            hello.name,
+            hello.size,
+            src,
+        )
+        .await;
         self.receiving.store(false, Ordering::SeqCst);
         outcome
     }
@@ -1605,5 +1698,43 @@ mod tests {
             Some(ToViewer::End(EndReason::SignInNotAllowed))
         );
         task.await.unwrap().unwrap();
+    }
+
+    #[test]
+    fn a_file_grant_is_used_once_and_only_by_its_sender() {
+        use devicemesh_protocol::{FileGrant, FileName, PeerHello, PeerKey};
+        let (desktop, _, _) = with_helpers();
+        let id = Uuid::new_v4();
+        let name = FileName::new("a.pdf").unwrap();
+        let grant = FileGrant {
+            sender: PeerKey([5; 32]),
+            transfer_id: id,
+            name,
+            expires_at: 10_000,
+        };
+        let hello = PeerHello {
+            transfer_id: id,
+            name,
+            size: 3,
+        };
+        assert_eq!(desktop.file_grant(grant, 1_000), Ok("file grant"));
+        assert!(
+            desktop
+                .take_file_grant(&PeerKey([6; 32]), &hello, 2_000)
+                .is_err()
+        );
+        assert_eq!(
+            desktop.take_file_grant(&PeerKey([5; 32]), &hello, 2_000),
+            Ok(())
+        );
+        assert!(
+            desktop
+                .take_file_grant(&PeerKey([5; 32]), &hello, 2_000)
+                .is_err(),
+            "once"
+        );
+        // Off: no grant is stored.
+        let off = Desktop::new(false, None);
+        assert!(off.file_grant(grant, 1_000).is_err());
     }
 }
