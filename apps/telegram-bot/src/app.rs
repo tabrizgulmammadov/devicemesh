@@ -5,7 +5,7 @@ use crate::i18n::Lang;
 use crate::pairing::no_pending;
 use crate::registry::AuthState;
 use crate::text::{alias, op_name, shown};
-use crate::{Bot, BotError, FIRST_FILE_AGENT, desktop, live};
+use crate::{Bot, BotError, FIRST_FILE_AGENT, FIRST_WINDOWS_FILE_AGENT, desktop, live};
 use devicemesh_protocol::{DeviceId, Op, ViewerLink, bytes_to_text, fingerprint, key_from_text};
 use serde::Deserialize;
 
@@ -392,12 +392,13 @@ impl Bot {
             d.os.as_ref()
                 .map(|f| f.value.to_ascii_lowercase())
                 .unwrap_or_default();
-        if !(os.contains("mac") || os.contains("linux")) {
+        let windows = os.contains("windows");
+        if !(windows || os.contains("mac") || os.contains("linux")) {
             return Err(ts!(
                 l,
-                "Files go to macOS and Linux for now.",
-                "Fayl hələlik yalnız macOS və Linux-a gedir.",
-                "Пока файлы можно отправлять только на macOS и Linux.",
+                "Files go to Windows, macOS and Linux only.",
+                "Fayl yalnız Windows, macOS və Linux-a gedir.",
+                "Файлы можно отправлять только на Windows, macOS и Linux.",
             )
             .into());
         }
@@ -406,12 +407,18 @@ impl Bot {
             .as_ref()
             .map(|f| f.value.as_str())
             .unwrap_or_default();
-        if !crate::updates::version_at_least(version, FIRST_FILE_AGENT) {
+        // Windows saves the file as the signed-in user from this agent on.
+        let first = if windows {
+            FIRST_WINDOWS_FILE_AGENT
+        } else {
+            FIRST_FILE_AGENT
+        };
+        if !crate::updates::version_at_least(version, first) {
             return Err(t!(
                 l,
-                "This device needs DeviceMesh {FIRST_FILE_AGENT} or newer for files; update it first.",
-                "Fayl üçün bu cihazda DeviceMesh {FIRST_FILE_AGENT} və ya daha yeni versiya lazımdır; əvvəl onu yeniləyin.",
-                "Для файлов на устройстве нужен DeviceMesh {FIRST_FILE_AGENT} или новее; сначала обновите его.",
+                "This device needs DeviceMesh {first} or newer for files; update it first.",
+                "Fayl üçün bu cihazda DeviceMesh {first} və ya daha yeni versiya lazımdır; əvvəl onu yeniləyin.",
+                "Для файлов на устройстве нужен DeviceMesh {first} или новее; сначала обновите его.",
             ));
         }
         if !d.display.as_ref().is_some_and(|s| s.info.remote_desktop) {

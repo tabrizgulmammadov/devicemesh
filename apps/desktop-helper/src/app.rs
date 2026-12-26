@@ -14,27 +14,35 @@ use crate::{log, ui};
 use std::process::ExitCode;
 use std::sync::Arc;
 
-const OPTIONS: &str = "[--socket PATH] [--session N]
+const OPTIONS: &str = "[--socket PATH] [--session N] [--file-pipe NAME]
 
   --socket PATH  the agent's helper pipe (default: /run/devicemesh/desktop.sock on Linux,
                  /var/run/devicemesh/desktop.sock on macOS, \\\\.\\pipe\\devicemesh-desktop on Windows)
   --session N    the session this helper serves (Windows: required, the agent passes it;
-                 Linux: default XDG_SESSION_ID)";
+                 Linux: default XDG_SESSION_ID)
+  --file-pipe NAME
+                 Windows: save one file from the agent in this user's Downloads and exit
+                 (the agent starts it as the signed-in user)";
 
 struct Args {
     socket: Option<String>,
     session: Option<String>,
+    file_pipe: Option<String>,
 }
 
 fn parse(program: &str, mut args: impl Iterator<Item = String>) -> Result<Option<Args>, String> {
     let mut out = Args {
         socket: None,
         session: None,
+        file_pipe: None,
     };
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--socket" => out.socket = Some(args.next().ok_or("--socket needs a path")?),
             "--session" => out.session = Some(args.next().ok_or("--session needs a value")?),
+            "--file-pipe" => {
+                out.file_pipe = Some(args.next().ok_or("--file-pipe needs a pipe name")?);
+            }
             "--help" | "-h" => return Ok(None),
             "--version" | "-V" => {
                 println!("{program} {}", env!("CARGO_PKG_VERSION"));
@@ -44,6 +52,67 @@ fn parse(program: &str, mut args: impl Iterator<Item = String>) -> Result<Option
         }
     }
     Ok(Some(out))
+}
+
+/// `--file-pipe`: take one file from the agent on `pipe`, save it in this user's Downloads and
+/// exit once the dialogs are closed. Windows only: the agent starts this process as the user,
+/// so the file is written with the user's rights.
+fn save_one_file(pipe: &str) -> ExitCode {
+    if !pipe.starts_with(r"\\.\pipe\devicemesh-file-") {
+        eprintln!("--file-pipe: not a DeviceMesh file pipe");
+        return ExitCode::from(2);
+    }
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(e) => {
+            log(&format!("runtime: {e}"));
+            return ExitCode::FAILURE;
+        }
+    };
+    let (windows, ui_loop) = ui::windows();
+    let ui = Ui {
+        dialog: Arc::new(windows.clone()),
+        indicator: Arc::new(windows),
+    };
+    let endpoint = Endpoint::Pipe(pipe.to_owned());
+    let worker = std::thread::Builder::new()
+        .name("file".into())
+        .spawn(move || {
+            runtime.block_on(async move {
+                let io = endpoint
+                    .connect()
+                    .await
+                    .map_err(|e| format!("connect: {e}"))?;
+                let dir = crate::file::downloads();
+                if let Some(dir) = &dir {
+                    crate::file::clean(dir);
+                }
+                crate::file::receive(io, dir, &ui).await
+            })
+        });
+    let worker = match worker {
+        Ok(w) => w,
+        Err(e) => {
+            log(&format!("file thread: {e}"));
+            return ExitCode::FAILURE;
+        }
+    };
+    // Shows the question and the note; returns once the file thread dropped its handles.
+    ui_loop.run();
+    match worker.join() {
+        Ok(Ok(name)) => {
+            log(&format!("file saved as {name}"));
+            ExitCode::SUCCESS
+        }
+        Ok(Err(e)) => {
+            log(&format!("file not saved: {e}"));
+            ExitCode::FAILURE
+        }
+        Err(_) => ExitCode::FAILURE,
+    }
 }
 
 /// Run the helper `program` until an upgrade replaced it. `backend` makes the screen and input
@@ -61,6 +130,9 @@ pub fn main(program: &str, backend: impl FnOnce(Option<&str>) -> Arc<dyn Backend
             return ExitCode::from(2);
         }
     };
+    if let Some(pipe) = args.file_pipe {
+        return save_one_file(&pipe);
+    }
     let hello = match hello(args.session.as_deref()) {
         Ok(hello) => hello,
         Err(e) => {
@@ -106,5 +178,32 @@ pub fn main(program: &str, backend: impl FnOnce(Option<&str>) -> Arc<dyn Backend
     match agent.join() {
         Ok(_replaced) => ExitCode::from(REPLACED),
         Err(_) => ExitCode::FAILURE,
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    fn args(list: &[&str]) -> Result<Option<Args>, String> {
+        parse("devicemesh-desktop", list.iter().map(|s| (*s).to_owned()))
+    }
+
+    #[test]
+    fn the_file_pipe_is_its_own_mode() {
+        let a = args(&["--file-pipe", r"\\.\pipe\devicemesh-file-0011"])
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            a.file_pipe.as_deref(),
+            Some(r"\\.\pipe\devicemesh-file-0011")
+        );
+        assert!(args(&["--file-pipe"]).is_err());
+        // Only the agent's file pipes: never the helper pipe or another program's.
+        assert_eq!(
+            save_one_file(r"\\.\pipe\devicemesh-desktop"),
+            ExitCode::from(2)
+        );
     }
 }

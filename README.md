@@ -113,7 +113,8 @@ In the Mini App (live mode), open a device and press **Send file**. You can pick
 
 - **From the chat:** send a file to the bot as a document (up to 20 MB, a Telegram limit for bots). The bot asks which device gets it, with a button for each device that takes files now.
 - **Get a file:** press **Get a file** on a device (agent 1.1.17 or newer). The bot lists the newest 40 files in that user's Downloads folder in the chat, one button each; a press sends that file to the chat (up to 50 MB, a Telegram limit for bots). With `--consent ask` the person at the screen allows the list and each file first. The bot checks the size and SHA-256 that the agent reports.
-- **Needs:** macOS or Linux, agent 1.1.15 or newer, remote desktop on and someone signed in at the screen. Windows comes later: its helper runs as LocalSystem, not as the user.
+- **Needs:** remote desktop on and someone signed in at the screen; agent 1.1.15 or newer on macOS and Linux, 1.1.17 or newer on Windows.
+- **Windows:** the agent starts a short-lived `devicemesh-desktop.exe --file-pipe` as the signed-in user, through a pipe only that user and LocalSystem can open, so the file is written with the user's own rights into their Downloads folder.
 - **Size:** up to 500 MB. The bot keeps the file in `uploads/` in its data folder only until the device has it.
 - **Consent:** with `--consent ask` the person at the screen gets Allow or Deny first, for each file; with `allow` the file arrives without a question and a short note says that it is in Downloads.
 - **macOS:** the Mac may ask once to let `devicemesh-desktop` use the Downloads folder.

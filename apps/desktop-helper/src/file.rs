@@ -26,9 +26,20 @@ const PART_SUFFIX: &str = ".part";
 /// Names tried with a number: `name (1).ext` to `name (99).ext`.
 const MAX_NUMBER: u32 = 99;
 
-/// The user's Downloads folder: on Linux `XDG_DOWNLOAD_DIR` from `user-dirs.dirs`, else
+/// The user's Downloads folder: on Windows the known folder of the user this process runs as
+/// (the file helper runs as the user), on Linux `XDG_DOWNLOAD_DIR` from `user-dirs.dirs`, else
 /// `$HOME/Downloads`. `None` without `HOME`.
 pub fn downloads() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        devicemesh_winsession::downloads_folder().ok()
+    }
+    #[cfg(not(windows))]
+    unix_downloads()
+}
+
+#[cfg(not(windows))]
+fn unix_downloads() -> Option<PathBuf> {
     let home = PathBuf::from(std::env::var_os("HOME")?);
     if cfg!(target_os = "linux") {
         let config = std::env::var_os("XDG_CONFIG_HOME")

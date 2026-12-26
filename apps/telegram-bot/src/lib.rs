@@ -380,6 +380,8 @@ pub const FIRST_FILE_AGENT: &str = "1.1.15";
 /// The first agent that lists its Downloads folder and sends a file from it (`file_list`,
 /// `file_get`).
 pub const FIRST_GET_AGENT: &str = "1.1.17";
+/// The first agent on Windows that saves a file as the signed-in user (`file_put`).
+pub const FIRST_WINDOWS_FILE_AGENT: &str = "1.1.17";
 
 /// An update the device took and has not shown in `Hello` yet (ADR 0024).
 struct PendingUpdate {
