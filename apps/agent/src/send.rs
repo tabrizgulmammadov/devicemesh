@@ -270,12 +270,15 @@ pub async fn ask_bot(
     AskReply::decode(&body).map_err(|e| format!("The bot: {e}"))
 }
 
+/// While the agent binds again (a new key or relay), it holds no endpoint.
+const REBINDING: &str = "DeviceMesh is reconnecting on this device; try again in a moment.";
+
 /// Serve the leaders that the sink hands over, one at a time, until the sink is gone. Each
 /// request reads the endpoint as it is now (a key rotation or relay change binds a new one).
 pub async fn run(
     agent: Arc<Agent>,
     mut conns: mpsc::Receiver<SendConn>,
-    endpoint: watch::Receiver<Endpoint>,
+    endpoint: watch::Receiver<Option<Endpoint>>,
 ) {
     while let Some(conn) = conns.recv().await {
         let session = conn.session.clone();
@@ -289,7 +292,7 @@ pub async fn run(
 pub async fn serve(
     agent: &Agent,
     conn: SendConn,
-    endpoint: &watch::Receiver<Endpoint>,
+    endpoint: &watch::Receiver<Option<Endpoint>>,
 ) -> Result<(), String> {
     let SendConn {
         session,
@@ -313,9 +316,10 @@ pub async fn serve(
         match FromSender::decode(&body) {
             Ok(FromSender::AskPeers) => {
                 let ep = endpoint.borrow().clone();
-                let reply = match bot_addr(agent) {
-                    Ok(addr) => ask_bot(&ep, addr, &Ask::Devices, LIST_WAIT).await,
-                    Err(e) => Err(e),
+                let reply = match (ep, bot_addr(agent)) {
+                    (Some(ep), Ok(addr)) => ask_bot(&ep, addr, &Ask::Devices, LIST_WAIT).await,
+                    (None, _) => Err(REBINDING.into()),
+                    (_, Err(e)) => Err(e),
                 };
                 let m = match reply {
                     Ok(AskReply::Devices { devices }) => ToSender::Peers { devices },
@@ -330,14 +334,17 @@ pub async fn serve(
             Ok(FromSender::File { to, name, size }) => {
                 room.start();
                 let ep = endpoint.borrow().clone();
-                let outcome = tokio::time::timeout(
-                    FILE_DEADLINE,
-                    one_file(agent, &ep, &mut read, &mut write_half, to, name, size),
-                )
-                .await
-                .unwrap_or_else(|_| {
-                    Err(Fail::Broken("the file took longer than 30 minutes".into()))
-                });
+                let outcome = match ep {
+                    None => Err(Fail::Refused(REBINDING.into())),
+                    Some(ep) => tokio::time::timeout(
+                        FILE_DEADLINE,
+                        one_file(agent, &ep, &mut read, &mut write_half, to, name, size),
+                    )
+                    .await
+                    .unwrap_or_else(|_| {
+                        Err(Fail::Broken("the file took longer than 30 minutes".into()))
+                    }),
+                };
                 let (ok, text, broken) = match outcome {
                     Ok(text) => (true, text, false),
                     Err(Fail::Refused(text)) => (false, text, false),

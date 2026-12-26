@@ -1263,8 +1263,9 @@ pub async fn serve_keys(
     mut endpoint: Endpoint,
     bound: impl Fn(&Endpoint),
 ) -> Result<(), AgentError> {
-    // Send windows (`crate::send`) use the endpoint that is bound now.
-    let (now, now_rx) = tokio::sync::watch::channel(endpoint.clone());
+    // Send windows (`crate::send`) use the endpoint that is bound now. None while binding
+    // again: the old sockets close only when no handle holds them.
+    let (now, now_rx) = tokio::sync::watch::channel(Some(endpoint.clone()));
     let sends = agent.take_sends().map(|rx| {
         let task = tokio::spawn(crate::send::run(agent.clone(), rx, now_rx));
         AbortOnDrop(task)
@@ -1285,6 +1286,7 @@ pub async fn serve_keys(
             .find(SocketAddr::is_ipv4)
             .map_or(0, |s| s.port());
         // The sockets close only when the last handle drops: hold none while binding again.
+        now.send_replace(None);
         let old = endpoint;
         old.close().await;
         drop(old);
@@ -1294,7 +1296,7 @@ pub async fn serve_keys(
             endpoint.bound_sockets()
         );
         bound(&endpoint);
-        let _ = now.send(endpoint.clone());
+        now.send_replace(Some(endpoint.clone()));
     }
 }
 
