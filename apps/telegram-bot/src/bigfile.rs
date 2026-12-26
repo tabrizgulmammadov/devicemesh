@@ -1,0 +1,533 @@
+//! Files beyond Telegram's limits, through the Mini App: a download from a device to the phone
+//! (up to 500 MiB, by `WebApp.downloadFile` on a one-time address of the bot), and a copy from one
+//! device of the owner straight to another (`file_grant`, then `file_send_to`; the bytes never pass
+//! the bot).
+
+use crate::chatfile::ASK_TTL_MS;
+use crate::{Bot, BotError};
+use devicemesh_protocol::{
+    CommandId, DeviceId, FileEntry, FileGrant, FileName, FileSendTo, Op, PeerAddrs, PeerKey, Uuid,
+};
+
+/// The first agent that sends files over 50 MiB and to another device (`file_grant`,
+/// `file_send_to`).
+pub const FIRST_BIG_FILE_AGENT: &str = "1.1.18";
+
+/// Telegram takes documents of at most 50 MB from a bot (`sendDocument`).
+pub const TELEGRAM_SEND_MAX: u64 = 50_000_000;
+
+/// A download address works this long after the page asked for it, once.
+pub const DOWNLOAD_TTL_MS: u64 = 5 * 60_000;
+
+/// Bytes of the bot's download body in one message.
+pub type Chunk = Result<Vec<u8>, String>;
+
+/// Where a download's bytes go: the open HTTP response of `GET /v1/dl/<token>`. An `Err` ends the
+/// response with an error, so a broken copy never looks complete.
+pub type Sink = tokio::sync::mpsc::Sender<Chunk>;
+
+/// A download that the page asked for, waiting for the phone's request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DownloadTicket {
+    /// 32 random bytes, hex: the one-time address.
+    pub token: String,
+    pub device: DeviceId,
+    pub name: FileName,
+    pub size: u64,
+    pub expires_at: u64,
+}
+
+/// A device-to-device copy whose grant is on its way to the receiver.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PeerSend {
+    pub sender: DeviceId,
+    pub receiver: DeviceId,
+    pub name: FileName,
+    pub transfer_id: Uuid,
+    pub chat_id: i64,
+    pub expires_at: u64,
+}
+
+impl Bot {
+    /// Can this device send files over 50 MiB and to other devices? The same as
+    /// [`Bot::file_get_gate`], with agent [`FIRST_BIG_FILE_AGENT`].
+    pub(crate) fn big_file_gate(&self, id: DeviceId) -> Result<(), String> {
+        let l = self.lang();
+        if !crate::updates::version_at_least(&self.agent_version(id), FIRST_BIG_FILE_AGENT) {
+            let first = FIRST_BIG_FILE_AGENT;
+            let device = self.name(id);
+            return Err(t!(
+                l,
+                "{device} needs DeviceMesh {first} or newer for this. Update it first.",
+                "Bunun üçün {device} DeviceMesh {first} və ya daha yeni versiyada olmalıdır. Əvvəlcə onu yeniləyin.",
+                "Для этого {device} нужен DeviceMesh {first} или новее. Сначала обновите его.",
+            ));
+        }
+        self.file_get_gate(id)
+    }
+
+    fn agent_version(&self, id: DeviceId) -> String {
+        self.state
+            .registry
+            .get(id)
+            .and_then(|d| d.agent_version.as_ref())
+            .map(|f| f.value.clone())
+            .unwrap_or_default()
+    }
+
+    /// The fresh listing entry `n` of this device, or the note why there is none.
+    pub(crate) fn listed(&self, id: DeviceId, n: u8, now_ms: u64) -> Result<FileEntry, String> {
+        self.file_lists
+            .get(&id)
+            .filter(|(_, at)| now_ms.saturating_sub(*at) < ASK_TTL_MS)
+            .and_then(|(files, _)| files.get(usize::from(n)))
+            .filter(|f| FileName::new(&f.name).is_ok())
+            .cloned()
+            .ok_or_else(|| {
+                ts!(
+                    self.lang(),
+                    "This list is old: open Get a file again.",
+                    "Bu siyahı köhnədir: \"Fayl götür\"-ü yenidən açın.",
+                    "Этот список устарел: откройте «Получить файл» ещё раз.",
+                )
+                .into()
+            })
+    }
+
+    /// The listing of this device for the page, when it is fresh (live mode only).
+    pub(crate) fn page_listing(&self, id: DeviceId, now_ms: u64) -> Option<serde_json::Value> {
+        let (files, at) = self.file_lists.get(&id)?;
+        if now_ms.saturating_sub(*at) >= ASK_TTL_MS {
+            return None;
+        }
+        Some(
+            files
+                .iter()
+                .map(|f| serde_json::json!({ "n": f.name, "s": f.size, "m": f.modified }))
+                .collect(),
+        )
+    }
+
+    /// The page's "Download": mint a one-time address for entry `n`. Err: the note for the page.
+    pub(crate) fn file_download(&mut self, id: DeviceId, n: u8, now_ms: u64) -> Result<(), String> {
+        let entry = self.listed(id, n, now_ms)?;
+        if entry.size > devicemesh_protocol::MAX_GET_BYTES {
+            return Err(ts!(
+                self.lang(),
+                "This file is over 500 MB.",
+                "Bu fayl 500 MB-dan böyükdür.",
+                "Этот файл больше 500 МБ.",
+            )
+            .into());
+        }
+        if entry.size > 50 * 1024 * 1024 {
+            self.big_file_gate(id)?;
+        } else {
+            self.file_get_gate(id)?;
+        }
+        let token: String = devicemesh_protocol::random_bytes::<32>()
+            .map_err(|e| e.to_string())?
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let name = FileName::new(&entry.name).map_err(|e| e.to_string())?;
+        self.dl_minted = Some(DownloadTicket {
+            token,
+            device: id,
+            name,
+            size: entry.size,
+            expires_at: now_ms + DOWNLOAD_TTL_MS,
+        });
+        Ok(())
+    }
+
+    /// The address that the page's last "Download" made; the main loop keeps it for the request.
+    pub fn take_download_ticket(&mut self) -> Option<DownloadTicket> {
+        self.dl_minted.take()
+    }
+
+    /// The phone asked for a minted address: get the file from the device into `sink`.
+    pub fn start_download(
+        &mut self,
+        ticket: &DownloadTicket,
+        sink: Sink,
+        now_ms: u64,
+    ) -> Result<(), BotError> {
+        let chat_id = self.owner_user.unwrap_or_default();
+        let update_id = self.last_update_id.unwrap_or(0);
+        let command_id = self.queue_dial(
+            update_id,
+            chat_id,
+            Op::FileGet(ticket.name),
+            ticket.device,
+            now_ms,
+            false,
+        )?;
+        self.sinks.insert(command_id, (sink, ticket.size));
+        Ok(())
+    }
+
+    /// Where the dial `id` sends its bytes, and how many it must send.
+    pub fn take_sink(&mut self, id: CommandId) -> Option<(Sink, u64)> {
+        self.sinks.remove(&id)
+    }
+
+    /// The page's "To device": entry `n` of `from` goes to `to`. First the grant to `to`; when it
+    /// is there, [`Bot::peer_granted`] tells `from` to send. Ok: the note for the page.
+    pub(crate) fn peer_send(
+        &mut self,
+        update_id: i64,
+        chat_id: i64,
+        from: DeviceId,
+        to: DeviceId,
+        n: u8,
+        now_ms: u64,
+    ) -> Result<String, BotError> {
+        let l = self.lang();
+        if from == to {
+            return Ok(ts!(
+                l,
+                "Pick another device.",
+                "Başqa cihaz seçin.",
+                "Выберите другое устройство.",
+            )
+            .into());
+        }
+        let entry = match self.listed(from, n, now_ms) {
+            Ok(e) => e,
+            Err(why) => return Ok(why),
+        };
+        if let Err(why) = self
+            .big_file_gate(from)
+            .and_then(|()| self.big_file_gate(to))
+        {
+            return Ok(why);
+        }
+        if entry.size > devicemesh_protocol::MAX_FILE_BYTES {
+            return Ok(ts!(
+                l,
+                "This file is over 500 MB.",
+                "Bu fayl 500 MB-dan böyükdür.",
+                "Этот файл больше 500 МБ.",
+            )
+            .into());
+        }
+        let Some(sender) = self.device_key(from) else {
+            return Ok(String::new());
+        };
+        let name = FileName::new(&entry.name).map_err(|e| BotError::Usage(e.to_string()))?;
+        let transfer_id = Uuid::new_v4();
+        let expires_at = now_ms + devicemesh_protocol::FILE_GRANT_TTL_MS - 60_000;
+        let grant = FileGrant {
+            sender: PeerKey(sender),
+            transfer_id,
+            name,
+            expires_at,
+        };
+        let command_id =
+            self.queue_dial(update_id, chat_id, Op::FileGrant(grant), to, now_ms, false)?;
+        self.peer_sends.insert(
+            command_id,
+            PeerSend {
+                sender: from,
+                receiver: to,
+                name,
+                transfer_id,
+                chat_id,
+                expires_at,
+            },
+        );
+        let (a, b) = (self.name(from), self.name(to));
+        Ok(t!(
+            l,
+            "{name}: {a} sends it straight to {b}.",
+            "{name}: {a} onu birbaşa {b} cihazına göndərir.",
+            "{name}: {a} отправляет его напрямую на {b}.",
+        ))
+    }
+
+    /// The receiver answered a grant. Ok and still in time: tell the sender to send. Returns the
+    /// chat text: empty when the copy goes on (its own result speaks then).
+    pub(crate) fn peer_granted(
+        &mut self,
+        command_id: CommandId,
+        granted: Result<(), String>,
+        now_ms: u64,
+    ) -> Result<Option<String>, BotError> {
+        let Some(p) = self.peer_sends.remove(&command_id) else {
+            return Ok(None);
+        };
+        let l = self.lang();
+        let (b, name) = (self.name(p.receiver), p.name);
+        if let Err(why) = granted {
+            return Ok(Some(t!(
+                l,
+                "{b} cannot take {name} now: {why}",
+                "{b} indi {name} faylını qəbul edə bilmir: {why}",
+                "{b} сейчас не может принять {name}: {why}",
+            )));
+        }
+        if now_ms >= p.expires_at {
+            return Ok(Some(t!(
+                l,
+                "{name} was not sent: {b} answered too late. Try again.",
+                "{name} göndərilmədi: {b} çox gec cavab verdi. Yenidən cəhd edin.",
+                "{name} не отправлен: {b} ответил слишком поздно. Попробуйте ещё раз.",
+            )));
+        }
+        let Some(key) = self.device_key(p.receiver) else {
+            return Ok(Some(String::new()));
+        };
+        let addrs = self
+            .state
+            .registry
+            .get(p.receiver)
+            .and_then(|d| d.addresses.as_ref())
+            .map_or_else(Vec::new, |f| {
+                peer_order(&crate::dial::socket_addrs(&f.value))
+            });
+        let send = FileSendTo {
+            name,
+            to: p.receiver,
+            key: PeerKey(key),
+            addrs: PeerAddrs::new(&addrs),
+            transfer_id: p.transfer_id,
+        };
+        let update_id = self.last_update_id.unwrap_or(0);
+        self.queue_dial(
+            update_id,
+            p.chat_id,
+            Op::FileSendTo(send),
+            p.sender,
+            now_ms,
+            false,
+        )?;
+        Ok(Some(String::new()))
+    }
+
+    fn device_key(&self, id: DeviceId) -> Option<[u8; 32]> {
+        let rec = self.state.registry.get(id)?;
+        devicemesh_protocol::key_from_text(&rec.public_key)
+            .ok()
+            .map(|k| k.to_bytes())
+    }
+}
+
+/// The receiver's addresses for a device-to-device copy: public ones first, so a long list of VPN
+/// and local addresses does not push them past [`devicemesh_protocol::MAX_PEER_ADDRS`].
+fn peer_order(addrs: &[std::net::SocketAddr]) -> Vec<std::net::SocketAddr> {
+    let public = |a: &std::net::SocketAddr| match a.ip() {
+        std::net::IpAddr::V4(v4) => {
+            !(v4.is_private() || v4.is_loopback() || v4.is_link_local() || v4.octets()[0] == 100)
+        }
+        std::net::IpAddr::V6(v6) => v6.segments()[0] & 0xe000 == 0x2000,
+    };
+    let mut out: Vec<_> = addrs.iter().copied().filter(public).collect();
+    out.extend(addrs.iter().copied().filter(|a| !public(a)));
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn public_addresses_come_first() {
+        let list: Vec<std::net::SocketAddr> = [
+            "100.64.1.2:1",
+            "192.168.0.5:1",
+            "10.0.0.1:1",
+            "85.132.65.34:47100",
+            "[2001:db8::1]:47100",
+        ]
+        .iter()
+        .map(|s| s.parse().unwrap_or_else(|_| unreachable!()))
+        .collect();
+        let out = peer_order(&list);
+        assert_eq!(out[0].to_string(), "85.132.65.34:47100");
+        assert_eq!(out[1].to_string(), "[2001:db8::1]:47100");
+        assert_eq!(out.len(), list.len());
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod flow_tests {
+    use super::*;
+    use crate::chatfile::tests::{NOW, add_device, bot_with};
+
+    fn listed(bot: &mut Bot, id: DeviceId) {
+        let entry = |name: &str, size| FileEntry {
+            name: name.into(),
+            size,
+            modified: NOW,
+        };
+        bot.file_lists.insert(
+            id,
+            (
+                vec![entry("a.txt", 10), entry("film.mp4", 300 * 1024 * 1024)],
+                NOW,
+            ),
+        );
+    }
+
+    #[test]
+    fn a_download_needs_a_fresh_listing_and_1_1_18_over_50_mb() {
+        let (mut bot, id) = bot_with("macos", true);
+        bot.state
+            .registry
+            .accept_hello(id, u64::MAX - 3000 + 2001, "1.1.17");
+        assert!(bot.file_download(id, 0, NOW).unwrap_err().contains("old"));
+        listed(&mut bot, id);
+        // Small: 1.1.17 is enough.
+        bot.file_download(id, 0, NOW + 1).unwrap();
+        let t = bot.take_download_ticket().unwrap();
+        assert_eq!((t.name.as_str(), t.size, t.device), ("a.txt", 10, id));
+        assert_eq!(t.token.len(), 64);
+        assert_eq!(t.expires_at, NOW + 1 + DOWNLOAD_TTL_MS);
+        assert!(bot.take_download_ticket().is_none(), "taken once");
+        // Big: needs 1.1.18.
+        assert!(
+            bot.file_download(id, 1, NOW + 1)
+                .unwrap_err()
+                .contains("1.1.18")
+        );
+        bot.state
+            .registry
+            .accept_hello(id, u64::MAX - 3000 + 2002, "1.1.18");
+        bot.file_download(id, 1, NOW + 1).unwrap();
+        let big = bot.take_download_ticket().unwrap();
+        assert_ne!(big.token, t.token);
+        // The phone came: one file_get dial with the sink.
+        let (sink, _rx) = tokio::sync::mpsc::channel(1);
+        bot.start_download(&big, sink, NOW + 2).unwrap();
+        let dials = bot.take_dials();
+        assert_eq!(dials.len(), 1);
+        assert_eq!(dials[0].op, Op::FileGet(big.name));
+        assert_eq!(
+            bot.take_sink(dials[0].command_id).map(|(_, s)| s),
+            Some(big.size)
+        );
+        // A listing past its time is old again.
+        assert!(bot.listed(id, 0, NOW + ASK_TTL_MS).is_err());
+    }
+
+    #[test]
+    fn to_another_device_the_grant_goes_first_then_the_send() {
+        let (mut bot, a) = bot_with("macos", true);
+        let b = add_device(&mut bot, "linux", true, 20);
+        listed(&mut bot, a);
+        // Both need 1.1.18.
+        let note = bot.peer_send(1, 111, a, b, 1, NOW).unwrap();
+        assert!(note.contains("1.1.18"), "{note}");
+        bot.state
+            .registry
+            .accept_hello(a, u64::MAX - 3000 + 2003, "1.1.18");
+        bot.state
+            .registry
+            .accept_hello(b, u64::MAX - 3000 + 2004, "1.1.18");
+        assert!(bot.take_dials().is_empty());
+        assert!(
+            bot.peer_send(1, 111, a, a, 1, NOW)
+                .unwrap()
+                .contains("another")
+        );
+        let note = bot.peer_send(1, 111, a, b, 1, NOW).unwrap();
+        assert!(
+            note.contains("film.mp4") && note.contains("straight"),
+            "{note}"
+        );
+        let dials = bot.take_dials();
+        assert_eq!(dials.len(), 1);
+        assert_eq!(dials[0].target.device_id, b);
+        let Op::FileGrant(grant) = dials[0].op else {
+            panic!("{:?}", dials[0].op);
+        };
+        assert_eq!(grant.name.as_str(), "film.mp4");
+        assert_eq!(Some(grant.sender.0), bot.device_key(a));
+        // B said no: the chat hears why, and A is not asked.
+        let text = bot
+            .peer_granted(dials[0].command_id, Err("no helper".into()), NOW + 1)
+            .unwrap()
+            .unwrap();
+        assert!(text.contains("no helper"), "{text}");
+        assert!(bot.take_dials().is_empty());
+        // Again, and B says yes: A gets the send with B's key and the same transfer.
+        bot.peer_send(2, 111, a, b, 1, NOW).unwrap();
+        let grant_dial = bot.take_dials().remove(0);
+        let Op::FileGrant(grant) = grant_dial.op else {
+            panic!();
+        };
+        let text = bot
+            .peer_granted(grant_dial.command_id, Ok(()), NOW + 1)
+            .unwrap()
+            .unwrap();
+        assert_eq!(text, "");
+        let dials = bot.take_dials();
+        assert_eq!(dials.len(), 1);
+        assert_eq!(dials[0].target.device_id, a);
+        let Op::FileSendTo(send) = dials[0].op else {
+            panic!("{:?}", dials[0].op);
+        };
+        assert_eq!(send.to, b);
+        assert_eq!(send.transfer_id, grant.transfer_id);
+        assert_eq!(Some(send.key.0), bot.device_key(b));
+        // An unknown command is not a peer send.
+        assert_eq!(
+            bot.peer_granted(CommandId::new(), Ok(()), NOW).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn the_page_actions_carry_their_entry_and_receiver() {
+        use crate::app::AppAction;
+        let (a, b) = (DeviceId::new(), DeviceId::new());
+        let p = |j: String| AppAction::parse(&j);
+        assert_eq!(
+            p(format!(r#"{{"v":2,"op":"download","dev":"{a}","n":3}}"#)),
+            Some(AppAction::Download(a, 3))
+        );
+        assert_eq!(
+            p(format!(r#"{{"v":2,"op":"fileget","dev":"{a}","n":0}}"#)),
+            Some(AppAction::FileGet(a, 0))
+        );
+        assert_eq!(
+            p(format!(
+                r#"{{"v":2,"op":"peersend","dev":"{a}","to":"{b}","n":1}}"#
+            )),
+            Some(AppAction::PeerSend(a, b, 1))
+        );
+        for bad in [
+            format!(r#"{{"v":2,"op":"download","dev":"{a}"}}"#),
+            format!(r#"{{"v":2,"op":"download","dev":"{a}","n":1,"to":"{b}"}}"#),
+            format!(r#"{{"v":2,"op":"peersend","dev":"{a}","n":1}}"#),
+            r#"{"v":2,"op":"devices","n":1}"#.to_string(),
+            format!(r#"{{"v":2,"op":"download","dev":"{a}","n":300}}"#),
+        ] {
+            assert_eq!(p(bad.clone()), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_snapshot_shows_big_files_and_the_listing_only_in_live_mode() {
+        let (mut bot, id) = bot_with("macos", true);
+        bot.state
+            .registry
+            .accept_hello(id, u64::MAX - 900, "1.1.18");
+        listed(&mut bot, id);
+        let dev = |bot: &Bot| bot.app_snapshot(NOW + 1)["d"][0].clone();
+        assert!(dev(&bot).get("fb").is_none() && dev(&bot).get("fl").is_none());
+        bot.live_page = Some("https://example.org/app".into());
+        let d = dev(&bot);
+        assert_eq!(d["fb"], 1);
+        assert_eq!(d["fl"][1]["n"], "film.mp4");
+        assert_eq!(d["fl"][1]["s"], 300 * 1024 * 1024);
+        // An old listing is gone from the page.
+        assert!(
+            bot.app_snapshot(NOW + ASK_TTL_MS)["d"][0]
+                .get("fl")
+                .is_none()
+        );
+    }
+}

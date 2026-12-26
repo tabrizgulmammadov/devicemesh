@@ -258,10 +258,82 @@ pub async fn run_fetch(
         ack,
         now_ms,
         None,
-        Some(&got),
+        Some(Fetch::Keep(&got)),
     )
     .await;
     (r, got.into_inner().ok().flatten())
+}
+
+/// The last piece of a download, the count of bytes and their SHA-256, until the result is in.
+type Tail = std::sync::Mutex<Option<(Vec<u8>, u64, [u8; 32])>>;
+
+/// What a `file_get` does with the agent's bytes.
+#[derive(Clone, Copy)]
+enum Fetch<'a> {
+    /// Keep them all, at most [`crate::bigfile::TELEGRAM_SEND_MAX`] (for the chat).
+    Keep(&'a std::sync::Mutex<Option<Vec<u8>>>),
+    /// Pass them on to `sink` as they come, all but the last piece, which waits in `tail` with
+    /// the count and SHA-256 until the result says they are right.
+    Stream {
+        sink: &'a crate::bigfile::Sink,
+        size: u64,
+        tail: &'a Tail,
+    },
+}
+
+/// [`run`] for a `file_get` to the phone: the bytes go to `sink` while they come. The last piece
+/// goes only when the result's size and SHA-256 match what came and `size` (the listing's);
+/// otherwise the sink gets an `Err`, so a broken download never looks complete.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_stream(
+    endpoint: &Endpoint,
+    controller: &SigningKey,
+    owner_id: OwnerId,
+    target: &Target,
+    op: Op,
+    command_id: CommandId,
+    ack: &[CommandId],
+    now_ms: impl Fn() -> u64,
+    sink: crate::bigfile::Sink,
+    size: u64,
+) -> Result<Answer, DialError> {
+    let tail = std::sync::Mutex::new(None);
+    let r = run_inner(
+        endpoint,
+        controller,
+        owner_id,
+        target,
+        op,
+        command_id,
+        ack,
+        now_ms,
+        None,
+        Some(Fetch::Stream {
+            sink: &sink,
+            size,
+            tail: &tail,
+        }),
+    )
+    .await;
+    let came = tail.into_inner().ok().flatten();
+    let verdict = match (&r, came) {
+        (Ok(a), Some((last, count, sha))) => match &a.result.state {
+            devicemesh_protocol::OpState::Completed { output: Some(out) } => {
+                let hex: String = sha.iter().map(|b| format!("{b:02x}")).collect();
+                if count == size && *out == format!("sent {size} {hex}") {
+                    Ok(last)
+                } else {
+                    Err("the file changed on the way".to_owned())
+                }
+            }
+            devicemesh_protocol::OpState::Failed { reason } => Err(reason.clone()),
+            other => Err(format!("{other:?}")),
+        },
+        (Ok(_), None) => Err("the file did not come from the device".to_owned()),
+        (Err(e), _) => Err(e.to_string()),
+    };
+    let _ = sink.send(verdict).await;
+    r
 }
 
 /// Copy `path` into `send`; the agent may stop the stream when it refuses the file.
@@ -326,6 +398,39 @@ async fn run_with(
     .await
 }
 
+/// Pass the agent's bytes to `sink`, holding the last piece back (see [`Fetch::Stream`]).
+async fn stream_to(
+    uni: &mut iroh::endpoint::RecvStream,
+    sink: &crate::bigfile::Sink,
+    size: u64,
+    tail: &Tail,
+) -> Result<Vec<u8>, String> {
+    use sha2::Digest;
+    let mut hash = sha2::Sha256::new();
+    let mut count: u64 = 0;
+    let mut held: Vec<u8> = Vec::new();
+    loop {
+        let mut buf = vec![0u8; 64 * 1024];
+        let Some(n) = uni.read(&mut buf).await.map_err(|e| e.to_string())? else {
+            break;
+        };
+        buf.truncate(n);
+        count += n as u64;
+        if count > size {
+            return Err("more bytes than the listing said".into());
+        }
+        hash.update(&buf);
+        let ready = std::mem::replace(&mut held, buf);
+        if !ready.is_empty() && sink.send(Ok(ready)).await.is_err() {
+            return Err("the phone stopped the download".into());
+        }
+    }
+    if let Ok(mut t) = tail.lock() {
+        *t = Some((held, count, hash.finalize().into()));
+    }
+    Ok(Vec::new())
+}
+
 /// `fetch`: for `file_get`, where the bytes from the agent go.
 #[allow(clippy::too_many_arguments)]
 async fn run_inner(
@@ -338,13 +443,13 @@ async fn run_inner(
     ack: &[CommandId],
     now_ms: impl Fn() -> u64,
     file: Option<&std::path::Path>,
-    fetch: Option<&std::sync::Mutex<Option<Vec<u8>>>>,
+    fetch: Option<Fetch<'_>>,
 ) -> Result<Answer, DialError> {
     let addr = endpoint_addr(target)?;
     let sent = AtomicBool::new(false);
     let limit = match op {
         Op::Update(_) => UPDATE_TIMEOUT,
-        Op::FilePut(_) | Op::FileGet(_) => FILE_TIMEOUT,
+        Op::FilePut(_) | Op::FileGet(_) | Op::FileSendTo(_) => FILE_TIMEOUT,
         // The person at the screen may be asked first.
         Op::FileList => Duration::from_secs(90),
         _ => TIMEOUT,
@@ -394,21 +499,31 @@ async fn run_inner(
         send.finish().map_err(|e| err("send")(&e))?;
         let read = recv.read_to_end(MAX_ENVELOPE_BYTES);
         let bytes = match (file, fetch) {
-            (None, Some(slot)) => {
+            (None, Some(fetch)) => {
                 let take = async {
                     let mut uni = conn.accept_uni().await.map_err(|e| e.to_string())?;
-                    let max =
-                        usize::try_from(devicemesh_protocol::MAX_GET_BYTES).unwrap_or(usize::MAX);
-                    uni.read_to_end(max).await.map_err(|e| e.to_string())
+                    match fetch {
+                        Fetch::Keep(_) => {
+                            let max = usize::try_from(crate::bigfile::TELEGRAM_SEND_MAX)
+                                .unwrap_or(usize::MAX);
+                            uni.read_to_end(max).await.map_err(|e| e.to_string())
+                        }
+                        Fetch::Stream { sink, size, tail } => {
+                            stream_to(&mut uni, sink, size, tail).await
+                        }
+                    }
                 };
                 tokio::pin!(read, take);
-                let keep = |t: Result<Vec<u8>, String>| match t {
-                    Ok(bytes) => {
+                let keep = |t: Result<Vec<u8>, String>| match (t, fetch) {
+                    (Ok(bytes), Fetch::Keep(slot)) => {
                         if let Ok(mut s) = slot.lock() {
                             *s = Some(bytes);
                         }
                     }
-                    Err(e) => devicemesh_store::log_line!("file from {}: {e}", target.device_id),
+                    (Ok(_), Fetch::Stream { .. }) => {}
+                    (Err(e), _) => {
+                        devicemesh_store::log_line!("file from {}: {e}", target.device_id);
+                    }
                 };
                 // Both at once: the agent writes the result after the last byte, and the result
                 // can come first; a failed copy has its reason there.

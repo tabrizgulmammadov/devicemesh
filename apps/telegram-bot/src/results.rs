@@ -193,6 +193,47 @@ impl Bot {
             },
             _ => text,
         };
+        // Device to device: the receiver's grant lets the sender go; the sender's result names both.
+        let text = match dial.op {
+            Op::FileGrant(_) => {
+                let granted = match &result {
+                    Ok(r) => match &r.state {
+                        OpState::Completed { .. } => Ok(()),
+                        OpState::Failed { reason } => Err(reason.clone()),
+                        other => Err(format!("{other:?}")),
+                    },
+                    Err(e) => Err(e.clone()),
+                };
+                self.peer_granted(dial.command_id, granted, now_ms)?
+                    .unwrap_or(text)
+            }
+            Op::FileSendTo(to) => match &result {
+                Ok(r) => match &r.state {
+                    OpState::Completed { output: Some(out) } => {
+                        let saved = out.rsplit_once(": saved ").map_or("", |(_, s)| s);
+                        let (file, b) = (to.name, self.name(to.to));
+                        t!(
+                            l,
+                            "{name} sent {file} straight to {b}; it is in Downloads there as {saved}.",
+                            "{name} {file} faylını birbaşa {b} cihazına göndərdi; orada Downloads-da {saved} adı ilə saxlandı.",
+                            "{name} отправил {file} напрямую на {b}; там он в «Загрузках» как {saved}.",
+                        )
+                    }
+                    OpState::Failed { reason } => {
+                        let (file, b) = (to.name, self.name(to.to));
+                        t!(
+                            l,
+                            "{file} did not go from {name} to {b}: {reason}",
+                            "{file} {name} cihazından {b} cihazına getmədi: {reason}",
+                            "{file} не дошёл с {name} на {b}: {reason}",
+                        )
+                    }
+                    _ => text,
+                },
+                Err(_) => text,
+            },
+            _ => text,
+        };
         // A push that did not arrive goes again at the next contact.
         if matches!(dial.op, Op::SetRelay(_)) && result.is_err() {
             self.relay_pushed.remove(&device);

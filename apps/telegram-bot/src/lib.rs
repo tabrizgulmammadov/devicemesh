@@ -5,6 +5,7 @@
 pub mod i18n;
 mod app;
 pub mod backup;
+pub mod bigfile;
 pub mod chatfile;
 mod commands;
 mod controller_key;
@@ -497,6 +498,13 @@ pub struct Bot {
     file_lists: HashMap<DeviceId, (Vec<devicemesh_protocol::FileEntry>, u64)>,
     /// Buttons for the reply of a finished dial ([`Bot::take_result_keys`]).
     result_keys: Vec<(CommandId, Keys)>,
+    /// The download address that the page's last "Download" made, for the main loop.
+    dl_minted: Option<bigfile::DownloadTicket>,
+    /// Where a download dial sends its bytes, and their number.
+    sinks: HashMap<CommandId, (bigfile::Sink, u64)>,
+    /// Device-to-device copies whose grant is on its way. In memory: after a restart the grant
+    /// expires unused.
+    peer_sends: HashMap<CommandId, bigfile::PeerSend>,
     /// The owner picked another language: the caller sets the chat's command list again.
     pub lang_changed: bool,
     /// Menu messages to redraw after a dial (the device page's Refresh).
@@ -600,6 +608,9 @@ impl Bot {
             downloads: Vec::new(),
             file_lists: HashMap::new(),
             result_keys: Vec::new(),
+            dl_minted: None,
+            sinks: HashMap::new(),
+            peer_sends: HashMap::new(),
             lang_changed: false,
             redraws: Vec::new(),
             relay: None,

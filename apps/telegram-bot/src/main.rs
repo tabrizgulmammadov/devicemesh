@@ -117,7 +117,7 @@ type Done = tokio::sync::mpsc::UnboundedSender<(
     devicemesh_bot::Dial,
     Option<Result<(), dial::DialError>>,
     Result<dial::Answer, dial::DialError>,
-    Option<Vec<u8>>,
+    Option<Option<Vec<u8>>>,
 )>;
 
 /// A dial can take dial::TIMEOUT, so each runs beside the main loop.
@@ -125,8 +125,9 @@ fn start_dials(t: &mut Tenant, i: usize, done: &Done) {
     for d in t.bot.take_dials() {
         let (c, tx) = (t.controllers.clone(), done.clone());
         let owner_id = t.bot.owner_id;
+        let sink = t.bot.take_sink(d.command_id);
         tokio::spawn(async move {
-            let (switched, r, fetched) = dial_one(c, owner_id, &d).await;
+            let (switched, r, fetched) = dial_one(c, owner_id, &d, sink).await;
             let _ = tx.send((i, d, switched, r, fetched));
         });
     }
@@ -286,8 +287,15 @@ async fn answer_live(
     bot_token: &str,
     t: &mut Tenant,
     mut call: live::Call,
+    downloads: &live::Downloads,
 ) -> Result<(), BotError> {
     let bot = &mut t.bot;
+    // The phone came for a download that the page asked for: get the file into its response.
+    if let Some(dl) = call.download.take() {
+        bot.start_download(&dl.ticket, dl.sink, now_ms())?;
+        let _ = call.answer.send((200, "{\"ok\":true}".into()));
+        return Ok(());
+    }
     let outcome = match call.file.take() {
         Some(file) => bot.live_file(call.user, file, now_ms())?,
         None => bot.live(bot_token, &call.init_data, &call.action, now_ms())?,
@@ -312,9 +320,19 @@ async fn answer_live(
                 (Some(id), Some(web)) => Some(web.begin(id, bot.on_mac(id), bot.lang())?),
                 _ => None,
             };
+            // The page's "Download": the one-time address for Telegram's downloadFile.
+            let dl = match (bot.take_download_ticket(), config.api_url.as_deref()) {
+                (Some(ticket), Some(api)) => {
+                    let url = format!("{api}{}{}", live::DOWNLOAD_PATH, ticket.token);
+                    let name = ticket.name.to_string();
+                    downloads.add(call.user, ticket, now_ms());
+                    Some(serde_json::json!({ "url": url, "name": name }))
+                }
+                _ => None,
+            };
             (
                 200,
-                serde_json::json!({ "ok": true, "text": text, "s": snapshot, "tk": token }),
+                serde_json::json!({ "ok": true, "text": text, "s": snapshot, "tk": token, "dl": dl }),
             )
         }
     };
@@ -570,10 +588,11 @@ async fn dial_one(
     c: Controllers,
     owner_id: devicemesh_protocol::OwnerId,
     d: &devicemesh_bot::Dial,
+    sink: Option<(devicemesh_bot::bigfile::Sink, u64)>,
 ) -> (
     Option<Result<(), dial::DialError>>,
     Result<dial::Answer, dial::DialError>,
-    Option<Vec<u8>>,
+    Option<Option<Vec<u8>>>,
 ) {
     let mut key = d.controller;
     let mut switched = None;
@@ -595,6 +614,23 @@ async fn dial_one(
             None,
         );
     };
+    // A download to the phone: the bytes go to its open response as they come.
+    if let (devicemesh_protocol::Op::FileGet(_), Some((sink, size))) = (d.op, sink) {
+        let r = dial::run_stream(
+            ep,
+            sk,
+            owner_id,
+            &d.target,
+            d.op,
+            d.command_id,
+            &d.ack,
+            now_ms,
+            sink,
+            size,
+        )
+        .await;
+        return (switched, r, None);
+    }
     if matches!(d.op, devicemesh_protocol::Op::FileGet(_)) {
         let (r, got) = dial::run_fetch(
             ep,
@@ -607,7 +643,7 @@ async fn dial_one(
             now_ms,
         )
         .await;
-        return (switched, r, got);
+        return (switched, r, Some(got));
     }
     let r = match &d.file {
         Some(file) => {
@@ -791,8 +827,10 @@ async fn self_update_step(
 fn fetched_file(
     d: &devicemesh_bot::Dial,
     result: &Result<dial::Answer, dial::DialError>,
-    fetched: Option<Vec<u8>>,
+    fetched: Option<Option<Vec<u8>>>,
 ) -> Option<Result<(String, Vec<u8>), String>> {
+    // A download to the phone went to its response, not to the chat.
+    let fetched = fetched?;
     use devicemesh_protocol::{Op, OpState};
     use sha2::Digest;
     let Op::FileGet(name) = d.op else {
@@ -1684,6 +1722,7 @@ async fn chat_download(
             offer,
             upload,
         }),
+        download: None,
     };
     calls
         .send(call)
@@ -1699,6 +1738,7 @@ async fn start_live(
     api_tx: &tokio::sync::mpsc::Sender<live::Call>,
     join: live::JoinApi,
     uploads: std::path::PathBuf,
+    downloads: live::Downloads,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (Some(addr), Some(api_url)) = (config.api_listen, config.api_url.as_deref()) else {
         return Ok(());
@@ -1717,6 +1757,7 @@ async fn start_live(
         api_tx.clone(),
         join,
         uploads,
+        downloads,
     ));
     devicemesh_store::log_line!(
         "Live Mini App endpoint on http://{addr}; Tailscale Funnel publishes it."
@@ -1821,6 +1862,7 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
         joins: joins.clone(),
         calls: join_tx,
     };
+    let downloads = live::Downloads::default();
     start_live(
         &config,
         &secret,
@@ -1828,6 +1870,7 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
         &api_tx,
         join_api,
         paths.dir.join("uploads"),
+        downloads.clone(),
     )
     .await?;
     let relay_keys = |tenants: &[Tenant]| {
@@ -1959,7 +2002,7 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
                 }
                 match tenants.iter().position(|t| !t.gone && t.bot.owner_user == Some(call.user)) {
                     Some(i) => {
-                        answer_live(&tg, &config, &secret.bot_token, &mut tenants[i], call).await?;
+                        answer_live(&tg, &config, &secret.bot_token, &mut tenants[i], call, &downloads).await?;
                         start_dials(&mut tenants[i], i, &done_tx);
                     }
                     None => stranger_call(&config, &tenants, (&mut strangers, &joins), &checked_tx, call),

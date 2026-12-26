@@ -300,6 +300,7 @@ async fn endpoint_with_screen() -> (
         tx,
         join,
         uploads_dir(addr),
+        live::Downloads::default(),
     ));
     tokio::spawn(async move {
         while let Some(call) = rx.recv().await {
@@ -909,6 +910,7 @@ async fn join_endpoint() -> (std::net::SocketAddr, devicemesh_bot::join::Joins) 
         tx,
         api,
         std::env::temp_dir().join("dm-live-uploads-join"),
+        live::Downloads::default(),
     ));
     tokio::spawn(async move {
         // Keep the page channel open for the endpoint.
@@ -1046,4 +1048,131 @@ async fn a_hello_from_a_key_that_a_setup_knows_is_refused() {
         serde_json::from_str::<serde_json::Value>(body_of(&r)).unwrap(),
         serde_json::json!({ "ok": false, "error": "known device key" })
     );
+}
+
+fn ticket(token: &str, size: u64, expires_at: u64) -> devicemesh_bot::bigfile::DownloadTicket {
+    devicemesh_bot::bigfile::DownloadTicket {
+        token: token.into(),
+        device: devicemesh_protocol::DeviceId::new(),
+        name: devicemesh_protocol::FileName::new("hesabat ə.pdf").unwrap(),
+        size,
+        expires_at,
+    }
+}
+
+#[tokio::test]
+async fn a_download_address_streams_the_device_bytes_once() {
+    let listener = live::bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<live::Call>(4);
+    let (join_tx, _) = tokio::sync::mpsc::channel(1);
+    let join = live::JoinApi {
+        joins: devicemesh_bot::join::JoinStore::shared("devicemesh_test_bot"),
+        calls: join_tx,
+    };
+    let downloads = live::Downloads::default();
+    tokio::spawn(live::serve(
+        listener,
+        ORIGIN.into(),
+        TOKEN.into(),
+        std::sync::Arc::new(live::Users::default()),
+        tx,
+        join,
+        std::env::temp_dir().join("dm-live-uploads-dl"),
+        downloads.clone(),
+    ));
+    // The main loop: the first download gets its bytes, the second a broken stream.
+    tokio::spawn(async move {
+        let mut n = 0;
+        while let Some(call) = rx.recv().await {
+            let dl = call.download.expect("a download call");
+            assert_eq!(call.user, OWNER);
+            let _ = call.answer.send((200, "{}".into()));
+            n += 1;
+            if n == 1 {
+                dl.sink.send(Ok(b"hello ".to_vec())).await.unwrap();
+                dl.sink.send(Ok(b"world".to_vec())).await.unwrap();
+            } else {
+                dl.sink.send(Ok(b"half".to_vec())).await.unwrap();
+                // The device fails a moment later, as a real one does.
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                dl.sink.send(Err("the file changed".into())).await.unwrap();
+            }
+        }
+    });
+    let good = "a".repeat(64);
+    downloads.add(OWNER, ticket(&good, 11, wall_ms() + 60_000), wall_ms());
+    let get = |path: String, origin: &str| {
+        format!("GET {path} HTTP/1.1\r\nHost: x\r\nOrigin: {origin}\r\nConnection: close\r\n\r\n")
+    };
+    let out = http(
+        addr,
+        get(format!("/v1/dl/{good}"), "https://web.telegram.org"),
+    )
+    .await;
+    assert!(out.starts_with("HTTP/1.1 200"), "{out}");
+    let lower = out.to_ascii_lowercase();
+    assert!(lower.contains("content-length: 11"), "{out}");
+    assert!(
+        lower.contains("access-control-allow-origin: https://web.telegram.org"),
+        "{out}"
+    );
+    assert!(
+        out.contains("filename*=UTF-8''hesabat%20%C9%99.pdf"),
+        "{out}"
+    );
+    assert!(lower.contains("cache-control: no-store"), "{out}");
+    assert!(out.ends_with("hello world"), "{out}");
+    // Used once.
+    let again = http(
+        addr,
+        get(format!("/v1/dl/{good}"), "https://web.telegram.org"),
+    )
+    .await;
+    assert!(again.starts_with("HTTP/1.1 404"), "{again}");
+    // A wrong method, a malformed token, an expired ticket.
+    let head = http(
+        addr,
+        format!("HEAD /v1/dl/{good} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"),
+    )
+    .await;
+    assert!(head.starts_with("HTTP/1.1 405"), "{head}");
+    let bad = http(addr, get("/v1/dl/../x".into(), "https://evil.example")).await;
+    assert!(bad.starts_with("HTTP/1.1 404"), "{bad}");
+    let old = "b".repeat(64);
+    downloads.add(OWNER, ticket(&old, 4, wall_ms() + 60_000), wall_ms());
+    // Expire it by hand: tickets are checked against the clock when the phone comes.
+    downloads.add(OWNER, ticket(&old, 4, 1), 0);
+    let expired = http(
+        addr,
+        get(format!("/v1/dl/{old}"), "https://web.telegram.org"),
+    )
+    .await;
+    assert!(expired.starts_with("HTTP/1.1 410"), "{expired}");
+    // A stream that breaks does not end as a whole file.
+    let broken = "c".repeat(64);
+    downloads.add(OWNER, ticket(&broken, 10, wall_ms() + 60_000), wall_ms());
+    let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+    s.write_all(get(format!("/v1/dl/{broken}"), "https://evil.example").as_bytes())
+        .await
+        .unwrap();
+    // The response breaks off; keep what came before it.
+    let mut out = Vec::new();
+    let mut buf = [0u8; 4096];
+    while let Ok(n) = s.read(&mut buf).await {
+        if n == 0 {
+            break;
+        }
+        out.extend_from_slice(&buf[..n]);
+    }
+    let out = String::from_utf8_lossy(&out);
+    assert!(out.starts_with("HTTP/1.1 200"), "{out}");
+    // Another origin gets the first Telegram origin, which a browser then refuses.
+    assert!(
+        out.to_ascii_lowercase()
+            .contains("access-control-allow-origin: https://web.telegram.org"),
+        "{out}"
+    );
+    let body = out.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+    assert_eq!(body, "half", "a broken download stops short of its length");
 }

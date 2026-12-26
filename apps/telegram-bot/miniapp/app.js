@@ -95,7 +95,7 @@ const stateText = (s) => (STATE[s] ? t(STATE[s]) : String(s));
 // A device not heard from for this long shows its "seen" time in amber.
 const STALE_MS = 24 * 60 * 60000;
 const OS = { windows: ["Windows", "i-windows"], linux: ["Linux", "i-linux"], macos: ["macOS", "i-apple"] };
-const OP_NAME = { status: "opStatus", uptime: "opUptime", netdiag: "opNetdiag", publicip: "opPublicip", restart: "opRestart", shutdown: "opShutdown", rotatekey: "opRotatekey", update: "opUpdate", desktop: "opDesktop", "desktop stop": "opDesktopStop", file: "opFile", files: "opFiles", getfile: "opGetFile" };
+const OP_NAME = { status: "opStatus", uptime: "opUptime", netdiag: "opNetdiag", publicip: "opPublicip", restart: "opRestart", shutdown: "opShutdown", rotatekey: "opRotatekey", update: "opUpdate", desktop: "opDesktop", "desktop stop": "opDesktopStop", file: "opFile", files: "opFiles", getfile: "opGetFile", filegrant: "opFileGrant", sendfile: "opSendFile" };
 const RESULT = { ok: "resultOk", failed: "resultFailed", rejected: "resultRejected", unreachable: "resultUnreachable", uncertain: "resultUncertain", executing: "resultExecuting" };
 const opText = (op) => (OP_NAME[op] ? t(OP_NAME[op]) : String(op));
 const resultText = (r) => (RESULT[r] ? t(RESULT[r]) : String(r));
@@ -347,6 +347,7 @@ function openSheet(d) {
   if (live && d.s === "authorized" && d.fg === 1) {
     ops.append(button(t("getFile"), "op", "i-download", () => act("filelist", d)));
   }
+  renderFiles(d);
   $("sheet-ops-head").hidden = d.s !== "authorized";
   // An update is not a check: the title names it when the button is there.
   $("sheet-ops-head").textContent = t(typeof d.u === "string" ? "checksUpdate" : "checks");
@@ -361,6 +362,115 @@ function openSheet(d) {
   nativeButtons(false);
   if (at("6.1")) tg.BackButton.show();
   $("sheet-close").focus();
+}
+
+// The bot's limit for a file sent as a chat message (sendDocument), and the page's download limit.
+const CHAT_SEND_MAX = 50 * 1000 * 1000;
+const BIG_FILE = 50 * 1024 * 1024;
+
+// `fl`: the device's last Downloads listing (fresh, live mode only), `[{n, s, m}]`. Each file
+// gets Download (to this phone), To chat (up to 50 MB) and To device (to another device that
+// takes big files, `fb`). The bot checks every one again.
+function renderFiles(d) {
+  const box = $("sheet-files");
+  const list = $("sheet-files-list");
+  list.replaceChildren();
+  const files = live && d.s === "authorized" && d.fg === 1 && Array.isArray(d.fl) ? d.fl : null;
+  box.hidden = !files;
+  if (!files) return;
+  if (files.length === 0) {
+    list.append(el("li", "file-empty", t("filesEmpty")));
+    return;
+  }
+  const others = (snap ? snap.d : []).filter((x) => x.s === "authorized" && x.fb === 1 && String(x.id) !== String(d.id));
+  files.forEach((f, n) => {
+    if (!f || typeof f.n !== "string" || typeof f.s !== "number") return;
+    const li = el("li", "file-row");
+    const head = el("div", "file-head");
+    head.append(el("span", "file-name", f.n), el("span", "file-size", sizeText(f.s)));
+    const acts = el("div", "file-acts");
+    const big = f.s > BIG_FILE;
+    if (!big || d.fb === 1) acts.append(button(t("fileDownload"), "fbtn", "i-download", () => downloadFile(d, n, f)));
+    if (f.s <= CHAT_SEND_MAX) acts.append(button(t("fileToChat"), "fbtn", "i-upload", () => act("fileget", d, { n })));
+    if (d.fb === 1 && others.length) acts.append(button(t("fileToDev"), "fbtn", "i-device", () => pickDevice(li, d, n, f, others)));
+    li.append(head, acts.childElementCount ? acts : el("p", "sub", t("fileNeedsUpdate")));
+    list.append(li);
+  });
+}
+
+function sizeText(bytes) {
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  const mb = bytes / (1024 * 1024);
+  return `${mb < 10 ? mb.toFixed(1) : Math.round(mb)} MB`;
+}
+
+// One button for each device that can take the file, in place of the row's buttons.
+function pickDevice(li, d, n, f, others) {
+  haptic("tap");
+  const pick = el("div", "file-pick");
+  pick.append(el("p", "sub", t("filePickDev", { file: f.n })));
+  const row = el("div", "file-acts");
+  for (const o of others) {
+    row.append(button(String(o.a), "fbtn fbtn-primary", "i-device", () => sendToDevice(d, o, n, f)));
+  }
+  row.append(button(t("fileCancel"), "fbtn", "i-close", () => renderFiles(d)));
+  pick.append(row);
+  li.replaceChildren(li.firstChild, pick);
+}
+
+// "Download": the bot mints a one-time address; Telegram (Bot API 8.0+) saves the file.
+async function downloadFile(d, n, f) {
+  if (busy) return;
+  busy = true;
+  document.body.classList.add("busy");
+  try {
+    const j = await post("download", String(d.id), null, { n });
+    const dl = j.dl && typeof j.dl.url === "string" && j.dl.url.startsWith(API + "/v1/dl/") ? j.dl : null;
+    if (!dl) {
+      toast(j.text || t("notDone", { why: t("botAnswered", { status: 200 }) }), j.text ? "ok" : "error");
+      return;
+    }
+    if (at("8.0") && typeof tg.downloadFile === "function") {
+      tg.downloadFile({ url: dl.url, file_name: String(dl.name || f.n) }, (accepted) => {
+        toast(accepted ? t("fileDownloading", { file: f.n }) : t("fileDeclined"), accepted ? "ok" : undefined);
+      });
+    } else {
+      toast(t("fileDownloadOld"));
+      if (at("6.1")) tg.openLink(dl.url);
+    }
+    haptic("success");
+  } catch (e) {
+    haptic("error");
+    toast(t("notDone", { why: e.message || e }), "error");
+  } finally {
+    busy = false;
+    document.body.classList.remove("busy");
+  }
+}
+
+// "To device": the bot gives the receiver a one-time permission, then the sender sends the
+// file straight to it. The result is the sender's `sendfile`.
+async function sendToDevice(d, to, n, f) {
+  if (busy) return;
+  busy = true;
+  document.body.classList.add("busy");
+  const dev = String(d.id);
+  const before = lastAt(dev);
+  try {
+    const j = await post("peersend", dev, null, { n, to: String(to.id) });
+    closeSheet();
+    toast(j.text || t("fileToDevice", { name: to.a }), "ok");
+    haptic("success");
+    // 5 minutes, plus 1 minute for each 10 MB.
+    const minutes = 5 + Math.ceil(f.s / (10 * 1024 * 1024));
+    watchResult(dev, before, minutes * 20, "sendfile");
+  } catch (e) {
+    haptic("error");
+    toast(t("notDone", { why: e.message || e }), "error");
+  } finally {
+    busy = false;
+    document.body.classList.remove("busy");
+  }
 }
 
 // Remote desktop from the page (ADR 0030): view, control and end, for an approved device that
@@ -665,6 +775,8 @@ function action(op, dev, ver, extra) {
   if (extra && extra.mode) a.mode = extra.mode;
   if (extra && extra.fp) a.fp = extra.fp;
   if (extra && extra.lang) a.lang = extra.lang;
+  if (extra && Number.isInteger(extra.n)) a.n = extra.n;
+  if (extra && extra.to) a.to = extra.to;
   return JSON.stringify(a);
 }
 
@@ -737,6 +849,11 @@ function watchResult(dev, before, maxTries, op) {
       clearInterval(watch);
       haptic(d.l.r === "ok" ? "success" : "error");
       toast(t("resultToast", { name: d.a, op: opText(d.l.op), r: resultText(d.l.r) }), d.l.r === "ok" ? "ok" : "error");
+      // The listing came: its files open in the device's card, with their buttons.
+      if (d.l.op === "files" && d.l.r === "ok" && Array.isArray(d.fl) && $("sheet").hidden && !busy) {
+        openSheet(d);
+        $("sheet-files").scrollIntoView({ block: "start" });
+      }
     } else if (tries >= limit) {
       clearInterval(watch);
       toast(t("noResultYet"));

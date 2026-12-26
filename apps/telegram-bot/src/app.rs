@@ -66,6 +66,12 @@ pub enum AppAction {
     Lang(Lang),
     /// List the device's Downloads folder in the chat, with a button per file (`file_list`).
     FileList(DeviceId),
+    /// Entry `n` of the device's last listing to the chat (up to 50 MB).
+    FileGet(DeviceId, u8),
+    /// Entry `n` to this phone: a one-time download address (up to 500 MB).
+    Download(DeviceId, u8),
+    /// Entry `n` of the first device straight to the second.
+    PeerSend(DeviceId, DeviceId, u8),
 }
 
 impl AppAction {
@@ -89,6 +95,10 @@ impl AppAction {
             fp: Option<String>,
             /// Only with `lang`: "en", "az" or "ru".
             lang: Option<String>,
+            /// Only with `fileget`, `download` and `peersend`: the entry of the device's listing.
+            n: Option<u8>,
+            /// Only with `peersend`: the device that gets the file.
+            to: Option<DeviceId>,
         }
         // Telegram limits sendData to 4096 bytes; do not trust that here.
         if data.len() > 4096 {
@@ -101,6 +111,8 @@ impl AppAction {
             || (w.mode.is_some() && !matches!(op, "desktop" | "screen"))
             || (w.fp.is_some() && !matches!(op, "desktop" | "viewerrevoke"))
             || (w.lang.is_some() != (op == "lang"))
+            || (w.n.is_some() != matches!(op, "fileget" | "download" | "peersend"))
+            || (w.to.is_some() != (op == "peersend"))
         {
             return None;
         }
@@ -133,6 +145,9 @@ impl AppAction {
             ("viewerrevoke", None) => Self::ViewerRevoke(fp?),
             ("lang", None) => Self::Lang(Lang::parse(w.lang.as_deref()?)?),
             ("filelist", Some(id)) => Self::FileList(id),
+            ("fileget", Some(id)) => Self::FileGet(id, w.n?),
+            ("download", Some(id)) => Self::Download(id, w.n?),
+            ("peersend", Some(id)) => Self::PeerSend(id, w.to?, w.n?),
             _ => return None,
         })
     }
@@ -198,6 +213,15 @@ impl Bot {
                     return Ok(None);
                 }
             },
+            Some(AppAction::FileGet(id, n)) => self.file_from(update_id, chat_id, n, id, now_ms)?,
+            Some(AppAction::Download(id, n)) => match self.file_download(id, n, now_ms) {
+                // The page gets the address; the chat gets the result when the file went.
+                Ok(()) => return Ok(None),
+                Err(why) => why,
+            },
+            Some(AppAction::PeerSend(from, to, n)) => {
+                self.peer_send(update_id, chat_id, from, to, n, now_ms)?
+            }
             Some(AppAction::Run(op, id)) => {
                 let cmd = format!("/{}", op_name(op));
                 let reply = self.command(update_id, chat_id, op, &cmd, &id.to_string(), now_ms)?;
@@ -515,6 +539,15 @@ impl Bot {
                 }
                 if self.file_get_gate(d.device_id).is_ok() {
                     j["fg"] = 1.into();
+                }
+                // Over 50 MB and to other devices (live mode only: the page needs the endpoint).
+                if self.live_page.is_some() {
+                    if self.big_file_gate(d.device_id).is_ok() {
+                        j["fb"] = 1.into();
+                    }
+                    if let Some(list) = self.page_listing(d.device_id, now_ms) {
+                        j["fl"] = list;
+                    }
                 }
                 // A newer release for the page's update button (ADR 0024). Absent otherwise,
                 // so the fragment stays short.

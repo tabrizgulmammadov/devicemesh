@@ -540,6 +540,7 @@ impl Bot {
             now_ms,
             false,
         )
+        .map(|_| ())
     }
 
     /// A press on a viewer or desktop button.

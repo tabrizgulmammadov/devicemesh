@@ -1487,6 +1487,45 @@ async fn a_file_reaches_the_helper_of_the_signed_in_user() {
         }
     );
     assert!(fetched.unwrap() == data, "the bot got the same bytes");
+
+    // The same file streamed to a download: every byte reaches the sink, the last piece only
+    // after the result matches. With a wrong size from the listing, the sink gets an error.
+    for (size, whole) in [(data.len() as u64, true), (data.len() as u64 + 1, false)] {
+        let (sink, mut rx) = tokio::sync::mpsc::channel::<devicemesh_bot::bigfile::Chunk>(4);
+        let reader = tokio::spawn(async move {
+            let mut got = Vec::new();
+            let mut failed = None;
+            while let Some(c) = rx.recv().await {
+                match c {
+                    Ok(b) => got.extend_from_slice(&b),
+                    Err(e) => failed = Some(e),
+                }
+            }
+            (got, failed)
+        });
+        let answer = dial::run_stream(
+            &ep,
+            &controller,
+            owner_id,
+            &target,
+            Op::FileGet(FileName::new("a.bin").unwrap()),
+            CommandId::new(),
+            &[],
+            now_ms,
+            sink,
+            size,
+        )
+        .await;
+        assert!(answer.is_ok(), "{answer:?}");
+        let (got, failed) = reader.await.unwrap();
+        if whole {
+            assert!(got == data, "the download got the same bytes");
+            assert_eq!(failed, None);
+        } else {
+            assert!(got.len() < data.len(), "the last piece is held back");
+            assert!(failed.is_some(), "a wrong size ends in an error");
+        }
+    }
 }
 
 /// A paired agent with remote desktop on, `helper` as its desktop helpers, consent `Ask`, served
