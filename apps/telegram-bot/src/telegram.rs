@@ -93,7 +93,7 @@ pub struct Message {
     pub document: Option<Document>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct Document {
     pub file_id: String,
     #[serde(default)]
@@ -340,7 +340,7 @@ impl Telegram {
         name: &str,
         bytes: Vec<u8>,
         caption: &str,
-    ) -> Result<i64, TelegramError> {
+    ) -> Result<Message, TelegramError> {
         // From the file's own hash: the file cannot hold a line made of its own hash.
         let boundary = {
             use sha2::Digest;
@@ -363,8 +363,23 @@ impl Telegram {
             // About 50 MB on a slow uplink.
             .timeout(Duration::from_secs(600))
             .body(body);
-        let sent: Message = self.send("sendDocument", req).await?;
-        Ok(sent.message_id)
+        self.send("sendDocument", req).await
+    }
+
+    /// Put `markup` (inline buttons) on a message the bot sent, such as a document.
+    pub async fn edit_reply_markup(
+        &self,
+        chat_id: i64,
+        message_id: i64,
+        markup: &serde_json::Value,
+    ) -> Result<(), TelegramError> {
+        let req = serde_json::json!({
+            "chat_id": chat_id,
+            "message_id": message_id,
+            "reply_markup": markup,
+        });
+        let _: serde_json::Value = self.call("editMessageReplyMarkup", &req).await?;
+        Ok(())
     }
 
     /// Replace the text of a message the bot sent. Telegram does not notify the user about an edit.

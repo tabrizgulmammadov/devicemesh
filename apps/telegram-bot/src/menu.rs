@@ -56,6 +56,8 @@ pub enum Tap {
     FileTo(i64, DeviceId),
     /// Get this file (by its place in the device's last listing) from the device's Downloads.
     FileFrom(u8, DeviceId),
+    /// A file the bot sent to the chat (by its message) goes on to this device.
+    FileOn(i64, DeviceId),
 }
 
 const READS: [(&str, Op, bool); 5] = [
@@ -109,6 +111,7 @@ impl Tap {
             Self::Lang(l) => format!("l:{}", l.code()),
             Self::FileTo(tag, id) => format!("g:{tag}:{id}"),
             Self::FileFrom(n, id) => format!("h:{n}:{id}"),
+            Self::FileOn(tag, id) => format!("j:{tag}:{id}"),
         }
     }
 
@@ -146,6 +149,11 @@ impl Tap {
                 let t: i64 = tag.parse().ok()?;
                 (t.to_string() == tag).then_some(())?;
                 Self::FileTo(t, device(id)?)
+            }
+            ("j", Some(tag), Some(id)) => {
+                let t: i64 = tag.parse().ok()?;
+                (t.to_string() == tag).then_some(())?;
+                Self::FileOn(t, device(id)?)
             }
             ("f", Some(id), None) => Self::Refresh(device(id)?),
             ("r", Some(code), Some(id)) => {
@@ -666,6 +674,11 @@ impl Bot {
             Tap::Home => Press::page(self.menu_home(now_ms)),
             Tap::FileFrom(n, id) => Press {
                 notice: Some(self.file_from(update_id, chat, n, id, now_ms)?),
+                ..Press::default()
+            },
+            // The file keeps its caption and buttons: it can go to another device too.
+            Tap::FileOn(tag, id) => Press {
+                notice: Some(self.chat_file_on(chat, tag, id, now_ms)),
                 ..Press::default()
             },
             Tap::FileTo(tag, id) => {
