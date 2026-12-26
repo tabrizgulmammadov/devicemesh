@@ -107,8 +107,10 @@ pub async fn bind(
     let mode = relay.map_or(RelayMode::Disabled, |url| {
         RelayMode::Custom(RelayMap::from(url.clone()))
     });
+    // It dials devices and takes their requests (`ASK_ALPN`, crate::ask).
     Endpoint::builder(presets::Minimal)
         .relay_mode(mode)
+        .alpns(vec![devicemesh_protocol::ASK_ALPN.to_vec()])
         .secret_key(SecretKey::from_bytes(&controller.to_bytes()))
         .bind()
         .await

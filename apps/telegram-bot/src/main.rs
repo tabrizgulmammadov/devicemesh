@@ -153,6 +153,8 @@ struct Tenant {
     screen: Option<Arc<WebScreen>>,
     /// Deleted with `/leave`: no longer served.
     gone: bool,
+    /// Devices' send requests waiting for their grant dial.
+    ask_waiting: AskWaiting,
 }
 
 /// What the host gives every setup it opens.
@@ -160,7 +162,20 @@ struct Host<'a> {
     config: &'a Config,
     live_page: Option<&'a str>,
     mail: &'a MailTx,
+    /// Requests from devices (`ASK_ALPN`): who may ask, and the main loop's queue.
+    asks: (&'a devicemesh_bot::ask::Allowed, &'a AskTx),
 }
+
+type AskTx = tokio::sync::mpsc::Sender<devicemesh_bot::ask::AskCall>;
+
+/// A device's send request waiting for its grant dial, and since when.
+type AskWaiting = std::collections::HashMap<
+    devicemesh_protocol::CommandId,
+    (
+        tokio::sync::oneshot::Sender<devicemesh_protocol::AskReply>,
+        std::time::Instant,
+    ),
+>;
 
 /// Open one setup and start its mailbox watch. `guest`: another account's setup.
 async fn open_tenant(
@@ -190,6 +205,15 @@ async fn open_tenant(
         .and(host.config.api_url.as_deref())
         .map(str::to_owned);
     let controllers = bind_controllers(&bot, &secret, host.config.relay_url.as_ref()).await?;
+    // Each controller endpoint also takes the devices' requests; a loop ends with its endpoint.
+    for (key, endpoint) in controllers.iter() {
+        tokio::spawn(devicemesh_bot::ask::serve(
+            endpoint.clone(),
+            key.verifying_key(),
+            host.asks.0.clone(),
+            host.asks.1.clone(),
+        ));
+    }
     // Viewer links are signed with the current controller key (threat T31). While a change is
     // open the bot holds both keys, so it can sign with the new one once the change ends.
     bot.set_link_keys(controllers.iter().map(|(k, _)| k.clone()).collect());
@@ -222,7 +246,61 @@ async fn open_tenant(
         watch,
         screen,
         gone: false,
+        ask_waiting: AskWaiting::new(),
     })
+}
+
+/// A device's request: answer it now, or keep its answer for the grant dial (`agent_ask`).
+fn device_ask(tenants: &mut [Tenant], call: devicemesh_bot::ask::AskCall, done_tx: &Done) {
+    let found = tenants.iter().position(|t| {
+        let (current, new) = t.bot.controller_keys();
+        !t.gone && (current == call.controller || new == Some(call.controller))
+    });
+    let Some(i) = found else {
+        let _ = call.reply.send(devicemesh_protocol::AskReply::No {
+            reason: "this account is gone".into(),
+        });
+        return;
+    };
+    let t = &mut tenants[i];
+    match t.bot.agent_ask(call.device_key, call.ask, now_ms()) {
+        Ok(a) => {
+            if let (Some(chat), Some(user)) = (a.chat, t.bot.owner_user) {
+                t.outbox.push(user, chat, Keys::App);
+            }
+            match (a.reply, a.wait) {
+                (Some(reply), _) => {
+                    let _ = call.reply.send(reply);
+                }
+                (None, Some(id)) => {
+                    t.ask_waiting
+                        .insert(id, (call.reply, std::time::Instant::now()));
+                }
+                (None, None) => {}
+            }
+        }
+        Err(e) => {
+            devicemesh_store::log_line!("device request: {e}");
+            let _ = call.reply.send(devicemesh_protocol::AskReply::No {
+                reason: "the bot could not do it".into(),
+            });
+        }
+    }
+    start_dials(&mut tenants[i], i, done_tx);
+}
+
+/// Answers for devices whose grant dial ended.
+fn answer_asks(t: &mut Tenant) {
+    for (id, reply, chat) in t.bot.take_agent_replies() {
+        if let (Some(chat), Some(user)) = (chat, t.bot.owner_user) {
+            t.outbox.push(user, chat, Keys::App);
+        }
+        if let Some((tx, _)) = t.ask_waiting.remove(&id) {
+            let _ = tx.send(reply);
+        }
+    }
+    t.ask_waiting
+        .retain(|_, (_, at)| at.elapsed() < std::time::Duration::from_secs(70));
 }
 
 /// Mailbox work that ran beside the main loop.
@@ -1782,10 +1860,13 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
     }
     let page = live_page(&config, &secret);
     let (mail_tx, mut mail_rx) = tokio::sync::mpsc::unbounded_channel();
+    let asks_allowed = devicemesh_bot::ask::Allowed::default();
+    let (ask_tx, mut ask_rx) = tokio::sync::mpsc::channel(devicemesh_bot::ask::QUEUE);
     let host = Host {
         config: &config,
         live_page: page.as_deref(),
         mail: &mail_tx,
+        asks: (&asks_allowed, &ask_tx),
     };
     // The owner's own setup is the first; other accounts' follow (setup::tenant_init).
     let mut tenants = vec![open_tenant(Paths::new(paths.dir.clone()), 0, false, &host).await?];
@@ -1946,9 +2027,22 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
             )
             .await?;
         }
+        // The devices that may ask the bot: every account's authorized devices, now.
+        if let Ok(mut allowed) = asks_allowed.write() {
+            *allowed = tenants
+                .iter()
+                .filter(|t| !t.gone)
+                .flat_map(|t| t.bot.device_keys())
+                .collect();
+        }
         // A long poll cut off by other work is safe: Telegram keeps updates until the next offset confirms them.
         let offset = tenants[0].bot.offset();
         let polled = tokio::select! {
+            Some(call) = ask_rx.recv() => {
+                device_ask(&mut tenants, call, &done_tx);
+                flush(&tg, &config, &mut tenants).await?;
+                continue;
+            }
             r = tg.get_updates(offset) => r,
             _ = mail_tick.tick() => {
                 for (i, t) in tenants.iter_mut().enumerate().filter(|(_, t)| !t.gone) {
@@ -2024,6 +2118,9 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
                 if let Some(t) = tenants.get_mut(i).filter(|t| !t.gone) {
                     let sent = fetched_file(&d, &result, fetched);
                     dial_finished(t, &d, switched, result, sent, &chat_files.tg)?;
+                    answer_asks(t);
+                    // A file grant for a device's own send must go out now, not at the next tick.
+                    start_dials(t, i, &done_tx);
                 }
                 flush(&tg, &config, &mut tenants).await?;
                 continue;

@@ -6,7 +6,8 @@
 use crate::chatfile::ASK_TTL_MS;
 use crate::{Bot, BotError};
 use devicemesh_protocol::{
-    CommandId, DeviceId, FileEntry, FileGrant, FileName, FileSendTo, Op, PeerAddrs, PeerKey, Uuid,
+    Ask, AskReply, CommandId, DeviceId, FileEntry, FileGrant, FileName, FileSendTo, Op, PeerAddrs,
+    PeerDevice, PeerKey, Uuid,
 };
 
 /// The first agent that sends files over 50 MiB and to another device (`file_grant`,
@@ -46,7 +47,39 @@ pub(crate) struct PeerSend {
     pub transfer_id: Uuid,
     pub chat_id: i64,
     pub expires_at: u64,
+    /// Started by the sender itself (`Ask::Send`): the answer goes back to its request, not as a
+    /// `file_send_to` dial.
+    pub reply: bool,
 }
+
+/// A copy that a device started and the bot answered with `Go`, until its `Sent`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct GoSent {
+    pub from: DeviceId,
+    pub to: DeviceId,
+    pub name: FileName,
+    pub at: u64,
+}
+
+/// What the main loop does with a device's request.
+#[derive(Debug, PartialEq)]
+pub struct AgentAsk {
+    /// Answer now.
+    pub reply: Option<AskReply>,
+    /// Answer when this grant dial is done ([`Bot::take_agent_replies`]).
+    pub wait: Option<CommandId>,
+    /// A line for the owner's chat.
+    pub chat: Option<String>,
+}
+
+/// Requests of one device per minute, at most: the list, and grants (a send is at most
+/// [`devicemesh_protocol::MAX_SEND_FILES`] files).
+pub const MAX_LIST_ASKS: usize = 10;
+pub const MAX_SEND_ASKS: usize = 40;
+/// A `Go` waits for its `Sent` this long.
+pub const GO_SENT_TTL_MS: u64 = 60 * 60_000;
+/// `Go`s kept for their `Sent`, at most.
+pub const MAX_GO_SENT: usize = 64;
 
 impl Bot {
     /// Can this device send files over 50 MiB and to other devices? The same as
@@ -212,10 +245,38 @@ impl Bot {
             )
             .into());
         }
-        let Some(sender) = self.device_key(from) else {
-            return Ok(String::new());
-        };
         let name = FileName::new(&entry.name).map_err(|e| BotError::Usage(e.to_string()))?;
+        if self
+            .queue_file_grant(update_id, chat_id, from, to, name, now_ms, false)?
+            .is_none()
+        {
+            return Ok(String::new());
+        }
+        let (a, b) = (self.name(from), self.name(to));
+        Ok(t!(
+            l,
+            "{name}: {a} sends it straight to {b}.",
+            "{name}: {a} onu birbaşa {b} cihazına göndərir.",
+            "{name}: {a} отправляет его напрямую на {b}.",
+        ))
+    }
+
+    /// Queue the grant for `name` from `from` to `to` and remember the copy. None: `from` has no
+    /// key in the registry.
+    #[allow(clippy::too_many_arguments)]
+    fn queue_file_grant(
+        &mut self,
+        update_id: i64,
+        chat_id: i64,
+        from: DeviceId,
+        to: DeviceId,
+        name: FileName,
+        now_ms: u64,
+        reply: bool,
+    ) -> Result<Option<CommandId>, BotError> {
+        let Some(sender) = self.device_key(from) else {
+            return Ok(None);
+        };
         let transfer_id = Uuid::new_v4();
         let expires_at = now_ms + devicemesh_protocol::FILE_GRANT_TTL_MS - 60_000;
         let grant = FileGrant {
@@ -235,15 +296,10 @@ impl Bot {
                 transfer_id,
                 chat_id,
                 expires_at,
+                reply,
             },
         );
-        let (a, b) = (self.name(from), self.name(to));
-        Ok(t!(
-            l,
-            "{name}: {a} sends it straight to {b}.",
-            "{name}: {a} onu birbaşa {b} cihazına göndərir.",
-            "{name}: {a} отправляет его напрямую на {b}.",
-        ))
+        Ok(Some(command_id))
     }
 
     /// The receiver answered a grant. Ok and still in time: tell the sender to send. Returns the
@@ -259,39 +315,86 @@ impl Bot {
         };
         let l = self.lang();
         let (b, name) = (self.name(p.receiver), p.name);
-        if let Err(why) = granted {
-            return Ok(Some(t!(
+        // Err(None): no text for the chat (the registry lost the receiver's key).
+        let send: Result<FileSendTo, Option<String>> = match granted {
+            Err(why) => Err(Some(t!(
                 l,
                 "{b} cannot take {name} now: {why}",
                 "{b} indi {name} faylını qəbul edə bilmir: {why}",
                 "{b} сейчас не может принять {name}: {why}",
-            )));
-        }
-        if now_ms >= p.expires_at {
-            return Ok(Some(t!(
+            ))),
+            Ok(()) if now_ms >= p.expires_at => Err(Some(t!(
                 l,
                 "{name} was not sent: {b} answered too late. Try again.",
                 "{name} göndərilmədi: {b} çox gec cavab verdi. Yenidən cəhd edin.",
                 "{name} не отправлен: {b} ответил слишком поздно. Попробуйте ещё раз.",
-            )));
-        }
-        let Some(key) = self.device_key(p.receiver) else {
-            return Ok(Some(String::new()));
+            ))),
+            Ok(()) => match self.device_key(p.receiver) {
+                None => Err(None),
+                Some(key) => {
+                    let addrs = self
+                        .state
+                        .registry
+                        .get(p.receiver)
+                        .and_then(|d| d.addresses.as_ref())
+                        .map_or_else(Vec::new, |f| {
+                            peer_order(&crate::dial::socket_addrs(&f.value))
+                        });
+                    Ok(FileSendTo {
+                        name,
+                        to: p.receiver,
+                        key: PeerKey(key),
+                        addrs: PeerAddrs::new(&addrs),
+                        transfer_id: p.transfer_id,
+                    })
+                }
+            },
         };
-        let addrs = self
-            .state
-            .registry
-            .get(p.receiver)
-            .and_then(|d| d.addresses.as_ref())
-            .map_or_else(Vec::new, |f| {
-                peer_order(&crate::dial::socket_addrs(&f.value))
-            });
-        let send = FileSendTo {
-            name,
-            to: p.receiver,
-            key: PeerKey(key),
-            addrs: PeerAddrs::new(&addrs),
-            transfer_id: p.transfer_id,
+        // Started on the device: the answer goes back to its request.
+        if p.reply {
+            match send {
+                Ok(to) => {
+                    let a = self.name(p.sender);
+                    self.go_sent
+                        .retain(|_, g| now_ms.saturating_sub(g.at) < GO_SENT_TTL_MS);
+                    if self.go_sent.len() >= MAX_GO_SENT
+                        && let Some(old) = self
+                            .go_sent
+                            .iter()
+                            .min_by_key(|(_, g)| g.at)
+                            .map(|(id, _)| *id)
+                    {
+                        self.go_sent.remove(&old);
+                    }
+                    self.go_sent.insert(
+                        p.transfer_id,
+                        GoSent {
+                            from: p.sender,
+                            to: p.receiver,
+                            name,
+                            at: now_ms,
+                        },
+                    );
+                    let chat = t!(
+                        l,
+                        "{a} is sending {name} to {b}.",
+                        "{a} {name} faylını {b} cihazına göndərir.",
+                        "{a} отправляет {name} на {b}.",
+                    );
+                    self.agent_replies
+                        .push((command_id, AskReply::Go { to }, Some(chat)));
+                }
+                Err(reason) => {
+                    let reason = reason.unwrap_or_else(|| format!("{b} has no key"));
+                    self.agent_replies
+                        .push((command_id, AskReply::No { reason }, None));
+                }
+            }
+            return Ok(Some(String::new()));
+        }
+        let send = match send {
+            Ok(send) => send,
+            Err(text) => return Ok(Some(text.unwrap_or_default())),
         };
         let update_id = self.last_update_id.unwrap_or(0);
         self.queue_dial(
@@ -303,6 +406,148 @@ impl Bot {
             false,
         )?;
         Ok(Some(String::new()))
+    }
+
+    /// Answers for devices' send requests whose grant dial ended, with a chat line each may add.
+    pub fn take_agent_replies(&mut self) -> Vec<(CommandId, AskReply, Option<String>)> {
+        std::mem::take(&mut self.agent_replies)
+    }
+
+    /// The keys of the authorized devices: the only keys that may ask this bot anything.
+    pub fn device_keys(&self) -> std::collections::HashSet<[u8; 32]> {
+        self.state
+            .registry
+            .devices()
+            .filter(|d| d.auth == crate::registry::AuthState::Authorized)
+            .filter_map(|d| devicemesh_protocol::key_from_text(&d.public_key).ok())
+            .map(|k| k.to_bytes())
+            .collect()
+    }
+
+    /// A request from the device with key `device_key` (`ASK_ALPN`).
+    pub fn agent_ask(
+        &mut self,
+        device_key: [u8; 32],
+        ask: Ask,
+        now_ms: u64,
+    ) -> Result<AgentAsk, BotError> {
+        let no = |reason: String| AgentAsk {
+            reply: Some(AskReply::No { reason }),
+            wait: None,
+            chat: None,
+        };
+        let l = self.lang();
+        let Some(from) = self
+            .state
+            .registry
+            .devices()
+            .find(|d| {
+                d.auth == crate::registry::AuthState::Authorized
+                    && devicemesh_protocol::key_from_text(&d.public_key)
+                        .is_ok_and(|k| k.to_bytes() == device_key)
+            })
+            .map(|d| d.device_id)
+        else {
+            return Ok(no("this device is not paired with this bot".into()));
+        };
+        let (limit, kind) = match ask {
+            Ask::Devices => (MAX_LIST_ASKS, 0u8),
+            Ask::Send { .. } => (MAX_SEND_ASKS, 1),
+            Ask::Sent { .. } => (usize::MAX, 2),
+        };
+        if limit != usize::MAX {
+            let times = self.ask_times.entry((from, kind)).or_default();
+            times.retain(|t| now_ms.saturating_sub(*t) < 60_000);
+            if times.len() >= limit {
+                return Ok(no("too many requests; wait a minute".into()));
+            }
+            times.push(now_ms);
+        }
+        match ask {
+            Ask::Devices => {
+                let mut devices: Vec<PeerDevice> = self
+                    .state
+                    .registry
+                    .devices()
+                    .filter(|d| d.device_id != from && self.big_file_gate(d.device_id).is_ok())
+                    .map(|d| PeerDevice {
+                        id: d.device_id,
+                        name: devicemesh_protocol::cut_text(
+                            &self.name(d.device_id),
+                            devicemesh_protocol::MAX_PEER_NAME,
+                        ),
+                        os: devicemesh_protocol::cut_text(
+                            &d.os.as_ref().map(|f| f.value.clone()).unwrap_or_default(),
+                            devicemesh_protocol::MAX_PEER_NAME,
+                        ),
+                    })
+                    .collect();
+                devices.sort_by_key(|d| d.name.to_lowercase());
+                Ok(AgentAsk {
+                    reply: Some(AskReply::Devices { devices }),
+                    wait: None,
+                    chat: None,
+                })
+            }
+            Ask::Send { to, name, size } => {
+                if to == from {
+                    return Ok(no("pick another device".into()));
+                }
+                if size == 0 || size > devicemesh_protocol::MAX_FILE_BYTES {
+                    return Ok(no("a file can be 1 byte to 500 MB".into()));
+                }
+                if let Err(why) = self.big_file_gate(to) {
+                    return Ok(no(why));
+                }
+                let chat_id = self.owner_user.unwrap_or_default();
+                let update_id = self.last_update_id.unwrap_or(0);
+                match self.queue_file_grant(update_id, chat_id, from, to, name, now_ms, true)? {
+                    Some(id) => Ok(AgentAsk {
+                        reply: None,
+                        wait: Some(id),
+                        chat: None,
+                    }),
+                    None => Ok(no("this device has no key".into())),
+                }
+            }
+            Ask::Sent {
+                transfer_id,
+                ok,
+                text,
+            } => {
+                let Some(g) = self
+                    .go_sent
+                    .get(&transfer_id)
+                    .copied()
+                    .filter(|g| g.from == from)
+                else {
+                    return Ok(no("unknown transfer".into()));
+                };
+                self.go_sent.remove(&transfer_id);
+                let (a, b, name) = (self.name(g.from), self.name(g.to), g.name);
+                let text = devicemesh_protocol::cut_text(&text, devicemesh_protocol::MAX_REASON);
+                let chat = if ok {
+                    t!(
+                        l,
+                        "{name}: {a} sent it to {b} ({text}).",
+                        "{name}: {a} onu {b} cihazına göndərdi ({text}).",
+                        "{name}: {a} отправил его на {b} ({text}).",
+                    )
+                } else {
+                    t!(
+                        l,
+                        "{name} did not reach {b}: {text}",
+                        "{name} {b} cihazına çatmadı: {text}",
+                        "{name} не дошёл до {b}: {text}",
+                    )
+                };
+                Ok(AgentAsk {
+                    reply: Some(AskReply::Noted),
+                    wait: None,
+                    chat: Some(chat),
+                })
+            }
+        }
     }
 
     fn device_key(&self, id: DeviceId) -> Option<[u8; 32]> {
