@@ -23,6 +23,8 @@ SetCompressor zlib
 !define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\DeviceMeshAgent"
 ; The devicemesh-view:// scheme for every user of this computer (Software\Classes is the same in both views).
 !define SCHEME "Software\Classes\devicemesh-view"
+; "Send with DeviceMesh" on every file in Explorer's right-click menu (Windows 11: under Show more options).
+!define SEND_VERB "Software\Classes\*\shell\DeviceMeshSend"
 !define VIEWER_LINK "$SMPROGRAMS\DeviceMesh Viewer.lnk"
 !define PS '"$WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass'
 
@@ -117,6 +119,11 @@ Section "DeviceMesh agent" SecAgent
     WriteRegStr HKLM "${SCHEME}" "URL Protocol" ""
     WriteRegStr HKLM "${SCHEME}\DefaultIcon" "" "$INSTDIR\devicemesh.ico"
     WriteRegStr HKLM "${SCHEME}\shell\open\command" "" '"$INSTDIR\devicemesh-view.exe" "%1"'
+    ; Explorer starts one process per selected file; the agent gathers them into one window.
+    WriteRegStr HKLM "${SEND_VERB}" "MUIVerb" "Send with DeviceMesh"
+    WriteRegStr HKLM "${SEND_VERB}" "Icon" "$INSTDIR\devicemesh.ico"
+    WriteRegStr HKLM "${SEND_VERB}" "MultiSelectModel" "Player"
+    WriteRegStr HKLM "${SEND_VERB}\command" "" '"$INSTDIR\devicemesh-desktop.exe" --send "%1"'
     CreateShortcut "${VIEWER_LINK}" "$INSTDIR\devicemesh-view.exe" "" "$INSTDIR\devicemesh.ico"
 
     WriteRegStr HKLM "${KEY}" "DisplayName" "DeviceMesh Agent"
@@ -220,6 +227,7 @@ Section "Uninstall"
     Delete "${VIEWER_LINK}"
     Delete "$INSTDIR\devicemesh.ico"
     DeleteRegKey HKLM "${SCHEME}"
+    DeleteRegKey HKLM "${SEND_VERB}"
     Delete "$INSTDIR\install-agent.ps1"
     Delete "$INSTDIR\devicemesh-pair.ps1"
     Delete "$INSTDIR\devicemesh-remote-desktop.ps1"

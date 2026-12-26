@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Service
+MimeType=application/octet-stream;
+X-KDE-ServiceTypes=KonqPopupMenu/Plugin
+Actions=devicemeshSend
+
+[Desktop Action devicemeshSend]
+Name=Send with DeviceMesh
+Icon=devicemesh
+Exec=/usr/bin/devicemesh-send %F

@@ -22,6 +22,7 @@ rm -f /Library/LaunchDaemons/$label.plist /Library/LaunchDaemons/devicemesh.upda
     /Library/LaunchAgents/devicemesh.desktop.plist /usr/local/bin/devicemesh-agent /usr/local/bin/devicemesh-pair \
     /usr/local/bin/devicemesh-uninstall /usr/local/bin/devicemesh-desktop /usr/local/bin/devicemesh-view \
     /usr/local/bin/devicemesh-remote-desktop
+rm -rf "/Library/Services/Send with DeviceMesh.workflow"
 rm -rf /usr/local/share/devicemesh /usr/local/share/doc/devicemesh-agent "/Applications/DeviceMesh Viewer.app"
 # The root-only folder (security audit O2): the agent's files; the bot's program stays if it is there.
 bindir="/Library/Application Support/DeviceMesh/bin"

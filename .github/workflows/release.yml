@@ -287,6 +287,10 @@ jobs:
           out=$(devicemesh-desktop --version)
           grep -qx "devicemesh-desktop $VERSION" <<<"$out"
           test -x /usr/bin/devicemesh-view
+          # "Send with DeviceMesh" in Dolphin and Nemo.
+          test -x /usr/bin/devicemesh-send
+          grep -q 'devicemesh-send %F' /usr/share/kio/servicemenus/devicemesh-send.desktop
+          grep -q 'devicemesh-send %F' /usr/share/nemo/actions/devicemesh-send.nemo_action
           # The Wayland helper (ADR 0028 step 5). Its library is a Recommends, not a Depends, so the package
           # installs on servers; the runner has the library already (libpipewire-0.3-dev above), and the
           # container test below covers an install with and without Recommends.
@@ -613,6 +617,11 @@ jobs:
           install -m 0755 scripts/install/macos/devicemesh-remote-desktop.sh "$root/usr/local/bin/devicemesh-remote-desktop"
           install -m 0755 scripts/install/macos/uninstall.sh "$root/usr/local/bin/devicemesh-uninstall"
           install -m 0644 scripts/install/macos/devicemesh.agent.plist "$root/usr/local/share/devicemesh/"
+          # "Send with DeviceMesh" in Finder (a Quick Action): kept without its .workflow name so that pkgbuild
+          # does not take it for a bundle; the postinstall copies it to /Library/Services.
+          plutil -lint scripts/package/macos/send-workflow/Contents/Info.plist scripts/package/macos/send-workflow/Contents/document.wflow
+          mkdir -p "$root/usr/local/share/devicemesh/send-workflow"
+          cp -R scripts/package/macos/send-workflow/Contents "$root/usr/local/share/devicemesh/send-workflow/"
           install -m 0644 LICENSE-MIT LICENSE-APACHE target/pkg/THIRD_PARTY_LICENSES.txt scripts/package/macos/README.txt \
             "$root/usr/local/share/doc/devicemesh-agent/"
           install -m 0755 scripts/package/macos/postinstall scripts/install/macos/setup.sh scripts/install/macos/sign-helper.sh "$scripts/"
