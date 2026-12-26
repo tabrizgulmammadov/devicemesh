@@ -348,6 +348,7 @@ function openSheet(d) {
     ops.append(button(t("getFile"), "op", "i-download", () => act("filelist", d)));
   }
   renderFiles(d);
+  renderFileHelp(d);
   $("sheet-ops-head").hidden = d.s !== "authorized";
   // An update is not a check: the title names it when the button is there.
   $("sheet-ops-head").textContent = t(typeof d.u === "string" ? "checksUpdate" : "checks");
@@ -390,12 +391,32 @@ function renderFiles(d) {
     head.append(el("span", "file-name", f.n), el("span", "file-size", sizeText(f.s)));
     const acts = el("div", "file-acts");
     const big = f.s > BIG_FILE;
-    if (!big || d.fb === 1) acts.append(button(t("fileDownload"), "fbtn", "i-download", () => downloadFile(d, n, f)));
-    if (f.s <= CHAT_SEND_MAX) acts.append(button(t("fileToChat"), "fbtn", "i-upload", () => act("fileget", d, { n })));
-    if (d.fb === 1 && others.length) acts.append(button(t("fileToDev"), "fbtn", "i-device", () => pickDevice(li, d, n, f, others)));
+    const tip = (btn, key) => ((btn.title = t(key)), btn);
+    if (!big || d.fb === 1) acts.append(tip(button(t("fileDownload"), "fbtn", "i-phone", () => downloadFile(d, n, f)), "fhelpDown"));
+    if (f.s <= CHAT_SEND_MAX) acts.append(tip(button(t("fileToChat"), "fbtn", "i-chat", () => act("fileget", d, { n })), "fhelpToChat"));
+    if (d.fb === 1 && others.length) acts.append(tip(button(t("fileToDev"), "fbtn", "i-device", () => pickDevice(li, d, n, f, others)), "fhelpPeer"));
     li.append(head, acts.childElementCount ? acts : el("p", "sub", t("fileNeedsUpdate")));
     list.append(li);
   });
+}
+
+// "How files move": shown with any file button. Open until the person closes it once; the rows
+// show only the ways this device has.
+const FHELP_KEY = "dm.fhelp.closed";
+function renderFileHelp(d) {
+  const box = $("sheet-fhelp");
+  const send = live && d.s === "authorized" && d.fs === 1;
+  const get = live && d.s === "authorized" && d.fg === 1;
+  box.hidden = !(send || get);
+  if (box.hidden) return;
+  const others = (snap ? snap.d : []).some((x) => x.s === "authorized" && x.fb === 1 && String(x.id) !== String(d.id));
+  const shown = { send, list: get, down: get, chat: get, peer: get && d.fb === 1 && others };
+  for (const li of box.querySelectorAll("[data-flow]")) li.hidden = !shown[li.dataset.flow];
+  let closed = false;
+  try {
+    closed = localStorage.getItem(FHELP_KEY) === "1";
+  } catch (_) {}
+  box.open = !closed;
 }
 
 function sizeText(bytes) {
@@ -1387,6 +1408,13 @@ $("botupdate-go").addEventListener("click", () => {
 });
 $("scrim").addEventListener("click", () => closeGuide() || closeSheet());
 $("sheet-close").addEventListener("click", closeSheet);
+// Closing "How files move" once keeps it closed on the next device; opening it again keeps it open.
+$("sheet-fhelp").addEventListener("toggle", (e) => {
+  if (e.target.hidden) return;
+  try {
+    localStorage.setItem(FHELP_KEY, e.target.open ? "0" : "1");
+  } catch (_) {}
+});
 $("launch-close").addEventListener("click", () => tg.close());
 document.addEventListener("keydown", (e) => e.key === "Escape" && $("screen").hidden && (closeGuide() || closeSheet()));
 // The relative times ("5 min ago") move on while the page is open.
