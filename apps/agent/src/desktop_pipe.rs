@@ -97,6 +97,12 @@ pub struct Checked {
 pub trait SessionCheck: Send + Sync {
     /// Accept the helper of `os_session` whose process runs as `uid`, or say why not.
     fn check(&self, os_session: &str, uid: u32) -> Result<Checked, String>;
+
+    /// The session to check for a send window of `uid` that names none, or whose own name failed
+    /// (a file manager may not pass the session on). None: no other try.
+    fn active_session_of(&self, _uid: u32) -> Option<String> {
+        None
+    }
 }
 
 /// A session name the agent passes to a command: letters and digits only, so it is never an
@@ -237,6 +243,16 @@ impl SessionCheck for Loginctl {
         let text = (self.run)("loginctl", &args)?;
         judge_login_session(&parse_show_session(&text), uid)
     }
+
+    /// The first session of `uid` that passes [`SessionCheck::check`] as a local, active,
+    /// graphical session.
+    fn active_session_of(&self, uid: u32) -> Option<String> {
+        let list = (self.run)("loginctl", &["list-sessions", "--no-legend"]).ok()?;
+        parse_list_sessions(&list).into_iter().find(|s| {
+            self.check(s, uid)
+                .is_ok_and(|c| c.kind == SessionKind::Console)
+        })
+    }
 }
 
 // ---- macOS ----
@@ -335,7 +351,10 @@ pub const BIND_WAIT: Duration = Duration::from_secs(60);
 /// macOS. When the socket cannot be made yet, it is tried again for [`BIND_WAIT`]; until then,
 /// and after a final error, the relay has no helper and a viewer gets `HelperGone`.
 #[cfg(unix)]
-pub fn start(enabled: bool) -> Option<Arc<dyn crate::desktop::Helpers>> {
+pub fn start(
+    enabled: bool,
+    send: crate::send::SendSink,
+) -> Option<Arc<dyn crate::desktop::Helpers>> {
     if !enabled {
         return None;
     }
@@ -348,17 +367,24 @@ pub fn start(enabled: bool) -> Option<Arc<dyn crate::desktop::Helpers>> {
         default_check(),
         BIND_RETRY,
         BIND_WAIT,
+        Some(send),
     ))
 }
 
 /// Windows: the named pipe and the helpers the agent starts (ADR 0027, Decisions 2 and 4).
 #[cfg(windows)]
-pub fn start(enabled: bool) -> Option<Arc<dyn crate::desktop::Helpers>> {
-    crate::desktop_win::start(enabled)
+pub fn start(
+    enabled: bool,
+    send: crate::send::SendSink,
+) -> Option<Arc<dyn crate::desktop::Helpers>> {
+    crate::desktop_win::start(enabled, send)
 }
 
 #[cfg(not(any(unix, windows)))]
-pub fn start(_enabled: bool) -> Option<Arc<dyn crate::desktop::Helpers>> {
+pub fn start(
+    _enabled: bool,
+    _send: crate::send::SendSink,
+) -> Option<Arc<dyn crate::desktop::Helpers>> {
     None
 }
 
@@ -409,6 +435,10 @@ mod server {
         fn check(&self, os_session: &str, peer: &Uid) -> Result<Checked, String> {
             self.0.check(os_session, peer.0)
         }
+
+        fn fallback_session(&self, peer: &Uid) -> Option<String> {
+            self.0.active_session_of(peer.0)
+        }
     }
 
     /// The pipe server. Dropping it stops accepting and closes every helper connection.
@@ -421,7 +451,11 @@ mod server {
     impl PipeServer {
         /// Listen on `path`: make its directory (0755), remove a stale socket, make the socket
         /// (0666, so the OS check is the gate). Needs a tokio runtime.
-        pub fn bind(path: &Path, check: Arc<dyn SessionCheck>) -> std::io::Result<Self> {
+        pub fn bind(
+            path: &Path,
+            check: Arc<dyn SessionCheck>,
+            send: Option<crate::send::SendSink>,
+        ) -> std::io::Result<Self> {
             let dir = path
                 .parent()
                 .ok_or_else(|| std::io::Error::other("socket path has no directory"))?;
@@ -440,7 +474,7 @@ mod server {
             }
             let listener = UnixListener::bind(path)?;
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o666))?;
-            let hub = Hub::new(Arc::new(ByUid(check)));
+            let hub = Hub::with_send(Arc::new(ByUid(check)), send);
             let (stop, stopped) = watch::channel(());
             tokio::spawn(accept(listener, hub.clone(), stopped));
             Ok(Self { hub, _stop: stop })
@@ -481,8 +515,9 @@ mod server {
         check: Arc<dyn SessionCheck>,
         every: Duration,
         wait: Duration,
+        send: Option<crate::send::SendSink>,
     ) -> Arc<dyn Helpers> {
-        let first = match PipeServer::bind(path, check.clone()) {
+        let first = match PipeServer::bind(path, check.clone(), send.clone()) {
             Ok(server) => return Arc::new(server),
             Err(e) => e,
         };
@@ -501,7 +536,7 @@ mod server {
                 tokio::time::sleep(every).await;
                 // The agent dropped the helpers: nothing to bind for.
                 let Some(late) = cell.upgrade() else { return };
-                match PipeServer::bind(&path, check.clone()) {
+                match PipeServer::bind(&path, check.clone(), send.clone()) {
                     Ok(server) => {
                         devicemesh_store::log_line!(
                             "Desktop helper socket {}: ready",
@@ -645,7 +680,7 @@ mod server {
             let id = Uuid::new_v4().simple().to_string();
             let dir = std::path::Path::new("/tmp").join(format!("dmp-{}", &id[..12]));
             let path = dir.join("run").join("desktop.sock");
-            let server = Arc::new(PipeServer::bind(&path, fake_loginctl(my_uid())).unwrap());
+            let server = Arc::new(PipeServer::bind(&path, fake_loginctl(my_uid()), None).unwrap());
             Fixture { server, path, dir }
         }
 
@@ -713,14 +748,14 @@ mod server {
             assert_eq!(dir_mode & 0o777, 0o755);
             assert_eq!(sock_mode & 0o777, 0o666);
             // A second server (an agent restart) removes the stale socket file and listens.
-            let again = PipeServer::bind(&f.path, fake_loginctl(my_uid())).unwrap();
+            let again = PipeServer::bind(&f.path, fake_loginctl(my_uid()), None).unwrap();
             let mut s = helper(&f.path, "2").await;
             send(&mut s, FromHelper::Monitors(vec![monitor(1, true)])).await;
             until(&again, |t| t.len() == 1).await;
             // A plain file in the way is not removed.
             let file = f.dir.join("run").join("file.sock");
             std::fs::write(&file, b"x").unwrap();
-            assert!(PipeServer::bind(&file, fake_loginctl(my_uid())).is_err());
+            assert!(PipeServer::bind(&file, fake_loginctl(my_uid()), None).is_err());
             assert!(file.exists());
         }
 
@@ -738,6 +773,7 @@ mod server {
                 fake_loginctl(my_uid()),
                 Duration::from_millis(20),
                 Duration::from_secs(5),
+                None,
             );
             assert!(helpers.targets().is_empty());
             assert!(helpers.open(2).await.is_none());
@@ -781,6 +817,7 @@ mod server {
                 fake_loginctl(my_uid()),
                 Duration::from_millis(10),
                 Duration::from_millis(50),
+                None,
             );
             tokio::time::sleep(Duration::from_millis(200)).await;
             // Too late: the folder appears after the wait, and nothing binds any more.

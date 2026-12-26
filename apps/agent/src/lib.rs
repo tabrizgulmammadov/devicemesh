@@ -12,6 +12,7 @@ pub mod net;
 pub mod node;
 pub mod ops;
 pub mod power;
+pub mod send;
 pub mod slots;
 pub mod stun;
 pub mod update;

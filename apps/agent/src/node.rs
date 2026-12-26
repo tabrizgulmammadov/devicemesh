@@ -133,6 +133,11 @@ pub struct Agent {
     unpaired_now: Notify,
     /// Remote desktop grants and the running session (ADR 0026). Tests replace it.
     pub desktop: crate::desktop::Desktop,
+    /// Windows that send a file from the right-click menu ([`crate::send`]); [`serve_keys`] takes
+    /// them.
+    sends: Mutex<Option<tokio::sync::mpsc::Receiver<crate::send::SendConn>>>,
+    /// Tests: the bot's address for requests, in place of the controller key through the relay.
+    bot_addr: Mutex<Option<iroh::EndpointAddr>>,
 }
 
 struct Inner {
@@ -212,6 +217,7 @@ impl Agent {
                 }
             }
         }
+        let (send_sink, sends) = crate::send::channel();
         let agent = Self {
             paths: Paths::new(paths.dir.clone()),
             device_id: secret.device_id,
@@ -227,9 +233,11 @@ impl Agent {
             unpaired_now: Notify::new(),
             desktop: crate::desktop::Desktop::new(
                 config.remote_desktop,
-                crate::desktop_pipe::start(config.remote_desktop),
+                crate::desktop_pipe::start(config.remote_desktop, send_sink),
             )
             .with_consent(config.remote_desktop_consent),
+            sends: Mutex::new(Some(sends)),
+            bot_addr: Mutex::new(None),
             inner: Mutex::new(Inner {
                 controller: key_from_text(&config.controller_key)?,
                 key: secret.signing_key()?,
@@ -388,6 +396,22 @@ impl Agent {
     }
 
     /// The relay the endpoint binds with.
+    /// Tests: send this agent's requests to `addr` (see [`crate::send`]).
+    pub fn set_bot_addr(&self, addr: iroh::EndpointAddr) {
+        if let Ok(mut a) = self.bot_addr.lock() {
+            *a = Some(addr);
+        }
+    }
+
+    pub(crate) fn bot_addr_override(&self) -> Option<iroh::EndpointAddr> {
+        self.bot_addr.lock().ok().and_then(|a| a.clone())
+    }
+
+    /// The send windows' queue, once (the first [`serve_keys`] takes it).
+    pub fn take_sends(&self) -> Option<tokio::sync::mpsc::Receiver<crate::send::SendConn>> {
+        self.sends.lock().ok().and_then(|mut s| s.take())
+    }
+
     pub fn relay(&self) -> Result<Option<RelayUrl>, AgentError> {
         Ok(self.lock()?.relay.clone())
     }
@@ -695,61 +719,10 @@ impl Agent {
         to: devicemesh_protocol::FileSendTo,
         endpoint: &Endpoint,
     ) -> Result<String, String> {
-        use devicemesh_framing::{Limit, write_body};
-        use devicemesh_protocol::{PEER_FILE_ALPN, PeerHello};
-        let id = iroh::PublicKey::from_bytes(&to.key.0).map_err(|e| format!("device key: {e}"))?;
-        let mut addr = to
-            .addrs
-            .iter()
-            .fold(iroh::EndpointAddr::new(id), |a, s| a.with_ip_addr(s));
         let relay = self.relay().map_err(|e| e.to_string())?;
-        if to.addrs.is_empty() && relay.is_none() {
-            return Err("no address is known for the other device".into());
-        }
-        if let Some(url) = relay {
-            addr = addr.with_relay_url(url);
-        }
-        let (transfer_id, name) = (to.transfer_id, to.name);
-        let start = |size: u64| async move {
-            let conn = tokio::time::timeout(
-                Duration::from_secs(30),
-                endpoint.connect(addr, PEER_FILE_ALPN),
-            )
-            .await
-            .map_err(|_| "the other device did not answer within 30 s".to_owned())?
-            .map_err(|e| format!("the other device: {e}"))?;
-            let (mut send, recv) = conn
-                .open_bi()
-                .await
-                .map_err(|e| format!("the other device: {e}"))?;
-            let hello = PeerHello {
-                transfer_id,
-                name,
-                size,
-            };
-            write_body(&mut send, &hello.encode(), Limit::FIRST)
-                .await
-                .map_err(|e| format!("the other device: {e}"))?;
-            let mut recv = recv;
-            let ready = peer_answer(&mut recv, Duration::from_secs(10)).await?;
-            if !ready.ok {
-                return Err(ready.text);
-            }
-            Ok(PeerOut { conn, send, recv })
-        };
-        let (_, sha, mut out) = self.desktop.send_file(name, start).await?;
-        let net = |e: &dyn std::fmt::Display| format!("the other device: {e}");
-        tokio::io::AsyncWriteExt::write_all(&mut out.send, &sha)
-            .await
-            .map_err(|e| net(&e))?;
-        out.send.finish().map_err(|e| net(&e))?;
-        let answer = peer_answer(&mut out.recv, Duration::from_secs(90)).await?;
-        out.conn.close(0u32.into(), b"done");
-        if answer.ok {
-            Ok(answer.text)
-        } else {
-            Err(answer.text)
-        }
+        let start = |size: u64| peer_connect(endpoint, relay, to, size);
+        let (_, sha, out) = self.desktop.send_file(to.name, start).await?;
+        peer_finish(out, sha).await
     }
 
     /// Serve one connection until the controller closes it.
@@ -1290,6 +1263,13 @@ pub async fn serve_keys(
     mut endpoint: Endpoint,
     bound: impl Fn(&Endpoint),
 ) -> Result<(), AgentError> {
+    // Send windows (`crate::send`) use the endpoint that is bound now.
+    let (now, now_rx) = tokio::sync::watch::channel(endpoint.clone());
+    let sends = agent.take_sends().map(|rx| {
+        let task = tokio::spawn(crate::send::run(agent.clone(), rx, now_rx));
+        AbortOnDrop(task)
+    });
+    let _sends = sends;
     loop {
         tokio::select! {
             () = serve(agent.clone(), endpoint.clone()) => return Ok(()),
@@ -1314,12 +1294,86 @@ pub async fn serve_keys(
             endpoint.bound_sockets()
         );
         bound(&endpoint);
+        let _ = now.send(endpoint.clone());
+    }
+}
+
+/// Stops a task when dropped.
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// Dial the other device of a `file_send_to` for a file of `size` bytes, send the hello and
+/// wait for its ready answer. A refusal comes back as its reason.
+pub(crate) async fn peer_connect(
+    endpoint: &Endpoint,
+    relay: Option<RelayUrl>,
+    to: devicemesh_protocol::FileSendTo,
+    size: u64,
+) -> Result<PeerOut, String> {
+    use devicemesh_framing::{Limit, write_body};
+    use devicemesh_protocol::{PEER_FILE_ALPN, PeerHello};
+    let id = iroh::PublicKey::from_bytes(&to.key.0).map_err(|e| format!("device key: {e}"))?;
+    let mut addr = to
+        .addrs
+        .iter()
+        .fold(iroh::EndpointAddr::new(id), |a, s| a.with_ip_addr(s));
+    if to.addrs.is_empty() && relay.is_none() {
+        return Err("no address is known for the other device".into());
+    }
+    if let Some(url) = relay {
+        addr = addr.with_relay_url(url);
+    }
+    let conn = tokio::time::timeout(
+        Duration::from_secs(30),
+        endpoint.connect(addr, PEER_FILE_ALPN),
+    )
+    .await
+    .map_err(|_| "the other device did not answer within 30 s".to_owned())?
+    .map_err(|e| format!("the other device: {e}"))?;
+    let (mut send, mut recv) = conn
+        .open_bi()
+        .await
+        .map_err(|e| format!("the other device: {e}"))?;
+    let hello = PeerHello {
+        transfer_id: to.transfer_id,
+        name: to.name,
+        size,
+    };
+    write_body(&mut send, &hello.encode(), Limit::FIRST)
+        .await
+        .map_err(|e| format!("the other device: {e}"))?;
+    let ready = peer_answer(&mut recv, Duration::from_secs(10)).await?;
+    if !ready.ok {
+        return Err(ready.text);
+    }
+    Ok(PeerOut { conn, send, recv })
+}
+
+/// After the bytes: send their SHA-256, finish, and read the other device's answer. Ok: the name
+/// the file got there.
+pub(crate) async fn peer_finish(mut out: PeerOut, sha: [u8; 32]) -> Result<String, String> {
+    let net = |e: &dyn std::fmt::Display| format!("the other device: {e}");
+    tokio::io::AsyncWriteExt::write_all(&mut out.send, &sha)
+        .await
+        .map_err(|e| net(&e))?;
+    out.send.finish().map_err(|e| net(&e))?;
+    let answer = peer_answer(&mut out.recv, Duration::from_secs(90)).await?;
+    out.conn.close(0u32.into(), b"done");
+    if answer.ok {
+        Ok(answer.text)
+    } else {
+        Err(answer.text)
     }
 }
 
 /// The stream to the other device in `file_send_to`: the bytes go to `send`; the answer comes on
 /// `recv`.
-struct PeerOut {
+pub(crate) struct PeerOut {
     conn: Connection,
     send: iroh::endpoint::SendStream,
     recv: iroh::endpoint::RecvStream,

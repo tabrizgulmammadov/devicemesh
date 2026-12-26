@@ -32,6 +32,12 @@ impl<T: Clone + PartialEq + Display + Send + Sync + 'static> Peer for T {}
 pub trait Gate<P>: Send + Sync {
     /// Accept the helper `peer` for `os_session`, or say why not.
     fn check(&self, os_session: &str, peer: &P) -> Result<Checked, String>;
+
+    /// The session to try for a send window whose named session failed (Linux: the user's
+    /// active graphical session). None: no other try.
+    fn fallback_session(&self, _peer: &P) -> Option<String> {
+        None
+    }
 }
 
 type Writer = Box<dyn AsyncWrite + Unpin + Send>;
@@ -66,6 +72,8 @@ pub struct Hub<P> {
     table: Mutex<Table<P>>,
     waiting: Mutex<HashMap<u64, Waiting<P>>>,
     handshakes: Arc<Semaphore>,
+    /// Where checked send windows go ([`crate::send`]); None: they are refused.
+    send: Option<crate::send::SendSink>,
 }
 
 /// 64 random bits from the OS generator (a v4 UUID's two halves, so the fixed bits mix).
@@ -76,6 +84,11 @@ fn nonce() -> u64 {
 
 impl<P: Peer> Hub<P> {
     pub fn new(gate: Arc<dyn Gate<P>>) -> Arc<Self> {
+        Self::with_send(gate, None)
+    }
+
+    /// A hub that also takes send windows (`FromSender::Hello`) and hands them to `send`.
+    pub fn with_send(gate: Arc<dyn Gate<P>>, send: Option<crate::send::SendSink>) -> Arc<Self> {
         Arc::new(Self {
             gate,
             table: Mutex::new(Table {
@@ -84,6 +97,7 @@ impl<P: Peer> Hub<P> {
             }),
             waiting: Mutex::new(HashMap::new()),
             handshakes: Arc::new(Semaphore::new(MAX_HANDSHAKES)),
+            send,
         })
     }
 
@@ -337,6 +351,10 @@ impl<P: Peer> Hub<P> {
             Ok(Err(e)) => return Err(format!("{peer}: {e}")),
             Err(_) => return Err(format!("{peer} sent no first message within 5 s")),
         };
+        if body.first() == Some(&devicemesh_protocol::T_SEND) {
+            drop(permit);
+            return self.send_window(Box::new(stream), peer, &body).await;
+        }
         match FromHelper::decode(&body) {
             Ok(FromHelper::Hello { os_session, .. }) => {
                 let gate = self.gate.clone();
@@ -365,6 +383,59 @@ impl<P: Peer> Hub<P> {
             ) => Err(format!("{peer} sent a control message before Hello")),
             Err(e) => Err(format!("bad first message from {peer}: {e}")),
         }
+    }
+
+    /// A send window ([`crate::send`]): the same OS check as a helper, for a person at a screen
+    /// (console or remote), then [`crate::send::arrive`]. Every refusal says why.
+    async fn send_window(
+        &self,
+        io: Box<dyn crate::desktop::HelperIo>,
+        peer: P,
+        body: &[u8],
+    ) -> Result<(), String> {
+        use devicemesh_protocol::{FromSender, SessionKind};
+        let Ok(FromSender::Hello { os_session, .. }) = FromSender::decode(body) else {
+            crate::send::refuse(io, "the first message must be Hello").await;
+            return Err(format!("bad send hello from {peer}"));
+        };
+        let Some(sink) = self.send.clone() else {
+            crate::send::refuse(io, "this device cannot send files").await;
+            return Ok(());
+        };
+        let gate = self.gate.clone();
+        let p = peer.clone();
+        let named = os_session.clone();
+        let checked = tokio::task::spawn_blocking(move || {
+            let first =
+                (!named.is_empty()).then(|| gate.check(&named, &p).map(|c| (named.clone(), c)));
+            match first {
+                Some(Ok(ok)) => Ok(ok),
+                other => {
+                    let why = match other {
+                        Some(Err(e)) => e,
+                        _ => "no session named".to_owned(),
+                    };
+                    match gate.fallback_session(&p) {
+                        Some(s) => gate.check(&s, &p).map(|c| (s, c)),
+                        None => Err(why),
+                    }
+                }
+            }
+        })
+        .await
+        .map_err(|e| format!("session check: {e}"))?;
+        let (session, checked) = match checked {
+            Ok(ok) => ok,
+            Err(why) => {
+                crate::send::refuse(io, &format!("this session cannot send files: {why}")).await;
+                return Err(format!("send window {peer}: {why}"));
+            }
+        };
+        if !matches!(checked.kind, SessionKind::Console | SessionKind::Remote) {
+            crate::send::refuse(io, "only a person signed in at the screen can send files").await;
+            return Ok(());
+        }
+        crate::send::arrive(&sink, &session, io).await
     }
 
     /// A checked control connection: keep it in the table until it closes.
