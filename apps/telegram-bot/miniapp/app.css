@@ -443,7 +443,45 @@ body.loading #empty, body.loading #stats { display: none; }
 .fbtn:active { transform: scale(.97); }
 .fbtn.fbtn-primary { background: var(--dm-accent-strong); color: var(--dm-on-accent); }
 .fbtn.fbtn-primary .ic { color: currentColor; }
-#sheet-files-note { margin-top: var(--s2); }
+
+/* "How files move": one row per way, a path from where the file is to where it goes. */
+.fhelp { margin-top: var(--s4); padding: 0 var(--s3); border-radius: 12px; background: var(--dm-accent-fill); }
+.fhelp > summary {
+  display: flex; align-items: center; gap: var(--s2); min-height: 44px;
+  font-weight: 600; color: var(--dm-link-strong); cursor: pointer; list-style: none;
+}
+.fhelp > summary::-webkit-details-marker { display: none; }
+.fhelp > summary .ic { width: 20px; height: 20px; flex: none; }
+.fhelp > summary::after { content: ""; margin-left: auto; width: 8px; height: 8px; border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(45deg); transition: transform var(--t-press) var(--ease-out); }
+.fhelp[open] > summary::after { transform: rotate(225deg); }
+.flows { list-style: none; margin: 0; padding: 0 0 var(--s2); display: grid; gap: var(--s3); }
+.flow p { margin: var(--s1) 0 0; line-height: 1.45; }
+.flow b { font-weight: 600; }
+.flow-path { display: flex; align-items: center; gap: var(--s2); }
+.flow-path .node { display: grid; justify-items: center; gap: 2px; width: 76px; flex: none; }
+.flow-path .node .ic { width: 26px; height: 26px; color: var(--dm-link); }
+.flow-path .node small { font-size: var(--fs-cap); color: var(--dm-text-2); text-align: center; line-height: 1.2; }
+/* The track: a line, an arrow head, and a dot that runs from left to right. */
+.flow-path .track { position: relative; flex: 1; height: 2px; margin-bottom: 18px; background: var(--dm-line); border-radius: 1px; }
+.flow-path .track::after {
+  content: ""; position: absolute; right: -1px; top: -4px; width: 8px; height: 8px;
+  border: solid var(--dm-text-2); border-width: 2px 2px 0 0; transform: rotate(45deg);
+}
+.flow-path .track i {
+  position: absolute; top: -4px; left: 0; width: 10px; height: 10px; border-radius: 50%;
+  background: var(--dm-link); animation: flow-run 2.4s var(--ease-out) infinite;
+}
+.flow[data-flow="list"] .track i { animation-delay: .3s; }
+.flow[data-flow="down"] .track i { animation-delay: .6s; }
+.flow[data-flow="chat"] .track i { animation-delay: .9s; }
+.flow[data-flow="peer"] .track i { animation-delay: 1.2s; }
+@keyframes flow-run {
+  0% { left: 0; opacity: 0; }
+  15% { opacity: 1; }
+  80% { left: calc(100% - 12px); opacity: 1; }
+  100% { left: calc(100% - 12px); opacity: 0; }
+}
+.fhelp > .sub { margin: 0 0 var(--s3); }
 body.busy .fbtn { opacity: .55; pointer-events: none; }
 
 .danger-zone { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s2); }
@@ -784,6 +822,8 @@ body.screen-open .toast.error::before { background: #fbbf24; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 1ms !important; animation-iteration-count: 1 !important; transition-duration: 1ms !important; }
   /* A spinner that cannot turn still has to say "working": a static ring. */
+  /* The dot stays at the arrow: the path still shows the way. */
+  .flow-path .track i { animation: none; left: calc(100% - 12px); }
   .screen-status.wait::before { border-top-color: rgb(255 255 255 / .2); border-color: var(--c-accent); opacity: .7; }
 }
 

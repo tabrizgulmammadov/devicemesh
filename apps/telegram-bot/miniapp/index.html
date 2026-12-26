@@ -45,6 +45,9 @@
   <symbol id="i-keyboard" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8"/></symbol>
   <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h8"/></symbol>
   <symbol id="i-device" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></symbol>
+  <symbol id="i-phone" viewBox="0 0 24 24"><rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18.5h2"/></symbol>
+  <symbol id="i-chat" viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H9l2 2h8.5A1.5 1.5 0 0 1 21 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/></symbol>
   <symbol id="i-move" viewBox="0 0 24 24"><path d="M12 3v18M3 12h18M12 3 9.5 5.5M12 3l2.5 2.5M12 21l-2.5-2.5M12 21l2.5-2.5M3 12l2.5-2.5M3 12l2.5 2.5M21 12l-2.5-2.5M21 12l-2.5 2.5"/></symbol>
   <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></symbol>
   <symbol id="i-home" viewBox="0 0 24 24"><path d="M4 11 12 4l8 7v9H4z"/><path d="M10 20v-5h4v5"/></symbol>
@@ -262,8 +265,54 @@
   <div id="sheet-files" class="files" hidden>
     <h3 class="group-title" data-i18n="filesHead">Downloads on this device</h3>
     <ul id="sheet-files-list" class="file-list"></ul>
-    <p id="sheet-files-note" class="sub" data-i18n="filesNote">Download saves the file on this phone. To chat sends it as a message (up to 50 MB). To device copies it straight to another device, with no question on either one.</p>
   </div>
+  <!-- Where each file button sends the file: a small path from one place to the other. -->
+  <details id="sheet-fhelp" class="fhelp" hidden>
+    <summary><svg class="ic" aria-hidden="true"><use href="#i-info"/></svg><span data-i18n="fhelpHead">How files move</span></summary>
+    <ul class="flows">
+      <li class="flow" data-flow="send">
+        <div class="flow-path" aria-hidden="true">
+          <span class="node"><svg class="ic"><use href="#i-phone"/></svg><small data-i18n="fhelpPhone">This phone</small></span>
+          <span class="track"><i></i></span>
+          <span class="node"><svg class="ic"><use href="#i-device"/></svg><small data-i18n="fhelpThis">This device</small></span>
+        </div>
+        <p><b data-i18n="sendFile">Send from phone</b> <span data-i18n="fhelpSend">Pick files on this phone. They go through your bot and land in this device's Downloads folder. Up to 500 MB each.</span></p>
+      </li>
+      <li class="flow" data-flow="list">
+        <div class="flow-path" aria-hidden="true">
+          <span class="node"><svg class="ic"><use href="#i-folder"/></svg><small data-i18n="fhelpThis">This device</small></span>
+          <span class="track"><i></i></span>
+          <span class="node"><svg class="ic"><use href="#i-phone"/></svg><small data-i18n="fhelpList">The list</small></span>
+        </div>
+        <p><b data-i18n="getFile">Files on device</b> <span data-i18n="fhelpGet">Shows the files in this device's Downloads folder here. Nothing moves yet: each file then gets the three buttons below.</span></p>
+      </li>
+      <li class="flow" data-flow="down">
+        <div class="flow-path" aria-hidden="true">
+          <span class="node"><svg class="ic"><use href="#i-device"/></svg><small data-i18n="fhelpThis">This device</small></span>
+          <span class="track"><i></i></span>
+          <span class="node"><svg class="ic"><use href="#i-phone"/></svg><small data-i18n="fhelpPhone">This phone</small></span>
+        </div>
+        <p><b data-i18n="fileDownload">To phone</b> <span data-i18n="fhelpDown">Saves the file on this phone. Up to 500 MB.</span></p>
+      </li>
+      <li class="flow" data-flow="chat">
+        <div class="flow-path" aria-hidden="true">
+          <span class="node"><svg class="ic"><use href="#i-device"/></svg><small data-i18n="fhelpThis">This device</small></span>
+          <span class="track"><i></i></span>
+          <span class="node"><svg class="ic"><use href="#i-chat"/></svg><small data-i18n="fhelpChat">The chat</small></span>
+        </div>
+        <p><b data-i18n="fileToChat">To chat</b> <span data-i18n="fhelpToChat">Sends the file to this chat as a message, so you can forward it. Up to 50 MB.</span></p>
+      </li>
+      <li class="flow" data-flow="peer">
+        <div class="flow-path" aria-hidden="true">
+          <span class="node"><svg class="ic"><use href="#i-device"/></svg><small data-i18n="fhelpThis">This device</small></span>
+          <span class="track"><i></i></span>
+          <span class="node"><svg class="ic"><use href="#i-device"/></svg><small data-i18n="fhelpOther">Another device</small></span>
+        </div>
+        <p><b data-i18n="fileToDev">To device</b> <span data-i18n="fhelpPeer">Copies the file straight to another of your devices, into its Downloads folder. The bot only gives permission; the file does not pass through it. Nobody is asked on either device.</span></p>
+      </li>
+    </ul>
+    <p class="sub" data-i18n="fhelpMenu">On a computer you can also right-click files and pick Send with DeviceMesh (version 1.1.19 or newer).</p>
+  </details>
   <div class="ops-group">
     <h3 id="sheet-ops-head" class="group-title" hidden>Checks</h3>
     <div id="sheet-ops" class="ops"></div>
