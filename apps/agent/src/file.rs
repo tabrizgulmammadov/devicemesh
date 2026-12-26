@@ -191,9 +191,17 @@ mod tests {
                 .unwrap_err()
                 .contains("several")
         );
-        assert!(pick(std::slice::from_ref(&s), all).unwrap_err().contains("nobody"));
+        assert!(
+            pick(std::slice::from_ref(&s), all)
+                .unwrap_err()
+                .contains("nobody")
+        );
         assert!(pick(&[], all).unwrap_err().contains("nobody"));
-        assert!(pick(std::slice::from_ref(&c), |_| false).unwrap_err().contains("older"));
+        assert!(
+            pick(std::slice::from_ref(&c), |_| false)
+                .unwrap_err()
+                .contains("older")
+        );
         // The console helper is old; the other one can take it.
         assert_eq!(pick(&[c, o], |s| s == 2), Ok(2));
     }
