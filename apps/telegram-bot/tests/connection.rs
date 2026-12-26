@@ -1304,3 +1304,149 @@ async fn unpair_answers_then_the_agent_stops_serving_and_its_pairing_can_be_dele
     assert!(!devicemesh_agent::join::already_paired(&paths).unwrap());
     assert!(devicemesh_agent::load_if_paired(&paths).unwrap().is_none());
 }
+
+/// `file_put` to an agent with remote desktop off: the agent never reads the bytes and says why;
+/// the bot reports that reason, not an unknown result.
+#[tokio::test]
+async fn a_file_to_a_device_without_remote_desktop_gets_its_reason() {
+    use sha2::Digest;
+    let s = start_agent().await;
+    let ep = dial::bind(&s.controller, None).await.unwrap();
+    let file = temp_dir("conn-file").join("a.bin");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    // Larger than QUIC's flow control window, so the copy must stop when the agent does not read.
+    let data = vec![7u8; 4 * 1024 * 1024];
+    std::fs::write(&file, &data).unwrap();
+    let sha: [u8; 32] = sha2::Sha256::digest(&data).into();
+    let offer = FileOffer::new(FileName::new("a.bin").unwrap(), data.len() as u64, sha).unwrap();
+    let answer = dial::run_file(
+        &ep,
+        &s.controller,
+        s.owner_id,
+        &s.target,
+        Op::FilePut(offer),
+        CommandId::new(),
+        &[],
+        now_ms,
+        &file,
+    )
+    .await
+    .unwrap();
+    match answer.result.state {
+        OpState::Failed { reason } => assert!(reason.contains("remote desktop is off"), "{reason}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A helper that saves every file in memory and answers like the real one.
+struct MemHelper {
+    got: Arc<std::sync::Mutex<Vec<u8>>>,
+}
+
+impl devicemesh_agent::desktop::Helpers for MemHelper {
+    fn targets(&self) -> Vec<Target2> {
+        vec![Target2 {
+            session: 1,
+            kind: SessionKind::Console,
+            user: "ann".into(),
+            monitors: Vec::new(),
+        }]
+    }
+    fn open(&self, _session: u32) -> devicemesh_agent::desktop::HelperFuture {
+        Box::pin(async { None })
+    }
+    fn files(&self, _session: u32) -> bool {
+        true
+    }
+    fn receive(&self, _session: u32) -> devicemesh_agent::desktop::HelperFuture {
+        use devicemesh_framing::{Bodies, Limit, write_body};
+        let (ours, theirs) = tokio::io::duplex(1 << 20);
+        let got = self.got.clone();
+        tokio::spawn(async move {
+            let (r, mut w) = tokio::io::split(theirs);
+            let mut bodies = Bodies::new(r, Limit::PIPE);
+            while let Ok(Some(body)) = bodies.next().await {
+                if let Ok(bytes) = decode_file_data(&body) {
+                    got.lock().unwrap().extend(bytes);
+                    continue;
+                }
+                let reply = match ToHelper::decode(&body).unwrap() {
+                    ToHelper::File { .. } => FromHelper::Ready,
+                    ToHelper::FileEnd { ok: true } => FromHelper::Saved {
+                        name: "a (1).bin".into(),
+                    },
+                    _ => continue,
+                };
+                write_body(&mut w, &reply.encode().unwrap(), Limit::PIPE)
+                    .await
+                    .unwrap();
+            }
+        });
+        Box::pin(
+            async move { Some(Box::new(ours) as Box<dyn devicemesh_agent::desktop::HelperIo>) },
+        )
+    }
+}
+
+use devicemesh_protocol::Target as Target2;
+
+/// `file_put` end to end over QUIC: the bytes from the bot's file reach the helper unchanged.
+#[tokio::test]
+async fn a_file_reaches_the_helper_of_the_signed_in_user() {
+    use sha2::Digest;
+    let (controller, owner_id, paths) = paired();
+    let (secret, config) = load(&paths).unwrap();
+    let mut agent = Agent::open(&paths, &secret, &config).unwrap();
+    let got = Arc::new(std::sync::Mutex::new(Vec::new()));
+    agent.desktop = devicemesh_agent::desktop::Desktop::new(
+        true,
+        Some(Arc::new(MemHelper { got: got.clone() })),
+    )
+    .with_consent(Consent::Allow);
+    let endpoint = agent_bind(&secret.signing_key().unwrap(), 0, None)
+        .await
+        .unwrap();
+    let port = endpoint
+        .bound_sockets()
+        .into_iter()
+        .find(SocketAddr::is_ipv4)
+        .unwrap()
+        .port();
+    tokio::spawn(serve(Arc::new(agent), endpoint.clone()));
+    let target = Target {
+        device_id: secret.device_id,
+        key: secret.signing_key().unwrap().verifying_key(),
+        addrs: vec![SocketAddr::from((Ipv4Addr::LOCALHOST, port))],
+        relay: None,
+    };
+    let ep = dial::bind(&controller, None).await.unwrap();
+    let file = temp_dir("conn-file-ok").join("a.bin");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let data: Vec<u8> = (0..3_000_000u32).map(|i| (i % 253) as u8).collect();
+    std::fs::write(&file, &data).unwrap();
+    let sha: [u8; 32] = sha2::Sha256::digest(&data).into();
+    let offer = FileOffer::new(FileName::new("a.bin").unwrap(), data.len() as u64, sha).unwrap();
+    let answer = dial::run_file(
+        &ep,
+        &controller,
+        owner_id,
+        &target,
+        Op::FilePut(offer),
+        CommandId::new(),
+        &[],
+        now_ms,
+        &file,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        answer.result.state,
+        OpState::Completed {
+            output: Some("saved a (1).bin".into())
+        }
+    );
+    assert!(
+        *got.lock().unwrap() == data,
+        "the helper got the same bytes"
+    );
+}

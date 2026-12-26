@@ -284,10 +284,14 @@ async fn answer_live(
     config: &Config,
     bot_token: &str,
     t: &mut Tenant,
-    call: live::Call,
+    mut call: live::Call,
 ) -> Result<(), BotError> {
     let bot = &mut t.bot;
-    let (status, body) = match bot.live(bot_token, &call.init_data, &call.action, now_ms())? {
+    let outcome = match call.file.take() {
+        Some(file) => bot.live_file(call.user, file, now_ms())?,
+        None => bot.live(bot_token, &call.init_data, &call.action, now_ms())?,
+    };
+    let (status, body) = match outcome {
         Live::Denied(status, why) => {
             devicemesh_store::log_line!("Mini App request refused: {why}");
             (status, serde_json::json!({ "ok": false, "error": why }))
@@ -588,17 +592,35 @@ async fn dial_one(
             )),
         );
     };
-    let r = dial::run(
-        ep,
-        sk,
-        owner_id,
-        &d.target,
-        d.op,
-        d.command_id,
-        &d.ack,
-        now_ms,
-    )
-    .await;
+    let r = match &d.file {
+        Some(file) => {
+            dial::run_file(
+                ep,
+                sk,
+                owner_id,
+                &d.target,
+                d.op,
+                d.command_id,
+                &d.ack,
+                now_ms,
+                file.path(),
+            )
+            .await
+        }
+        None => {
+            dial::run(
+                ep,
+                sk,
+                owner_id,
+                &d.target,
+                d.op,
+                d.command_id,
+                &d.ack,
+                now_ms,
+            )
+            .await
+        }
+    };
     (switched, r)
 }
 
@@ -1496,6 +1518,7 @@ async fn start_live(
     users: &Arc<live::Users>,
     api_tx: &tokio::sync::mpsc::Sender<live::Call>,
     join: live::JoinApi,
+    uploads: std::path::PathBuf,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (Some(addr), Some(api_url)) = (config.api_listen, config.api_url.as_deref()) else {
         return Ok(());
@@ -1513,6 +1536,7 @@ async fn start_live(
         users.clone(),
         api_tx.clone(),
         join,
+        uploads,
     ));
     devicemesh_store::log_line!(
         "Live Mini App endpoint on http://{addr}; Tailscale Funnel publishes it."
@@ -1611,7 +1635,15 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
         joins: joins.clone(),
         calls: join_tx,
     };
-    start_live(&config, &secret, &users, &api_tx, join_api).await?;
+    start_live(
+        &config,
+        &secret,
+        &users,
+        &api_tx,
+        join_api,
+        paths.dir.join("uploads"),
+    )
+    .await?;
     let relay_keys = |tenants: &[Tenant]| {
         let mut keys = std::collections::HashSet::new();
         for t in tenants.iter().filter(|t| !t.gone) {

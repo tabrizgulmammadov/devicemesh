@@ -19,6 +19,8 @@ pub const TIMEOUT: Duration = Duration::from_secs(30);
 /// An update answers after the device downloaded and checked the release: the agent allows
 /// 15 minutes for the download (ADR 0024). iroh keeps the connection alive meanwhile.
 pub const UPDATE_TIMEOUT: Duration = Duration::from_secs(16 * 60);
+/// A `file_put` may take this long: longer than the agent's own 30 minutes.
+pub const FILE_TIMEOUT: Duration = Duration::from_secs(35 * 60);
 
 /// Why a command did not get a result.
 #[derive(Debug, PartialEq, Eq)]
@@ -198,10 +200,101 @@ pub async fn run(
     ack: &[CommandId],
     now_ms: impl Fn() -> u64,
 ) -> Result<Answer, DialError> {
+    run_with(
+        endpoint, controller, owner_id, target, op, command_id, ack, now_ms, None,
+    )
+    .await
+}
+
+/// [`run`] for `file_put`: after the command, the file's bytes go on a stream of the same
+/// connection while the bot waits for the result.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_file(
+    endpoint: &Endpoint,
+    controller: &SigningKey,
+    owner_id: OwnerId,
+    target: &Target,
+    op: Op,
+    command_id: CommandId,
+    ack: &[CommandId],
+    now_ms: impl Fn() -> u64,
+    file: &std::path::Path,
+) -> Result<Answer, DialError> {
+    run_with(
+        endpoint,
+        controller,
+        owner_id,
+        target,
+        op,
+        command_id,
+        ack,
+        now_ms,
+        Some(file),
+    )
+    .await
+}
+
+/// Copy `path` into `send`; the agent may stop the stream when it refuses the file.
+async fn send_file(
+    mut send: iroh::endpoint::SendStream,
+    path: std::path::PathBuf,
+) -> Result<(), String> {
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<std::io::Result<Vec<u8>>>(4);
+    // The bot's tokio has no file support: a plain thread reads.
+    std::thread::Builder::new()
+        .name("file read".into())
+        .spawn(move || {
+            let mut f = match std::fs::File::open(&path) {
+                Ok(f) => f,
+                Err(e) => {
+                    let _ = tx.blocking_send(Err(e));
+                    return;
+                }
+            };
+            loop {
+                let mut buf = vec![0u8; 64 * 1024];
+                match std::io::Read::read(&mut f, &mut buf) {
+                    Ok(0) => return,
+                    Ok(n) => {
+                        buf.truncate(n);
+                        if tx.blocking_send(Ok(buf)).is_err() {
+                            return;
+                        }
+                    }
+                    Err(e) => {
+                        let _ = tx.blocking_send(Err(e));
+                        return;
+                    }
+                }
+            }
+        })
+        .map_err(|e| format!("file read: {e}"))?;
+    while let Some(chunk) = rx.recv().await {
+        let chunk = chunk.map_err(|e| format!("file read: {e}"))?;
+        send.write_all(&chunk)
+            .await
+            .map_err(|e| format!("file send: {e}"))?;
+    }
+    send.finish().map_err(|e| format!("file send: {e}"))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_with(
+    endpoint: &Endpoint,
+    controller: &SigningKey,
+    owner_id: OwnerId,
+    target: &Target,
+    op: Op,
+    command_id: CommandId,
+    ack: &[CommandId],
+    now_ms: impl Fn() -> u64,
+    file: Option<&std::path::Path>,
+) -> Result<Answer, DialError> {
     let addr = endpoint_addr(target)?;
     let sent = AtomicBool::new(false);
     let limit = match op {
         Op::Update(_) => UPDATE_TIMEOUT,
+        Op::FilePut(_) => FILE_TIMEOUT,
         _ => TIMEOUT,
     };
     let outcome = tokio::time::timeout(limit, async {
@@ -247,10 +340,30 @@ pub async fn run(
             .await
             .map_err(|e| err("send")(&e))?;
         send.finish().map_err(|e| err("send")(&e))?;
-        let bytes = recv
-            .read_to_end(MAX_ENVELOPE_BYTES)
-            .await
-            .map_err(|e| err("result")(&e))?;
+        let read = recv.read_to_end(MAX_ENVELOPE_BYTES);
+        let bytes = match file {
+            None => read.await,
+            Some(path) => {
+                let uni = conn.open_uni().await.map_err(|e| err("file")(&e))?;
+                let copy = send_file(uni, path.to_path_buf());
+                tokio::pin!(read, copy);
+                // A copy error never ends the dial: the agent stops the stream when it refuses
+                // the file, and its result says why.
+                let mut copying = true;
+                loop {
+                    tokio::select! {
+                        r = &mut read => break r,
+                        c = &mut copy, if copying => {
+                            copying = false;
+                            if let Err(e) = c {
+                                devicemesh_store::log_line!("file to {}: {e}", target.device_id);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .map_err(|e| err("result")(&e))?;
         let result: OpResult = Envelope::from_bytes(&bytes)
             .and_then(|env| env.open_from_device(Kind::Result, target.device_id, &target.key))
             .map_err(|e| err("result")(&e))?;
@@ -287,7 +400,7 @@ pub async fn run(
     let text = match outcome {
         Ok(Ok(answer)) => return Ok(answer),
         Ok(Err(text)) => text,
-        Err(_) => format!("no answer in {} s", TIMEOUT.as_secs()),
+        Err(_) => format!("no answer in {} s", limit.as_secs()),
     };
     Err(if sent.load(Ordering::Relaxed) {
         DialError::NoResult(text)
