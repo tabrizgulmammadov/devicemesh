@@ -347,6 +347,18 @@ fn open_stream(
     }
 }
 
+/// A test points the file thread at its own folder instead of the user's Downloads.
+#[cfg(test)]
+static TEST_DOWNLOADS: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+fn downloads() -> Option<std::path::PathBuf> {
+    #[cfg(test)]
+    if let Some(dir) = TEST_DOWNLOADS.get() {
+        return Some(dir.clone());
+    }
+    crate::file::downloads()
+}
+
 /// Receive a file on its own thread, so writing it never holds up the control connection.
 fn open_file(endpoint: Endpoint, nonce: u64, ui: Ui, guard: StreamGuard) {
     let spawned = std::thread::Builder::new()
@@ -371,7 +383,7 @@ fn open_file(endpoint: Endpoint, nonce: u64, ui: Ui, guard: StreamGuard) {
                 write_body(&mut io, &body, Limit::FIRST)
                     .await
                     .map_err(|e| format!("file stream: {e}"))?;
-                crate::file::receive(io, crate::file::downloads(), &ui).await
+                crate::file::receive(io, downloads(), &ui).await
             });
             match done {
                 Ok(name) => log(&format!("file saved as {name}")),
@@ -658,6 +670,105 @@ mod tests {
             assert_eq!(result, Ok(()));
             assert_eq!(dialog.asked(), vec![DesktopMode::View]);
             assert_eq!(indicator.shown(), vec![DesktopMode::View]);
+        }
+
+        /// The whole helper side of `file_put` on Linux and macOS: the agent asks on the control
+        /// connection, the helper opens a stream of its own, takes the file and saves it.
+        #[tokio::test]
+        async fn a_file_from_the_agent_lands_in_downloads() {
+            let dir = TempSocket::new();
+            let path = dir.path();
+            let downloads = dir.0.join("Downloads");
+            TEST_DOWNLOADS.set(downloads.clone()).unwrap();
+            let listener = UnixListener::bind(&path).unwrap();
+            let endpoint = Endpoint::Unix(path.clone());
+            let backend: Arc<dyn Backend> = Arc::new(Fake);
+            let (dialog_ui, dialog, _) = ui(Script::Answer(Answer::Allow));
+            let hello = FromHelper::Hello {
+                os_session: "4".into(),
+                kind: SessionKind::Console,
+                user: "alice".into(),
+            };
+            let data: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+
+            let agent = async {
+                let (control, _) = listener.accept().await.unwrap();
+                let (r, mut w) = tokio::io::split(control);
+                let mut bodies = Bodies::new(r, Limit::PIPE);
+                for _ in 0..3 {
+                    // Hello, Files, Monitors.
+                    next(&mut bodies).await;
+                }
+                write_body(
+                    &mut w,
+                    &ToHelper::Receive { nonce: 7 }.encode(),
+                    Limit::PIPE,
+                )
+                .await
+                .unwrap();
+                let (stream, _) = listener.accept().await.unwrap();
+                let (sr, mut sw) = tokio::io::split(stream);
+                let mut sb = Bodies::new(sr, Limit::PIPE);
+                assert_eq!(
+                    FromHelper::decode(&next(&mut sb).await).unwrap(),
+                    FromHelper::Stream { nonce: 7 }
+                );
+                let file = ToHelper::File {
+                    name: devicemesh_protocol::FileName::new("hesabat.pdf").unwrap(),
+                    size: data.len() as u64,
+                };
+                for msg in [ToHelper::Consent(Consent::Allow), file] {
+                    write_body(&mut sw, &msg.encode(), Limit::PIPE)
+                        .await
+                        .unwrap();
+                }
+                assert_eq!(
+                    FromHelper::decode(&next(&mut sb).await).unwrap(),
+                    FromHelper::Ready
+                );
+                for chunk in data.chunks(devicemesh_protocol::FILE_CHUNK) {
+                    let body = devicemesh_protocol::encode_file_data(chunk).unwrap();
+                    write_body(&mut sw, &body, Limit::PIPE).await.unwrap();
+                }
+                write_body(
+                    &mut sw,
+                    &ToHelper::FileEnd { ok: true }.encode(),
+                    Limit::PIPE,
+                )
+                .await
+                .unwrap();
+                assert_eq!(
+                    FromHelper::decode(&next(&mut sb).await).unwrap(),
+                    FromHelper::Saved {
+                        name: "hesabat.pdf".into()
+                    }
+                );
+                // Closing the control connection ends the helper's control loop.
+            };
+
+            let helper = async {
+                let io: Box<dyn Io> = Box::new(UnixStream::connect(&path).await.unwrap());
+                let mut lister = FakeScreen::two_monitors();
+                let streams = Streams::default();
+                control(
+                    io,
+                    &hello,
+                    &mut lister,
+                    &endpoint,
+                    &backend,
+                    &dialog_ui,
+                    &streams,
+                )
+                .await
+            };
+            let (result, ()) = tokio::join!(helper, agent);
+            assert_eq!(result, Ok(()));
+            assert_eq!(std::fs::read(downloads.join("hesabat.pdf")).unwrap(), data);
+            assert_eq!(
+                dialog.notes(),
+                vec![crate::file::notice("hesabat.pdf")],
+                "allow mode says that the file came"
+            );
         }
 
         #[tokio::test]
