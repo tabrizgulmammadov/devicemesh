@@ -502,3 +502,36 @@ mod tests {
         assert_eq!(step("Winlogon", "Default", "Winlogon"), Step::BackToFirst);
     }
 }
+
+/// SID text: `S-1-` and dash-separated decimal numbers, nothing an SDDL string could misread.
+pub(crate) fn sid_like(text: &str) -> bool {
+    text.len() <= 184
+        && text.strip_prefix("S-1-").is_some_and(|rest| {
+            !rest.is_empty()
+                && rest
+                    .split('-')
+                    .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        })
+}
+
+#[cfg(test)]
+mod sid_tests {
+    use super::sid_like;
+
+    #[test]
+    fn only_plain_sid_text_passes() {
+        assert!(sid_like("S-1-5-21-1004336348-1177238915-682003330-1001"));
+        assert!(sid_like("S-1-5-18"));
+        for bad in [
+            "",
+            "S-1-",
+            "S-1-5-",
+            "S-1-5)(A;;GA;;;WD",
+            "s-1-5-18",
+            "S-1-5--18",
+            "S-1-5-1x",
+        ] {
+            assert!(!sid_like(bad), "{bad}");
+        }
+    }
+}

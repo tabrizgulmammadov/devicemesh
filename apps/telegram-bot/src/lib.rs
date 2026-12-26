@@ -376,6 +376,8 @@ pub struct Dial {
 
 /// The first agent that takes `file_put`.
 pub const FIRST_FILE_AGENT: &str = "1.1.15";
+/// The first agent on Windows that saves a file as the signed-in user (`file_put`).
+pub const FIRST_WINDOWS_FILE_AGENT: &str = "1.1.17";
 
 /// An update the device took and has not shown in `Hello` yet (ADR 0024).
 struct PendingUpdate {

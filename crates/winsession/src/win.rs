@@ -23,8 +23,11 @@ use windows_sys::Win32::Security::{
     OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SE_PRIVILEGE_REMOVED,
     SECURITY_ATTRIBUTES, SecurityImpersonation, SetTokenInformation, TOKEN_ADJUST_DEFAULT,
     TOKEN_ADJUST_PRIVILEGES, TOKEN_ADJUST_SESSIONID, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE,
-    TOKEN_PRIVILEGES, TOKEN_QUERY, TokenPrimary, TokenPrivileges, TokenSessionId,
+    TOKEN_PRIVILEGES, TOKEN_QUERY, TOKEN_USER, TokenPrimary, TokenPrivileges, TokenSessionId,
+    TokenUser,
 };
+use windows_sys::Win32::System::Com::CoTaskMemFree;
+use windows_sys::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
@@ -34,7 +37,7 @@ use windows_sys::Win32::System::Pipes::{GetNamedPipeClientProcessId, GetNamedPip
 use windows_sys::Win32::System::RemoteDesktop::{
     WTS_CURRENT_SERVER_HANDLE, WTS_INFO_CLASS, WTS_SESSION_INFOW, WTSActive, WTSClientProtocolType,
     WTSConnected, WTSEnumerateSessionsW, WTSFreeMemory, WTSGetActiveConsoleSessionId,
-    WTSQuerySessionInformationW, WTSUserName,
+    WTSQuerySessionInformationW, WTSQueryUserToken, WTSUserName,
 };
 use windows_sys::Win32::System::StationsAndDesktops::{
     CloseDesktop, DESKTOP_ACCESS_FLAGS, DESKTOP_JOURNALPLAYBACK, DESKTOP_READOBJECTS,
@@ -42,10 +45,11 @@ use windows_sys::Win32::System::StationsAndDesktops::{
     SetThreadDesktop, UOI_NAME,
 };
 use windows_sys::Win32::System::Threading::{
-    CREATE_NO_WINDOW, CREATE_SUSPENDED, CreateProcessAsUserW, GetCurrentProcess,
-    GetCurrentThreadId, GetExitCodeProcess, INFINITE, OpenProcessToken, PROCESS_INFORMATION,
-    ResumeThread, STARTUPINFOW, TerminateProcess, WaitForSingleObject,
+    CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW,
+    GetCurrentProcess, GetCurrentThreadId, GetExitCodeProcess, INFINITE, OpenProcessToken,
+    PROCESS_INFORMATION, ResumeThread, STARTUPINFOW, TerminateProcess, WaitForSingleObject,
 };
+use windows_sys::Win32::UI::Shell::{FOLDERID_Downloads, SHGetKnownFolderPath};
 
 use crate::rules;
 
@@ -121,7 +125,11 @@ impl Job {
 ///
 /// Fails outside a Tokio runtime with I/O enabled, or when Windows refuses.
 pub fn pipe_server(name: &str, first: bool) -> io::Result<NamedPipeServer> {
-    let sddl = wide(PIPE_SDDL);
+    pipe_with(name, first, PIPE_SDDL)
+}
+
+fn pipe_with(name: &str, first: bool, sddl: &str) -> io::Result<NamedPipeServer> {
+    let sddl = wide(sddl);
     let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
     // SAFETY: `sddl` is NUL-terminated UTF-16 that lives through the call, and
     // `descriptor` is a valid place for the out pointer. The size out pointer may
@@ -152,6 +160,142 @@ pub fn pipe_server(name: &str, first: bool) -> io::Result<NamedPipeServer> {
             .reject_remote_clients(true)
             .create_with_security_attributes_raw(name, (&raw mut attributes).cast::<c_void>())
     }
+}
+
+/// The primary token of the user signed in to a session (`WTSQueryUserToken`).
+/// Needs `SeTcbPrivilege`: the agent (LocalSystem) has it, the helper does not.
+#[derive(Debug)]
+pub struct UserToken(OwnedHandle);
+
+impl UserToken {
+    /// The token of `session`'s user.
+    ///
+    /// # Errors
+    ///
+    /// Fails when nobody is signed in to the session, or without `SeTcbPrivilege`.
+    pub fn of_session(session: u32) -> io::Result<Self> {
+        let mut raw: HANDLE = null_mut();
+        // SAFETY: `raw` is a valid out pointer; on success Windows gives a new
+        // primary token handle that the caller must close.
+        if unsafe { WTSQueryUserToken(session, &mut raw) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: on success `raw` is a new open token handle owned here, wrapped once.
+        Ok(Self(unsafe { OwnedHandle::from_raw_handle(raw) }))
+    }
+
+    /// The user's SID as `S-1-...` text.
+    ///
+    /// # Errors
+    ///
+    /// Fails when Windows cannot read the token.
+    pub fn sid(&self) -> io::Result<String> {
+        let mut bytes = 0u32;
+        // SAFETY: the token is open with TOKEN_QUERY (WTSQueryUserToken gives
+        // full access). A null buffer with length 0 asks only for the size.
+        let ok = unsafe {
+            GetTokenInformation(self.0.as_raw_handle(), TokenUser, null_mut(), 0, &mut bytes)
+        };
+        let error = io::Error::last_os_error();
+        if ok != 0 || error.raw_os_error() != Some(ERROR_INSUFFICIENT_BUFFER as i32) {
+            return Err(error);
+        }
+        // `u64` elements align the buffer for TOKEN_USER, which holds a pointer.
+        let mut buffer = vec![0u64; (bytes as usize).div_ceil(8)];
+        let length = u32::try_from(buffer.len() * 8).map_err(io::Error::other)?;
+        // SAFETY: as above; the buffer is writable for `length` bytes and lives
+        // through the call.
+        let ok = unsafe {
+            GetTokenInformation(
+                self.0.as_raw_handle(),
+                TokenUser,
+                buffer.as_mut_ptr().cast::<c_void>(),
+                length,
+                &mut bytes,
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if (bytes as usize) < size_of::<TOKEN_USER>() {
+            return Err(io::Error::other("short token user"));
+        }
+        // SAFETY: Windows wrote a TOKEN_USER at the start of the aligned buffer
+        // (size checked above); its SID points inside the buffer, which lives
+        // until `sid_text` returns.
+        let user = unsafe { &*buffer.as_ptr().cast::<TOKEN_USER>() };
+        sid_text(user.User.Sid)
+    }
+}
+
+/// Start `exe` as the user of `token` in that user's session, with the user's own
+/// environment, inside `job`. The process has the user's rights only, so what it
+/// writes is checked against the user's access, never LocalSystem's.
+///
+/// # Errors
+///
+/// Fails as [`spawn_in_session`] does, or when the user's environment cannot be made.
+pub fn spawn_as_user(
+    token: &UserToken,
+    exe: &Path,
+    args: &[&str],
+    job: Option<&Job>,
+) -> io::Result<Child> {
+    let mut env: *mut c_void = null_mut();
+    // SAFETY: `env` is a valid out pointer; the token is open. With FALSE the
+    // block holds the user's variables only, not this process's.
+    if unsafe { CreateEnvironmentBlock(&mut env, token.0.as_raw_handle(), 0) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let started = spawn_with(&token.0, Some(env.cast_const()), exe, args, job);
+    // SAFETY: `env` came from CreateEnvironmentBlock and is freed once, after
+    // CreateProcessAsUserW copied it.
+    unsafe { DestroyEnvironmentBlock(env) };
+    started
+}
+
+/// Creates the one instance of a pipe `name` that LocalSystem and the user `sid`
+/// (`S-1-...`) may open, refusing remote clients and failing when the name exists.
+///
+/// # Errors
+///
+/// Fails when `sid` is not SID text, outside a Tokio runtime, or when Windows refuses.
+pub fn user_pipe_server(name: &str, sid: &str) -> io::Result<NamedPipeServer> {
+    if !rules::sid_like(sid) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a SID"));
+    }
+    let sddl = format!("D:P(A;;GA;;;SY)(A;;GRGW;;;{sid})");
+    pipe_with(name, true, &sddl)
+}
+
+/// The Downloads folder of the user this process runs as (`FOLDERID_Downloads`),
+/// also when the user moved it.
+///
+/// # Errors
+///
+/// Fails when the user has no such folder.
+pub fn downloads_folder() -> io::Result<std::path::PathBuf> {
+    let mut path: *mut u16 = null_mut();
+    // SAFETY: the GUID is a static; flags 0 and a null token mean this process's
+    // user. `path` is a valid out pointer; Windows sets it even on failure, to a
+    // string that CoTaskMemFree frees (or null).
+    let hr = unsafe { SHGetKnownFolderPath(&FOLDERID_Downloads, 0, null_mut(), &mut path) };
+    let text = if hr >= 0 && !path.is_null() {
+        let mut len = 0;
+        // SAFETY: on success the string is NUL-terminated, so every read up to the NUL is inside it.
+        while unsafe { *path.add(len) } != 0 {
+            len += 1;
+        }
+        // SAFETY: `len` units before the NUL, all inside the string read above.
+        let units = unsafe { std::slice::from_raw_parts(path, len) };
+        Some(String::from_utf16_lossy(units))
+    } else {
+        None
+    };
+    // SAFETY: `path` is null or a string from SHGetKnownFolderPath, freed once.
+    unsafe { CoTaskMemFree(path.cast_const().cast()) };
+    text.map(std::path::PathBuf::from)
+        .ok_or_else(|| io::Error::from_raw_os_error(hr))
 }
 
 /// The session id and the process id of the client connected to `pipe`.
@@ -246,6 +390,19 @@ pub fn spawn_in_session(
     args: &[&str],
     job: Option<&Job>,
 ) -> io::Result<Child> {
+    let token = token_for_session(session)?;
+    spawn_with(&token, None, exe, args, job)
+}
+
+/// Start `exe` with `token` (a primary token), the environment block `env` (Unicode) or the
+/// default, suspended until it is in `job`.
+fn spawn_with(
+    token: &OwnedHandle,
+    env: Option<*const c_void>,
+    exe: &Path,
+    args: &[&str],
+    job: Option<&Job>,
+) -> io::Result<Child> {
     let exe = exe.to_str().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -255,18 +412,26 @@ pub fn spawn_in_session(
     let mut command = wide(&rules::command_line(exe, args)?);
     let application = wide(exe);
     let mut desktop = wide("winsta0\\default");
-    let token = token_for_session(session)?;
     let startup = STARTUPINFOW {
         cb: size_of::<STARTUPINFOW>() as u32,
         lpDesktop: desktop.as_mut_ptr(),
         ..Default::default()
     };
     let mut info = PROCESS_INFORMATION::default();
+    let flags = CREATE_NO_WINDOW
+        | CREATE_SUSPENDED
+        | if env.is_some() {
+            CREATE_UNICODE_ENVIRONMENT
+        } else {
+            0
+        };
     // SAFETY: `token` is an open primary token. `application`, `command` and
     // `desktop` are NUL-terminated UTF-16 buffers that live through the call;
     // `command` is writable as the function requires. Null process and thread
-    // attributes, null environment and null directory mean the defaults.
-    // Handles are not inherited. `startup` and `info` are valid structures.
+    // attributes and null directory mean the defaults; the environment is null
+    // (the default) or a block from CreateEnvironmentBlock that the caller keeps
+    // alive through the call. Handles are not inherited. `startup` and `info` are
+    // valid structures.
     let ok = unsafe {
         CreateProcessAsUserW(
             token.as_raw_handle(),
@@ -275,8 +440,8 @@ pub fn spawn_in_session(
             null(),
             null(),
             0,
-            CREATE_NO_WINDOW | CREATE_SUSPENDED,
-            null(),
+            flags,
+            env.unwrap_or(null()),
             null(),
             &startup,
             &mut info,
@@ -1145,6 +1310,33 @@ mod tests {
         assert!(!name.is_empty());
         if let Err(e) = input.close() {
             panic!("CloseDesktop on {name}: {e}");
+        }
+    }
+
+    /// The CI runner is an administrator, not LocalSystem: it has no SeTcbPrivilege, so no user
+    /// token. The call fails with an error and never panics; a session that does not exist fails
+    /// everywhere.
+    #[test]
+    fn a_user_token_needs_a_signed_in_session_and_the_right() {
+        assert!(UserToken::of_session(u32::MAX).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_user_pipe_takes_only_sid_text_and_a_new_name() {
+        let name = format!(r"\\.\pipe\devicemesh-test-{}", std::process::id());
+        assert!(user_pipe_server(&name, "S-1-5-18)(A;;GA;;;WD").is_err());
+        let Ok(pipe) = user_pipe_server(&name, "S-1-5-18") else {
+            panic!("no pipe {name}");
+        };
+        // The first instance owns the name: a second one is refused.
+        assert!(user_pipe_server(&name, "S-1-5-18").is_err());
+        drop(pipe);
+    }
+
+    #[test]
+    fn the_downloads_folder_is_absolute_when_there_is_one() {
+        if let Ok(path) = downloads_folder() {
+            assert!(path.is_absolute(), "{}", path.display());
         }
     }
 }
