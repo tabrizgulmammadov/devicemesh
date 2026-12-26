@@ -19,7 +19,7 @@ devicemesh-protocol = { version = "1.1.18", path = "../../crates/protocol" }
 # default fonts (OFL and Ubuntu font licenses): text uses the OS fonts. No `wayland`: the Linux
 # helper captures through X11 and draws its windows there too.
 eframe = { version = "0.38.0", default-features = false, features = ["glow", "x11", "system_fonts"] }
-tokio = { version = "1.54.1", features = ["rt", "macros", "time", "sync", "io-util", "net"] }
+tokio = { version = "1.54.1", features = ["rt", "macros", "time", "sync", "io-util", "net", "fs"] }
 zstd = { version = "0.14.5", default-features = false }
 
 # Linux: X11 through the X protocol in Rust (one connection, XTEST for input). No C library and
