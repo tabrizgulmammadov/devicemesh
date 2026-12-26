@@ -5,6 +5,7 @@
 pub mod i18n;
 mod app;
 pub mod backup;
+pub mod chatfile;
 mod commands;
 mod controller_key;
 pub mod desktop;
@@ -483,6 +484,10 @@ pub struct Bot {
     self_update: Option<devicemesh_release::Version>,
     /// Menu edits and press answers for the caller.
     taps: Vec<menu::TapAnswer>,
+    /// Documents from the chat that wait for the owner's pick of a device. In memory.
+    chat_files: Vec<chatfile::ChatFile>,
+    /// Picked documents for the caller to download ([`Bot::take_downloads`]).
+    downloads: Vec<chatfile::ChatDownload>,
     /// The owner picked another language: the caller sets the chat's command list again.
     pub lang_changed: bool,
     /// Menu messages to redraw after a dial (the device page's Refresh).
@@ -582,6 +587,8 @@ impl Bot {
             self_update: None,
             updates: HashMap::new(),
             taps: Vec::new(),
+            chat_files: Vec::new(),
+            downloads: Vec::new(),
             lang_changed: false,
             redraws: Vec::new(),
             relay: None,

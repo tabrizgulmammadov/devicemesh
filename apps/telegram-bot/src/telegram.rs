@@ -88,6 +88,18 @@ pub struct Message {
     pub text: Option<String>,
     /// Sent by the Mini App with `sendData` (ADR 0011). Untrusted input.
     pub web_app_data: Option<WebAppData>,
+    /// A file sent as a document. Untrusted: its name is cleaned before a device sees it.
+    #[serde(default)]
+    pub document: Option<Document>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Document {
+    pub file_id: String,
+    #[serde(default)]
+    pub file_name: Option<String>,
+    #[serde(default)]
+    pub file_size: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -163,12 +175,15 @@ pub struct Telegram {
     http: reqwest::Client,
     /// `<api>/bot<token>/`. Secret: never print it.
     base: String,
+    /// `<api>/file/bot<token>/`, where files are downloaded. Secret too.
+    file_base: String,
 }
 
 /// The address holds the bot token: zeroed when the client goes away (audit N2).
 impl Drop for Telegram {
     fn drop(&mut self) {
         zeroize::Zeroize::zeroize(&mut self.base);
+        zeroize::Zeroize::zeroize(&mut self.file_base);
     }
 }
 
@@ -187,6 +202,7 @@ impl Telegram {
         Ok(Self {
             http,
             base: format!("{api}/bot{token}/"),
+            file_base: format!("{api}/file/bot{token}/"),
         })
     }
 
@@ -221,6 +237,61 @@ impl Telegram {
                 code: resp.error_code,
             }),
         }
+    }
+
+    /// Download a file that someone sent (Bot API `getFile`) of exactly `size` bytes, at most
+    /// `max`. Returns the bytes; the caller hashes and stores them.
+    pub async fn download(
+        &self,
+        file_id: &str,
+        size: u64,
+        max: u64,
+    ) -> Result<Vec<u8>, TelegramError> {
+        #[derive(Deserialize)]
+        struct File {
+            file_path: Option<String>,
+        }
+        let f: File = self
+            .call("getFile", &serde_json::json!({ "file_id": file_id }))
+            .await?;
+        let path = f
+            .file_path
+            .ok_or_else(|| TelegramError::new("getFile: no file path (the file may be too big)"))?;
+        // A path from Telegram, still checked: no way out of the file folder.
+        if path.contains("..") || path.starts_with('/') || path.contains('?') || path.contains('#')
+        {
+            return Err(TelegramError::new("getFile: odd file path"));
+        }
+        let fail =
+            |e: reqwest::Error| TelegramError::new(crate::selfupdate::with_cause(&e.without_url()));
+        let mut resp = self
+            .http
+            .get(format!("{}{path}", self.file_base))
+            .send()
+            .await
+            .map_err(fail)?;
+        if !resp.status().is_success() {
+            return Err(TelegramError::new(format!(
+                "file download: HTTP {}",
+                resp.status().as_u16()
+            )));
+        }
+        let mut bytes = Vec::with_capacity(usize::try_from(size.min(max)).unwrap_or(0));
+        while let Some(chunk) = resp.chunk().await.map_err(fail)? {
+            if (bytes.len() + chunk.len()) as u64 > max.min(size) {
+                return Err(TelegramError::new(
+                    "file download: more bytes than its size",
+                ));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        if bytes.len() as u64 != size {
+            return Err(TelegramError::new(format!(
+                "file download: {} of {size} bytes",
+                bytes.len()
+            )));
+        }
+        Ok(bytes)
     }
 
     /// `offset` confirms every update below it (ADR 0009: only after the journal write).

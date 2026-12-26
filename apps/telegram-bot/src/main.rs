@@ -1511,6 +1511,92 @@ fn live_page(config: &Config, secret: &Secret) -> Option<String> {
     Some(live::page_url(api_url, &live::page_key(&secret.bot_token)))
 }
 
+/// Documents from the chat: downloaded from Telegram on their own task, then handed to the
+/// main loop like a file from the Mini App (`live::Call` with a file).
+struct ChatFiles {
+    tg: Arc<Telegram>,
+    dir: std::path::PathBuf,
+    slots: Arc<devicemesh_bot::upload::Slots>,
+    calls: tokio::sync::mpsc::Sender<live::Call>,
+}
+
+impl ChatFiles {
+    fn start(&self, bot: &mut Bot) {
+        for d in bot.take_downloads() {
+            let (tg, dir, slots, calls) = (
+                self.tg.clone(),
+                self.dir.clone(),
+                self.slots.clone(),
+                self.calls.clone(),
+            );
+            let l = bot.lang();
+            tokio::spawn(async move {
+                let user = d.user;
+                let name = d.name.clone();
+                if let Err(why) = chat_download(&tg, &dir, &slots, &calls, d, l).await {
+                    devicemesh_store::log_line!("chat file not sent: {why}");
+                    let text = devicemesh_bot::t!(
+                        l,
+                        "{name} was not sent: {why}",
+                        "{name} göndərilmədi: {why}",
+                        "{name} не отправлен: {why}",
+                    );
+                    if let Err(e) = tg.send_message(user, &text, None).await {
+                        devicemesh_store::log_line!("{e}");
+                    }
+                }
+            });
+        }
+    }
+}
+
+/// Download one picked document, hash it and queue it for the main loop.
+async fn chat_download(
+    tg: &Telegram,
+    dir: &std::path::Path,
+    slots: &Arc<devicemesh_bot::upload::Slots>,
+    calls: &tokio::sync::mpsc::Sender<live::Call>,
+    d: devicemesh_bot::chatfile::ChatDownload,
+    l: Lang,
+) -> Result<(), String> {
+    use sha2::Digest;
+    let slot = slots.take(d.user).map_err(str::to_owned)?;
+    let bytes = tg
+        .download(&d.file_id, d.size, devicemesh_bot::chatfile::CHAT_FILE_MAX)
+        .await
+        .map_err(|e| e.to_string())?;
+    let (upload, file) = devicemesh_bot::upload::Upload::create(dir, slot)
+        .map_err(|e| format!("the bot could not store the file: {e}"))?;
+    let sha: [u8; 32] = sha2::Sha256::digest(&bytes).into();
+    tokio::task::spawn_blocking(move || {
+        let mut f = file;
+        std::io::Write::write_all(&mut f, &bytes)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| format!("the bot could not store the file: {e}"))?;
+    let name = devicemesh_protocol::FileName::sanitize(&d.name);
+    let offer =
+        devicemesh_protocol::FileOffer::new(name, d.size, sha).map_err(|e| e.to_string())?;
+    let (answer, _) = tokio::sync::oneshot::channel();
+    let call = live::Call {
+        user: d.user,
+        init_data: String::new(),
+        action: String::new(),
+        lang: l,
+        answer,
+        file: Some(live::FileCall {
+            device: d.device,
+            offer,
+            upload,
+        }),
+    };
+    calls
+        .send(call)
+        .await
+        .map_err(|_| "the bot is stopping".to_owned())
+}
+
 /// Start the live Mini App endpoint, when the config sets `api_listen` and `api_url`.
 async fn start_live(
     config: &Config,
@@ -1630,6 +1716,12 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
             Err(e) => devicemesh_store::log_line!("{e}; QR codes open the chat"),
         }
     }
+    let chat_files = ChatFiles {
+        tg: Arc::new(Telegram::new(&secret.bot_token)?),
+        dir: paths.dir.join("uploads"),
+        slots: Arc::default(),
+        calls: api_tx.clone(),
+    };
     let (join_tx, mut join_rx) = tokio::sync::mpsc::channel::<JoinCall>(16);
     let join_api = live::JoinApi {
         joins: joins.clone(),
@@ -1822,6 +1914,7 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
                     let host = &mut tenants[0];
                     let owner = host.bot.owner_user;
                     handle_update(&tg, &config, host, &users, update).await?;
+                    chat_files.start(&mut host.bot);
                     // A `/start` with a link that did not bind: someone without a setup.
                     if let Some(user) = update
                         .sender()
@@ -1842,6 +1935,7 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
                 Route::Tenant(i) => {
                     if !leave(&tg, paths, &mut tenants, (&users, &joins), i, update).await? {
                         handle_update(&tg, &config, &mut tenants[i], &users, update).await?;
+                        chat_files.start(&mut tenants[i].bot);
                         tenants[0].bot.pass(update.update_id)?;
                     }
                     start_dials(&mut tenants[i], i, &done_tx);
