@@ -12,8 +12,10 @@ use std::time::{Duration, Instant};
 pub const KEY_EVERY: Duration = Duration::from_secs(4);
 /// Frames a second the encoder is told to expect.
 pub const FPS: u32 = 30;
-/// Most bits a second asked of the encoder (ADR 0034, Decision 5).
-pub const MAX_BITRATE: u32 = 4_000_000;
+/// Most bits a second asked of the encoder (ADR 0034, Decision 5). 8 Mbit/s lets a 1920 × 1080
+/// screen have its full 0.1 bit a pixel, so text stays sharp while the picture moves; a screen
+/// that does not change costs far less. A free Oracle micro host has 50 Mbit/s.
+pub const MAX_BITRATE: u32 = 8_000_000;
 
 /// One encoded frame in Annex B, the parameter sets in front of a key frame.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -627,6 +629,11 @@ mod tests {
     #[test]
     fn the_bit_rate_follows_the_size_within_its_limits() {
         assert_eq!(bitrate(1280, 720), 2_764_800);
+        assert_eq!(
+            bitrate(1920, 1080),
+            6_220_800,
+            "a full HD screen is not capped"
+        );
         assert_eq!(bitrate(3840, 2160), MAX_BITRATE);
         assert_eq!(bitrate(64, 64), 250_000);
     }
