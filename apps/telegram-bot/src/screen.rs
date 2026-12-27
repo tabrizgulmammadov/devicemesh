@@ -90,6 +90,8 @@ struct Inner {
     knows_video: bool,
     /// The page's video width, 0 for JPEG patches (ADR 0034).
     video_width: u16,
+    /// The width the page asked for last: more while it shows the picture zoomed in.
+    width: u16,
     /// The device is a Mac: an end for a capture reason gets [`MAC_PERMISSION_HINT`].
     mac: bool,
 }
@@ -283,6 +285,7 @@ impl WebScreen {
         // Frames from before this stream are not sent: its request asks for a key frame.
         let video_from = {
             let mut inner = self.inner();
+            inner.width = width;
             inner.video_width = if video { width } else { 0 };
             if inner.knows_video
                 && let Some(s) = &inner.session
@@ -299,6 +302,32 @@ impl WebScreen {
                 .await;
         });
         Some(rx)
+    }
+
+    /// The page zoomed: send the picture `width` pixels wide at most from now on, so a zoomed
+    /// picture has the device's own pixels. `false`: wrong token.
+    pub fn resize(&self, token: &str, width: u16) -> bool {
+        if !self.token_ok(token) {
+            return false;
+        }
+        let width = width.clamp(MIN_WIDTH, MAX_WIDTH);
+        {
+            let mut inner = self.inner();
+            if inner.width == width {
+                return true;
+            }
+            inner.width = width;
+            if inner.video_width != 0 {
+                inner.video_width = width;
+                if inner.knows_video
+                    && let Some(s) = &inner.session
+                {
+                    s.ask_video(width);
+                }
+            }
+        }
+        bump(&self.changed);
+        true
     }
 
     /// `video`: send H.264 frames after this number (ADR 0034); `None`: JPEG patches only.
@@ -327,6 +356,7 @@ impl WebScreen {
             // Only the session is taken under the lock; scaling and JPEG happen after it.
             let (note, session, mac, lang) = {
                 let inner = self.inner();
+                feed.set_width(inner.width);
                 (
                     inner.note.clone(),
                     inner.session.clone(),
@@ -422,6 +452,14 @@ impl Feed {
 
     async fn send(&self, body: Bytes) -> Result<(), Gone> {
         self.tx.send(body).await.map_err(|_| Gone)
+    }
+
+    /// A new width from [`WebScreen::resize`]: the JPEG picture is scaled again, whole.
+    fn set_width(&mut self, width: u16) {
+        if width != 0 && width != self.width {
+            self.width = width;
+            self.last_version = None;
+        }
     }
 
     /// Send what changed since the last step, in this order: video, the input notice, the
