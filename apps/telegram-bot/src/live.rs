@@ -477,6 +477,9 @@ enum ScreenCall {
     Input(String, Vec<screen::Event>),
     /// `{"v":2,"op":"screenstop","tk":"..."}`: end the session.
     Stop(String),
+    /// `{"v":2,"op":"screenwidth","tk":"...","w":2560}`: the page zoomed; the stream sends the
+    /// picture this wide at most from now on.
+    Width(String, u16),
 }
 
 impl ScreenCall {
@@ -494,7 +497,10 @@ impl ScreenCall {
         }
         let head: serde_json::Value = serde_json::from_str(action).ok()?;
         let op = head.get("op")?.as_str()?;
-        if !matches!(op, "screenstream" | "screeninput" | "screenstop") {
+        if !matches!(
+            op,
+            "screenstream" | "screeninput" | "screenstop" | "screenwidth"
+        ) {
             return None;
         }
         let Ok(w) = serde_json::from_value::<Wire>(head) else {
@@ -515,6 +521,7 @@ impl ScreenCall {
                 .map(|e| Self::Input(w.tk, e))
                 .ok_or(()),
             ("screenstop", None, None) => Ok(Self::Stop(w.tk)),
+            ("screenwidth", Some(width), None) => Ok(Self::Width(w.tk, width)),
             _ => Err(()),
         })
     }
@@ -879,6 +886,13 @@ async fn handle(
             return match screen.input(&token, &events) {
                 Ok(()) => answer(200, serde_json::json!({ "ok": true }).to_string()),
                 Err(why) => answer(409, error(why)),
+            };
+        }
+        (Some(Ok(ScreenCall::Width(token, width))), Some(screen)) => {
+            return if screen.resize(&token, width) {
+                answer(200, serde_json::json!({ "ok": true }).to_string())
+            } else {
+                answer(409, error("this screen session ended"))
             };
         }
         (Some(Ok(ScreenCall::Stop(token))), Some(screen)) => {
@@ -1369,6 +1383,17 @@ mod tests {
         assert_eq!(
             ScreenCall::parse(&format!(r#"{{"v":2,"op":"screenstop","tk":"{tk}"}}"#)),
             Some(Ok(ScreenCall::Stop(tk.clone())))
+        );
+        // A zoomed page asks for more pixels; the width is needed.
+        assert_eq!(
+            ScreenCall::parse(&format!(
+                r#"{{"v":2,"op":"screenwidth","tk":"{tk}","w":2560}}"#
+            )),
+            Some(Ok(ScreenCall::Width(tk.clone(), 2560)))
+        );
+        assert_eq!(
+            ScreenCall::parse(&format!(r#"{{"v":2,"op":"screenwidth","tk":"{tk}"}}"#)),
+            Some(Err(()))
         );
         assert_eq!(
             ScreenCall::parse(&format!(

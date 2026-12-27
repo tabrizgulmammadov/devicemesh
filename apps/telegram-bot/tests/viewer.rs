@@ -958,6 +958,18 @@ async fn the_mini_app_screen_gets_the_picture_from_the_agent_without_a_chat_mess
     let size = size.expect("the size comes before the picture");
     assert_eq!(&size[..8], &[2, 128, 1, 104, 5, 0, 2, 208]);
     assert_eq!(size[8], 1, "control mode");
+    // The page zoomed in: the picture comes again, as wide as the device's own 1280 pixels.
+    assert!(web.resize(&token, 2560));
+    let mut resized = None;
+    read_stream(&mut rx, |kind, body| {
+        if kind == 2 {
+            resized = Some(body.to_vec());
+        }
+        kind == 3 && resized.is_some()
+    })
+    .await;
+    assert_eq!(&resized.unwrap()[..8], &[5, 0, 2, 208, 5, 0, 2, 208]);
+    assert!(!web.resize(&"00".repeat(32), 1280), "only with the token");
     // Input from the page reaches the device's helper, in screen pixels; stop ends it.
     use devicemesh_bot::screen::Event;
     let click = [
@@ -1019,7 +1031,7 @@ async fn the_mini_app_screen_gets_the_picture_from_the_agent_without_a_chat_mess
 async fn the_mini_app_screen_gets_h264_from_a_device_that_encodes() {
     // ADR 0034: the page asks for video, the helper encodes, the bot only forwards.
     let mut t = T::with_clock(agent::now_ms);
-    let (id, _seen) = real_agent_seen(&mut t, true, true).await;
+    let (id, mut seen) = real_agent_seen(&mut t, true, true).await;
     let web = devicemesh_bot::screen::WebScreen::new(tokio::runtime::Handle::current()).unwrap();
     t.bot.web_viewer = Some(web.viewer_key());
     let token = web
@@ -1066,6 +1078,17 @@ async fn the_mini_app_screen_gets_h264_from_a_device_that_encodes() {
     let data: &[u8] = &frames[0][5..];
     assert_eq!(data, KEY_FRAME, "the bytes as the device sent them");
     assert_eq!(frames[1][4], 0, "then a delta frame");
+    // The page zoomed in: the device is asked for a wider video.
+    assert!(web.resize(&token, 1280));
+    loop {
+        let body = tokio::time::timeout(std::time::Duration::from_secs(10), seen.recv())
+            .await
+            .expect("the request reaches the helper")
+            .expect("the helper is open");
+        if ToAgent::decode(&body).unwrap() == (ToAgent::Video { width: 1280 }) {
+            break;
+        }
+    }
     // The page closes during video: the session ends without waiting for a new frame.
     drop(rx);
     let mut ended = false;

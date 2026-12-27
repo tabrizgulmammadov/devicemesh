@@ -41,6 +41,11 @@ const LONG_PRESS_MS = 550;
 const ZOOM_MAX = 4;
 // One zoom button press multiplies or divides by this.
 const ZOOM_STEP = 1.5;
+// A zoomed picture asks for this many pixels across at most (the bot's limit, screen.rs
+// MAX_WIDTH), never more than the device's screen has.
+const ZOOM_STREAM_MAX = 2560;
+// The new width goes out once the zoom stays put this long.
+const WIDEN_AFTER_MS = 400;
 // In control mode with the mouse, a zoomed picture moves when the pointer is this close to an edge.
 const EDGE_PX = 48;
 const EDGE_STEP_PX = 16;
@@ -118,6 +123,11 @@ const scr = {
   panY: 0,
   // Two fingers: their distance and middle at the last move.
   pinch: null,
+  // The picture width this stream asked for, the timer that asks again after a zoom, and
+  // `noWiden` once the bot does not know the request.
+  askedW: 0,
+  widenTimer: 0,
+  noWiden: false,
   // ADR 0034: H.264 from the device. `noVideo` once the bot, the device or the decoder could not;
   // the decoder, frames waiting for it while it starts, and the next timestamp.
   noVideo: false,
@@ -125,6 +135,9 @@ const scr = {
   videoQueue: null,
   videoTs: 0,
   skipToKey: false,
+  // The size the decoder was set up for.
+  videoW: 0,
+  videoH: 0,
   // Where the drag that pans was at the last move: view mode, or control mode with the hand on.
   drag: null,
   // Control mode: the hand button is on, so the mouse or one finger moves the zoomed picture.
@@ -247,6 +260,7 @@ function stopScreen() {
   if (scr.abort) scr.abort.abort();
   closeDecoder();
   clearTimeout(scr.timer);
+  clearTimeout(scr.widenTimer);
   scr.queue = [];
   hideScreen();
   if (tk) {
@@ -266,6 +280,44 @@ function streamWidth() {
   const ratio = Math.min(MAX_STREAM_RATIO, window.devicePixelRatio || 1);
   const across = Math.max(window.innerWidth, window.innerHeight) * ratio;
   return Math.max(320, Math.min(MAX_STREAM_WIDTH, Math.round(across)));
+}
+
+// The width worth asking for at this zoom: zoomed in, the device's own pixels, so the picture
+// stays sharp rather than a small picture made larger.
+function wantedWidth() {
+  const base = streamWidth();
+  if (scr.zoom <= 1) return base;
+  const cap = scr.sw ? Math.max(base, Math.min(ZOOM_STREAM_MAX, scr.sw)) : ZOOM_STREAM_MAX;
+  return Math.round(Math.min(cap, base * scr.zoom));
+}
+
+function widenSoon() {
+  clearTimeout(scr.widenTimer);
+  scr.widenTimer = setTimeout(widen, WIDEN_AFTER_MS);
+}
+
+// Ask the running stream for the width of this zoom; a small change is not worth a new picture.
+async function widen() {
+  scr.widenTimer = 0;
+  const tk = scr.tk;
+  if (!tk || scr.ended || scr.noWiden) return;
+  const w = wantedWidth();
+  const small = Math.abs(w - scr.askedW) < scr.askedW * 0.15;
+  if (w === scr.askedW || (small && w !== streamWidth())) return;
+  try {
+    const r = await fetch(API + "/v1", {
+      method: "POST",
+      headers: { "Content-Type": "text/plain" },
+      body: JSON.stringify({ init_data: tg.initData, key: PAGE_KEY, action: JSON.stringify({ v: 2, op: "screenwidth", tk, w }) }),
+      cache: "no-store",
+      credentials: "omit",
+    });
+    // A bot older than this request refuses it: the picture keeps its width.
+    if (r.status === 400) scr.noWiden = true;
+    else if (r.ok && scr.tk === tk) scr.askedW = w;
+  } catch (_) {
+    // The stream shows when the connection is gone.
+  }
 }
 
 // A new session for the same device and mode, in place of `tk` that the bot's time bound ended.
@@ -298,6 +350,8 @@ async function stream(renew = false) {
     scr.zoom = 1;
     scr.hand = false;
   }
+  clearTimeout(scr.widenTimer);
+  scr.askedW = wantedWidth();
   applyZoom();
   scr.chain = Promise.resolve();
   closeDecoder();
@@ -317,8 +371,8 @@ async function stream(renew = false) {
         key: PAGE_KEY,
         action: JSON.stringify(
           wantsVideo()
-            ? { v: 2, op: "screenstream", tk, w: streamWidth(), vc: 1 }
-            : { v: 2, op: "screenstream", tk, w: streamWidth() },
+            ? { v: 2, op: "screenstream", tk, w: scr.askedW, vc: 1 }
+            : { v: 2, op: "screenstream", tk, w: scr.askedW },
         ),
       }),
       cache: "no-store",
@@ -399,16 +453,31 @@ function message(ctx, m) {
     }
   } else if (kind === M_SIZE && m.length >= 10) {
     const c = canvas();
+    const sw = view.getUint16(5);
+    const sh = view.getUint16(7);
+    // The same screen at another width (a zoom): the old picture stays, scaled, until the new
+    // one comes, rather than a black frame.
+    let old = null;
+    if (scr.frames && sw === scr.sw && sh === scr.sh && c.width && c.height) {
+      old = document.createElement("canvas");
+      old.width = c.width;
+      old.height = c.height;
+      old.getContext("2d").drawImage(c, 0, 0);
+    }
     c.width = view.getUint16(1);
     c.height = view.getUint16(3);
-    scr.sw = view.getUint16(5);
-    scr.sh = view.getUint16(7);
+    scr.sw = sw;
+    scr.sh = sh;
     scr.control = m[9] === 1;
     $("screen-keys").hidden = !scr.control;
     c.classList.toggle("control", scr.control);
     applyZoom();
-    ctx.fillStyle = "#000";
-    ctx.fillRect(0, 0, c.width, c.height);
+    if (old) {
+      ctx.drawImage(old, 0, 0, c.width, c.height);
+    } else {
+      ctx.fillStyle = "#000";
+      ctx.fillRect(0, 0, c.width, c.height);
+    }
   } else if (kind === M_TARGETS) {
     try {
       const list = JSON.parse(new TextDecoder().decode(m.slice(1)));
@@ -629,6 +698,9 @@ function decode(ctx, key, data) {
 }
 
 function videoFrame(ctx, w, h, key, data) {
+  // A new size (a zoom or another monitor) comes with its own SPS: a new decoder from its key
+  // frame.
+  if (scr.decoder && (w !== scr.videoW || h !== scr.videoH)) closeDecoder();
   if (scr.decoder) {
     if (scr.videoQueue) scr.videoQueue.push([key, data]);
     else decode(ctx, key, data);
@@ -653,6 +725,8 @@ function videoFrame(ctx, w, h, key, data) {
     error: () => videoFailed(),
   });
   scr.decoder = decoder;
+  scr.videoW = w;
+  scr.videoH = h;
   scr.videoQueue = [[key, data]];
   // A decoder that takes frames but shows none (or never answers) gets JPEG instead.
   clearTimeout(scr.videoWatch);
@@ -781,6 +855,7 @@ function zoomAt(z, cx, cy) {
   scr.panY = y - ((y - scr.panY) * next) / scr.zoom;
   scr.zoom = next;
   applyZoom();
+  widenSoon();
 }
 
 function zoomStep(times) {
