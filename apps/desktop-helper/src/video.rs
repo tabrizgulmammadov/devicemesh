@@ -12,6 +12,11 @@ use std::time::{Duration, Instant};
 pub const KEY_EVERY: Duration = Duration::from_secs(4);
 /// Frames a second the encoder is told to expect.
 pub const FPS: u32 = 30;
+/// After the picture stops changing, the encoder gets it this many more times (one second).
+/// A rate-controlled encoder gives a key frame only a few times the bits of an average frame,
+/// too few for sharp text; each repeat spends the budget on what the last one lost, so a still
+/// screen becomes sharp and then costs nothing.
+pub const REFINE_FRAMES: u32 = FPS;
 /// Most bits a second asked of the encoder (ADR 0034, Decision 5). 8 Mbit/s lets a 1920 × 1080
 /// screen have its full 0.1 bit a pixel, so text stays sharp while the picture moves; a screen
 /// that does not change costs far less. A free Oracle micro host has 50 Mbit/s.
@@ -190,6 +195,8 @@ pub struct VideoState {
     last: Vec<u8>,
     force_key: bool,
     last_key: Option<Instant>,
+    /// Repeats of the still picture left ([`REFINE_FRAMES`]).
+    refine: u32,
 }
 
 impl VideoState {
@@ -201,6 +208,7 @@ impl VideoState {
             last: Vec::new(),
             force_key: true,
             last_key: None,
+            refine: 0,
         }
     }
 
@@ -220,8 +228,9 @@ impl VideoState {
         self.force_key = true;
     }
 
-    /// Encode a captured frame. `None`: nothing to send (the picture did not change, or the
-    /// encoder holds it). `Err`: the encoder failed; the stream goes back to tiles.
+    /// Encode a captured frame. `None`: nothing to send (the picture did not change and is
+    /// sharp already, or the encoder holds it). `Err`: the encoder failed; the stream goes back
+    /// to tiles.
     pub fn frame(&mut self, frame: &Frame) -> Result<Option<ToViewer>, String> {
         let size = target_size(frame.width, frame.height, u32::from(self.width));
         if self.encoder.as_ref().is_none_or(|(_, s)| *s != size) {
@@ -231,10 +240,16 @@ impl VideoState {
         }
         let scaled = scale_bgra(&frame.bgra, frame.width, frame.height, size.0, size.1);
         let due = self.last_key.is_none_or(|t| t.elapsed() >= KEY_EVERY);
-        if scaled == self.last && !self.force_key {
+        let changed = scaled != self.last;
+        if changed || self.force_key {
+            self.refine = REFINE_FRAMES;
+        } else if self.refine == 0 {
             return Ok(None);
+        } else {
+            // The same picture again, never as a key frame: that would start over.
+            self.refine -= 1;
         }
-        let key = self.force_key || due;
+        let key = self.force_key || (changed && due);
         let Some((encoder, _)) = self.encoder.as_mut() else {
             return Ok(None);
         };
@@ -816,12 +831,26 @@ mod tests {
         };
         assert_eq!((width, height, key), (50, 34, true));
         assert_eq!(data, [0, 0, 0, 1, 0x65]);
+        // The still picture goes to the encoder again for a second, so it gets sharp, then no more.
+        for _ in 0..REFINE_FRAMES {
+            assert!(matches!(
+                v.frame(&still).unwrap(),
+                Some(ToViewer::Video { key: false, .. })
+            ));
+        }
         assert_eq!(v.frame(&still).unwrap(), None, "nothing changed");
+        maker.frames.lock().unwrap().truncate(1);
         let moved = Frame::new(100, 70, vec![10; 100 * 70 * 4]).unwrap();
         assert!(matches!(
             v.frame(&moved).unwrap(),
             Some(ToViewer::Video { key: false, .. })
         ));
+        // A change starts the repeats again.
+        for _ in 0..REFINE_FRAMES {
+            assert!(v.frame(&moved).unwrap().is_some());
+        }
+        assert_eq!(v.frame(&moved).unwrap(), None);
+        maker.frames.lock().unwrap().truncate(2);
         v.ask(50);
         assert!(
             matches!(
