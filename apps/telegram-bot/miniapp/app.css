@@ -782,13 +782,44 @@ body.screen-open .toast {
 body.screen-open .toast.ok::before { background: #4ade80; }
 body.screen-open .toast.error::before { background: #fbbf24; }
 
-/* A phone on its side: the keys and the dock share one row, so the picture keeps the height. */
+/* A phone on its side: the picture takes the whole screen and the controls float over it, in
+   small see-through groups. The top group sits in the strip of Telegram's own buttons, between
+   them; the keys and the dock sit at the bottom. Between the groups the picture takes touches. */
 @media (orientation: landscape) and (max-height: 540px) {
-  .screen { grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: auto minmax(0, 1fr) auto; }
-  .screen-top, .screen-stage { grid-column: 1 / -1; }
-  .screen-top { padding-bottom: var(--s1); }
-  .screen-keys { grid-column: 1; align-self: center; padding-bottom: var(--s2); }
-  .screen-dock { grid-column: 2; flex-wrap: nowrap; padding: var(--s2) var(--s3); }
+  .screen {
+    grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr);
+    padding: 0 var(--safe-right) 0 var(--safe-left);
+  }
+  .screen-stage { grid-row: 1; grid-column: 1; }
+  .screen-top, .screen-keys, .screen-dock { position: absolute; z-index: 2; }
+  .screen-top {
+    top: var(--tg-safe-area-inset-top, 0px); left: 50%; transform: translateX(-50%);
+    min-height: max(var(--tg-content-safe-area-inset-top, 0px), 44px); max-width: min(520px, 60vw);
+    padding: 0; gap: var(--s2); pointer-events: none;
+  }
+  .screen-top > * { pointer-events: auto; }
+  .screen-top .grow {
+    flex: 0 1 auto; grid-auto-flow: column; align-items: center; gap: var(--s2);
+    padding: 4px 10px; border-radius: 999px; background: rgb(11 13 16 / .6);
+    -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px);
+  }
+  .screen-top h2 { font-size: var(--fs-meta); }
+  .btn.stop { min-height: 36px; padding: 4px 12px; background: rgb(127 29 29 / .75); }
+  .screen-keys {
+    left: calc(var(--safe-left) + var(--s2)); bottom: calc(var(--safe-bottom) + var(--s2));
+    max-width: calc(100% - var(--safe-left) - var(--safe-right) - 480px);
+    padding: 4px; border-radius: var(--r-md); background: rgb(11 13 16 / .55);
+    -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px);
+  }
+  .screen-dock {
+    right: calc(var(--safe-right) + var(--s2)); bottom: calc(var(--safe-bottom) + var(--s2));
+    flex-wrap: nowrap; padding: 0; pointer-events: none;
+  }
+  .screen-dock > * { pointer-events: auto; }
+  .screen-zoom, .screen-monitor {
+    background-color: rgb(11 13 16 / .55); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px);
+  }
+  .screen-monitor { min-height: var(--tap); max-width: 26vw; }
 }
 
 /* ---------- 16. Wide windows (Telegram Desktop, Web, tablets) ---------- */
