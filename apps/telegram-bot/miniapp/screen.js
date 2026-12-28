@@ -123,6 +123,12 @@ const scr = {
   panY: 0,
   // Two fingers: their distance and middle at the last move.
   pinch: null,
+  // Control mode: where the last press went, as a share of the picture's width and height.
+  tap: null,
+  // While the phone keyboard is open: the picture keeps the size it had before, and the stage
+  // height at the last layout, so a smaller stage scrolls the last press into view.
+  typingFit: null,
+  stageH: 0,
   // The picture width this stream asked for, the timer that asks again after a zoom, and
   // `noWiden` once the bot does not know the request.
   askedW: 0,
@@ -262,6 +268,7 @@ function stopScreen() {
   clearTimeout(scr.timer);
   clearTimeout(scr.widenTimer);
   scr.queue = [];
+  scr.typingFit = null;
   hideScreen();
   if (tk) {
     fetch(API + "/v1", {
@@ -815,11 +822,17 @@ function place(pan, room, size) {
 // Sizes the picture to the stage and draws it at its zoom and pan.
 function applyZoom() {
   const st = stage().getBoundingClientRect();
-  const [w, h] = fitSize(st);
+  const [w, h] = scr.typingFit || fitSize(st);
   const c = canvas();
   c.style.width = `${w}px`;
   c.style.height = `${h}px`;
   const z = scr.zoom;
+  // The keyboard took room: the place of the last press goes to the middle of what is left.
+  if (scr.typingFit && scr.tap && st.height !== scr.stageH) {
+    scr.panX = st.width / 2 - scr.tap[0] * w * z;
+    scr.panY = st.height / 2 - scr.tap[1] * h * z;
+  }
+  scr.stageH = st.height;
   scr.panX = place(scr.panX, st.width, w * z);
   scr.panY = place(scr.panY, st.height, h * z);
   c.style.transform = `translate(${scr.panX}px, ${scr.panY}px) scale(${z})`;
@@ -864,7 +877,7 @@ function zoomStep(times) {
 }
 
 function panBy(dx, dy) {
-  if (scr.zoom === 1) return;
+  if (scr.zoom === 1 && !scr.typingFit) return;
   scr.panX += dx;
   scr.panY += dy;
   applyZoom();
@@ -966,6 +979,7 @@ function onPointerDown(ev) {
   }
   const p = toScreen(ev);
   if (!p) return;
+  scr.tap = [p[0] / scr.sw, p[1] / scr.sh];
   if (ev.pointerType !== "touch") {
     if (!(ev.button in BUTTON)) return;
     queueInput(["m", p[0], p[1]]);
@@ -1173,7 +1187,19 @@ function keyLabels() {
   window.addEventListener("resize", keysEnd);
   new MutationObserver(keysEnd).observe(keys, { attributes: true, attributeFilter: ["hidden"] });
   const type = $("screen-type");
-  $("screen-kbd").addEventListener("click", () => {
+  const kbd = $("screen-kbd");
+  // The same button opens and hides the phone keyboard. Its press takes the focus from the
+  // field before the click, so whether the keyboard was open is read at the press.
+  let wasTyping = false;
+  kbd.addEventListener("pointerdown", () => {
+    wasTyping = $("screen").classList.contains("typing");
+  });
+  kbd.addEventListener("click", () => {
+    if (wasTyping || document.activeElement === type) {
+      wasTyping = false;
+      type.blur();
+      return;
+    }
     type.value = "";
     type.focus();
   });
@@ -1188,8 +1214,18 @@ function keyLabels() {
       tapKey(special[e.key]);
     }
   });
-  type.addEventListener("focus", () => $("screen").classList.add("typing"));
-  type.addEventListener("blur", () => $("screen").classList.remove("typing"));
+  const typing = (on) => {
+    // The picture keeps its size from before the keyboard; see applyZoom.
+    scr.typingFit = on ? fitSize(stage().getBoundingClientRect()) : null;
+    scr.stageH = 0;
+    $("screen").classList.toggle("typing", on);
+    kbd.querySelector("use").setAttribute("href", on ? "#i-keyboard-hide" : "#i-keyboard");
+    kbd.setAttribute("aria-label", t(on ? "keyHide" : "keyType"));
+    kbd.setAttribute("aria-pressed", String(on));
+    applyZoom();
+  };
+  type.addEventListener("focus", () => typing(true));
+  type.addEventListener("blur", () => typing(false));
   $("screen-lock").addEventListener("click", lockScreen);
   for (const b of document.querySelectorAll("#screen-keys [data-mod]")) {
     b.addEventListener("click", () => b.setAttribute("aria-pressed", String(b.getAttribute("aria-pressed") !== "true")));

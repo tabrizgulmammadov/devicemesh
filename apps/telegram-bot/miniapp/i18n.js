@@ -478,6 +478,7 @@ const S = {
   ],
   openAgain: ["Open again", "Yenidən aç", "Открыть снова"],
   keyType: ["Type", "Yaz", "Ввод"],
+  keyHide: ["Hide the keyboard", "Klaviaturanı bağla", "Скрыть клавиатуру"],
   keyBackspace: ["Backspace", "Backspace", "Backspace"],
   keyLock: ["Lock", "Kilid", "Блок."],
   keyLockAria: ["Lock the screen", "Ekranı kilidlə", "Заблокировать экран"],

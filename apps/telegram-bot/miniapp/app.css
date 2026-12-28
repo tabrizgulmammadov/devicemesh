@@ -820,6 +820,8 @@ body.screen-open .toast.error::before { background: #fbbf24; }
     background-color: rgb(11 13 16 / .55); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px);
   }
   .screen-monitor { min-height: var(--tap); max-width: 26vw; }
+  /* The keyboard is open and the dock is hidden: the keys take the whole row. */
+  .screen.typing .screen-keys { max-width: calc(100% - var(--safe-left) - var(--safe-right) - 2 * var(--s2)); }
 }
 
 /* ---------- 16. Wide windows (Telegram Desktop, Web, tablets) ---------- */
