@@ -1,7 +1,7 @@
 # Install devicemesh-agent as the Windows service DeviceMeshAgent (ADR 0007, ADR 0016).
 # Run in an elevated PowerShell:
-#   powershell -ExecutionPolicy Bypass -File scripts\install\windows\install-agent.ps1 -Binary <devicemesh-agent.exe> -Alias <NAME> -Mail <ADDRESS> -Smtp <HOST:PORT>
-# Then it runs devicemesh-pair.ps1: pairing if the device is new (asks for the code and the password), then start.
+#   powershell -ExecutionPolicy Bypass -File scripts\install\windows\install-agent.ps1 -Binary <devicemesh-agent.exe> -Alias <NAME>
+# Then it runs devicemesh-pair.ps1: pairing with a QR code if the device is new, then start.
 # -Binary is optional when devicemesh-agent.exe is already in place (the setup .exe puts it there, ADR 0017).
 # -NoPair registers the service and starts it only if the device is already paired (used by the setup .exe).
 # -Uninstall removes the service and its user right. It keeps the data directory (the device identity).
@@ -16,8 +16,6 @@
 param(
     [string]$Binary,
     [string]$Alias,
-    [string]$Mail,
-    [string]$Smtp,
     [switch]$NoPair,
     [switch]$Uninstall,
     [ValidateSet("on", "off")]
@@ -215,5 +213,5 @@ if ($NoPair) {
     if ($paired -and (Get-Service -Name $Name).Status -ne "Running") { Invoke-Native sc.exe @("start", $Name) | Out-Null }
     exit 0
 }
-& (Join-Path $PSScriptRoot "devicemesh-pair.ps1") -Alias $Alias -Mail $Mail -Smtp $Smtp
+& (Join-Path $PSScriptRoot "devicemesh-pair.ps1") -Alias $Alias
 exit $LASTEXITCODE

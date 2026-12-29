@@ -1,6 +1,5 @@
 //! A paired agent folder for measurements (docs/TESTING.md, Resource use): a new identity paired
-//! to a new, thrown-away controller key, with SMTP at `127.0.0.1:1` (refused, so the send retry
-//! runs) and no controller that ever connects. `scripts/measure-resources.sh` uses it.
+//! to a new, thrown-away controller key, with no relay and no controller that ever connects. `scripts/measure-resources.sh` uses it.
 //!
 //! `cargo run -p devicemesh-agent --example pair_throwaway -- DIR`
 

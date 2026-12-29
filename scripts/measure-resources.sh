@@ -9,11 +9,11 @@
 #
 # Each program runs in a network namespace of its own with only loopback, so nothing leaves the
 # machine:
-# - agent: a throwaway identity (example pair_throwaway), SMTP 127.0.0.1:1 (refused, so the
-#   send retry runs), no controller; STUN has no network, so it asks again every 60 s.
+# - agent: a throwaway identity (example pair_throwaway), no relay and no controller; STUN has
+#   no network, so it asks again every 60 s.
 # - bot: `init` with a made-up token; api.telegram.org points to scripts/measure/fake-telegram.py
 #   on 127.0.0.1 with a throwaway certificate (SSL_CERT_FILE), which holds each getUpdates for
-#   its 50 s timeout like a quiet chat. No owner is bound and IMAP has no network.
+#   its 50 s timeout like a quiet chat. No owner is bound.
 # - helper: example measure_stream, the real X11 capture and tiler at 15 frames a second on a
 #   1920x1080 Xvfb screen: static, a 512x512 square of random pixels, and 1080x1080 of them.
 #   The square is drawn by a second process, so its CPU does not count.
@@ -89,8 +89,8 @@ printf 'subjectAltName=DNS:api.telegram.org\nbasicConstraints=CA:FALSE\nextended
 openssl x509 -req -in tg.csr -CA ca.pem -CAkey ca.key -CAcreateserial -out tg.pem -days 1 -extfile tg.ext 2>/dev/null
 printf '127.0.0.1 localhost api.telegram.org\n' >hosts
 cd "$ROOT"
-DEVICEMESH_BOT_TOKEN=123456:measure DEVICEMESH_MAIL_PASSWORD=measuremeasureme \
-    "$REL/devicemesh-bot" --config "$WORK/bot" init --bot measure_bot --mail owner@example.com >/dev/null
+DEVICEMESH_BOT_TOKEN=123456:measure \
+    "$REL/devicemesh-bot" --config "$WORK/bot" init --bot measure_bot >/dev/null
 # shellcheck disable=SC2016 # expanded by the inner shell
 unshare -n -m sh -c '
     ip link set lo up

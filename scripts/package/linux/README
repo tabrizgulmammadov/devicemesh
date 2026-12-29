@@ -17,16 +17,15 @@ Files
 
 Pair this computer
 ------------------
-1. In the bot's Mini App, tap "Pair a device", pick Linux, then tap
-   "Get a pairing code". The code comes in the chat.
-2. Run:
-   sudo devicemesh-pair --alias NAME --mail ADDRESS --smtp HOST:PORT
-   It also asks how remote desktop should work: on with no question at the screen,
+1. Run:
+   sudo devicemesh-pair
+   It shows a QR code. Scan it with your phone camera: Telegram opens your
+   bot and shows a 6-digit code. Type that code in the terminal.
+   --alias NAME names the computer (default: its host name). For a
+   self-hosted bot, add --bot and the address that the bot's /pair message shows.
+2. It also asks how remote desktop should work: on with no question at the screen,
    on with the person at the screen allowing each session, or off. Run it again to change it.
-   NAME is a name for this computer. ADDRESS is the bot's mailbox. HOST:PORT
-   is its SMTP server, for example smtp.gmail.com:465.
-3. Paste the code and the mailbox app password when it asks.
-4. In the Mini App, compare the fingerprint and tap Approve.
+The bot needs a relay to pair a device: /pair in the bot says what it lacks.
 
 Remote desktop
 --------------

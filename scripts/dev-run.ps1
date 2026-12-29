@@ -1,13 +1,13 @@
 # Local test: the dev bot and one agent on this machine, each in its own window.
-# The first run pairs the agent with the bot (needs Telegram and the mailbox app password).
+# The first run pairs the agent with the bot by QR code (needs Telegram, and a bot with a relay and
+# a public address: -Bot is the address that the bot's /pair message shows).
 # Run from anywhere: powershell -ExecutionPolicy Bypass -File scripts\dev-run.ps1
 # Pair again (failed pairing, or the device was deleted in the bot): add -Repair.
 param(
     [string]$BotDir = "$HOME\.config\devicemesh-bot-dev",
     [string]$AgentDir = "$HOME\.config\devicemesh-dev",
     [string]$Alias = "TEST-PC",
-    [string]$Mail = "devicemesh.app@gmail.com",
-    [string]$Smtp = "smtp.gmail.com:465",
+    [string]$Bot,
     [switch]$Repair
 )
 $ErrorActionPreference = "Stop"
@@ -28,8 +28,7 @@ function Start-Window([string]$Title, [string]$Exe, [string]$Dir) {
     Start-Process powershell -ArgumentList "-NoExit", "-Command", $cmd
 }
 
-# Pairing codes live only in the memory of one bot process, so keep a running bot:
-# a new process would not know a code that the old one gave.
+# A join lives only in the memory of one bot process, so keep a running bot.
 if (Get-Process devicemesh-bot -ErrorAction SilentlyContinue) {
     Write-Host "devicemesh-bot is already running; using it. (Close its window to restart it with a new build.)"
 } else {
@@ -46,28 +45,16 @@ if ($Repair -and (Test-Path $AgentDir)) {
 }
 
 if (-not (Test-Path (Join-Path $AgentDir "secret"))) {
-    Write-Host ""
-    Write-Host "Pairing (first run only):"
-    Write-Host "  1. In Telegram, send /pair NOW. A code from before this bot start does not work."
-    $code = Read-Host "  2. Paste the dm1-... or dm2-... code here"
-    $secure = Read-Host "  3. Mailbox app password" -AsSecureString
-    $env:DEVICEMESH_MAIL_PASSWORD = [Net.NetworkCredential]::new("", $secure).Password
-    try {
-        & $agent --config $AgentDir pair $code.Trim() --alias $Alias --mail $Mail --smtp $Smtp
-        if ($LASTEXITCODE -ne 0) { throw "pair failed" }
-        & $agent --config $AgentDir send
-        if ($LASTEXITCODE -ne 0) { throw "send failed" }
-    } finally {
-        Remove-Item Env:DEVICEMESH_MAIL_PASSWORD -ErrorAction SilentlyContinue
-    }
-    Write-Host ""
-    Write-Host "  4. Wait up to 2 minutes for the bot's 'Pairing request' message."
-    Write-Host "     Compare its fingerprint with the one above, then send its /approve line."
-    Read-Host "  5. Press Enter after /approve"
+    # QR pairing: the agent shows a QR code; scan it, then type the 6-digit code that Telegram shows.
+    $joinArgs = @("--config", $AgentDir, "join", "--alias", $Alias)
+    if ($Bot) { $joinArgs += @("--bot", $Bot) }
+    & $agent @joinArgs
+    if ($LASTEXITCODE -eq 3) { throw "No bot address for QR pairing: add -Bot and the address that the bot's /pair message shows." }
+    if ($LASTEXITCODE -ne 0) { throw "join failed" }
 }
 
 Start-Window "devicemesh-agent" $agent $AgentDir
 Write-Host ""
-Write-Host "Agent started in its own window. Wait up to 2 minutes for the bot to read IP_CHANGED, then in Telegram:"
+Write-Host "Agent started in its own window. Then in Telegram:"
 Write-Host "  /uptime $Alias   /status $Alias   /netdiag $Alias   /publicip $Alias"
 Write-Host "To stop, close both windows."
