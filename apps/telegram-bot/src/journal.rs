@@ -79,7 +79,7 @@ pub(crate) enum Record {
         seq: u64,
         at: u64,
     },
-    /// `rotate-controller-key`: new pairing codes carry this key; each device moves to it
+    /// `rotate-controller-key`: new QR joins carry this key; each device moves to it
     /// at its next dial (ADR 0019).
     ControllerRotationStarted {
         new_public_key: String,

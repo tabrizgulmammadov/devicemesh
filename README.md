@@ -26,39 +26,36 @@ flowchart LR
     YOU((You)) --> TG[Telegram chat<br/>and Mini App]
     TG <--> BOT[devicemesh-bot<br/>on a host you keep on]
     BOT == signed commands, QUIC ==> AG[devicemesh-agent<br/>on each device]
-    AG -. your relay when there is no direct path .-> BOT
-    AG -- sealed, signed event mail --> MAIL[(Your mailbox)]
-    MAIL --> BOT
+    AG -- signed events, through your relay --> BOT
 ```
 
 | Program | Runs on | Does |
 |---------|---------|------|
-| `devicemesh-agent` | Each device, as a service | Keeps the device key, sends boot and IP events by mail, runs signed commands |
+| `devicemesh-agent` | Each device, as a service | Keeps the device key, sends signed boot and IP events to the bot, runs signed commands |
 | `devicemesh-desktop`, `devicemesh-desktop-wayland` | Each device, in the signed-in session | Captures the screen (H.264 or JPEG) and applies the mouse and keys |
 | `devicemesh-bot` | One host you keep on | Your private Telegram bot, the only program that can send commands |
 | `devicemesh-view` | Your computer (optional) | Desktop viewer for the remote screen |
 | Mini App | Telegram | The page with the devices, the actions and the screen |
 
 - The bot signs each command with its controller key. A device refuses anything else.
-- Event mail is sealed to the controller key, so the mail provider cannot read it.
 - Commands go to the device over QUIC (iroh). When there is no direct path, they go through an iroh relay that you run on the bot host.
+- Devices send their events (boot, recovery, IP change) to the bot through that relay. The relay is a device's only way to reach the bot, so pairing needs it. Since 1.5.0 there is no mail.
 - The chat and the Mini App speak English, Azerbaijani and Russian. They start in the language of your Telegram app; `/lang` in the chat or the AZ/RU/EN choice in the Mini App changes both.
 
 ## Other people on your bot
 
-In live mode, anyone who opens your bot can set up their own DeviceMesh on it. The bot answers them with a **Set up** button. In the Mini App, they enter a Gmail address and an app password for it. The bot signs in to the mailbox to check it, then gives them their own setup:
+In live mode, anyone who opens your bot can set up their own DeviceMesh on it. The bot answers them with a **Set up** button. In the Mini App, one tap on **Set up** gives them their own setup:
 
-- their own controller key, device list and mailbox, in `tenants/<Telegram user ID>/` in the bot's data folder;
-- their devices trust only their key, so they never take a command from your setup or another person's;
-- the app password goes only from the page to the bot, never into the chat.
+- their own controller key and device list, in `tenants/<Telegram user ID>/` in the bot's data folder;
+- their devices trust only their key, so they never take a command from your setup or another person's.
 
-They pair devices with their own mailbox, the same way you do. `/leave` deletes their setup, its password and its keys. Your host keeps the keys and the passwords, so the people who use your bot must trust you. `max_users` in `config.toml` sets how many may set up (20 by default; 0 turns it off). Backups carry their setups too.
+They pair devices by QR code, the same way you do, through your relay. `/leave` deletes their setup and its keys. Your host keeps the keys, so the people who use your bot must trust you. `max_users` in `config.toml` sets how many may set up (20 by default; 0 turns it off). Backups carry their setups too.
 
 ## Limits
 
 - The bot host must be on for you to send commands.
 - A device behind carrier-grade NAT or on a network that blocks UDP needs your relay, a VPN you already use, or IPv6 with an open port.
-- Telegram and your mail provider see that messages pass. They cannot forge commands.
+- Telegram sees that messages pass. It cannot forge commands.
 
 ## Install a device
 
@@ -69,7 +66,7 @@ They pair devices with their own mailbox, the same way you do. `/leave` deletes 
    - **Windows:** run the setup. On its last page keep **Pair this device now** ticked and click **Finish**.
    - **Linux:** `sudo apt install ./devicemesh-agent_*.deb` or `sudo dnf install ./devicemesh-agent-*.rpm`, then `sudo devicemesh-pair`.
    - **macOS:** open the `.pkg`, then run `sudo devicemesh-pair` in Terminal.
-4. The device shows a QR code. Scan it with your phone camera: Telegram opens the DeviceMesh Mini App of the bot ([@devicemesh_dev_bot](https://t.me/devicemesh_dev_bot) unless you pass `--bot`) and shows a 6-digit code. No setup there yet? The page asks for your Gmail first, then shows the code.
+4. The device shows a QR code. Scan it with your phone camera: Telegram opens the DeviceMesh Mini App of the bot ([@devicemesh_dev_bot](https://t.me/devicemesh_dev_bot) unless you pass `--bot`) and shows a 6-digit code. No setup there yet? The page asks you to tap **Set up** first, then shows the code.
 5. Type the code on the device. The page shows "Paired" within 2 seconds, and the device starts.
 
 Agents before 1.1.11, and bots whose Main Mini App is not their own page, open the bot chat instead: the code and "Paired" show there. If Telegram opens no page, the device also prints that chat link.
@@ -79,17 +76,17 @@ A device that is paired already shows no QR code: the pair command says so and n
 In the Mini App, **Pair a device** shows these steps and the exact command for your bot.
 
 - **Your own bot:** without `--bot` the device pairs with the public bot. Pass your bot's `api_url`: `sudo devicemesh-pair --bot https://NAME.TAILNET.ts.net`. On Windows, after the setup, run as administrator: `powershell -ExecutionPolicy Bypass -File "C:\Program Files\DeviceMesh\devicemesh-pair.ps1" -Bot https://NAME.TAILNET.ts.net`.
-- **Code pairing:** `--code` (Windows `-Code`) keeps the old way, for agents before QR pairing and for a bot without `api_url`. Get a code with `/pair` in the chat. The device asks for it, the Gmail address and its app password, and you approve the device in the chat.
+- **Needs:** agent 1.4.0 or newer, and a bot with `relay_url` and `api_url` (see [Run your own bot](#run-your-own-bot)). `/pair` in the chat says what your bot lacks. Pairing by code and mail ended in 1.5.0.
 
 From source, the install scripts are in `scripts/install/<os>/`.
 
 ### Delete a device
 
-**Delete** on the device in the Mini App or in `/menu`, or `/delete DEVICE-ID` in the chat (`/revoke` is the older name), asks first. The bot then tells the computer to forget this pairing, and waits up to 30 seconds for its answer. In every outcome it then removes the device from the bot: its record, keys and queued work go, it gets no commands, and its mail is refused as from an unknown key. **Reject** on a device that waits for approval removes it at once, without asking the computer.
+**Delete** on the device in the Mini App or in `/menu`, or `/delete DEVICE-ID` in the chat (`/revoke` is the older name), asks first. The bot then tells the computer to forget this pairing, and waits up to 30 seconds for its answer. In every outcome it then removes the device from the bot: its record, keys and queued work go, it gets no commands, and its events are refused as from an unknown key. **Reject** on a device that waits for approval removes it at once, without asking the computer.
 
-A computer that answered deleted its own pairing too: its identity, its config with the owner, controller key, mailbox and relay, its state, outbox and command journal. Its agent stops serving and waits, without failing, until the computer pairs again. To use it again, here or with another Telegram account, run the plain pair command on it, which the bot's answer shows: `sudo devicemesh-pair` (add `--bot URL` for your own bot), or on Windows as administrator `powershell -ExecutionPolicy Bypass -File "C:\Program Files\DeviceMesh\devicemesh-pair.ps1"`. Pairing asks again how remote desktop should work.
+A computer that answered deleted its own pairing too: its identity, its config with the owner, controller key and relay, its state, outbox and command journal. Its agent stops serving and waits, without failing, until the computer pairs again. To use it again, here or with another Telegram account, run the plain pair command on it, which the bot's answer shows: `sudo devicemesh-pair` (add `--bot URL` for your own bot), or on Windows as administrator `powershell -ExecutionPolicy Bypass -File "C:\Program Files\DeviceMesh\devicemesh-pair.ps1"`. Pairing asks again how remote desktop should work.
 
-A computer that was offline, or runs an older agent, still holds its pairing, and the bot's answer says so. Pair it again with a new identity: `sudo devicemesh-pair --reset`, or on Windows `devicemesh-pair.ps1 -Reset`. Either way the pairing needs a new QR or `/pair` code, as the first time. If the device was lost, also change the mailbox app password: the device holds it.
+A computer that was offline, or runs an older agent, still holds its pairing, and the bot's answer says so. Pair it again with a new identity: `sudo devicemesh-pair --reset`, or on Windows `devicemesh-pair.ps1 -Reset`. Either way the pairing needs a new QR code, as the first time.
 
 Devices that an older bot revoked are deleted when the bot updates.
 
@@ -130,13 +127,13 @@ In the Mini App (live mode), open a device and press **Send file**. You can pick
 
 ## Run your own bot
 
-1. Create a bot with BotFather and keep the token. Make an app password for the mailbox that the bot and the devices use.
-2. On the bot host, run the install script from `scripts/install/<os>/` as root or administrator. It asks for the token and the mail password without echo, starts the service and prints a one-time link.
+1. Create a bot with BotFather and keep the token.
+2. On the bot host, run the install script from `scripts/install/<os>/` as root or administrator. It asks for the token without echo, starts the service and prints a one-time link.
 
    | OS | Command |
    |----|---------|
-   | Linux, macOS | `sudo sh install-bot.sh devicemesh-bot --bot <bot username> --mail <address>` |
-   | Windows | `powershell -ExecutionPolicy Bypass -File install-bot.ps1 -Binary devicemesh-bot.exe -Bot <bot username> -Mail <address>` |
+   | Linux, macOS | `sudo sh install-bot.sh devicemesh-bot --bot <bot username>` |
+   | Windows | `powershell -ExecutionPolicy Bypass -File install-bot.ps1 -Binary devicemesh-bot.exe -Bot <bot username>` |
 
 3. Open the link in Telegram within 10 minutes. The bot binds your Telegram user ID and answers only you.
 4. Backups: on Linux, a timer backs the bot up each day once the passphrase file exists:
@@ -147,15 +144,15 @@ In the Mini App (live mode), open a device and press **Send file**. You can pick
 
    Keep a copy of the passphrase and of the newest backup off the host. Restore on a new host with `devicemesh-bot restore --from FILE`. Never run two bots with the same token.
 5. Optional lines in the bot's `config.toml`:
-   - `relay_url = "https://relay.example.org/"` and `relay_access_listen = "127.0.0.1:8789"`: devices reach the bot through an `iroh-relay` on the bot host (open TCP 80, TCP 443 and UDP 7842).
+   - `relay_url = "https://relay.example.org/"` and `relay_access_listen = "127.0.0.1:8789"`: devices reach the bot through an `iroh-relay` on the bot host (open TCP 80, TCP 443 and UDP 7842). Needed: without a relay no device can pair or report.
    - `api_listen = "127.0.0.1:8787"` and `api_url = "https://NAME.TAILNET.ts.net"`: the live Mini App, QR pairing and the device's screen, published with `tailscale funnel --bg 8787`.
      So that a device's QR opens the page itself: in BotFather, **Bot Settings > Configure Mini App**, set the Main Mini App to the bot's own page. Its address is under **Diagnostics > Main Mini App URL** in the page that the chat's DeviceMesh button opens. Then restart the bot. Without it, the QR opens the chat.
    - `auto_update = false`: the bot stops updating itself from the latest signed release, which it checks every 15 minutes.
    - `max_users = 20`: how many other Telegram accounts may set up their own DeviceMesh on this bot. 0: only you.
 
-Other bot commands: `set-mail-password`, `rebind-owner`, `rotate-controller-key`, `backup`, `restore`. Stop the service before you run one with `--config <data folder>`.
+Other bot commands: `rebind-owner`, `rotate-controller-key`, `backup`, `restore`. Stop the service before you run one with `--config <data folder>`.
 
-Mail off: once every device runs agent 1.3.0 or newer, send `/mailoff` in the bot chat and confirm. The bot then stops reading the mailbox and deletes its app password. Devices report straight to the bot, and new devices pair by QR code with agent 1.4.0 or newer. To turn mail on again, run `set-mail-password` and restart the bot.
+No mail since 1.5.0: devices report through the relay (agent 1.3.0 or newer) and pair by QR code (agent 1.4.0 or newer). With a relay, the bot and each device empty an old mailbox app password at start; you can then delete that app password in your Google account.
 
 ## Build and test
 
@@ -168,7 +165,7 @@ cargo test --workspace
 cargo deny check
 ```
 
-Rules: one topic per commit; no secret in code, logs or tests; no `unwrap()` on data from the network, mail, Telegram or disk; a new dependency needs a permissive license (MIT, Apache-2.0, BSD, ISC, Zlib); `unsafe` only in the FFI crates.
+Rules: one topic per commit; no secret in code, logs or tests; no `unwrap()` on data from the network, Telegram or disk; a new dependency needs a permissive license (MIT, Apache-2.0, BSD, ISC, Zlib); `unsafe` only in the FFI crates.
 
 ## Release
 

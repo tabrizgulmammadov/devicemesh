@@ -2016,7 +2016,7 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
     }
 }
 
-/// Send what waits in every setup, and delete the pairing code messages that closed.
+/// Send what waits in every setup.
 async fn flush(tg: &Telegram, config: &Config, tenants: &mut [Tenant]) -> Result<(), BotError> {
     for t in tenants.iter_mut().filter(|t| !t.gone) {
         send_all(tg, config, &mut t.bot, &mut t.outbox).await?;
@@ -2113,7 +2113,7 @@ fn rotate_controller_key_cmd(paths: &Paths) -> Result<(), Box<dyn std::error::Er
     let out = rotate_controller_key(paths, now_ms())?;
     if out.started {
         println!("New controller key. Fingerprint: {}", out.fingerprint);
-        println!("Restart `devicemesh-bot run` if it is running. New pairing codes carry");
+        println!("Restart `devicemesh-bot run` if it is running. New QR joins carry");
         println!("the new key; each device gets it at its next command.");
     } else {
         println!(
