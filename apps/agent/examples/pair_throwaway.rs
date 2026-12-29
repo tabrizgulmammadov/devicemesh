@@ -22,9 +22,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         PairInput {
             code: &code.encode(),
             alias: "MEASURE",
-            mail_address: "owner@example.com",
-            smtp_server: "127.0.0.1:1",
-            mail_password: "unused".into(),
             now_ms: now_ms(),
         },
     )?;

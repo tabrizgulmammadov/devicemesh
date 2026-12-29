@@ -1,19 +1,18 @@
-//! Events straight to the bot, in place of mail: each outbox item goes as `Ask::Event` on the
-//! request path that the right-click send uses (controller key through the relay, crate::send).
+//! Events to the bot: each outbox item goes as `Ask::Event` on the request path that the
+//! right-click send uses (controller key through the relay, crate::send). This is the only way a
+//! device reports to the bot: the relay is required.
 //!
 //! The bot answers `Noted` once the event is on its disk, `Refused` for an event it will never
-//! take, `No` for "not now". The first `Noted` proves the path: the agent then removes the mailbox
-//! password and mail stops (crate::mail::send_loop). The pairing request still goes by mail.
+//! take, `No` for "not now".
 
-use crate::mail::{backoff, due_items};
 use crate::node::Agent;
 use crate::send::{ask_bot, bot_addr};
-use crate::{AgentError, OutboxRecord, Paths, record};
-use devicemesh_protocol::{Ask, AskReply, Envelope, Kind, random_bytes};
+use crate::{AgentError, OutboxItem, OutboxRecord, Paths, read_outbox, record};
+use devicemesh_protocol::{Ask, AskReply, Envelope, EventData, Kind, random_bytes};
 use iroh::Endpoint;
+use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::sync::{Notify, watch};
 
@@ -31,28 +30,60 @@ pub struct Pass {
     pub refused: usize,
     /// Why the pass stopped early: the item and everything after it wait.
     pub stopped: Option<String>,
-    /// A pairing request waits for mail.
-    pub pair_waiting: bool,
 }
 
-/// Send the due items in order with `send`, until one is not taken. Pairing requests are left for
-/// mail. An item the bot took or refused leaves the outbox (recorded with `at` 0, so it does not
-/// count against the mail budget).
+/// The items to send, oldest first. A replaceable event with a newer unsent one of the same type
+/// is replaced (recorded), not sent.
+pub fn due_items(paths: &Paths) -> Result<Vec<OutboxItem>, AgentError> {
+    let outbox = read_outbox(paths)?;
+    let newest: HashMap<String, _> = outbox
+        .pending
+        .iter()
+        .filter(|i| EventData::is_replaceable_type(&i.event_type))
+        .map(|i| (i.event_type.clone(), i.id))
+        .collect();
+    let mut send = Vec::new();
+    for item in outbox.pending {
+        if newest
+            .get(item.event_type.as_str())
+            .is_some_and(|id| *id != item.id)
+        {
+            record(paths, &OutboxRecord::Replaced { id: item.id })?;
+        } else {
+            send.push(item);
+        }
+    }
+    Ok(send)
+}
+
+/// Wait after the `failures`-th failed send in a row: 30 s doubling to 1 h,
+/// with `jitter` (0..=255) mapped to -20 %..+20 %.
+pub fn backoff(failures: u32, jitter: u8) -> Duration {
+    let base = (30_000u64 << failures.saturating_sub(1).min(7)).min(3_600_000);
+    Duration::from_millis(base * (800 + u64::from(jitter) * 400 / 255) / 1000)
+}
+
+/// Send the due items in order with `send`, until one is not taken. An item the bot took or
+/// refused leaves the outbox (`Sent` with `at` 0). A pairing request from a release before 1.5.0
+/// only went by mail: it leaves the outbox unsent, with a log line.
 pub async fn pass<S, F>(paths: &Paths, mut send: S) -> Result<Pass, AgentError>
 where
     S: FnMut(Envelope) -> F,
     F: Future<Output = Result<AskReply, String>>,
 {
-    let (items, _) = due_items(paths)?;
+    let items = due_items(paths)?;
     let mut out = Pass {
         noted: 0,
         refused: 0,
         stopped: None,
-        pair_waiting: false,
     };
     for item in items {
         if item.envelope.kind == Kind::Pair {
-            out.pair_waiting = true;
+            devicemesh_store::log_line!(
+                "An old pairing request never reached the bot; if this device is not in the \
+                 bot, run devicemesh-pair --reset."
+            );
+            record(paths, &OutboxRecord::Sent { id: item.id, at: 0 })?;
             continue;
         }
         match send(item.envelope.clone()).await {
@@ -82,27 +113,16 @@ where
     Ok(out)
 }
 
-/// What the direct loop shares with the rest of the agent: the wake for a queued event, and the
-/// flag that stops the mail loop.
-#[derive(Default)]
-pub struct Wake {
-    pub wake: Arc<Notify>,
-    pub mail_off: Arc<AtomicBool>,
-}
-
 /// Send the outbox to the bot while the device has a relay. `endpoint` is the agent's endpoint
 /// now (None while it binds again). `wake`: an event was queued or the endpoint changed.
-/// `mail_off` is set when the mailbox password was removed, which ends the mail loop.
 pub async fn send_loop(
     agent: Arc<Agent>,
     mut endpoint: watch::Receiver<Option<Endpoint>>,
     wake: Arc<Notify>,
-    mail_off: Arc<AtomicBool>,
 ) {
     let mut failures = 0u32;
-    let mut proven = false;
     loop {
-        // No relay: the bot cannot be reached this way, and mail carries everything.
+        // No relay: the bot cannot be reached; the events wait in the outbox.
         let ep = endpoint.borrow().clone();
         let (Some(ep), Ok(addr)) = (ep, bot_addr(&agent)) else {
             tokio::select! {
@@ -123,20 +143,6 @@ pub async fn send_loop(
                 return;
             }
         };
-        if p.noted > 0 && !proven && !p.pair_waiting {
-            proven = true;
-            match agent.drop_mail_password() {
-                Ok(true) => {
-                    mail_off.store(true, Ordering::Relaxed);
-                    wake.notify_one();
-                    devicemesh_store::log_line!(
-                        "Events go straight to the bot; the mailbox password was removed from this device."
-                    );
-                }
-                Ok(false) => mail_off.store(true, Ordering::Relaxed),
-                Err(e) => devicemesh_store::log_line!("Mailbox password not removed: {e}"),
-            }
-        }
         let Some(why) = p.stopped else {
             failures = 0;
             tokio::select! {
@@ -237,14 +243,6 @@ mod tests {
             ids[2..].to_vec(),
             "the item that got No and the rest wait, in order"
         );
-        // Direct sends do not count against the mail budget.
-        assert!(
-            crate::read_outbox(&paths)
-                .unwrap()
-                .sent_at
-                .iter()
-                .all(|&at| at == 0)
-        );
         let (_, send) = answers(vec![Err("Cannot reach the bot".into())]);
         let p = pass(&paths, send).await.unwrap();
         assert_eq!(p.noted, 0);
@@ -252,14 +250,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_pairing_request_stays_for_mail() {
-        let (paths, ids) = outbox(&[("PAIR_REQUEST", Kind::Pair), ("BOOT", Kind::Event)]);
+    async fn an_old_pairing_request_leaves_the_outbox_unsent() {
+        let (paths, _) = outbox(&[("PAIR_REQUEST", Kind::Pair), ("BOOT", Kind::Event)]);
         let (seen, send) = answers(Vec::new());
         let p = pass(&paths, send).await.unwrap();
-        assert!(p.pair_waiting);
         assert_eq!(p.noted, 1);
         assert_eq!(*seen.lock().unwrap(), vec![Kind::Event]);
-        let left: Vec<EventId> = pending(&paths).unwrap().iter().map(|i| i.id).collect();
-        assert_eq!(left, vec![ids[0]]);
+        assert!(pending(&paths).unwrap().is_empty());
+    }
+
+    #[test]
+    fn backoff_doubles_from_30_s_to_1_h_with_20_percent_jitter() {
+        assert_eq!(backoff(1, 0), Duration::from_secs(24));
+        assert_eq!(backoff(1, 255), Duration::from_secs(36));
+        assert_eq!(backoff(2, 0), Duration::from_secs(48));
+        assert_eq!(backoff(8, 255), Duration::from_secs(4320));
+        assert_eq!(backoff(u32::MAX, 0), Duration::from_secs(2880));
+        assert!(
+            (0..=255).all(|j| backoff(3, j) >= backoff(3, 0) && backoff(3, j) <= backoff(3, 255))
+        );
     }
 }

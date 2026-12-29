@@ -1,23 +1,18 @@
-use devicemesh_agent::mail::{app_password, default_smtp, flush, send_loop, smtp_transport};
 use devicemesh_agent::net::{ADDR_QUIET, bind, settle};
 use devicemesh_agent::node::{Agent, serve_keys};
 use devicemesh_agent::{
-    NOT_PAIRED, PairInput, Paths, default_dir, forget, join, load, load_if_paired, now_ms, pair,
+    NOT_PAIRED, Paths, default_dir, forget, join, load, load_if_paired, now_ms,
 };
 use devicemesh_protocol::fingerprint;
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 use tokio::sync::Notify;
 
 const USAGE: &str = "\
 usage:
   devicemesh-agent [--config DIR] join [--bot URL] [--alias NAME]
-  devicemesh-agent [--config DIR] pair [CODE] --alias NAME --mail ADDRESS [--smtp HOST:PORT]
   devicemesh-agent [--config DIR] id
-  devicemesh-agent [--config DIR] set-relay URL|off   (then restart the agent service)
-  devicemesh-agent [--config DIR] set-mail-password   (then restart the agent service)
-  devicemesh-agent [--config DIR] send
+  devicemesh-agent [--config DIR] set-relay URL   (then restart the agent service)
   devicemesh-agent [--config DIR] run
   devicemesh-agent [--config DIR] service   (Windows: started by the service manager only)
   devicemesh-agent [--config DIR] update-helper WORK   (started by the OS as root or SYSTEM only)
@@ -25,12 +20,7 @@ usage:
 join pairs with a QR code: scan it with the phone camera, then type the code that Telegram shows.
 Without --bot, join uses DEVICEMESH_BOT_URL or the public bot; without --alias, the host name.
 Exit codes of join: 0 paired, 1 failed or refused, 2 usage.
-pair and set-mail-password read the mail app password from the environment variable
-DEVICEMESH_MAIL_PASSWORD.
-Without CODE, pair reads the code from DEVICEMESH_PAIR_CODE, which keeps it out of the process list.
-Without --smtp, a Gmail address uses smtp.gmail.com:465; other providers need --smtp.
-With a relay, events go straight to the bot; once the bot has taken one, the mailbox password is
-removed from this device. To use mail again: set-relay off, set-mail-password, then restart.";
+The device reports to the bot through its relay, so the relay cannot be turned off.";
 
 /// Why [`run_agent`] returned.
 #[derive(PartialEq, Eq)]
@@ -44,7 +34,7 @@ enum Ended {
     Unpaired,
 }
 
-/// The agent: listen for the controller and report the endpoint addresses by email, until `stop` ends.
+/// The agent: listen for the controller and report to the bot through the relay, until `stop` ends.
 async fn run_agent(
     paths: Paths,
     stop: impl std::future::Future<Output = ()>,
@@ -53,6 +43,22 @@ async fn run_agent(
         return Ok(Ended::NotPaired);
     };
     let agent = Arc::new(Agent::open(&paths, &secret, &config)?);
+    // No mail since 1.5.0. Without a relay an old password stays, so a rollback to 1.4.0 still
+    // has mail.
+    if config.relay_url.is_some() {
+        match agent.drop_mail_password() {
+            Ok(true) => devicemesh_store::log_line!(
+                "Removed the old mailbox app password from {}.",
+                paths.secret().display()
+            ),
+            Ok(false) => {}
+            Err(e) => devicemesh_store::log_line!("Old mailbox password not removed: {e}"),
+        }
+    } else {
+        devicemesh_store::log_line!(
+            "No relay: this device cannot reach the bot. Run devicemesh-agent set-relay URL."
+        );
+    }
     let endpoint = bind(&agent.key()?, config.listen_port, config.relay_url.as_ref()).await?;
     devicemesh_store::log_line!("Listening on {:?}", endpoint.bound_sockets());
     if let Err(e) = agent.refresh_public_ipv4(now_ms()).await {
@@ -61,58 +67,21 @@ async fn run_agent(
     for event in agent.queue_start(&endpoint, now_ms())? {
         devicemesh_store::log_line!("{event} queued.");
     }
-    let wake = Arc::new(Wakes::default());
+    let wake = Arc::new(Notify::new());
     watch_addresses(&agent, &endpoint, &wake);
     // After a key rotation the endpoint is new: watch it, and send `KEY_ROTATED` now (ADR 0019).
     let (a, w) = (agent.clone(), wake.clone());
     let bound = move |e: &iroh::Endpoint| {
         watch_addresses(&a, e, &w);
-        w.notify();
-    };
-    let mail_off = Arc::new(AtomicBool::new(false));
-    // An unsent event stays in the outbox for the next try, start or `send`. With a relay, events
-    // go straight to the bot (direct.rs) and mail carries only what that path did not.
-    let mail = if secret.mail_password.is_empty() {
-        devicemesh_store::log_line!("No mailbox password: events go straight to the bot only.");
-        None
-    } else {
-        match smtp_transport(
-            &config.smtp_server,
-            &config.mail_address,
-            &secret.mail_password,
-        ) {
-            Ok(transport) => {
-                let a = agent.clone();
-                Some(tokio::spawn(send_loop(
-                    Arc::new(paths),
-                    Arc::new(config),
-                    transport,
-                    wake.mail.clone(),
-                    move || a.relay().ok().flatten().is_some(),
-                    mail_off.clone(),
-                )))
-            }
-            Err(e) => {
-                devicemesh_store::log_line!("Mail not sent: {e}");
-                None
-            }
-        }
-    };
-    let direct = devicemesh_agent::direct::Wake {
-        wake: wake.direct.clone(),
-        mail_off,
+        w.notify_one();
     };
     tokio::select! {
-        served = serve_keys(agent.clone(), endpoint, bound, direct) => served?,
+        served = serve_keys(agent.clone(), endpoint, bound, wake.clone()) => served?,
         () = stop => {}
     }
     if agent.unpaired() {
-        // The owner deleted this device in the bot; the endpoint is closed. The mail loop stops
-        // now, so it queues nothing more. The key and the mail password are zeroed in memory when
-        // their values drop at the end of this function.
-        if let Some(mail) = mail {
-            mail.abort();
-        }
+        // The owner deleted this device in the bot; the endpoint is closed. The key is zeroed in
+        // memory when its value drops at the end of this function.
         return Ok(Ended::Unpaired);
     }
     agent.stopped()?;
@@ -134,7 +103,7 @@ where
     let dir = paths.dir.clone();
     let rt = runtime()?;
     let ended = rt.block_on(run_agent(paths, stop));
-    // A mail send still in progress must not hold the stop past the service manager's wait.
+    // A send to the bot still in progress must not hold the stop past the service manager's wait.
     // Every task of the old pairing ends here, and with them the files it held open.
     rt.shutdown_timeout(std::time::Duration::from_secs(5));
     let ended = ended?;
@@ -156,21 +125,7 @@ where
 /// iroh follows the OS network changes; IP_CHANGED goes out once the new set is stable.
 /// The timer catches a new public IPv4 behind NAT, where no local address changes,
 /// and the end of a network outage. After a sleep it gives one ask. Ends with the endpoint.
-/// One wake for each send loop: `notify_one` wakes one waiter, and both loops wait.
-#[derive(Default)]
-struct Wakes {
-    mail: Arc<Notify>,
-    direct: Arc<Notify>,
-}
-
-impl Wakes {
-    fn notify(&self) {
-        self.mail.notify_one();
-        self.direct.notify_one();
-    }
-}
-
-fn watch_addresses(agent: &Arc<Agent>, endpoint: &iroh::Endpoint, wake: &Arc<Wakes>) {
+fn watch_addresses(agent: &Arc<Agent>, endpoint: &iroh::Endpoint, wake: &Arc<Notify>) {
     let (a, e, w) = (agent.clone(), endpoint.clone(), wake.clone());
     // It stops when its endpoint closes at a key rotation, so it does not hold the port.
     tokio::spawn(endpoint.closed().run_until(async move {
@@ -186,7 +141,7 @@ fn watch_addresses(agent: &Arc<Agent>, endpoint: &iroh::Endpoint, wake: &Arc<Wak
             match a.queue_addr_change(&e, now_ms()) {
                 Ok(true) => {
                     devicemesh_store::log_line!("Address event queued.");
-                    w.notify();
+                    w.notify_one();
                 }
                 Ok(false) => {}
                 Err(err) => devicemesh_store::log_line!("Address event not queued: {err}"),
@@ -329,8 +284,6 @@ fn run(mut args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     let paths = Paths::new(take_flag(&mut args, "--config").map_or_else(default_dir, Into::into));
     match args.first().map(String::as_str) {
         Some("join") => join_cmd(&paths, args),
-        Some("pair") => pair_cmd(&paths, args),
-        Some("send") => send_cmd(&paths),
         Some("run") => {
             // macOS: the LaunchDaemon names the log file, so the agent caps it (ADR 0016).
             if let Err(e) = devicemesh_store::log::to_file_from_env() {
@@ -352,7 +305,6 @@ fn run(mut args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         #[cfg(windows)]
         Some("update-helper") => run_update_service(&paths, args.get(1).ok_or(USAGE)?.into()),
         Some("set-relay") => set_relay_cmd(&paths, &args),
-        Some("set-mail-password") => set_mail_password_cmd(&paths),
         Some("id") => id_cmd(&paths),
         _ => Err(USAGE.into()),
     }
@@ -396,116 +348,19 @@ fn join_cmd(paths: &Paths, mut args: Vec<String>) -> Result<(), Box<dyn std::err
     Ok(())
 }
 
-/// `pair CODE --alias NAME --mail ADDRESS --smtp HOST:PORT`: check the mail sign-in, then pair.
-fn pair_cmd(paths: &Paths, mut args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
-    let alias = take_flag(&mut args, "--alias");
-    let mail = take_flag(&mut args, "--mail").map(|m| m.trim().to_owned());
-    let smtp =
-        take_flag(&mut args, "--smtp").or_else(|| default_smtp(mail.as_deref()?).map(Into::into));
-    // The code from the environment keeps it out of the process list (audit L7).
-    let code = args
-        .get(1)
-        .cloned()
-        .or_else(|| std::env::var("DEVICEMESH_PAIR_CODE").ok());
-    let (Some(code), Some(alias), Some(mail), Some(smtp)) = (code, alias, mail, smtp) else {
-        return Err(USAGE.into());
-    };
-    let password = std::env::var("DEVICEMESH_MAIL_PASSWORD")
-        .map(|p| app_password(&p))
-        .map_err(|_| "set DEVICEMESH_MAIL_PASSWORD to the mailbox app password")?;
-    // Sign in once now: a wrong address or app password would otherwise only show
-    // as retries in service.log, and the bot would never see the device.
-    smtp_transport(&smtp, &mail, &password)?
-        .test_connection()
-        .map_err(|e| {
-            format!(
-                "mail sign-in for {mail} failed: {e}. Check the SMTP server, the bot's \
-                 mailbox address and that account's app password; nothing was saved"
-            )
-        })?;
-    let out = pair(
-        paths,
-        PairInput {
-            code: code.trim(),
-            alias: &alias,
-            mail_address: &mail,
-            smtp_server: &smtp,
-            mail_password: password,
-            now_ms: now_ms(),
-        },
-    )?;
-    println!("Device ID:   {}", out.device_id);
-    println!("Fingerprint: {}", out.fingerprint);
-    println!("Compare this fingerprint with the one the bot shows before you approve.");
-    println!("Controller:  {}", out.controller_fingerprint);
-    println!(
-        "This must match the controller fingerprint that the bot host printed. If not, delete this device in the bot."
-    );
-    let (_, config) = load(paths)?;
-    for line in remote_desktop_lines(&config) {
-        println!("{line}");
-    }
-    Ok(())
-}
-
-/// `send`: send the waiting mail now, within the daily budget.
-fn send_cmd(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
-    let (secret, config) = load(paths)?;
-    let transport = smtp_transport(
-        &config.smtp_server,
-        &config.mail_address,
-        &secret.mail_password,
-    )?;
-    let scope = devicemesh_agent::mail::MailScope::for_relay(config.relay_url.is_some());
-    let f = flush(paths, &config, &transport, now_ms(), scope)?;
-    println!("Sent: {}. Waiting: {}", f.sent, f.waiting);
-    if f.waiting > 0 {
-        println!(
-            "The send budget ({} per day) is used up.",
-            config.send_budget_per_day
-        );
-    }
-    Ok(())
-}
-
 /// `set-relay URL|off`: the iroh relay of this device (ADR 0032), written to its config.
 fn set_relay_cmd(paths: &Paths, args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let arg = args.get(1).ok_or(USAGE)?;
-    let url = match arg.as_str() {
-        "off" => None,
-        text => {
-            let checked =
-                devicemesh_protocol::RelayText::new(text).map_err(|e| format!("{text}: {e}"))?;
-            Some(checked.as_str().parse::<iroh::RelayUrl>()?)
-        }
-    };
+    if arg == "off" {
+        return Err(devicemesh_agent::node::NEEDS_RELAY.into());
+    }
+    let checked = devicemesh_protocol::RelayText::new(arg).map_err(|e| format!("{arg}: {e}"))?;
+    let url = checked.as_str().parse::<iroh::RelayUrl>()?;
     load(paths)?;
-    if devicemesh_agent::write_relay(paths, url.as_ref())? {
+    if devicemesh_agent::write_relay(paths, Some(&url))? {
         println!("Relay set. Restart the agent service to use it.");
     } else {
         println!("The config already holds this relay.");
-    }
-    Ok(())
-}
-
-/// `set-mail-password`: check the new app password with a sign-in, then store it.
-fn set_mail_password_cmd(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
-    let password = std::env::var("DEVICEMESH_MAIL_PASSWORD")
-        .map(|p| app_password(&p))
-        .map_err(|_| "set DEVICEMESH_MAIL_PASSWORD to the new mailbox app password")?;
-    let (_, config) = load(paths)?;
-    smtp_transport(&config.smtp_server, &config.mail_address, &password)?
-        .test_connection()
-        .map_err(|e| {
-            format!(
-                "mail sign-in for {} failed: {e}. Check the app password; nothing was saved",
-                config.mail_address
-            )
-        })?;
-    if devicemesh_agent::write_mail_password(paths, &password)? {
-        println!("Mail password saved. Restart the agent service to use it.");
-    } else {
-        println!("The device already holds this mail password.");
     }
     Ok(())
 }

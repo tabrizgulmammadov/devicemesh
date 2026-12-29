@@ -1203,7 +1203,6 @@ dependencies = [
  "devicemesh-store",
  "devicemesh-winsession",
  "iroh",
- "lettre",
  "n0-watcher",
  "netdev",
  "qrcode",
@@ -3225,7 +3224,6 @@ version = "0.11.26"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "35263186e88019728d6587ceb8f70b0ce8fd1b9eb53de5b0707fbf9aecff237e"
 dependencies = [
- "base64 0.23.1",
  "email-encoding",
  "email_address",
  "fastrand",
@@ -3233,13 +3231,7 @@ dependencies = [
  "idna",
  "mime",
  "nom 8.0.0",
- "percent-encoding",
  "quoted_printable",
- "rustls",
- "rustls-native-certs",
- "socket2",
- "tokio",
- "url",
 ]
 
 [[package]]
