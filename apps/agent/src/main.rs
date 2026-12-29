@@ -7,6 +7,7 @@ use devicemesh_agent::{
 use devicemesh_protocol::fingerprint;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use tokio::sync::Notify;
 
 const USAGE: &str = "\
@@ -27,7 +28,9 @@ Exit codes of join: 0 paired, 1 failed or refused, 2 usage.
 pair and set-mail-password read the mail app password from the environment variable
 DEVICEMESH_MAIL_PASSWORD.
 Without CODE, pair reads the code from DEVICEMESH_PAIR_CODE, which keeps it out of the process list.
-Without --smtp, a Gmail address uses smtp.gmail.com:465; other providers need --smtp.";
+Without --smtp, a Gmail address uses smtp.gmail.com:465; other providers need --smtp.
+With a relay, events go straight to the bot; once the bot has taken one, the mailbox password is
+removed from this device. To use mail again: set-relay off, set-mail-password, then restart.";
 
 /// Why [`run_agent`] returned.
 #[derive(PartialEq, Eq)]
@@ -58,33 +61,49 @@ async fn run_agent(
     for event in agent.queue_start(&endpoint, now_ms())? {
         devicemesh_store::log_line!("{event} queued.");
     }
-    let wake = Arc::new(Notify::new());
+    let wake = Arc::new(Wakes::default());
     watch_addresses(&agent, &endpoint, &wake);
     // After a key rotation the endpoint is new: watch it, and send `KEY_ROTATED` now (ADR 0019).
     let (a, w) = (agent.clone(), wake.clone());
     let bound = move |e: &iroh::Endpoint| {
         watch_addresses(&a, e, &w);
-        w.notify_one();
+        w.notify();
     };
-    // An unsent event stays in the outbox for the next try, start or `send`.
-    let mail = match smtp_transport(
-        &config.smtp_server,
-        &config.mail_address,
-        &secret.mail_password,
-    ) {
-        Ok(transport) => Some(tokio::spawn(send_loop(
-            Arc::new(paths),
-            Arc::new(config),
-            transport,
-            wake,
-        ))),
-        Err(e) => {
-            devicemesh_store::log_line!("Mail not sent: {e}");
-            None
+    let mail_off = Arc::new(AtomicBool::new(false));
+    // An unsent event stays in the outbox for the next try, start or `send`. With a relay, events
+    // go straight to the bot (direct.rs) and mail carries only what that path did not.
+    let mail = if secret.mail_password.is_empty() {
+        devicemesh_store::log_line!("No mailbox password: events go straight to the bot only.");
+        None
+    } else {
+        match smtp_transport(
+            &config.smtp_server,
+            &config.mail_address,
+            &secret.mail_password,
+        ) {
+            Ok(transport) => {
+                let a = agent.clone();
+                Some(tokio::spawn(send_loop(
+                    Arc::new(paths),
+                    Arc::new(config),
+                    transport,
+                    wake.mail.clone(),
+                    move || a.relay().ok().flatten().is_some(),
+                    mail_off.clone(),
+                )))
+            }
+            Err(e) => {
+                devicemesh_store::log_line!("Mail not sent: {e}");
+                None
+            }
         }
     };
+    let direct = devicemesh_agent::direct::Wake {
+        wake: wake.direct.clone(),
+        mail_off,
+    };
     tokio::select! {
-        served = serve_keys(agent.clone(), endpoint, bound) => served?,
+        served = serve_keys(agent.clone(), endpoint, bound, direct) => served?,
         () = stop => {}
     }
     if agent.unpaired() {
@@ -137,7 +156,21 @@ where
 /// iroh follows the OS network changes; IP_CHANGED goes out once the new set is stable.
 /// The timer catches a new public IPv4 behind NAT, where no local address changes,
 /// and the end of a network outage. After a sleep it gives one ask. Ends with the endpoint.
-fn watch_addresses(agent: &Arc<Agent>, endpoint: &iroh::Endpoint, wake: &Arc<Notify>) {
+/// One wake for each send loop: `notify_one` wakes one waiter, and both loops wait.
+#[derive(Default)]
+struct Wakes {
+    mail: Arc<Notify>,
+    direct: Arc<Notify>,
+}
+
+impl Wakes {
+    fn notify(&self) {
+        self.mail.notify_one();
+        self.direct.notify_one();
+    }
+}
+
+fn watch_addresses(agent: &Arc<Agent>, endpoint: &iroh::Endpoint, wake: &Arc<Wakes>) {
     let (a, e, w) = (agent.clone(), endpoint.clone(), wake.clone());
     // It stops when its endpoint closes at a key rotation, so it does not hold the port.
     tokio::spawn(endpoint.closed().run_until(async move {
@@ -153,7 +186,7 @@ fn watch_addresses(agent: &Arc<Agent>, endpoint: &iroh::Endpoint, wake: &Arc<Not
             match a.queue_addr_change(&e, now_ms()) {
                 Ok(true) => {
                     devicemesh_store::log_line!("Address event queued.");
-                    w.notify_one();
+                    w.notify();
                 }
                 Ok(false) => {}
                 Err(err) => devicemesh_store::log_line!("Address event not queued: {err}"),
@@ -423,7 +456,8 @@ fn send_cmd(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
         &config.mail_address,
         &secret.mail_password,
     )?;
-    let f = flush(paths, &config, &transport, now_ms())?;
+    let scope = devicemesh_agent::mail::MailScope::for_relay(config.relay_url.is_some());
+    let f = flush(paths, &config, &transport, now_ms(), scope)?;
     println!("Sent: {}. Waiting: {}", f.sent, f.waiting);
     if f.waiting > 0 {
         println!(

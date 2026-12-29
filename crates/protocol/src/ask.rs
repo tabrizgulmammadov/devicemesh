@@ -9,7 +9,9 @@
 //!   request, one bi stream, one framed JSON body each way. The bot knows the device by the
 //!   connection's key.
 
-use crate::{DeviceId, Error, FileName, FileSendTo, Uuid};
+use crate::{
+    DeviceId, Envelope, Error, FileName, FileSendTo, MAX_ENVELOPE_BYTES, SCHEMA_VERSION, Uuid,
+};
 use serde::{Deserialize, Serialize};
 
 /// iroh ALPN of a device's request to the bot.
@@ -92,6 +94,9 @@ pub enum Ask {
         ok: bool,
         text: String,
     },
+    /// A signed event from the device's outbox, the one it mailed before. The connection is the
+    /// device's own key; the envelope may be signed by its key before a rotation.
+    Event { envelope: Envelope },
 }
 
 /// The bot's answer to an [`Ask`]. `Go` is large; one reply is made per request.
@@ -106,10 +111,15 @@ pub enum AskReply {
     Go {
         to: FileSendTo,
     },
+    /// Not now: the device tries again later.
     No {
         reason: String,
     },
     Noted,
+    /// Never: the device drops the item it sent.
+    Refused {
+        reason: String,
+    },
 }
 
 /// `text` cut to `max` bytes on a character boundary.
@@ -164,7 +174,23 @@ impl Ask {
     }
 
     pub fn decode(body: &[u8]) -> Result<Self, Error> {
-        from_json(body)
+        let ask: Self = from_json(body)?;
+        if let Ask::Event { envelope } = &ask {
+            if envelope.v != SCHEMA_VERSION {
+                return Err(Error::UnsupportedVersion(envelope.v));
+            }
+            if envelope.to_bytes().len() > MAX_ENVELOPE_BYTES {
+                return Err(Error::TooLarge);
+            }
+        }
+        Ok(ask)
+    }
+
+    /// Is `body` meant as an [`Ask::Event`]? For a bot that cannot read it, so it can refuse
+    /// it for good instead of asking the device to try again.
+    pub fn names_event(body: &[u8]) -> bool {
+        serde_json::from_slice::<serde_json::Value>(body)
+            .is_ok_and(|v| v.get("t").and_then(|t| t.as_str()) == Some("event"))
     }
 }
 
@@ -250,6 +276,7 @@ mod tests {
             go,
             AskReply::No { reason: "z".into() },
             AskReply::Noted,
+            AskReply::Refused { reason: "q".into() },
         ] {
             assert_eq!(AskReply::decode(&r.encode()).unwrap(), r);
         }
@@ -263,5 +290,32 @@ mod tests {
         assert!(FromSender::decode(&[0x30]).is_err());
         assert!(Ask::decode(b"{\"t\":\"send\",\"to\":\"x\"}").is_err());
         assert_eq!(cut_text("əəə", 3), "ə");
+    }
+    fn event(v: u8, body: &str) -> Ask {
+        Ask::Event {
+            envelope: Envelope {
+                v,
+                kind: crate::Kind::Event,
+                signer: "s".into(),
+                body: body.into(),
+                sig: "g".into(),
+            },
+        }
+    }
+
+    #[test]
+    fn an_event_ask_round_trips_and_is_checked() {
+        let ok = event(SCHEMA_VERSION, "b");
+        assert_eq!(Ask::decode(&ok.encode()).unwrap(), ok);
+        assert!(matches!(
+            Ask::decode(&event(9, "b").encode()),
+            Err(Error::UnsupportedVersion(9))
+        ));
+        let big = event(SCHEMA_VERSION, &"x".repeat(MAX_ENVELOPE_BYTES));
+        assert!(matches!(Ask::decode(&big.encode()), Err(Error::TooLarge)));
+        assert!(Ask::names_event(&big.encode()));
+        assert!(Ask::names_event(b"{\"t\":\"event\",\"envelope\":1}"));
+        assert!(!Ask::names_event(&Ask::Devices.encode()));
+        assert!(!Ask::names_event(b"{"));
     }
 }

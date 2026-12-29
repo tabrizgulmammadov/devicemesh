@@ -454,6 +454,8 @@ impl Bot {
             Ask::Devices => (MAX_LIST_ASKS, 0u8),
             Ask::Send { .. } => (MAX_SEND_ASKS, 1),
             Ask::Sent { .. } => (usize::MAX, 2),
+            // The main loop takes events (`Bot::device_event`) before this.
+            Ask::Event { .. } => return Ok(no("not here".into())),
         };
         if limit != usize::MAX {
             let times = self.ask_times.entry((from, kind)).or_default();
@@ -464,6 +466,7 @@ impl Bot {
             times.push(now_ms);
         }
         match ask {
+            Ask::Event { .. } => Ok(no("not here".into())),
             Ask::Devices => {
                 let mut devices: Vec<PeerDevice> = self
                     .state

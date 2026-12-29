@@ -141,8 +141,30 @@ fn send_delivers_the_pair_request_once_in_the_documented_format() {
     let queued = pending(&paths).unwrap();
     let stub = StubTransport::new_ok();
 
-    assert_eq!(mail::flush(&paths, &config, &stub, NOW).unwrap().sent, 1);
-    assert_eq!(mail::flush(&paths, &config, &stub, NOW).unwrap().sent, 0);
+    assert_eq!(
+        mail::flush(
+            &paths,
+            &config,
+            &stub,
+            NOW,
+            devicemesh_agent::mail::MailScope::All
+        )
+        .unwrap()
+        .sent,
+        1
+    );
+    assert_eq!(
+        mail::flush(
+            &paths,
+            &config,
+            &stub,
+            NOW,
+            devicemesh_agent::mail::MailScope::All
+        )
+        .unwrap()
+        .sent,
+        0
+    );
     assert!(pending(&paths).unwrap().is_empty());
 
     let messages = stub.messages();
@@ -187,12 +209,27 @@ fn failed_send_keeps_the_item_for_the_next_try() {
     pair(&paths, input(&code().encode())).unwrap();
     let (_, config) = load(&paths).unwrap();
 
-    assert!(mail::flush(&paths, &config, &StubTransport::new_error(), NOW).is_err());
+    assert!(
+        mail::flush(
+            &paths,
+            &config,
+            &StubTransport::new_error(),
+            NOW,
+            devicemesh_agent::mail::MailScope::All
+        )
+        .is_err()
+    );
     assert_eq!(pending(&paths).unwrap().len(), 1);
     assert_eq!(
-        mail::flush(&paths, &config, &StubTransport::new_ok(), NOW)
-            .unwrap()
-            .sent,
+        mail::flush(
+            &paths,
+            &config,
+            &StubTransport::new_ok(),
+            NOW,
+            devicemesh_agent::mail::MailScope::All
+        )
+        .unwrap()
+        .sent,
         1
     );
     assert!(pending(&paths).unwrap().is_empty());

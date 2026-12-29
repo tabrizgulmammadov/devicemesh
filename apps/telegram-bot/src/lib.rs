@@ -12,6 +12,7 @@ mod commands;
 mod controller_key;
 pub mod desktop;
 pub mod dial;
+pub mod events;
 pub mod join;
 mod journal;
 pub mod live;

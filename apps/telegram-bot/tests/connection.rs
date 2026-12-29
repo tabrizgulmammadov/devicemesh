@@ -966,7 +966,12 @@ async fn rotate_key_answers_with_a_proof_mails_it_and_the_agent_moves_to_the_new
         .find(SocketAddr::is_ipv4)
         .unwrap()
         .port();
-    tokio::spawn(serve_keys(agent.clone(), endpoint, |_| {}));
+    tokio::spawn(serve_keys(
+        agent.clone(),
+        endpoint,
+        |_| {},
+        Default::default(),
+    ));
     let mut target = Target {
         device_id: secret.device_id,
         key: old,
@@ -1197,6 +1202,7 @@ async fn set_relay_writes_the_relay_and_the_next_hello_names_it() {
         move |e: &iroh::Endpoint| {
             let _ = tx.send(e.bound_sockets());
         },
+        Default::default(),
     ));
     let target = Target {
         device_id: secret.device_id,
@@ -1260,7 +1266,12 @@ async fn unpair_answers_then_the_agent_stops_serving_and_its_pairing_can_be_dele
         .find(SocketAddr::is_ipv4)
         .unwrap()
         .port();
-    let served = tokio::spawn(serve_keys(agent.clone(), endpoint, |_: &iroh::Endpoint| {}));
+    let served = tokio::spawn(serve_keys(
+        agent.clone(),
+        endpoint,
+        |_: &iroh::Endpoint| {},
+        Default::default(),
+    ));
     let target = Target {
         device_id: secret.device_id,
         key: agent.key().unwrap().verifying_key(),
@@ -1744,6 +1755,7 @@ async fn a_file_from_a_window_on_one_device_reaches_another_through_its_agent() 
                         notes.lock().unwrap().push((ok, text));
                         AskReply::Noted
                     }
+                    Ask::Event { .. } => AskReply::Noted,
                 };
                 let _ = call.reply.send(reply);
             }
@@ -1814,4 +1826,102 @@ async fn a_file_from_a_window_on_one_device_reaches_another_through_its_agent() 
     assert!(text.contains("a (1).bin"), "{text}");
     assert!(*b_got.lock().unwrap() == data, "B got the same bytes");
     assert_eq!(notes.lock().unwrap().clone(), vec![(true, text)]);
+}
+
+/// Events straight to the bot: the agent's queued events go over `ASK_ALPN` as `Ask::Event`,
+/// signed by the device key on the device's own connection; once the bot takes one, the outbox is
+/// empty and the mailbox password is gone from the device.
+#[tokio::test]
+async fn queued_events_reach_the_bot_straight_and_the_mail_password_goes() {
+    let (ca, _owner, paths) = paired_in(temp_dir("direct"));
+    let (secret, config) = load(&paths).unwrap();
+    let agent = Agent::open(&paths, &secret, &config).unwrap();
+    let key = secret.signing_key().unwrap().verifying_key();
+    let ep_a = agent_bind(&secret.signing_key().unwrap(), 0, None)
+        .await
+        .unwrap();
+    let queued = agent.queue_start(&ep_a, now_ms()).unwrap();
+    assert!(!queued.is_empty(), "the start queues BOOT");
+    // The pairing request goes by mail, at once; the events wait for the direct path.
+    let f = devicemesh_agent::mail::flush(
+        &paths,
+        &config,
+        &lettre::transport::stub::StubTransport::new_ok(),
+        now_ms(),
+        devicemesh_agent::mail::MailScope::PairAndLate,
+    )
+    .unwrap();
+    assert_eq!(f.sent, 1);
+
+    let ep_bot = dial::bind(&ca, None).await.unwrap();
+    let bot_port = ep_bot
+        .bound_sockets()
+        .into_iter()
+        .find(SocketAddr::is_ipv4)
+        .unwrap()
+        .port();
+    agent.set_bot_addr(
+        iroh::EndpointAddr::new(
+            iroh::PublicKey::from_bytes(ca.verifying_key().as_bytes()).unwrap(),
+        )
+        .with_ip_addr(SocketAddr::from((Ipv4Addr::LOCALHOST, bot_port))),
+    );
+    let agent = Arc::new(agent);
+    let allowed: devicemesh_bot::ask::Allowed =
+        Arc::new(std::sync::RwLock::new([*key.as_bytes()].into()));
+    let (calls_tx, mut calls) = tokio::sync::mpsc::channel(8);
+    tokio::spawn(devicemesh_bot::ask::serve(
+        ep_bot.clone(),
+        ca.verifying_key(),
+        allowed,
+        calls_tx,
+    ));
+    let got = Arc::new(std::sync::Mutex::new(Vec::new()));
+    {
+        let got = got.clone();
+        tokio::spawn(async move {
+            while let Some(call) = calls.recv().await {
+                assert_eq!(call.device_key, *key.as_bytes());
+                let reply = match call.ask {
+                    Ask::Event { envelope } => {
+                        assert_eq!(envelope.claimed_signer().unwrap(), key);
+                        let ev: devicemesh_protocol::Event = envelope
+                            .open(devicemesh_protocol::Kind::Event, &key)
+                            .unwrap();
+                        got.lock().unwrap().push(ev.data);
+                        AskReply::Noted
+                    }
+                    other => panic!("unexpected {other:?}"),
+                };
+                let _ = call.reply.send(reply);
+            }
+        });
+    }
+
+    let (_tx, rx) = tokio::sync::watch::channel(Some(ep_a.clone()));
+    let wake = Arc::new(tokio::sync::Notify::new());
+    let mail_off = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    tokio::spawn(devicemesh_agent::direct::send_loop(
+        agent.clone(),
+        rx,
+        wake,
+        mail_off.clone(),
+    ));
+    for _ in 0..100 {
+        if mail_off.load(std::sync::atomic::Ordering::Relaxed) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(
+        mail_off.load(std::sync::atomic::Ordering::Relaxed),
+        "mail stops"
+    );
+    assert!(devicemesh_agent::pending(&paths).unwrap().is_empty());
+    assert!(matches!(
+        got.lock().unwrap().first(),
+        Some(devicemesh_protocol::EventData::Boot { .. })
+    ));
+    let (after, _) = load(&paths).unwrap();
+    assert!(after.mail_password.is_empty());
 }

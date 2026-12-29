@@ -4,6 +4,7 @@ pub mod desktop;
 pub mod desktop_hub;
 pub mod desktop_pipe;
 pub mod desktop_win;
+pub mod direct;
 pub mod display;
 pub mod file;
 pub mod join;
@@ -33,6 +34,8 @@ pub const AGENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub struct Secret {
     pub device_id: DeviceId,
     device_key: String,
+    /// Empty once events go straight to the bot (crate::direct): the device keeps no password.
+    #[serde(default)]
     pub mail_password: String,
     /// A key rotation whose `KEY_ROTATED` event and journal record may be missing (ADR 0019).
     /// The next start finishes it.
@@ -78,6 +81,13 @@ impl Secret {
         zeroize::Zeroize::zeroize(&mut next.device_key);
         next.device_key = secret_key_to_text(key);
         next.rotating = rotating;
+        next
+    }
+
+    /// The same identity without the mailbox password.
+    pub(crate) fn without_mail_password(&self) -> Self {
+        let mut next = self.clone();
+        zeroize::Zeroize::zeroize(&mut next.mail_password);
         next
     }
 }
@@ -149,7 +159,8 @@ pub struct OutboxItem {
 #[serde(tag = "rec", rename_all = "snake_case")]
 pub(crate) enum OutboxRecord {
     Queued(OutboxItem),
-    /// `at` counts against the send budget. Records from before the budget have 0.
+    /// `at` counts against the send budget. Records from before the budget, and events that went
+    /// straight to the bot (crate::direct), have 0.
     Sent {
         id: EventId,
         #[serde(default)]
@@ -467,14 +478,28 @@ pub(crate) fn queue(paths: &Paths, item: OutboxItem) -> Result<(), AgentError> {
     record(paths, &OutboxRecord::Queued(item))
 }
 
+/// One reader or writer of `outbox.jsonl` at a time in this process: the mail and the direct send
+/// loops and the event queue all use it, and opening the journal trims a half-written last line.
+static OUTBOX: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn outbox_lock() -> std::sync::MutexGuard<'static, ()> {
+    OUTBOX
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 pub(crate) fn record(paths: &Paths, record: &OutboxRecord) -> Result<(), AgentError> {
+    let _one = outbox_lock();
     let (mut outbox, _) = Journal::open::<OutboxRecord>(&paths.outbox())?;
     outbox.append(record)?;
     Ok(())
 }
 
 pub(crate) fn read_outbox(paths: &Paths) -> Result<Outbox, AgentError> {
-    let (_, records) = Journal::open::<OutboxRecord>(&paths.outbox())?;
+    let (_, records) = {
+        let _one = outbox_lock();
+        Journal::open::<OutboxRecord>(&paths.outbox())?
+    };
     let mut done = std::collections::HashSet::new();
     let mut sent_at = Vec::new();
     for r in &records {

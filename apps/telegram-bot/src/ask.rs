@@ -1,5 +1,6 @@
-//! Requests from the owner's devices ([`devicemesh_protocol::ASK_ALPN`]): the device list and a
-//! grant for a file that someone sends from the device's own right-click menu.
+//! Requests from the owner's devices ([`devicemesh_protocol::ASK_ALPN`]): the device list, a
+//! grant for a file that someone sends from the device's own right-click menu, and the device's
+//! events (crate::events).
 //!
 //! [`serve`] accepts on one controller endpoint. A connection from a key that is not an
 //! authorized device of this bot is closed before anything is read. The request goes to the main
@@ -81,6 +82,10 @@ async fn one(
         .map_err(|e| e.to_string())?
         .ok_or("no request")?;
     let reply = match Ask::decode(&body) {
+        // An event this bot cannot read never becomes readable: the device drops it.
+        Err(_) if Ask::names_event(&body) => AskReply::Refused {
+            reason: "bad event".into(),
+        },
         Err(_) => AskReply::No {
             reason: "bad request".into(),
         },
