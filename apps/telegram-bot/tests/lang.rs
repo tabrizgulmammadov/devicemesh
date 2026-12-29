@@ -18,9 +18,7 @@ fn setup() -> (Paths, Bot) {
         &paths,
         InitInput {
             bot_username: "@devicemesh_test_bot",
-            mail_address: "owner@example.com",
             bot_token: "123:token".into(),
-            mail_password: "app-password".into(),
             now_ms: NOW,
         },
     )
@@ -130,10 +128,7 @@ fn the_page_picks_the_language_and_the_chat_follows() {
     assert_eq!(reply(&mut bot, &update), "Dil: Azərbaycanca.");
     assert_eq!(bot.app_snapshot(NOW)["lg"], "az");
     let text = reply(&mut bot, &said(3, "/pair", None));
-    assert!(
-        text.starts_with("Bir yeni cihaz üçün qoşulma kodu."),
-        "{text}"
-    );
+    assert!(text.starts_with("Bu botda relay yoxdur"), "{text}");
 }
 
 #[test]

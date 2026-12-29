@@ -31,9 +31,7 @@ impl T {
             &paths,
             InitInput {
                 bot_username: "devicemesh_test_bot",
-                mail_address: "owner@example.com",
                 bot_token: "123:token".into(),
-                mail_password: "app-password".into(),
                 now_ms: NOW,
             },
         )
@@ -59,9 +57,7 @@ impl T {
 
     /// Pair and approve one device. Returns its ID and the controller key its code carried.
     fn pair(&mut self, alias: &str) -> (DeviceId, VerifyingKey) {
-        let reply = self.say("/pair").unwrap();
-        let word = reply.split_whitespace().find(|w| w.starts_with("dm1-"));
-        let code = PairingCode::decode(word.unwrap()).unwrap();
+        let code = common::code_of(&self.bot);
         let key = generate_signing_key().unwrap();
         let id = DeviceId::new();
         let req = PairRequest {
@@ -82,7 +78,9 @@ impl T {
             mac: pair_mac(&code, id, &key.verifying_key()),
         };
         let env = Envelope::seal(Kind::Pair, &req, &key).unwrap();
-        self.bot.accept_pair(&env, NOW + 1).unwrap().unwrap();
+        common::accept(&mut self.bot, &env, NOW + 1)
+            .unwrap()
+            .unwrap();
         self.say(&format!("/approve {id}"));
         (id, code.controller_key)
     }

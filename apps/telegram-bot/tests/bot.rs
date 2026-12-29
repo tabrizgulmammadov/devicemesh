@@ -17,9 +17,7 @@ fn setup() -> (Paths, String) {
         &paths,
         InitInput {
             bot_username: "@devicemesh_test_bot",
-            mail_address: "owner@example.com",
             bot_token: "123:token".into(),
-            mail_password: "app-password".into(),
             now_ms: NOW,
         },
     )
@@ -66,9 +64,7 @@ fn init_writes_no_secret_to_config_and_refuses_a_second_init() {
         &paths,
         InitInput {
             bot_username: "devicemesh_test_bot",
-            mail_address: "owner@example.com",
             bot_token: "456:other".into(),
-            mail_password: "x".into(),
             now_ms: NOW,
         },
     );
@@ -83,9 +79,7 @@ fn init_rejects_a_username_that_is_not_a_bot_name() {
             &Paths::new(temp_dir("bot")),
             InitInput {
                 bot_username: name,
-                mail_address: "a@b",
                 bot_token: "t".into(),
-                mail_password: "p".into(),
                 now_ms: NOW,
             },
         );
@@ -94,27 +88,19 @@ fn init_rejects_a_username_that_is_not_a_bot_name() {
 }
 
 #[test]
-fn init_rejects_a_bot_token_or_mail_password_that_was_not_pasted_whole() {
+fn init_rejects_a_bot_token_that_was_not_pasted_whole() {
     // A paste that failed in a hidden prompt leaves one character (seen on Windows PowerShell 5.1).
-    for (token, password) in [
-        ("x", "app-password"),
-        ("123:", "app-password"),
-        (":abc", "app-password"),
-        ("12a:abc", "app-password"),
-        ("123:token", "x"),
-    ] {
+    for token in ["x", "123:", ":abc", "12a:abc"] {
         let paths = Paths::new(temp_dir("bot"));
         let r = init(
             &paths,
             InitInput {
                 bot_username: "devicemesh_home_bot",
-                mail_address: "a@b",
                 bot_token: token.into(),
-                mail_password: password.into(),
                 now_ms: NOW,
             },
         );
-        assert!(r.is_err(), "{token:?} {password:?}");
+        assert!(r.is_err(), "{token:?}");
         assert!(!paths.secret().exists(), "nothing is written");
     }
 }
@@ -246,19 +232,42 @@ fn rebind_owner_moves_control_to_the_new_account() {
     );
 }
 
+/// No mail since 1.5.0: an old mailbox password is emptied, the rest of the secret stays, and
+/// the files keep the fields that 1.4.0 needs after a rollback.
 #[test]
-fn set_mail_password_replaces_only_the_password() {
+fn an_old_mail_password_is_emptied_and_the_files_still_read_in_1_4_0() {
     let (paths, _) = setup();
-    assert!(set_mail_password(&paths, String::new()).is_err());
-    set_mail_password(&paths, "new-app-password".into()).unwrap();
-    let (secret, _) = load(&paths).unwrap();
-    assert_eq!(secret.mail_password, "new-app-password");
+    let text = std::fs::read_to_string(paths.secret()).unwrap();
+    let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v["mail_password"], "", "a new install writes it empty");
+    v["mail_password"] = "old-app-password".into();
+    std::fs::write(paths.secret(), v.to_string()).unwrap();
+    assert_eq!(load(&paths).unwrap().0.mail_password, "old-app-password");
+    clear_mail_password(&paths).unwrap();
+    let (secret, config) = load(&paths).unwrap();
+    assert!(secret.mail_password.is_empty());
     assert_eq!(secret.bot_token, "123:token");
-    assert!(
-        !std::fs::read_to_string(paths.config())
-            .unwrap()
-            .contains("new-app-password")
-    );
+    // What 1.4.0 requires (apps/telegram-bot/src/setup.rs at 2b54b0a): the fields are there.
+    #[derive(serde::Deserialize)]
+    #[allow(dead_code)]
+    struct Secret140 {
+        controller_key: String,
+        bot_token: String,
+        mail_password: String,
+    }
+    #[derive(serde::Deserialize)]
+    #[allow(dead_code)]
+    struct Config140 {
+        owner_id: devicemesh_protocol::OwnerId,
+        bot_username: String,
+        mail_address: String,
+    }
+    let old: Secret140 =
+        serde_json::from_str(&std::fs::read_to_string(paths.secret()).unwrap()).unwrap();
+    assert!(old.mail_password.is_empty());
+    let old: Config140 = toml::from_str(&std::fs::read_to_string(paths.config()).unwrap()).unwrap();
+    assert_eq!(old.owner_id, config.owner_id);
+    assert!(old.mail_address.is_empty());
 }
 
 #[test]

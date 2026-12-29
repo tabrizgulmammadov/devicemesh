@@ -222,11 +222,7 @@ async fn agent_restart_during_a_restart_is_interrupted_not_completed() {
         .map(|i| i.event_type)
         .collect();
     // The first process did not stop cleanly, so the result goes out in `RECOVERED`.
-    assert_eq!(
-        events[..3],
-        ["PAIR_REQUEST", "BOOT", "RECOVERED"],
-        "{events:?}"
-    );
+    assert_eq!(events[..2], ["BOOT", "RECOVERED"], "{events:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1825,11 +1821,10 @@ async fn a_file_from_a_window_on_one_device_reaches_another_through_its_agent() 
     assert_eq!(notes.lock().unwrap().clone(), vec![(true, text)]);
 }
 
-/// Events straight to the bot: the agent's queued events go over `ASK_ALPN` as `Ask::Event`,
-/// signed by the device key on the device's own connection; once the bot takes one, the outbox is
-/// empty and the mailbox password is gone from the device.
+/// Events to the bot: the agent's queued events go over `ASK_ALPN` as `Ask::Event`, signed by the
+/// device key on the device's own connection; once the bot takes them, the outbox is empty.
 #[tokio::test]
-async fn queued_events_reach_the_bot_straight_and_the_mail_password_goes() {
+async fn queued_events_reach_the_bot_straight() {
     let (ca, _owner, paths) = paired_in(temp_dir("direct"));
     let (secret, config) = load(&paths).unwrap();
     let agent = Agent::open(&paths, &secret, &config).unwrap();
@@ -1839,16 +1834,6 @@ async fn queued_events_reach_the_bot_straight_and_the_mail_password_goes() {
         .unwrap();
     let queued = agent.queue_start(&ep_a, now_ms()).unwrap();
     assert!(!queued.is_empty(), "the start queues BOOT");
-    // The pairing request goes by mail, at once; the events wait for the direct path.
-    let f = devicemesh_agent::mail::flush(
-        &paths,
-        &config,
-        &lettre::transport::stub::StubTransport::new_ok(),
-        now_ms(),
-        devicemesh_agent::mail::MailScope::PairAndLate,
-    )
-    .unwrap();
-    assert_eq!(f.sent, 1);
 
     let ep_bot = dial::bind(&ca, None).await.unwrap();
     let bot_port = ep_bot
@@ -1897,28 +1882,16 @@ async fn queued_events_reach_the_bot_straight_and_the_mail_password_goes() {
 
     let (_tx, rx) = tokio::sync::watch::channel(Some(ep_a.clone()));
     let wake = Arc::new(tokio::sync::Notify::new());
-    let mail_off = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    tokio::spawn(devicemesh_agent::direct::send_loop(
-        agent.clone(),
-        rx,
-        wake,
-        mail_off.clone(),
-    ));
+    tokio::spawn(devicemesh_agent::direct::send_loop(agent.clone(), rx, wake));
     for _ in 0..100 {
-        if mail_off.load(std::sync::atomic::Ordering::Relaxed) {
+        if devicemesh_agent::pending(&paths).unwrap().is_empty() {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
-    assert!(
-        mail_off.load(std::sync::atomic::Ordering::Relaxed),
-        "mail stops"
-    );
     assert!(devicemesh_agent::pending(&paths).unwrap().is_empty());
     assert!(matches!(
         got.lock().unwrap().first(),
         Some(devicemesh_protocol::EventData::Boot { .. })
     ));
-    let (after, _) = load(&paths).unwrap();
-    assert!(after.mail_password.is_empty());
 }

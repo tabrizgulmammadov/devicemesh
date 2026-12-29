@@ -1,19 +1,20 @@
-//! `state.json`, the bot's rebuildable cache: the registry, the mail position and the viewers.
+//! `state.json`, the bot's rebuildable cache: the registry and the viewers.
 
-use crate::{BotError, Paths, desktop, mail, registry};
+use crate::{BotError, Paths, desktop, registry};
 use devicemesh_protocol::OwnerId;
 use devicemesh_store::{Loaded, load_json, save_json};
 use serde::{Deserialize, Serialize};
 
 pub const STATE_SCHEMA_VERSION: u32 = 1;
 
-/// `state.json`: a cache that can be rebuilt from the mailbox (ADR 0008).
-/// The registry and the read position are saved together, so a crash never
-/// moves the position past an event that the registry does not hold.
+/// `state.json`: a cache that can be rebuilt from the journal (ADR 0008).
 #[derive(Serialize, Deserialize)]
 pub struct State {
     pub schema_version: u32,
-    pub mail: Option<mail::MailPos>,
+    /// The mailbox read position of a bot before 1.5.0. Unused, kept as it is, so 1.4.0 finds
+    /// it after a rollback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mail: Option<serde_json::Value>,
     pub registry: registry::Registry,
     /// The viewer apps the owner added (ADR 0026). Absent in files of older bots.
     #[serde(default)]
@@ -25,8 +26,7 @@ pub struct State {
 }
 
 impl State {
-    /// Load the state. Both files damaged: start empty and read the whole mailbox
-    /// again; the second value is then true. [`Bot::open`] then replays the
+    /// Load the state. Both files damaged: start empty; the second value is then true. [`Bot::open`] then replays the
     /// device decisions from the journal into it.
     pub fn load(paths: &Paths, owner_id: OwnerId) -> Result<(Self, bool), BotError> {
         let fresh = || Self {

@@ -6,7 +6,7 @@ mod common;
 
 use common::{OWNER, msg, temp_dir};
 use devicemesh_bot::join::{
-    Claim, Claimed, HelloRefused, JoinStore, KnownKey, Mailbox, NOT_GMAIL, WaitStep,
+    Claim, Claimed, HelloRefused, JoinStore, KnownKey, NEEDS_RELAY, UPDATE_AGENT, WaitStep,
 };
 use devicemesh_bot::registry::AuthState;
 use devicemesh_bot::*;
@@ -20,9 +20,7 @@ fn setup() -> (Paths, Bot) {
         &paths,
         InitInput {
             bot_username: "devicemesh_test_bot",
-            mail_address: "owner@gmail.com",
             bot_token: "123:token".into(),
-            mail_password: "app-password".into(),
             now_ms: NOW,
         },
     )
@@ -31,19 +29,13 @@ fn setup() -> (Paths, Bot) {
     let mut bot = Bot::open(&paths).unwrap();
     bot.handle(&msg(1, &format!("/start {token}")), NOW)
         .unwrap();
+    // A device reports to the bot only through its relay: QR pairing needs one.
+    bot.relay = Some("https://relay.example.com/".parse().unwrap());
     (paths, bot)
 }
 
-fn gmail() -> Mailbox<'static> {
-    Mailbox {
-        address: "owner@gmail.com",
-        imap_server: "imap.gmail.com:993",
-        password: "app-password",
-    }
-}
-
 fn hello(key: &SigningKey, os: &str) -> JoinHello {
-    JoinHello::sign(key, DeviceId::new(), "OFFICE-PC", os, "11", "1.2.0", NOW).unwrap()
+    JoinHello::sign(key, DeviceId::new(), "OFFICE-PC", os, "11", "1.4.0", NOW).unwrap()
 }
 
 fn known(bot: &Bot) -> std::collections::HashMap<String, KnownKey> {
@@ -55,7 +47,7 @@ fn the_right_code_pairs_and_approves_the_device_as_joined() {
     let (paths, mut bot) = setup();
     let key = generate_signing_key().unwrap();
     let h = hello(&key, "macos");
-    let joined = bot.join_device(&h, &gmail(), NOW + 1).unwrap().unwrap();
+    let joined = bot.join_device(&h, NOW + 1).unwrap().unwrap();
     assert_eq!(joined.device_id, h.device_id);
     let rec = bot.state.registry.get(h.device_id).unwrap();
     assert_eq!(rec.auth, AuthState::Authorized);
@@ -74,12 +66,13 @@ fn the_right_code_pairs_and_approves_the_device_as_joined() {
     assert_eq!(c.controller_key, key_to_text(&current));
     assert_eq!(c.device_id, h.device_id);
     assert_eq!(c.owner_id, bot.owner_id);
-    assert_eq!(c.mail_address, "owner@gmail.com");
-    assert_eq!(c.smtp_server, "smtp.gmail.com:465");
-    assert_eq!(c.mail_password, "app-password");
-    assert_eq!(c.relay_url, None);
+    assert_eq!(
+        (c.mail_address.as_str(), c.mail_password.as_str()),
+        ("", "")
+    );
+    assert_eq!(c.relay_url.as_deref(), Some("https://relay.example.com/"));
     // The same key cannot pair twice.
-    assert!(bot.join_device(&h, &gmail(), NOW + 2).unwrap().is_err());
+    assert!(bot.join_device(&h, NOW + 2).unwrap().is_err());
 
     // The journal and the state keep it: approved and joined after a restart.
     drop(bot);
@@ -95,11 +88,12 @@ fn a_device_joined_during_a_controller_key_change_gets_the_new_key() {
     drop(bot);
     rotate_controller_key(&paths, NOW).unwrap();
     let mut bot = Bot::open(&paths).unwrap();
+    bot.relay = Some("https://relay.example.com/".parse().unwrap());
     let (_, new) = bot.controller_keys();
     let new = new.expect("a change is open");
     let key = generate_signing_key().unwrap();
     let h = hello(&key, "windows");
-    let joined = bot.join_device(&h, &gmail(), NOW + 1).unwrap().unwrap();
+    let joined = bot.join_device(&h, NOW + 1).unwrap().unwrap();
     assert_eq!(joined.config.controller_key, key_to_text(&new));
     let rec = bot.state.registry.get(h.device_id).unwrap();
     assert_eq!(
@@ -110,26 +104,11 @@ fn a_device_joined_during_a_controller_key_change_gets_the_new_key() {
 }
 
 #[test]
-fn a_mailbox_other_than_gmail_is_refused_before_pairing() {
-    let (_paths, mut bot) = setup();
-    let key = generate_signing_key().unwrap();
-    let h = hello(&key, "linux");
-    let other = Mailbox {
-        address: "owner@example.com",
-        imap_server: "imap.example.com:993",
-        password: "pw",
-    };
-    let refused = bot.join_device(&h, &other, NOW).unwrap();
-    assert_eq!(refused.err().as_deref(), Some(NOT_GMAIL));
-    assert!(bot.state.registry.get(h.device_id).is_none());
-}
-
-#[test]
 fn a_joined_device_that_lost_its_answer_gets_its_settings_again() {
     let (_paths, mut bot) = setup();
     let key = generate_signing_key().unwrap();
     let h = hello(&key, "windows");
-    bot.join_device(&h, &gmail(), NOW).unwrap().unwrap();
+    bot.join_device(&h, NOW).unwrap().unwrap();
 
     let mut store = JoinStore::new("devicemesh_test_bot");
     store.set_known(known(&bot));
@@ -140,7 +119,7 @@ fn a_joined_device_that_lost_its_answer_gets_its_settings_again() {
         "OFFICE-PC",
         "windows",
         "11",
-        "1.2.0",
+        "1.4.0",
         NOW + 1,
     )
     .unwrap();
@@ -149,7 +128,7 @@ fn a_joined_device_that_lost_its_answer_gets_its_settings_again() {
     assert_eq!(view.claim, Some(Claim::Rejoin { tenant: 0 }));
     let w = JoinWait::sign(&key, &t.token, None, NOW + 2).unwrap();
     assert_eq!(store.wait(&w, NOW + 2), WaitStep::Approve);
-    let config = bot.rejoin_config(&view.hello, &gmail()).unwrap();
+    let config = bot.rejoin_config(&view.hello).unwrap();
     assert_eq!(config.device_id, h.device_id);
     let (current, _) = bot.controller_keys();
     assert_eq!(config.controller_key, key_to_text(&current));
@@ -198,15 +177,10 @@ fn code_request(code: &PairingCode, key: &SigningKey) -> (Envelope, DeviceId) {
 #[test]
 fn a_key_paired_with_a_code_or_still_pending_gets_no_join() {
     let (_paths, mut bot) = setup();
-    let reply = bot.handle(&msg(2, "/pair"), NOW).unwrap().unwrap().1;
-    let word = reply
-        .split_whitespace()
-        .find(|w| w.starts_with("dm1-") || w.starts_with("dm2-"))
-        .unwrap();
-    let code = PairingCode::decode(word).unwrap();
+    let code = common::code_of(&bot);
     let key = generate_signing_key().unwrap();
     let (env, id) = code_request(&code, &key);
-    bot.accept_pair(&env, NOW + 1).unwrap().unwrap();
+    common::accept(&mut bot, &env, NOW + 1).unwrap().unwrap();
     let mut store = JoinStore::new("devicemesh_test_bot");
     store.set_known(known(&bot));
     let same = JoinHello::sign(&key, id, "LAPTOP", "linux", "", "1.2.0", NOW).unwrap();
@@ -217,7 +191,7 @@ fn a_key_paired_with_a_code_or_still_pending_gets_no_join() {
     store.set_known(known(&bot));
     assert_eq!(store.hello(same.clone(), NOW), Err(HelloRefused::Known));
     let view_hello = same;
-    assert!(bot.rejoin_config(&view_hello, &gmail()).is_err());
+    assert!(bot.rejoin_config(&view_hello).is_err());
 }
 
 #[test]
@@ -236,10 +210,7 @@ fn a_join_is_claimed_and_paired_end_to_end() {
     let w = JoinWait::sign(&key, &t.token, Some(&code), NOW + 1).unwrap();
     assert_eq!(store.wait(&w, NOW + 1), WaitStep::Approve);
     let view = store.view(&t.token).unwrap();
-    let joined = bot
-        .join_device(&view.hello, &gmail(), NOW + 2)
-        .unwrap()
-        .unwrap();
+    let joined = bot.join_device(&view.hello, NOW + 2).unwrap().unwrap();
     assert_eq!(view.by.as_deref(), Some("Tabriz @tabriz"));
     let id = joined.device_id;
     store.finish(
@@ -261,32 +232,31 @@ fn a_join_is_claimed_and_paired_end_to_end() {
 }
 
 #[test]
-fn pair_and_help_lead_with_the_qr_way_only_in_live_mode() {
+fn pair_and_help_show_the_qr_way_only_in_live_mode_with_a_relay() {
     let (_paths, mut bot) = setup();
     let plain = bot.handle(&msg(2, "/pair"), NOW).unwrap().unwrap().1;
-    assert!(
-        plain.starts_with("Pairing code for one new device."),
-        "{plain}"
+    assert_eq!(
+        plain,
+        pairing_gap_text(PairingGap::NoLivePage, devicemesh_bot::i18n::Lang::En)
     );
-    // The code itself is random base64url and may hold the letters QR.
-    assert!(!plain.contains("A QR code shows"), "{plain}");
     let help = bot.handle(&msg(3, "/help"), NOW).unwrap().unwrap().1;
-    assert!(help.contains("/pair: create a code"), "{help}");
+    assert!(help.contains("/pair: what this bot needs"), "{help}");
     assert!(bot.app_snapshot(NOW).get("jp").is_none());
 
     bot.live_page = Some("https://home.tail1.ts.net/app/?api=x&k=y".into());
     bot.join_url = Some("https://home.tail1.ts.net".into());
     let live = bot.handle(&msg(4, "/pair"), NOW).unwrap().unwrap().1;
-    assert!(live.starts_with("Pair a new device:"), "{live}");
+    assert!(live.starts_with("Pair a new device (agent 1.4.0"), "{live}");
     assert!(
         live.contains("sudo devicemesh-pair --bot https://home.tail1.ts.net"),
         "{live}"
     );
     assert!(live.contains("-Bot https://home.tail1.ts.net"), "{live}");
-    let qr = live.find("Scan it with your phone camera").unwrap();
-    let code = live.find("dm1-").or_else(|| live.find("dm2-")).unwrap();
-    assert!(qr < code, "{live}");
-    assert!(matches!(bot.take_keys(), Keys::Copy(_)));
+    assert!(live.contains("Scan it with your phone camera"), "{live}");
+    assert!(
+        !live.contains("dm1-") && !live.contains("dm2-"),
+        "no code: {live}"
+    );
     let help = bot.handle(&msg(5, "/help"), NOW).unwrap().unwrap().1;
     assert!(help.contains("scan the QR code"), "{help}");
     let jp = &bot.app_snapshot(NOW)["jp"];
@@ -308,25 +278,25 @@ fn pair_and_help_lead_with_the_qr_way_only_in_live_mode() {
         bot.set_lang(l, true).unwrap();
         let t = bot.handle(&msg(n, "/pair"), NOW).unwrap().unwrap().1;
         assert!(t.contains("--bot https://home.tail1.ts.net"), "{t}");
-        assert!(!t.starts_with("Pair a new device:"), "{t}");
+        assert!(!t.starts_with("Pair a new device"), "{t}");
     }
+    // A guest setup on a host without a relay says to ask the host.
+    bot.relay = None;
+    bot.guest = true;
+    bot.set_lang(devicemesh_bot::i18n::Lang::En, true).unwrap();
+    let guest = bot.handle(&msg(8, "/pair"), NOW).unwrap().unwrap().1;
+    assert_eq!(guest, cannot_pair_here(devicemesh_bot::i18n::Lang::En));
+    assert!(bot.app_snapshot(NOW).get("jp").is_none());
 }
 
-/// An agent of 1.4.0 or newer on a bot with a relay gets no mailbox settings: its events go
-/// straight to the bot. It needs no Gmail either. An older agent still gets them, and once the bot
-/// has no mailbox password it is refused before pairing.
+/// No mail since 1.5.0: a join gives no mail settings, an agent before 1.4.0 (which needs them)
+/// is refused before pairing, and a bot without a relay refuses every join.
 #[test]
-fn a_new_agent_on_a_relay_gets_no_mail_settings_and_an_old_one_needs_the_mailbox() {
+fn a_join_gives_no_mail_settings_and_needs_a_new_agent_and_a_relay() {
     let (_paths, mut bot) = setup();
-    bot.relay = Some("https://relay.example.com/".parse().unwrap());
-    let other = Mailbox {
-        address: "owner@example.com",
-        imap_server: "imap.example.com:993",
-        password: "pw",
-    };
     let key = generate_signing_key().unwrap();
     let new = JoinHello::sign(&key, DeviceId::new(), "PC", "linux", "1", "1.4.0", NOW).unwrap();
-    let joined = bot.join_device(&new, &other, NOW).unwrap().unwrap();
+    let joined = bot.join_device(&new, NOW).unwrap().unwrap();
     let c = &joined.config;
     assert_eq!(
         (
@@ -338,48 +308,31 @@ fn a_new_agent_on_a_relay_gets_no_mail_settings_and_an_old_one_needs_the_mailbox
     );
     assert_eq!(c.relay_url.as_deref(), Some("https://relay.example.com/"));
     // The settings again: still none.
-    let again = bot.rejoin_config(&new, &other).unwrap();
+    let again = bot.rejoin_config(&new).unwrap();
     assert!(again.mail_password.is_empty());
 
-    // An older agent: the mailbox, and Gmail, as before.
     let old_key = generate_signing_key().unwrap();
     let old =
         JoinHello::sign(&old_key, DeviceId::new(), "PC2", "linux", "1", "1.3.0", NOW).unwrap();
     assert_eq!(
-        bot.join_device(&old, &other, NOW).unwrap().err().as_deref(),
-        Some(NOT_GMAIL)
+        bot.join_device(&old, NOW).unwrap().err().as_deref(),
+        Some(UPDATE_AGENT)
     );
-    let joined = bot.join_device(&old, &gmail(), NOW).unwrap().unwrap();
-    assert_eq!(joined.config.mail_password, "app-password");
-    // Mail off on the bot: an older agent is refused, nothing is paired.
-    let off = Mailbox {
-        password: "",
-        ..gmail()
-    };
-    let older_key = generate_signing_key().unwrap();
-    let older = JoinHello::sign(
-        &older_key,
-        DeviceId::new(),
-        "PC3",
-        "linux",
-        "1",
-        "1.3.0",
-        NOW,
-    )
-    .unwrap();
-    assert_eq!(
-        bot.join_device(&older, &off, NOW).unwrap().err().as_deref(),
-        Some(devicemesh_bot::join::UPDATE_AGENT)
-    );
-    assert!(bot.state.registry.get(older.device_id).is_none());
-    // Without a relay a new agent needs the mailbox too.
+    assert!(bot.state.registry.get(old.device_id).is_none());
+
     bot.relay = None;
+    assert_eq!(bot.join_allowed("1.5.0"), Err(NEEDS_RELAY));
+    let other =
+        JoinHello::sign(&old_key, DeviceId::new(), "PC3", "linux", "1", "1.5.0", NOW).unwrap();
     assert_eq!(
-        bot.join_mail("1.4.0", &off),
-        Err(devicemesh_bot::join::UPDATE_AGENT)
+        bot.join_device(&other, NOW).unwrap().err().as_deref(),
+        Some(NEEDS_RELAY)
     );
+    // The hello is refused too, before a QR shows.
+    let mut store = JoinStore::new("devicemesh_test_bot");
+    store.set_relay(false);
     assert_eq!(
-        bot.join_mail("1.4.0", &gmail()),
-        Ok(Some("smtp.gmail.com:465"))
+        store.hello(other, NOW),
+        Err(HelloRefused::Bad(NEEDS_RELAY.into()))
     );
 }

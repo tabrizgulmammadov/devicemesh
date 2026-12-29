@@ -172,7 +172,6 @@ impl Bot {
                 None => return Ok(None),
             },
             "/viewer" => self.viewer_command(arg.trim(), now_ms)?,
-            "/mailoff" => self.mail_off_command(arg.trim(), now_ms),
             "/desktop" => {
                 match self.desktop_command(update.update_id, msg.chat.id, arg.trim(), now_ms)? {
                     Some(text) => text,

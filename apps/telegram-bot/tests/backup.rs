@@ -31,9 +31,7 @@ fn installed() -> Paths {
         &paths,
         InitInput {
             bot_username: "devicemesh_test_bot",
-            mail_address: "owner@example.com",
             bot_token: "123:token".into(),
-            mail_password: "app-password".into(),
             now_ms: NOW,
         },
     )
@@ -89,15 +87,12 @@ fn an_empty_folder_has_nothing_to_back_up() {
     assert!(backup::create(&dir(), PASS, FAST).is_err());
 }
 
-fn guest(host: &Paths, user: i64, mail: &str) -> Paths {
+fn guest(host: &Paths, user: i64) -> Paths {
     tenant_init(
         host,
         TenantInput {
             user,
             bot_username: "devicemesh_test_bot",
-            mail_address: mail,
-            imap_server: "imap.example.com:993",
-            mail_password: "guest-app-password".into(),
             now_ms: NOW,
         },
     )
@@ -107,15 +102,15 @@ fn guest(host: &Paths, user: i64, mail: &str) -> Paths {
 #[test]
 fn another_account_gets_its_own_setup_bound_to_it() {
     let host = installed();
-    let paths = guest(&host, 42, "guest@example.com");
+    let paths = guest(&host, 42);
     assert_eq!(tenants(&host).unwrap(), vec![42]);
     let bot = Bot::open(&paths).unwrap();
     assert_eq!(bot.owner_user, Some(42));
     let (secret, config) = load(&paths).unwrap();
     let (host_secret, host_config) = load(&host).unwrap();
-    assert_eq!(config.mail_address, "guest@example.com");
-    assert_eq!(config.imap_server, "imap.example.com:993");
-    assert_eq!(secret.mail_password, "guest-app-password");
+    // No mail since 1.5.0: the fields 1.4.0 needs are written empty.
+    assert!(config.mail_address.is_empty());
+    assert!(secret.mail_password.is_empty());
     assert!(
         secret.bot_token.is_empty(),
         "the bot token stays in the owner's setup only"
@@ -140,9 +135,6 @@ fn another_account_gets_its_own_setup_bound_to_it() {
             TenantInput {
                 user: 42,
                 bot_username: "devicemesh_test_bot",
-                mail_address: "other@example.com",
-                imap_server: "imap.example.com:993",
-                mail_password: "guest-app-password".into(),
                 now_ms: NOW,
             },
         )
@@ -156,7 +148,7 @@ fn another_account_gets_its_own_setup_bound_to_it() {
 #[test]
 fn a_backup_carries_the_setups_of_other_accounts() {
     let host = installed();
-    guest(&host, 42, "guest@example.com");
+    guest(&host, 42);
     let file = backup::create(&host, PASS, FAST).unwrap();
     let new = dir();
     backup::restore(&new, &file, PASS).unwrap();

@@ -19,9 +19,7 @@ fn setup() -> (Paths, Bot) {
         &paths,
         InitInput {
             bot_username: "devicemesh_test_bot",
-            mail_address: "owner@example.com",
             bot_token: "123:token".into(),
-            mail_password: "app-password".into(),
             now_ms: NOW,
         },
     )
@@ -68,13 +66,6 @@ impl Next {
     }
 }
 
-fn code_in(reply: &str) -> PairingCode {
-    let word = reply
-        .split_whitespace()
-        .find(|w| w.starts_with("dm1-") || w.starts_with("dm2-"));
-    PairingCode::decode(word.unwrap()).unwrap()
-}
-
 /// What `devicemesh-agent pair` sends (apps/agent/src/lib.rs).
 fn request(code: &PairingCode, alias: &str) -> (Envelope, DeviceId, SigningKey) {
     request_from(code, alias, "windows")
@@ -107,9 +98,9 @@ fn request_from(code: &PairingCode, alias: &str, os: &str) -> (Envelope, DeviceI
 fn approving_a_mac_says_which_permissions_the_screen_needs() {
     let (_paths, mut bot) = setup();
     let mut n = Next(1);
-    let code = code_in(&n.say(&mut bot, "/pair"));
+    let code = common::code_of(&bot);
     let (env, id, _key) = request_from(&code, "MACBOOK", "macos");
-    bot.accept_pair(&env, NOW + 1).unwrap().unwrap();
+    common::accept(&mut bot, &env, NOW + 1).unwrap().unwrap();
     let reply = n.say(&mut bot, &format!("/approve {id}"));
     assert!(reply.starts_with("Approved MACBOOK."), "{reply}");
     assert!(
@@ -126,15 +117,13 @@ fn auth(bot: &Bot, id: DeviceId) -> Option<AuthState> {
 fn pair_then_approve_and_it_survives_a_restart() {
     let (paths, mut bot) = setup();
     let mut n = Next(1);
-    let code = code_in(&n.say(&mut bot, "/pair"));
-    let (env, id, key) = request(&code, "OFFICE-PC");
+    let code = common::code_of(&bot);
+    let (env, id, _) = request(&code, "OFFICE-PC");
 
-    let ask = bot.accept_pair(&env, NOW + 1).unwrap().unwrap();
-    assert!(ask.contains(&fingerprint(&key.verifying_key())), "{ask}");
-    assert!(ask.contains(&format!("/approve {id}")), "{ask}");
+    common::accept(&mut bot, &env, NOW + 1).unwrap().unwrap();
     assert_eq!(auth(&bot, id), Some(AuthState::Pending));
-    // The code works once.
-    assert!(bot.accept_pair(&env, NOW + 2).unwrap().is_err());
+    // The same device cannot be added twice.
+    assert!(common::accept(&mut bot, &env, NOW + 2).unwrap().is_err());
 
     // A prefix or an alias does not approve.
     let short = id.to_string()[..8].to_owned();
@@ -152,57 +141,12 @@ fn pair_then_approve_and_it_survives_a_restart() {
 }
 
 #[test]
-fn bad_mac_expired_code_or_restart_rejects_the_request_and_only_a_late_one_is_shown() {
-    let (paths, mut bot) = setup();
-    let mut n = Next(1);
-    let code = code_in(&n.say(&mut bot, "/pair"));
-
-    // Someone who did not see the code: a guessed secret gives a wrong MAC.
-    let guessed = PairingCode {
-        secret: [7; 32],
-        ..code.clone()
-    };
-    let (forged, id, _) = request(&guessed, "EVIL");
-    assert!(bot.accept_pair(&forged, NOW).unwrap().is_err());
-    assert_eq!(auth(&bot, id), None);
-
-    let (late, id, _) = request(&code, "LATE");
-    let note = bot
-        .accept_pair(&late, NOW + PAIRING_TTL_MS + 1)
-        .unwrap()
-        .unwrap();
-    assert!(
-        note.starts_with("A pairing request came after its code expired."),
-        "{note}"
-    );
-    assert_eq!(auth(&bot, id), None);
-    // The note comes once per code: a copy of the mail is only logged.
-    assert!(
-        bot.accept_pair(&late, NOW + PAIRING_TTL_MS + 2)
-            .unwrap()
-            .is_err()
-    );
-    assert!(
-        bot.accept_pair(&forged, NOW + PAIRING_TTL_MS + 2)
-            .unwrap()
-            .is_err()
-    );
-
-    // Open codes live in memory only: a restart closes them.
-    drop(bot);
-    let mut bot = Bot::open(&paths).unwrap();
-    let (env, id, _) = request(&code, "AFTER-RESTART");
-    assert!(bot.accept_pair(&env, NOW).unwrap().is_err());
-    assert_eq!(auth(&bot, id), None);
-}
-
-#[test]
 fn delete_needs_the_full_device_id() {
     let (_, mut bot) = setup();
     let mut n = Next(1);
-    let code = code_in(&n.say(&mut bot, "/pair"));
+    let code = common::code_of(&bot);
     let (env, id, _) = request(&code, "OFFICE-PC");
-    bot.accept_pair(&env, NOW).unwrap().unwrap();
+    common::accept(&mut bot, &env, NOW).unwrap().unwrap();
     n.say(&mut bot, &format!("/approve {id}"));
 
     let reply = n.say(&mut bot, "/delete office-pc");
@@ -215,9 +159,8 @@ fn delete_needs_the_full_device_id() {
         "{reply}"
     );
     assert!(
-        reply.contains("sudo devicemesh-pair --code --reset")
-            && reply.contains(r#"devicemesh-pair.ps1" -Code -Reset"#)
-            && reply.contains("mailbox app password")
+        reply.contains("sudo devicemesh-pair --reset")
+            && reply.contains(r#"devicemesh-pair.ps1" -Reset"#)
             && reply.contains("did not confirm that it forgot this pairing"),
         "{reply}"
     );
@@ -231,9 +174,9 @@ fn delete_needs_the_full_device_id() {
 fn revoke_is_the_older_name_of_delete() {
     let (_, mut bot) = setup();
     let mut n = Next(1);
-    let code = code_in(&n.say(&mut bot, "/pair"));
+    let code = common::code_of(&bot);
     let (env, id, _) = request(&code, "OFFICE-PC");
-    bot.accept_pair(&env, NOW).unwrap().unwrap();
+    common::accept(&mut bot, &env, NOW).unwrap().unwrap();
     n.say(&mut bot, &format!("/approve {id}"));
 
     let reply = n.say(&mut bot, "/revoke office-pc");
@@ -260,22 +203,22 @@ fn delete_texts_name_the_reset_commands_in_each_language() {
         (
             Lang::Az,
             "PC botdan silindi.",
-            "sudo devicemesh-pair --code --reset",
+            "sudo devicemesh-pair --reset",
         ),
         (
             Lang::Ru,
             "PC удалено из бота.",
-            "sudo devicemesh-pair --code --reset",
+            "sudo devicemesh-pair --reset",
         ),
     ] {
         bot.set_lang(lang, true).unwrap();
-        let code = code_in(&n.say(&mut bot, "/pair"));
+        let code = common::code_of(&bot);
         let (env, id, _) = request(&code, "PC");
-        bot.accept_pair(&env, NOW).unwrap().unwrap();
+        common::accept(&mut bot, &env, NOW).unwrap().unwrap();
         let reply = n.delete(&mut bot, id);
         assert!(reply.starts_with(start), "{reply}");
         assert!(
-            reply.contains(unix) && reply.contains("-Code -Reset"),
+            reply.contains(unix) && reply.contains(r#".ps1" -Reset"#),
             "{reply}"
         );
         assert_eq!(auth(&bot, id), None);
@@ -283,9 +226,9 @@ fn delete_texts_name_the_reset_commands_in_each_language() {
     // With QR pairing, the commands are those of a QR join, with this bot's address.
     bot.set_lang(Lang::En, true).unwrap();
     bot.join_url = Some("https://bot.example.com".into());
-    let code = code_in(&n.say(&mut bot, "/pair"));
+    let code = common::code_of(&bot);
     let (env, id, _) = request(&code, "PC");
-    bot.accept_pair(&env, NOW).unwrap().unwrap();
+    common::accept(&mut bot, &env, NOW).unwrap().unwrap();
     let reply = n.delete(&mut bot, id);
     assert!(
         reply.contains("sudo devicemesh-pair --bot https://bot.example.com --reset")
@@ -300,9 +243,9 @@ fn old_state_backup_cannot_undo_a_delete_and_lost_state_keeps_decisions() {
     let mut n = Next(1);
     let mut ids = Vec::new();
     for alias in ["A", "B"] {
-        let code = code_in(&n.say(&mut bot, "/pair"));
+        let code = common::code_of(&bot);
         let (env, id, _) = request(&code, alias);
-        bot.accept_pair(&env, NOW).unwrap().unwrap();
+        common::accept(&mut bot, &env, NOW).unwrap().unwrap();
         n.say(&mut bot, &format!("/approve {id}"));
         ids.push(id);
     }
@@ -348,16 +291,16 @@ fn request_again(code: &PairingCode, id: DeviceId, key: &SigningKey) -> Envelope
 fn a_known_device_cannot_pair_again_with_the_same_id() {
     let (_, mut bot) = setup();
     let mut n = Next(1);
-    let code = code_in(&n.say(&mut bot, "/pair"));
+    let code = common::code_of(&bot);
     let (env, id, key) = request(&code, "PC");
-    bot.accept_pair(&env, NOW).unwrap().unwrap();
+    common::accept(&mut bot, &env, NOW).unwrap().unwrap();
     n.say(&mut bot, &format!("/approve {id}"));
 
-    let code = code_in(&n.say(&mut bot, "/pair"));
+    let code = common::code_of(&bot);
     let env = request_again(&code, id, &key);
     assert_eq!(
-        bot.accept_pair(&env, NOW).unwrap().unwrap(),
-        "Pairing request from PC refused: device ID already known. Send /devices to see the known devices."
+        common::accept(&mut bot, &env, NOW).unwrap(),
+        Err("device ID already known".into())
     );
     assert_eq!(auth(&bot, id), Some(AuthState::Authorized));
 }
@@ -366,19 +309,17 @@ fn a_known_device_cannot_pair_again_with_the_same_id() {
 fn a_deleted_device_pairs_again_with_the_same_id_and_key() {
     let (paths, mut bot) = setup();
     let mut n = Next(1);
-    let code = code_in(&n.say(&mut bot, "/pair"));
+    let code = common::code_of(&bot);
     let (env, id, key) = request(&code, "PC");
-    bot.accept_pair(&env, NOW).unwrap().unwrap();
+    common::accept(&mut bot, &env, NOW).unwrap().unwrap();
     n.say(&mut bot, &format!("/approve {id}"));
     n.delete(&mut bot, id);
     assert_eq!(auth(&bot, id), None);
 
     // A new code: the same Device ID and key are pending again, not approved.
-    let code = code_in(&n.say(&mut bot, "/pair"));
+    let code = common::code_of(&bot);
     let env = request_again(&code, id, &key);
-    let ask = bot.accept_pair(&env, NOW).unwrap().unwrap();
-    assert!(ask.starts_with("Pairing request\n"), "{ask}");
-    assert!(ask.contains(&format!("/delete {id}")), "{ask}");
+    common::accept(&mut bot, &env, NOW).unwrap().unwrap();
     assert_eq!(auth(&bot, id), Some(AuthState::Pending));
 
     // A restart replays the first pairing's approve and delete, but they belong to that
@@ -407,9 +348,9 @@ fn a_device_an_older_bot_revoked_is_gone_after_the_upgrade_and_may_pair_again() 
     let mut n = Next(1);
     let mut ids = Vec::new();
     for alias in ["OLD", "KEPT"] {
-        let code = code_in(&n.say(&mut bot, "/pair"));
+        let code = common::code_of(&bot);
         let (env, id, key) = request(&code, alias);
-        bot.accept_pair(&env, NOW).unwrap().unwrap();
+        common::accept(&mut bot, &env, NOW).unwrap().unwrap();
         n.say(&mut bot, &format!("/approve {id}"));
         ids.push((id, key));
     }
@@ -443,8 +384,8 @@ fn a_device_an_older_bot_revoked_is_gone_after_the_upgrade_and_may_pair_again() 
     let list = n.say(&mut bot, "/devices");
     assert!(!list.contains("OLD"), "{list}");
 
-    let code = code_in(&n.say(&mut bot, "/pair"));
-    bot.accept_pair(&request_again(&code, *old, key), NOW)
+    let code = common::code_of(&bot);
+    common::accept(&mut bot, &request_again(&code, *old, key), NOW)
         .unwrap()
         .unwrap();
     assert_eq!(auth(&bot, *old), Some(AuthState::Pending));
@@ -516,9 +457,9 @@ fn a_delete_drops_the_open_commands_of_the_device() {
 fn rejecting_a_pending_device_deletes_it() {
     let (_, mut bot) = setup();
     let mut n = Next(1);
-    let code = code_in(&n.say(&mut bot, "/pair"));
+    let code = common::code_of(&bot);
     let (env, id, key) = request(&code, "PC");
-    bot.accept_pair(&env, NOW).unwrap().unwrap();
+    common::accept(&mut bot, &env, NOW).unwrap().unwrap();
     let reply = n.say(&mut bot, &format!("/delete {id}"));
     assert!(
         bot.take_dials().is_empty(),
@@ -528,29 +469,11 @@ fn rejecting_a_pending_device_deletes_it() {
     assert!(!reply.contains("did not confirm"), "{reply}");
     assert_eq!(auth(&bot, id), None);
     // The device may ask again with a new code.
-    let code = code_in(&n.say(&mut bot, "/pair"));
-    bot.accept_pair(&request_again(&code, id, &key), NOW)
+    let code = common::code_of(&bot);
+    common::accept(&mut bot, &request_again(&code, id, &key), NOW)
         .unwrap()
         .unwrap();
     assert_eq!(auth(&bot, id), Some(AuthState::Pending));
-}
-
-#[test]
-fn alias_cannot_add_a_fake_line_to_the_approval_message() {
-    let (_, mut bot) = setup();
-    let mut n = Next(1);
-    let code = code_in(&n.say(&mut bot, "/pair"));
-    let (env, _, _) = request(&code, "PC\nFingerprint: 0000-0000\u{202e}");
-    let ask = bot.accept_pair(&env, NOW).unwrap().unwrap();
-    let lines = ask.lines().filter(|l| l.starts_with("Fingerprint")).count();
-    assert_eq!(lines, 1, "{ask}");
-    assert!(!ask.contains('\u{202e}'));
-
-    // The bot sets no parse_mode, and the alias keeps no markup characters.
-    let code = code_in(&n.say(&mut bot, "/pair"));
-    let (env, _, _) = request(&code, "<b>PC</b>`x`");
-    let ask = bot.accept_pair(&env, NOW).unwrap().unwrap();
-    assert!(ask.contains("Device: ?b?PC?/b??x? ("), "{ask}");
 }
 
 fn app(id: i64, from: i64, data: &str) -> Update {
@@ -685,11 +608,9 @@ fn mini_app_data_is_parsed_strictly() {
 fn mini_app_data_only_from_the_owner_approves_and_deletes() {
     use base64::Engine;
     let (_, mut bot) = setup();
-    let mut n = Next(1);
-    let code = code_in(&n.say(&mut bot, "/pair"));
+    let code = common::code_of(&bot);
     let (env, id, key) = request(&code, "OFFICE-PC");
-    let ask = bot.accept_pair(&env, NOW).unwrap().unwrap();
-    assert!(ask.contains("Open DeviceMesh"), "{ask}");
+    common::accept(&mut bot, &env, NOW).unwrap().unwrap();
     assert_eq!(bot.take_keys(), Keys::App);
 
     assert!(
@@ -761,9 +682,9 @@ fn mini_app_data_only_from_the_owner_approves_and_deletes() {
     );
 
     // The new wire name does the same.
-    let code = code_in(&bot.handle(&msg(16, "/pair"), NOW).unwrap().unwrap().1);
+    let code = common::code_of(&bot);
     let (env, id, _) = request(&code, "LAPTOP");
-    bot.accept_pair(&env, NOW).unwrap().unwrap();
+    common::accept(&mut bot, &env, NOW).unwrap().unwrap();
     let data = format!(r#"{{"v":2,"op":"delete","dev":"{id}"}}"#);
     let done = bot.handle(&app(17, OWNER, &data), NOW).unwrap().unwrap().1;
     assert!(done.starts_with("Deleted LAPTOP from the bot."), "{done}");
@@ -791,20 +712,16 @@ fn mini_app_runs_an_operation_and_the_snapshot_shows_its_outcome() {
     .unwrap();
 
     // A pending device gets no operation from the page either.
-    n.0 = 30;
-    let code = code_in(&n.say(&mut bot, "/pair"));
-    // The code goes to a Copy button in the chat, never into the page snapshot.
-    assert_eq!(bot.take_keys(), Keys::Copy(code.encode()));
-    assert!(code.encode().len() <= 256, "copy_text limit");
+
+    let code = common::code_of(&bot);
     let (env, pending, _) = request(&code, "NEW-PC");
-    bot.accept_pair(&env, NOW).unwrap().unwrap();
+    common::accept(&mut bot, &env, NOW).unwrap().unwrap();
     let data = format!(r#"{{"v":2,"op":"status","dev":"{pending}"}}"#);
     let no = bot.handle(&app(40, OWNER, &data), NOW).unwrap().unwrap().1;
     assert!(no.starts_with("No approved device"), "{no}");
     assert!(bot.take_dials().is_empty());
 
-    n.0 = 40;
-    let code = code_in(&n.say(&mut bot, "/pair"));
+    let code = common::code_of(&bot);
     let base = "https://owner.github.io/devicemesh/";
     let url = bot.app_url(base, NOW + 10);
     assert!(!url.contains(&code.encode()));
@@ -813,7 +730,7 @@ fn mini_app_runs_an_operation_and_the_snapshot_shows_its_outcome() {
         .decode(frag)
         .unwrap();
     let snap: serde_json::Value = serde_json::from_slice(&json).unwrap();
-    assert_eq!(snap["p"], code.expires_at);
+    assert!(snap.get("p").is_none(), "no pairing code since 1.5.0");
     let dev = snap["d"]
         .as_array()
         .unwrap()
@@ -837,8 +754,6 @@ fn live_mode_keeps_one_button() {
         live_markup(&Keys::App, Lang::En),
         serde_json::json!({ "remove_keyboard": true })
     );
-    let m = live_markup(&Keys::Copy("dm1-abc".into()), Lang::En);
-    assert_eq!(m["inline_keyboard"][0][0]["copy_text"]["text"], "dm1-abc");
     let m = live_markup(&Keys::Commands(vec!["/approve X".into()]), Lang::En);
     let rows = m["keyboard"].as_array().unwrap();
     assert_eq!(rows.len(), 1);
@@ -865,24 +780,21 @@ fn buttons_follow_the_reply() {
     assert_eq!(rows.len(), 3);
     assert_eq!(rows[0][0], serde_json::json!({ "text": "/approve X" }));
     assert_eq!(rows[2][0]["text"], "Open DeviceMesh");
-    let m = markup(&Keys::Copy("dm1-abc".into()), url, Lang::En).unwrap();
-    assert_eq!(m["inline_keyboard"][0][0]["copy_text"]["text"], "dm1-abc");
 }
 
 #[test]
 fn mini_app_snapshot_is_in_the_fragment_with_plain_aliases() {
     use base64::Engine;
     let (_, mut bot) = setup();
-    let mut n = Next(1);
     // 50 devices with the longest alias: the size the spike checks against the URL limit.
     for i in 0..50 {
-        let code = code_in(&n.say(&mut bot, "/pair"));
+        let code = common::code_of(&bot);
         let alias = if i == 0 {
             "<b>x\nFingerprint: 0".to_owned()
         } else {
             format!("{i:0>32}")
         };
-        bot.accept_pair(&request(&code, &alias).0, NOW)
+        common::accept(&mut bot, &request(&code, &alias).0, NOW)
             .unwrap()
             .unwrap();
     }
@@ -911,8 +823,8 @@ fn the_page_gets_a_newer_release_for_approved_devices_only() {
     let (_, mut bot) = setup();
     let mut n = Next(1);
     approved(&mut bot, &mut n, "OFFICE-PC");
-    let code = code_in(&n.say(&mut bot, "/pair"));
-    bot.accept_pair(&request(&code, "NEW-PC").0, NOW)
+    let code = common::code_of(&bot);
+    common::accept(&mut bot, &request(&code, "NEW-PC").0, NOW)
         .unwrap()
         .unwrap();
     let offer = |bot: &Bot| {
@@ -949,9 +861,9 @@ fn miniapp_url_must_be_https_without_a_fragment() {
 }
 
 fn approved(bot: &mut Bot, n: &mut Next, alias: &str) -> DeviceId {
-    let code = code_in(&n.say(bot, "/pair"));
+    let code = common::code_of(bot);
     let (env, id, _) = request(&code, alias);
-    bot.accept_pair(&env, NOW + 1).unwrap().unwrap();
+    common::accept(bot, &env, NOW + 1).unwrap().unwrap();
     n.say(bot, &format!("/approve {id}"));
     id
 }
@@ -960,9 +872,9 @@ fn approved(bot: &mut Bot, n: &mut Next, alias: &str) -> DeviceId {
 fn device_command_is_journaled_then_dialed_with_the_registry_address() {
     let (paths, mut bot) = setup();
     let mut n = Next(1);
-    let code = code_in(&n.say(&mut bot, "/pair"));
+    let code = common::code_of(&bot);
     let (env, pending, _) = request(&code, "NEW-PC");
-    bot.accept_pair(&env, NOW + 1).unwrap().unwrap();
+    common::accept(&mut bot, &env, NOW + 1).unwrap().unwrap();
     // A pending device gets no command.
     assert!(
         n.say(&mut bot, "/status NEW-PC")
@@ -1424,29 +1336,6 @@ fn a_result_from_hello_is_shown_once_and_acked_on_the_next_dial() {
 }
 
 #[test]
-fn code_message_is_closed_after_use_or_expiry() {
-    let (_, mut bot) = setup();
-    let mut n = Next(1);
-    let code = code_in(&n.say(&mut bot, "/pair"));
-    assert!(matches!(bot.take_keys(), Keys::Copy(_)));
-    bot.code_sent(OWNER, 500);
-    assert!(bot.take_closed_codes(NOW).is_empty());
-    let (env, _, _) = request(&code, "NEW-PC");
-    bot.accept_pair(&env, NOW + 1).unwrap().unwrap();
-    assert_eq!(bot.take_closed_codes(NOW + 1), [(OWNER, 500)]);
-    assert!(bot.take_closed_codes(NOW + 1).is_empty());
-
-    // A code that nobody used closes when it expires.
-    n.say(&mut bot, "/pair");
-    bot.code_sent(OWNER, 501);
-    assert!(bot.take_closed_codes(NOW + PAIRING_TTL_MS).is_empty());
-    assert_eq!(
-        bot.take_closed_codes(NOW + PAIRING_TTL_MS + 1),
-        [(OWNER, 501)]
-    );
-}
-
-#[test]
 fn a_dial_cut_by_a_bot_crash_is_reported_once_after_restart() {
     let (paths, mut bot) = setup();
     let mut n = Next(1);
@@ -1879,24 +1768,6 @@ fn connect_dials_a_read_only_command_and_the_reply_shows_the_path_and_the_round_
 }
 
 #[test]
-fn pairing_code_message_names_the_mailbox_and_the_page_shows_the_last_mail_check() {
-    let (_paths, mut bot) = setup();
-    bot.mailbox = Some("devicemesh.app@example.com".into());
-    let mut n = Next(10);
-    let reply = n.say(&mut bot, "/pair");
-    // The owner types this address in devicemesh-pair; a wrong one is never read by the bot.
-    assert!(reply.contains("devicemesh.app@example.com"), "{reply}");
-    // devicemesh-pair asks for the name, the mailbox, the code and the app password itself.
-    assert!(reply.contains("run sudo devicemesh-pair --code"), "{reply}");
-    assert!(reply.contains("devicemesh-pair.ps1 -Code"), "{reply}");
-    assert!(reply.contains("Pair this device now"), "{reply}");
-
-    assert_eq!(bot.app_snapshot(NOW)["m"], serde_json::Value::Null);
-    bot.mail_checked_at = Some(NOW - 30_000);
-    assert_eq!(bot.app_snapshot(NOW)["m"], NOW - 30_000);
-}
-
-#[test]
 fn mini_app_update_dials_the_device_with_that_version() {
     let (_, mut bot) = setup();
     let mut n = Next(1);
@@ -1922,13 +1793,13 @@ fn a_bot_with_a_relay_gives_it_at_pairing_and_moves_devices_to_it() {
     let (_, mut bot) = setup();
     bot.relay = Some("https://relay.example.com/".parse().unwrap());
     let mut n = Next(1);
-    let code = code_in(&n.say(&mut bot, "/pair"));
+    let code = common::code_of(&bot);
     assert_eq!(
         code.relay_url.map(|u| u.as_str().to_owned()),
         Some("https://relay.example.com/".into())
     );
     let (env, a, key) = request(&code, "OFFICE-PC");
-    bot.accept_pair(&env, NOW + 1).unwrap().unwrap();
+    common::accept(&mut bot, &env, NOW + 1).unwrap().unwrap();
     assert!(
         !bot.relay_keys().contains(&key.verifying_key().to_bytes()),
         "pending"
@@ -1975,16 +1846,6 @@ fn a_bot_with_a_relay_gives_it_at_pairing_and_moves_devices_to_it() {
     n.delete(&mut bot, a);
     assert_eq!(auth(&bot, a), None);
     assert!(!bot.relay_keys().contains(&key.verifying_key().to_bytes()));
-}
-
-/// Without a relay, or with a plain http one, the code stays dm1-.
-#[test]
-fn a_bot_without_an_https_relay_gives_a_dm1_code() {
-    let (_, mut bot) = setup();
-    let mut n = Next(1);
-    assert!(n.say(&mut bot, "/pair").contains("dm1-"));
-    bot.relay = Some("http://127.0.0.1:3340/".parse().unwrap());
-    assert!(n.say(&mut bot, "/pair").contains("dm1-"));
 }
 
 /// The agent's signed answer to `unpair`.
@@ -2037,11 +1898,10 @@ fn delete_of_an_online_device_asks_it_to_forget_its_pairing_then_deletes_it() {
         "{reply}"
     );
     assert!(
-        reply.contains("run on it: sudo devicemesh-pair --code")
-            && reply.contains(r#"devicemesh-pair.ps1" -Code"#)
+        reply.contains("run on it: sudo devicemesh-pair\n")
+            && reply.ends_with(r#"devicemesh-pair.ps1""#)
             && !reply.contains("reset")
-            && !reply.contains("Reset")
-            && !reply.contains("mailbox app password"),
+            && !reply.contains("Reset"),
         "{reply}"
     );
     assert_eq!(auth(&bot, id), None);
@@ -2090,9 +1950,8 @@ fn an_offline_or_older_agent_is_deleted_too_and_the_reply_names_reset() {
         assert!(
             reply.starts_with("Deleted OLD-PC from the bot.")
                 && reply.contains("did not confirm that it forgot this pairing")
-                && reply.contains("sudo devicemesh-pair --code --reset")
-                && reply.contains("-Code -Reset")
-                && reply.contains("mailbox app password"),
+                && reply.contains("sudo devicemesh-pair --reset")
+                && reply.contains(r#".ps1" -Reset"#),
             "{reply}"
         );
         assert_eq!(auth(&bot, id), None);

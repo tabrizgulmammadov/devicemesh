@@ -718,18 +718,10 @@ pub fn setup_markup(page: &str, lang: Lang) -> serde_json::Value {
 /// The buttons for one reply. `app_url`: the Mini App button (ADR 0011), on a reply keyboard.
 /// A message has one `reply_markup`, so the inline Copy button replaces the keyboard
 /// for that message; the keyboard from the earlier message stays on screen.
-pub fn markup(keys: &Keys, app_url: Option<&str>, lang: Lang) -> Option<serde_json::Value> {
+pub fn markup(keys: &Keys, app_url: Option<&str>, _lang: Lang) -> Option<serde_json::Value> {
     let open = app_url
         .map(|url| serde_json::json!([{ "text": "Open DeviceMesh", "web_app": { "url": url } }]));
     let rows: Vec<serde_json::Value> = match keys {
-        Keys::Copy(code) => {
-            return Some(serde_json::json!({
-                "inline_keyboard": [[{
-                    "text": crate::ts!(lang, "Copy code", "Kodu kopyala", "Копировать код"),
-                    "copy_text": { "text": code },
-                }]]
-            }));
-        }
         Keys::Inline(rows) => {
             let rows: Vec<Vec<_>> = rows
                 .iter()

@@ -717,9 +717,9 @@ impl Bot {
                 notice: Some(
                     ts!(
                         l,
-                        "The pairing code is in a new message.",
-                        "Qoşulma kodu yeni mesajdadır.",
-                        "Код подключения — в новом сообщении.",
+                        "The pairing steps are in a new message.",
+                        "Qoşulma addımları yeni mesajdadır.",
+                        "Шаги подключения — в новом сообщении.",
                     )
                     .into(),
                 ),

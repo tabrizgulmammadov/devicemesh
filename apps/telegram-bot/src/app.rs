@@ -333,7 +333,7 @@ impl Bot {
             Some(AppAction::Screen(id, _)) => Some(id),
             _ => None,
         };
-        // The pairing code goes to the chat only, never into the page (T24, audit M2).
+        // The pairing steps go to the chat.
         let pair = matches!(parsed, Some(AppAction::Pair));
         // The bot key to compare with the viewer is read in the chat only (T31).
         let viewers = matches!(parsed, Some(AppAction::Viewers));
@@ -346,9 +346,9 @@ impl Bot {
                 if pair {
                     ts!(
                         l,
-                        "The pairing code is in the chat.",
-                        "Qoşulma kodu çatdadır.",
-                        "Код подключения — в чате.",
+                        "The pairing steps are in the chat.",
+                        "Qoşulma addımları çatdadır.",
+                        "Шаги подключения — в чате.",
                     )
                     .into()
                 } else if viewers {
@@ -507,7 +507,7 @@ impl Bot {
         format!("{base}#s={}", bytes_to_text(snap.to_string().as_bytes()))
     }
 
-    /// What the page shows: devices, last results and the pairing code expiry.
+    /// What the page shows: devices and last results.
     pub fn app_snapshot(&self, now_ms: u64) -> serde_json::Value {
         let devices: Vec<_> = self
             .state
@@ -559,20 +559,15 @@ impl Bot {
                 j
             })
             .collect();
-        // When the open pairing code expires; the code itself stays in the chat until then (ADR 0013).
-        let pairing = self
-            .pairing
-            .iter()
-            .map(|c| c.expires_at)
-            .filter(|&e| e >= now_ms)
-            .max();
         let mut snap = serde_json::json!({
-            "v": 1, "t": now_ms, "d": devices, "p": pairing, "m": self.mail_checked_at,
+            "v": 1, "t": now_ms, "d": devices,
             // The page speaks the chat's language.
             "lg": self.lang().code(),
         });
-        // QR pairing (join) in live mode: the page shows its steps with these commands.
+        // QR pairing (join) in live mode, with a relay: the page shows its steps with these
+        // commands.
         if self.live_page.is_some()
+            && self.relay_text().is_some()
             && let Some(api_url) = &self.join_url
         {
             snap["jp"] = crate::join::snapshot_commands(api_url);

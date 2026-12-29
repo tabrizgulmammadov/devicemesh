@@ -16,12 +16,10 @@ pub mod events;
 pub mod join;
 mod journal;
 pub mod live;
-pub mod mail;
-mod mailoff;
 pub mod menu;
 pub mod outbox;
 mod pairing;
-pub use pairing::unmatched_pair;
+pub use pairing::{PairingGap, cannot_pair_here, pairing_gap_text};
 pub mod registry;
 mod relay;
 pub mod relay_access;
@@ -43,8 +41,7 @@ pub use setup::*;
 pub use state::{STATE_SCHEMA_VERSION, State};
 
 use devicemesh_protocol::{
-    CommandId, DeviceId, Op, OwnerId, PairingCode, PairingId, SigningKey, VerifyingKey,
-    key_from_text,
+    CommandId, DeviceId, Op, OwnerId, SigningKey, VerifyingKey, key_from_text,
 };
 use devicemesh_store::Journal;
 use i18n::Lang;
@@ -59,9 +56,6 @@ pub const START_TOKEN_TTL_MS: u64 = 10 * 60 * 1000;
 
 /// The first agent version that knows `set_relay` (ADR 0032).
 pub const RELAY_AGENT_VERSION: &str = "0.1.8";
-
-/// A pairing code works once and for this long (ADR 0004).
-pub const PAIRING_TTL_MS: u64 = 10 * 60 * 1000;
 
 /// How long a restart or shutdown question waits for the owner's confirm tap.
 pub const CONFIRM_TTL_MS: u64 = 2 * 60 * 1000;
@@ -81,20 +75,18 @@ pub fn help(live: bool, join: bool, l: Lang) -> String {
         ts!(
             l,
             "/pair: how to pair a new device: run devicemesh-pair on it, scan the QR code with \
-             your phone camera, type the code from this chat on the computer; also a code for \
-             older agents",
+             your phone camera, type the code from this chat on the computer",
             "/pair: yeni cihazı necə qoşmaq: cihazda devicemesh-pair işlədin, QR kodu telefon \
-             kamerası ilə skan edin, bu çatdakı kodu kompüterdə yazın; köhnə agentlər üçün kod da",
+             kamerası ilə skan edin, bu çatdakı kodu kompüterdə yazın",
             "/pair: как подключить новое устройство: запустите на нём devicemesh-pair, \
-             отсканируйте QR-код камерой телефона, введите код из этого чата на компьютере; \
-             также код для старых агентов",
+             отсканируйте QR-код камерой телефона, введите код из этого чата на компьютере",
         )
     } else {
         ts!(
             l,
-            "/pair: create a code that pairs one new device",
-            "/pair: bir yeni cihazı qoşmaq üçün kod yaradır",
-            "/pair: создать код для подключения одного нового устройства",
+            "/pair: what this bot needs before devices can pair",
+            "/pair: cihazların qoşulması üçün bu bota nə lazımdır",
+            "/pair: что нужно этому боту, чтобы подключать устройства",
         )
     };
     t!(
@@ -116,7 +108,6 @@ pub fn help(live: bool, join: bool, l: Lang) -> String {
          /viewer: list your remote desktop viewers; /viewer add CODE, /viewer revoke FINGERPRINT\n\
          /desktop NAME: view the screen in DeviceMesh Viewer; /desktop NAME control asks first, \
          /desktop NAME stop ends a session\n\
-         /mailoff: stop reading mail and delete its app password (asks to confirm)\n\
          /lang: change the language\n\
          /help: show this text",
         "DeviceMesh botu. Hər şey tətbiqdədir: {open}. Səhifə açılmasa, /menu göndərin: hər \
@@ -136,7 +127,6 @@ pub fn help(live: bool, join: bool, l: Lang) -> String {
          /viewer: uzaq masaüstü viewer-ləriniz; /viewer add KOD, /viewer revoke BARMAQ-İZİ\n\
          /desktop AD: ekrana DeviceMesh Viewer-də baxmaq; /desktop AD control əvvəl soruşur, \
          /desktop AD stop sessiyanı bitirir\n\
-         /mailoff: poçtu oxumağı dayandırır və app parolunu silir (təsdiq soruşur)\n\
          /lang: dili dəyişir\n\
          /help: bu mətni göstərir",
         "Бот DeviceMesh. Всё есть в приложении: {open}. Если страница не открывается, отправьте \
@@ -156,7 +146,6 @@ pub fn help(live: bool, join: bool, l: Lang) -> String {
          /viewer: ваши программы просмотра; /viewer add КОД, /viewer revoke ОТПЕЧАТОК\n\
          /desktop ИМЯ: смотреть экран в DeviceMesh Viewer; /desktop ИМЯ control сначала \
          спрашивает, /desktop ИМЯ stop завершает сеанс\n\
-         /mailoff: перестать читать почту и удалить пароль приложения (с подтверждением)\n\
          /lang: сменить язык\n\
          /help: показать этот текст",
     )
@@ -244,24 +233,22 @@ pub fn profile_description(l: Lang) -> &'static str {
          Manage your own Windows, macOS and Linux computers from this chat: status, uptime, network \
          checks, public IP, restart, shutdown, updates and the screen. Each computer runs the DeviceMesh \
          agent. Commands are signed and go straight to the computer.\n\n\
-         Tap Start to set up your own DeviceMesh with your Gmail. Your devices and mail stay yours.",
+         Tap Start to set up your own DeviceMesh. Your devices stay yours.",
         "DeviceMesh. Qoş. İdarə et. Hər yerdən.\n\n\
          Windows, macOS və Linux kompüterlərinizi bu çatdan idarə edin: vəziyyət, işləmə müddəti, \
          şəbəkə yoxlanışı, açıq IP, yenidən başlatma, söndürmə, yeniləmə və ekran. Hər kompüterdə \
          DeviceMesh agenti işləyir. Əmrlər imzalanır və birbaşa kompüterə gedir.\n\n\
-         Öz Gmail-inizlə öz DeviceMesh-inizi quraşdırmaq üçün Start-a basın. Cihazlarınız və \
-         poçtunuz sizdə qalır.",
+         Öz DeviceMesh-inizi quraşdırmaq üçün Start-a basın. Cihazlarınız sizdə qalır.",
         "DeviceMesh. Подключай. Управляй. Откуда угодно.\n\n\
          Управляйте своими компьютерами на Windows, macOS и Linux из этого чата: состояние, время \
          работы, проверка сети, публичный IP, перезагрузка, выключение, обновления и экран. На каждом \
          компьютере работает агент DeviceMesh. Команды подписаны и идут прямо на компьютер.\n\n\
-         Нажмите Start, чтобы настроить свой DeviceMesh со своим Gmail. Ваши устройства и почта \
-         остаются вашими.",
+         Нажмите Start, чтобы настроить свой DeviceMesh. Ваши устройства остаются вашими.",
     )
 }
 
 /// Command menu, shown only in the owner's chat. Every entry is a command that `handle` knows.
-pub const COMMAND_NAMES: [&str; 20] = [
+pub const COMMAND_NAMES: [&str; 19] = [
     "menu",
     "devices",
     "status",
@@ -279,14 +266,13 @@ pub const COMMAND_NAMES: [&str; 20] = [
     "delete",
     "desktop",
     "viewer",
-    "mailoff",
     "lang",
     "help",
 ];
 
 /// The command menu in one language: [`COMMAND_NAMES`] with their descriptions.
 pub fn commands(l: Lang) -> Vec<(&'static str, &'static str)> {
-    let desc: [&str; 20] = match l {
+    let desc: [&str; 19] = match l {
         Lang::En => [
             "Buttons for every device and action",
             "List your devices",
@@ -305,7 +291,6 @@ pub fn commands(l: Lang) -> Vec<(&'static str, &'static str)> {
             "Delete a device from the bot: /delete NAME",
             "Remote desktop: /desktop NAME [view|control|stop]",
             "Your viewers: /viewer, /viewer add CODE",
-            "Stop reading mail, delete its password (asks to confirm)",
             "Change the language",
             "Show help",
         ],
@@ -327,7 +312,6 @@ pub fn commands(l: Lang) -> Vec<(&'static str, &'static str)> {
             "Cihazı botdan sil: /delete AD",
             "Uzaq masaüstü: /desktop AD [view|control|stop]",
             "Viewer-ləriniz: /viewer, /viewer add KOD",
-            "Poçtu oxumağı dayandır, parolunu sil (təsdiq soruşur)",
             "Dili dəyiş",
             "Kömək",
         ],
@@ -349,7 +333,6 @@ pub fn commands(l: Lang) -> Vec<(&'static str, &'static str)> {
             "Удалить устройство из бота: /delete ИМЯ",
             "Удалённый рабочий стол: /desktop ИМЯ [view|control|stop]",
             "Программы просмотра: /viewer, /viewer add КОД",
-            "Перестать читать почту, удалить пароль (с подтверждением)",
             "Сменить язык",
             "Справка",
         ],
@@ -420,8 +403,6 @@ pub enum Keys {
     /// Reply keyboard buttons that send these exact commands, above the Mini App button.
     /// The confirm step of a typed restart or shutdown (the text fallback, ADR 0018).
     Commands(Vec<String>),
-    /// An inline button that copies the pairing code in Telegram, so the page never sees it.
-    Copy(String),
     /// Menu buttons (ADR 0025): rows of `(label, callback data)`.
     Inline(Vec<Vec<(String, String)>>),
 }
@@ -458,16 +439,10 @@ pub struct Bot {
     pub state: State,
     /// True if both state files were damaged and the state came from the journal only.
     pub rebuilt: bool,
-    /// Open pairing codes. In memory only, so the secret never reaches the disk;
-    /// a restart closes them and the owner sends /pair again.
-    pairing: Vec<PairingCode>,
-    /// The chat message that shows each code: `(pairing ID, chat, message ID)`.
-    /// Deleted when the code closes. A bot restart forgets them; the code is useless then.
-    code_messages: Vec<(PairingId, i64, i64)>,
     dials: Vec<Dial>,
     keys: Keys,
     last: HashMap<DeviceId, LastResult>,
-    /// Restart and shutdown without a final result: a later result from `Hello` or an email closes them.
+    /// Restart and shutdown without a final result: a later result from `Hello` or an event closes them.
     open_power: HashMap<CommandId, (DeviceId, Op)>,
     /// Key rotations the bot sent and has not applied: only these may change a device key (ADR 0019).
     rotations: HashMap<CommandId, DeviceId>,
@@ -529,20 +504,9 @@ pub struct Bot {
     pub relay: Option<iroh::RelayUrl>,
     /// Devices that got `set_relay` since the bot started, so each gets it once (ADR 0032).
     relay_pushed: HashSet<DeviceId>,
-    /// The mailbox that the bot reads, from the config. The pairing code message names it,
-    /// because a device that sends to another mailbox is never seen.
-    pub mailbox: Option<String>,
-    /// The bot holds no mailbox password: it reads no mail (crate::mailoff). The caller sets it.
-    pub mail_off: bool,
-    /// `/mailoff` asked for its confirm, valid until this time.
-    mail_off_asked: Option<u64>,
-    /// `/mailoff confirm`: the caller deletes the password and stops reading ([`Bot::take_mail_off`]).
-    mail_off_now: bool,
     /// Another Telegram account's setup on this host, not the host owner's own bot. It
     /// cannot update the bot; the host does.
     pub guest: bool,
-    /// When the bot last read the mailbox without an error. In memory; the page shows it.
-    pub mail_checked_at: Option<u64>,
     /// A Mini App page is set (`miniapp_url`): the chat shows only its button (ADR 0030).
     pub app: bool,
     /// Live mode (ADR 0021): the address of the page that the bot serves itself, with its key
@@ -606,8 +570,6 @@ impl Bot {
             ignored: 0,
             state,
             rebuilt,
-            pairing: Vec::new(),
-            code_messages: Vec::new(),
             dials: Vec::new(),
             keys: Keys::App,
             last: HashMap::new(),
@@ -640,11 +602,6 @@ impl Bot {
             redraws: Vec::new(),
             relay: None,
             relay_pushed: HashSet::new(),
-            mailbox: None,
-            mail_off: false,
-            mail_off_asked: None,
-            mail_off_now: false,
-            mail_checked_at: None,
             app: false,
             live_page: None,
             join_url: None,
