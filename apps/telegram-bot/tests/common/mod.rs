@@ -51,3 +51,29 @@ pub fn data_of(keys: &Keys, label: &str) -> String {
         .unwrap_or_else(|| panic!("no {label} in {keys:?}"))
         .1
 }
+
+/// What `/pair` gave before 1.5.0, for tests that build a pairing request: the bot's owner ID,
+/// the key a new device pins now and the bot's relay. No code is open in the bot.
+pub fn code_of(bot: &devicemesh_bot::Bot) -> devicemesh_protocol::PairingCode {
+    devicemesh_protocol::PairingCode {
+        pairing_id: devicemesh_protocol::PairingId::new(),
+        secret: [7; 32],
+        owner_id: bot.owner_id,
+        controller_key: bot.pairing_key_for_tests(),
+        expires_at: u64::MAX,
+        relay_url: bot.relay_text(),
+    }
+}
+
+/// Add the device of a signed pairing request as pending, as QR pairing does
+/// (`Bot::pair_for_tests`). `Ok(Ok(""))`: added; no chat text since 1.5.0.
+pub fn accept(
+    bot: &mut devicemesh_bot::Bot,
+    env: &devicemesh_protocol::Envelope,
+    now_ms: u64,
+) -> Result<Result<String, String>, devicemesh_bot::BotError> {
+    let signer = env.claimed_signer().unwrap();
+    let req: devicemesh_protocol::PairRequest =
+        env.open(devicemesh_protocol::Kind::Pair, &signer).unwrap();
+    Ok(bot.pair_for_tests(&req, now_ms)?.map(|_| String::new()))
+}

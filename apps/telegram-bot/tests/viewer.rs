@@ -83,9 +83,7 @@ impl T {
             &paths,
             InitInput {
                 bot_username: "devicemesh_test_bot",
-                mail_address: "owner@example.com",
                 bot_token: "123:token".into(),
-                mail_password: "app-password".into(),
                 now_ms: clock(),
             },
         )
@@ -155,9 +153,7 @@ impl T {
 
     /// A device that pairs with the key `key` and reports `port` on localhost, then is approved.
     fn approved(&mut self, alias: &str, key: &SigningKey, id: DeviceId, port: u16) -> DeviceId {
-        let reply = self.say("/pair");
-        let word = reply.split_whitespace().find(|w| w.starts_with("dm1-"));
-        let code = PairingCode::decode(word.unwrap()).unwrap();
+        let code = common::code_of(&self.bot);
         self.pair_with(&code, alias, key, id, port);
         id
     }
@@ -189,7 +185,9 @@ impl T {
             mac: pair_mac(code, id, &key.verifying_key()),
         };
         let env = Envelope::seal(Kind::Pair, &req, key).unwrap();
-        self.bot.accept_pair(&env, now + 1).unwrap().unwrap();
+        common::accept(&mut self.bot, &env, now + 1)
+            .unwrap()
+            .unwrap();
         self.say(&format!("/approve {id}"));
     }
 
@@ -666,18 +664,13 @@ async fn real_agent_seen(
     video: bool,
 ) -> (DeviceId, tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>) {
     let (seen_tx, seen) = tokio::sync::mpsc::unbounded_channel();
-    let reply = t.say("/pair");
-    let word = reply.split_whitespace().find(|w| w.starts_with("dm1-"));
-    let code = PairingCode::decode(word.unwrap()).unwrap();
+    let code = common::code_of(&t.bot);
     let paths = agent::Paths::new(temp_dir("viewer-agent"));
     agent::pair(
         &paths,
         agent::PairInput {
             code: &code.encode(),
             alias: "TEST-PC",
-            mail_address: "owner@example.com",
-            smtp_server: "smtp.example.com:465",
-            mail_password: "unused".into(),
             now_ms: agent::now_ms(),
         },
     )

@@ -3,9 +3,7 @@ use devicemesh_bot::dial;
 use devicemesh_bot::i18n::Lang;
 use devicemesh_bot::join::{self, Claimed, JoinCall, JoinStore, Joins};
 use devicemesh_bot::live;
-use devicemesh_bot::mail::{self, MailOutcome};
 use devicemesh_bot::outbox::{self, Outbox};
-use devicemesh_bot::registry::Outcome;
 use devicemesh_bot::relay_access;
 use devicemesh_bot::screen::WebScreen;
 use devicemesh_bot::selfupdate;
@@ -14,7 +12,7 @@ use devicemesh_bot::telegram::{self, Telegram};
 use devicemesh_bot::{
     Bot, BotError, Config, InitInput, Keys, Live, Paths, Secret, TenantInput, WebEvent,
     default_dir, finish_controller_key, finish_controller_key_in_run, init, load, rebind_owner,
-    rotate_controller_key, set_mail_password, tenant_init, tenant_remove,
+    rotate_controller_key, tenant_init, tenant_remove,
 };
 use devicemesh_protocol::{SigningKey, VerifyingKey};
 use std::process::ExitCode;
@@ -23,9 +21,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const USAGE: &str = "\
 usage:
-  devicemesh-bot [--config DIR] init --bot USERNAME --mail ADDRESS
+  devicemesh-bot [--config DIR] init --bot USERNAME
   devicemesh-bot [--config DIR] rebind-owner
-  devicemesh-bot [--config DIR] set-mail-password
   devicemesh-bot [--config DIR] rotate-controller-key [--finish]
   devicemesh-bot [--config DIR] run
   devicemesh-bot [--config DIR] service   (Windows: started by the service manager only)
@@ -34,8 +31,9 @@ usage:
   devicemesh-bot [--config DIR] restore --from FILE
   devicemesh-bot [--config DIR] update-helper WORK   (started by the OS as root or SYSTEM only)
 
-init reads the bot token from DEVICEMESH_BOT_TOKEN and the mail app password
-from DEVICEMESH_MAIL_PASSWORD. set-mail-password reads DEVICEMESH_MAIL_PASSWORD.
+init reads the bot token from DEVICEMESH_BOT_TOKEN. Devices pair and report
+only through the relay and the live page: set relay_url, api_url and api_listen
+in config.toml.
 profile sets the bot name, descriptions, command menu and photo. Run it after
 the owner is bound and after an upgrade. rotate-controller-key starts a
 controller key change, or shows the devices that still have the old key;
@@ -44,8 +42,8 @@ the installation, controller key included; restore puts it into an empty
 folder on this or another computer. Both read the passphrase from
 DEVICEMESH_BACKUP_PASSPHRASE (ADR 0022).";
 
-/// How often the bot reads the mailbox. With IMAP IDLE a new message starts a read at once too.
-const MAIL_POLL: Duration = Duration::from_secs(120);
+/// How often the bot looks for device updates and waiting dials.
+const CHECK_EVERY: Duration = Duration::from_secs(120);
 
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -92,24 +90,9 @@ async fn set_menu(tg: &Telegram, config: &Config, bot: &Bot, owner: i64) {
     }
 }
 
-/// Queue a reply. A pairing code is sent at once and not kept for later: it expires,
-/// and the owner can ask again.
-async fn queue_reply(
-    tg: &Telegram,
-    config: &Config,
-    bot: &mut Bot,
-    outbox: &mut Outbox,
-    (chat, text): (i64, String),
-    keys: Keys,
-) {
-    if matches!(keys, Keys::Copy(_)) {
-        match outbox::deliver(tg, chat, &text, buttons(config, bot, &keys)).await {
-            Ok(id) => bot.code_sent(chat, id),
-            Err(e) => devicemesh_store::log_line!("{e}; pairing code not sent"),
-        }
-    } else {
-        outbox.push(chat, text, keys);
-    }
+/// Queue a reply.
+fn queue_reply(outbox: &mut Outbox, (chat, text): (i64, String), keys: Keys) {
+    outbox.push(chat, text, keys);
 }
 
 type Done = tokio::sync::mpsc::UnboundedSender<(
@@ -134,21 +117,13 @@ fn start_dials(t: &mut Tenant, i: usize, done: &Done) {
 }
 
 /// One setup that this process serves: the owner's own, first, or another Telegram
-/// account's, each with its own files, mailbox, devices and controller key.
+/// account's, each with its own files, devices and controller key.
 struct Tenant {
     paths: Paths,
     config: Config,
-    secret: Secret,
     bot: Bot,
     controllers: Controllers,
     outbox: Outbox,
-    labels: mail::PendingLabels,
-    /// A mailbox read is under way.
-    reading: bool,
-    /// Labels are being added.
-    labeling: bool,
-    /// The IMAP IDLE watch of its mailbox.
-    watch: tokio::task::JoinHandle<()>,
     /// Its Mini App screen, in live mode (ADR 0031).
     screen: Option<Arc<WebScreen>>,
     /// Deleted with `/leave`: no longer served.
@@ -161,7 +136,6 @@ struct Tenant {
 struct Host<'a> {
     config: &'a Config,
     live_page: Option<&'a str>,
-    mail: &'a MailTx,
     /// Requests from devices (`ASK_ALPN`): who may ask, and the main loop's queue.
     asks: (&'a devicemesh_bot::ask::Allowed, &'a AskTx),
 }
@@ -177,14 +151,13 @@ type AskWaiting = std::collections::HashMap<
     ),
 >;
 
-/// Open one setup and start its mailbox watch. `guest`: another account's setup.
+/// Open one setup. `guest`: another account's setup.
 async fn open_tenant(
     paths: Paths,
-    i: usize,
     guest: bool,
     host: &Host<'_>,
 ) -> Result<Tenant, Box<dyn std::error::Error>> {
-    let (secret, config) = load(&paths)?;
+    let (mut secret, config) = load(&paths)?;
     let mut bot = Bot::open(&paths)?;
     if bot.owner_id != config.owner_id {
         return Err(format!(
@@ -196,7 +169,16 @@ async fn open_tenant(
     bot.guest = guest;
     // Other setups use the host's relay and page.
     bot.relay = host.config.relay_url.clone();
-    bot.mailbox = Some(config.mail_address.clone());
+    // No mail since 1.5.0. Without a relay an old password stays, so a rollback to 1.4.0 still
+    // has mail.
+    if bot.relay_text().is_some() && !secret.mail_password.is_empty() {
+        devicemesh_bot::clear_mail_password(&paths)?;
+        zeroize::Zeroize::zeroize(&mut secret.mail_password);
+        devicemesh_store::log_line!(
+            "Removed the old mailbox app password from {}.",
+            paths.secret().display()
+        );
+    }
     bot.app = host.config.miniapp_url.is_some();
     bot.live_page = host.live_page.map(str::to_owned);
     // QR pairing goes through the live API (`api_url`).
@@ -226,31 +208,12 @@ async fn open_tenant(
         }
         None => None,
     };
-    // `/mailoff` left no password: no mailbox watch and no reads (start_read).
-    bot.mail_off = secret.mail_password.is_empty();
-    let watch = if bot.mail_off {
-        devicemesh_store::log_line!("Mail is off: the bot does not read the mailbox.");
-        tokio::spawn(async {})
-    } else {
-        tokio::spawn(watch_mail(
-            config.imap_server.clone(),
-            config.mail_address.clone(),
-            secret.mail_password.clone(),
-            host.mail.clone(),
-            i,
-        ))
-    };
     Ok(Tenant {
         paths,
         config,
-        secret,
         bot,
         controllers,
         outbox: Outbox::default(),
-        labels: mail::PendingLabels::default(),
-        reading: false,
-        labeling: false,
-        watch,
         screen,
         gone: false,
         ask_waiting: AskWaiting::new(),
@@ -258,7 +221,7 @@ async fn open_tenant(
 }
 
 /// A device's request: answer it now, or keep its answer for the grant dial (`agent_ask`).
-/// A state write error of an event stops the bot, as for mail.
+/// A state write error of an event stops the bot.
 fn device_ask(
     tenants: &mut [Tenant],
     call: devicemesh_bot::ask::AskCall,
@@ -355,61 +318,6 @@ fn answer_asks(t: &mut Tenant) {
         .retain(|_, (_, at)| at.elapsed() < std::time::Duration::from_secs(70));
 }
 
-/// Mailbox work that ran beside the main loop.
-enum MailIn {
-    /// IMAP IDLE saw new mail in this setup's mailbox.
-    New(usize),
-    Read(usize, Result<mail::Batch, mail::MailError>),
-    /// Labels added, or the ones to try again.
-    Labeled(usize, u32, Option<mail::Labels>),
-}
-
-type MailTx = tokio::sync::mpsc::UnboundedSender<MailIn>;
-
-/// Read one setup's mailbox beside the main loop, unless a read is under way.
-fn start_read(t: &mut Tenant, i: usize, tx: &MailTx) {
-    if t.reading || t.gone || t.secret.mail_password.is_empty() {
-        return;
-    }
-    t.reading = true;
-    let (server, user, password) = (
-        t.config.imap_server.clone(),
-        t.config.mail_address.clone(),
-        zeroize::Zeroizing::new(t.secret.mail_password.clone()),
-    );
-    let (pos, tx) = (t.bot.state.mail, tx.clone());
-    tokio::spawn(async move {
-        let r = mail::fetch_new(&server, &user, &password, pos).await;
-        let _ = tx.send(MailIn::Read(i, r));
-    });
-}
-
-/// Add the labels that wait, beside the main loop. A failure brings them back for the next read.
-fn start_labels(t: &mut Tenant, i: usize, tx: &MailTx) {
-    if t.labeling || t.labels.labels.is_empty() || t.secret.mail_password.is_empty() {
-        return;
-    }
-    t.labeling = true;
-    let labels = std::mem::take(&mut t.labels.labels);
-    let uid_validity = t.labels.uid_validity;
-    let (server, user, password) = (
-        t.config.imap_server.clone(),
-        t.config.mail_address.clone(),
-        zeroize::Zeroizing::new(t.secret.mail_password.clone()),
-    );
-    let tx = tx.clone();
-    tokio::spawn(async move {
-        let back = match mail::add_labels(&server, &user, &password, uid_validity, &labels).await {
-            Ok(()) => None,
-            Err(e) => {
-                devicemesh_store::log_line!("Labels not added: {e}; retry at the next read");
-                Some(labels)
-            }
-        };
-        let _ = tx.send(MailIn::Labeled(i, uid_validity, back));
-    });
-}
-
 /// Answer one live page request (ADR 0021) and queue its chat reply.
 async fn answer_live(
     tg: &Telegram,
@@ -443,7 +351,7 @@ async fn answer_live(
         } => {
             let keys = bot.take_keys();
             if let Some(reply) = chat {
-                queue_reply(tg, config, bot, &mut t.outbox, reply, keys).await;
+                queue_reply(&mut t.outbox, reply, keys);
             }
             // The grant went out: the page streams the screen with this token (ADR 0031).
             let token = match (screen, t.screen.as_ref()) {
@@ -523,15 +431,6 @@ async fn send_all(
     Ok(())
 }
 
-/// Delete the messages that show a pairing code that no longer works (TELEGRAM_INTEGRATION.md).
-async fn delete_closed_codes(tg: &Telegram, bot: &mut Bot) {
-    for (chat, message_id) in bot.take_closed_codes(now_ms()) {
-        if let Err(e) = tg.delete_message(chat, message_id).await {
-            devicemesh_store::log_line!("Pairing code message not deleted: {e}");
-        }
-    }
-}
-
 fn take_flag(args: &mut Vec<String>, flag: &str) -> Option<String> {
     let i = args.iter().position(|a| a == flag)?;
     if i + 1 >= args.len() {
@@ -551,134 +450,6 @@ fn env(name: &str) -> Result<String, String> {
             "{name} is not set or is empty; set it and run the command again"
         )),
     }
-}
-
-/// Hold an IMAP IDLE session and wake the main loop on new mail. A server without IDLE ends it;
-/// the timed reads go on. A lost session comes back after a wait that doubles up to 5 minutes.
-async fn watch_mail(server: String, user: String, password: String, tx: MailTx, i: usize) {
-    let password = zeroize::Zeroizing::new(password);
-    let mut backoff = 1u64;
-    loop {
-        let started = tokio::time::Instant::now();
-        let r = async {
-            let session = mail::connect(&server, &user, &password).await?;
-            mail::watch(session, mail::IDLE_RENEW, || {
-                let _ = tx.send(MailIn::New(i));
-            })
-            .await
-        }
-        .await;
-        match r {
-            Ok(()) => {
-                devicemesh_store::log_line!(
-                    "The mailbox has no IMAP IDLE; reading it every {} s.",
-                    MAIL_POLL.as_secs()
-                );
-                return;
-            }
-            Err(e) => {
-                if started.elapsed() > Duration::from_secs(60) {
-                    backoff = 1;
-                }
-                devicemesh_store::log_line!("IMAP IDLE: {e}; again in {backoff} s");
-                back_off(&mut backoff, 300).await;
-            }
-        }
-    }
-}
-
-/// Apply one mailbox read. A network error waits for the next read; a state write error stops the bot.
-fn apply_mail(
-    t: &mut Tenant,
-    i: usize,
-    tx: &MailTx,
-    read: Result<mail::Batch, mail::MailError>,
-) -> Result<(), BotError> {
-    t.reading = false;
-    let batch = match read {
-        Ok(b) => b,
-        Err(e) => {
-            devicemesh_store::log_line!("{e}; retry in {} s", MAIL_POLL.as_secs());
-            return Ok(());
-        }
-    };
-    let bot = &mut t.bot;
-    bot.mail_checked_at = Some(now_ms());
-    let Some(pos) = batch.position() else {
-        t.labels.add(batch.uid_validity, mail::Labels::new());
-        start_labels(t, i, tx);
-        return Ok(());
-    };
-    let mut applied = 0;
-    let mut notes = Vec::new();
-    let mut unmatched = false;
-    let mut new_labels = mail::Labels::new();
-    let keys = t.secret.controller_keys()?;
-    let keys: Vec<_> = keys.iter().collect();
-    for (uid, raw) in &batch.messages {
-        match mail::apply(&mut bot.state.registry, raw, &keys) {
-            MailOutcome::Event(Outcome::Applied {
-                device, results, ..
-            }) => {
-                applied += 1;
-                new_labels.entry(device).or_default().push(*uid);
-                for note in bot.late_results(device, &results, now_ms())? {
-                    notes.push((note, Keys::App));
-                }
-            }
-            MailOutcome::Event(Outcome::KeyRotated {
-                device,
-                rotation,
-                seq,
-            }) => {
-                applied += 1;
-                new_labels.entry(device).or_default().push(*uid);
-                if let Some(note) = bot.key_rotated(device, &rotation, seq, now_ms())? {
-                    notes.push((note, Keys::App));
-                }
-            }
-            MailOutcome::Event(Outcome::Security { device, reason }) => {
-                notes.push((
-                    devicemesh_bot::events::security_note(bot.lang(), device, &reason),
-                    Keys::App,
-                ));
-            }
-            MailOutcome::Event(Outcome::Quarantined(r)) | MailOutcome::Rejected(r) => {
-                devicemesh_store::log_line!("Mail UID {uid}: quarantined: {r}");
-            }
-            MailOutcome::Pair(env) => match bot.accept_pair(&env, now_ms())? {
-                Ok(ask) => notes.push((ask, bot.take_keys())),
-                Err(r) => {
-                    devicemesh_store::log_line!("Mail UID {uid}: pairing request rejected: {r}");
-                    // Once per read, so a device that sends again does not fill the chat.
-                    if !unmatched {
-                        unmatched = true;
-                        notes.push((
-                            devicemesh_bot::unmatched_pair(bot.lang()).to_owned(),
-                            Keys::App,
-                        ));
-                    }
-                }
-            },
-            MailOutcome::Event(Outcome::Duplicate | Outcome::Held) => {}
-        }
-    }
-    bot.state.mail = Some(pos);
-    bot.state.save(&t.paths)?;
-    devicemesh_store::log_line!(
-        "Mail: {} read, {applied} applied, position {}.",
-        batch.messages.len(),
-        pos.last_uid
-    );
-    for (note, keys) in notes {
-        devicemesh_store::log_line!("{note}");
-        if let Some(chat) = bot.owner_user {
-            t.outbox.push(chat, note, keys);
-        }
-    }
-    t.labels.add(batch.uid_validity, new_labels);
-    start_labels(t, i, tx);
-    Ok(())
 }
 
 /// One endpoint per controller key: two while a controller key change is open (ADR 0019).
@@ -1162,7 +933,7 @@ async fn handle_update(
     }
     let keys = t.bot.take_keys();
     if let Some(reply) = reply {
-        queue_reply(tg, config, &mut t.bot, &mut t.outbox, reply, keys).await;
+        queue_reply(&mut t.outbox, reply, keys);
     }
     lang_menu(tg, config, &mut t.bot).await;
     Ok(())
@@ -1235,8 +1006,6 @@ fn guests(tenants: &[Tenant]) -> usize {
 #[derive(Default)]
 struct Strangers {
     told: std::collections::HashMap<i64, u64>,
-    /// Setups whose mailbox check is under way.
-    checking: std::collections::HashSet<i64>,
     /// A join link that each account opened before it had a setup: the token. The code card
     /// goes out once its setup is made.
     joins: std::collections::HashMap<i64, String>,
@@ -1355,17 +1124,8 @@ async fn join_start(
     }
 }
 
-/// The mailbox of setup `t`, for a joining device's settings.
-fn mailbox(t: &Tenant) -> join::Mailbox<'_> {
-    join::Mailbox {
-        address: &t.config.mail_address,
-        imap_server: &t.config.imap_server,
-        password: &t.secret.mail_password,
-    }
-}
-
-/// The code card of a join claimed by setup `t`, in its chat. A setup that cannot give the
-/// device its settings ([`Bot::join_mail`]) refuses the join, and the chat says why.
+/// The code card of a join claimed by setup `t`, in its chat. A join that this bot cannot take
+/// ([`Bot::join_allowed`]: no relay, or an agent before 1.4.0) is refused, and the chat says why.
 async fn show_card(
     tg: &Telegram,
     t: &Tenant,
@@ -1378,12 +1138,9 @@ async fn show_card(
     };
     let l = t.bot.lang();
     let version = join::lock(joins).view(token).map(|v| v.hello.agent_version);
-    if let Err(why) = t
-        .bot
-        .join_mail(version.as_deref().unwrap_or(""), &mailbox(t))
-    {
+    if let Err(why) = t.bot.join_allowed(version.as_deref().unwrap_or("")) {
         join::lock(joins).refuse(token, why, now_ms());
-        return tell(tg, chat, join::not_joinable(why, l)).await;
+        return tell(tg, chat, join::not_joinable(why, t.bot.guest, l)).await;
     }
     devicemesh_store::log_line!(
         "Join link opened by Telegram user ID {chat}; the code card goes out."
@@ -1423,21 +1180,16 @@ fn join_state(
     else {
         return Ok(refused(join::SETUP_REMOVED));
     };
-    let mailbox = join::Mailbox {
-        address: &t.config.mail_address,
-        imap_server: &t.config.imap_server,
-        password: &t.secret.mail_password,
-    };
     if user.is_none() {
-        return Ok(match t.bot.rejoin_config(&view.hello, &mailbox) {
+        return Ok(match t.bot.rejoin_config(&view.hello) {
             Ok(config) => JoinState::Done {
                 config,
-                owner_name: t.config.mail_address.clone(),
+                owner_name: format!("@{}", t.config.bot_username),
             },
             Err(why) => refused(&why),
         });
     }
-    match t.bot.join_device(&view.hello, &mailbox, now)? {
+    match t.bot.join_device(&view.hello, now)? {
         Ok(joined) => {
             devicemesh_store::log_line!(
                 "Device {} paired with a QR code in the setup of Telegram user ID {}.",
@@ -1487,7 +1239,6 @@ async fn leave(
         return Ok(true);
     }
     t.gone = true;
-    t.watch.abort();
     // A device whose link this account opened can no longer pair here.
     join::lock(joins).refuse_tenant(i, now_ms());
     users.remove(user);
@@ -1510,14 +1261,12 @@ async fn leave(
     Ok(true)
 }
 
-/// A setup form whose mailbox check ended.
-struct Checked {
+/// A Set up tap from the page, for the main loop: the setup binds its endpoints there.
+struct SetupCall {
     user: i64,
-    form: signup::Form,
     /// The page's language: the new setup's chat starts in it.
     lang: Lang,
     answer: tokio::sync::oneshot::Sender<(u16, String)>,
-    result: Result<(), mail::MailError>,
 }
 
 fn page_answer(
@@ -1537,13 +1286,7 @@ fn page_error(answer: tokio::sync::oneshot::Sender<(u16, String)>, status: u16, 
 }
 
 /// Why this account cannot set up now, if it cannot.
-fn setup_refused(
-    config: &Config,
-    tenants: &[Tenant],
-    user: i64,
-    mail: &str,
-    l: Lang,
-) -> Option<&'static str> {
+fn setup_refused(config: &Config, tenants: &[Tenant], user: i64, l: Lang) -> Option<&'static str> {
     if tenants
         .iter()
         .any(|t| !t.gone && t.bot.owner_user == Some(user))
@@ -1557,17 +1300,6 @@ fn setup_refused(
     }
     if guests(tenants) >= config.max_users as usize {
         return Some(signup::full(l));
-    }
-    if tenants
-        .iter()
-        .any(|t| !t.gone && t.config.mail_address.eq_ignore_ascii_case(mail))
-    {
-        return Some(devicemesh_bot::ts!(
-            l,
-            "this mailbox already has a setup on this bot",
-            "bu poçt qutusunun bu botda artıq quraşdırması var",
-            "у этого почтового ящика уже есть настройка в этом боте",
-        ));
     }
     None
 }
@@ -1606,11 +1338,10 @@ fn join_page(
         store.refuse(token, join::not_set_up(Lang::En), now);
     }
     let version = store.view(token).map(|v| v.hello.agent_version);
-    let mailbox = tenant.map(|i| {
-        let t = &tenants[i];
-        let why = t
+    let tenant_why = tenant.map(|i| {
+        let why = tenants[i]
             .bot
-            .join_mail(version.as_deref().unwrap_or(""), &mailbox(t))
+            .join_allowed(version.as_deref().unwrap_or(""))
             .err();
         (i, why)
     });
@@ -1619,7 +1350,7 @@ fn join_page(
     } else {
         launch.name
     };
-    let step = match join::page_step(&mut store, token, call.user, mailbox, &name, now) {
+    let step = match join::page_step(&mut store, token, call.user, tenant_why, &name, now) {
         Ok(step) => step,
         Err(e) => {
             devicemesh_store::log_line!("A QR pairing page was not answered: {e}");
@@ -1648,49 +1379,33 @@ fn join_page(
     page_answer(call.answer, 200, body);
 }
 
-/// A page request from an account without a setup: it may look, and send the setup form,
-/// whose mailbox the bot checks beside the main loop.
+/// A page request from an account without a setup: it may look, and tap Set up, which the
+/// main loop answers ([`finish_setup`]).
 fn stranger_call(
     config: &Config,
     tenants: &[Tenant],
     (s, joins): (&mut Strangers, &Joins),
-    checked: &tokio::sync::mpsc::UnboundedSender<Checked>,
+    setups: &tokio::sync::mpsc::UnboundedSender<SetupCall>,
     call: live::Call,
 ) {
     let room = guests(tenants) < config.max_users as usize;
     let l = call.lang;
-    match signup::parse(&call.action, l) {
+    match signup::parse(&call.action) {
         PageCall::Look => page_answer(
             call.answer,
             200,
             serde_json::json!({ "ok": true, "setup": { "open": room } }),
         ),
         PageCall::Other => page_error(call.answer, 403, signup::set_up_first(l)),
-        PageCall::Bad(why) => page_error(call.answer, 400, why),
-        PageCall::Setup(form) => {
-            if let Some(why) = setup_refused(config, tenants, call.user, &form.mail, l) {
-                refuse_stranger_join(config, tenants, (s, joins), call.user, &form.mail);
+        PageCall::Setup => {
+            if let Some(why) = setup_refused(config, tenants, call.user, l) {
+                refuse_stranger_join(config, tenants, (s, joins), call.user);
                 return page_error(call.answer, 409, why);
             }
-            if !s.checking.insert(call.user) {
-                let why = devicemesh_bot::ts!(
-                    l,
-                    "the mailbox check is under way",
-                    "poçt qutusu yoxlanılır",
-                    "почтовый ящик проверяется",
-                );
-                return page_error(call.answer, 409, why);
-            }
-            let (user, answer, tx) = (call.user, call.answer, checked.clone());
-            tokio::spawn(async move {
-                let result = mail::check_login(&form.imap, &form.mail, &form.password).await;
-                let _ = tx.send(Checked {
-                    user,
-                    form,
-                    lang: l,
-                    answer,
-                    result,
-                });
+            let _ = setups.send(SetupCall {
+                user: call.user,
+                lang: l,
+                answer: call.answer,
             });
         }
     }
@@ -1703,15 +1418,14 @@ fn refuse_stranger_join(
     tenants: &[Tenant],
     (s, joins): (&mut Strangers, &Joins),
     user: i64,
-    mail: &str,
 ) {
     if let Some(token) = s.joins.remove(&user) {
-        let why = setup_refused(config, tenants, user, mail, Lang::En).unwrap_or("setup refused");
+        let why = setup_refused(config, tenants, user, Lang::En).unwrap_or("setup refused");
         join::lock(joins).refuse(&token, why, now_ms());
     }
 }
 
-/// The mailbox check of a setup form ended: make the setup, or tell the page why not.
+/// A Set up tap: make the setup, or tell the page why not.
 #[allow(clippy::too_many_arguments)]
 async fn finish_setup(
     tg: &Telegram,
@@ -1720,21 +1434,11 @@ async fn finish_setup(
     tenants: &mut Vec<Tenant>,
     (users, joins): (&live::Users, &Joins),
     s: &mut Strangers,
-    c: Checked,
+    c: SetupCall,
 ) {
-    s.checking.remove(&c.user);
-    if let Err(e) = c.result {
-        devicemesh_store::log_line!("Setup of Telegram user ID {}: mailbox refused: {e}", c.user);
-        let why = devicemesh_bot::t!(
-            c.lang,
-            "The mailbox did not accept this address and app password: {e}",
-            "Poçt qutusu bu ünvanı və tətbiq şifrəsini qəbul etmədi: {e}",
-            "Почтовый ящик не принял этот адрес и пароль приложения: {e}",
-        );
-        return page_error(c.answer, 400, &why);
-    }
-    if let Some(why) = setup_refused(host.config, tenants, c.user, &c.form.mail, c.lang) {
-        refuse_stranger_join(host.config, tenants, (s, joins), c.user, &c.form.mail);
+    // Checked again: two taps can wait in the queue.
+    if let Some(why) = setup_refused(host.config, tenants, c.user, c.lang) {
+        refuse_stranger_join(host.config, tenants, (s, joins), c.user);
         return page_error(c.answer, 409, why);
     }
     let made = tenant_init(
@@ -1742,14 +1446,11 @@ async fn finish_setup(
         TenantInput {
             user: c.user,
             bot_username: &host.config.bot_username,
-            mail_address: &c.form.mail,
-            imap_server: &c.form.imap,
-            mail_password: String::clone(&c.form.password),
             now_ms: now_ms(),
         },
     );
     let opened = match made {
-        Ok(p) => open_tenant(p, tenants.len(), true, host).await,
+        Ok(p) => open_tenant(p, true, host).await,
         Err(e) => Err(e.into()),
     };
     let mut t = match opened {
@@ -1775,7 +1476,7 @@ async fn finish_setup(
     }
     set_menu(tg, host.config, &t.bot, c.user).await;
     t.outbox
-        .push(c.user, signup::ready(&c.form.mail, c.lang), Keys::App);
+        .push(c.user, signup::ready(c.lang).into(), Keys::App);
     let snapshot = t.bot.app_snapshot(now_ms());
     tenants.push(t);
     page_answer(
@@ -1953,17 +1654,15 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
         Err(e) => devicemesh_store::log_line!("{e}; the bot descriptions are not changed"),
     }
     let page = live_page(&config, &secret);
-    let (mail_tx, mut mail_rx) = tokio::sync::mpsc::unbounded_channel();
     let asks_allowed = devicemesh_bot::ask::Allowed::default();
     let (ask_tx, mut ask_rx) = tokio::sync::mpsc::channel(devicemesh_bot::ask::QUEUE);
     let host = Host {
         config: &config,
         live_page: page.as_deref(),
-        mail: &mail_tx,
         asks: (&asks_allowed, &ask_tx),
     };
     // The owner's own setup is the first; other accounts' follow (setup::tenant_init).
-    let mut tenants = vec![open_tenant(Paths::new(paths.dir.clone()), 0, false, &host).await?];
+    let mut tenants = vec![open_tenant(Paths::new(paths.dir.clone()), false, &host).await?];
     {
         let bot = &tenants[0].bot;
         if bot.owner_user.is_none() {
@@ -1973,14 +1672,14 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
         }
         if bot.rebuilt {
             devicemesh_store::log_line!(
-                "{} and its backup are damaged. Device decisions come from the journal; reading the whole mailbox again.",
+                "{} and its backup are damaged. Device decisions come from the journal.",
                 paths.state().display()
             );
         }
     }
     for user in devicemesh_bot::tenants(paths)? {
         // One account's damaged setup must not stop the others.
-        match open_tenant(paths.tenant(user), tenants.len(), true, &host).await {
+        match open_tenant(paths.tenant(user), true, &host).await {
             Ok(t) if t.bot.owner_user == Some(user) => tenants.push(t),
             Ok(_) => devicemesh_store::log_line!(
                 "The setup of Telegram user ID {user} names another account; skipped."
@@ -2017,6 +1716,8 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
     let (api_tx, mut api_rx) = tokio::sync::mpsc::channel::<live::Call>(16);
     // QR pairing: the live API keeps the joins; the main loop claims and pairs them.
     let joins = JoinStore::shared(&config.bot_username);
+    // A device reports to the bot only through the relay: without one, no hello gets a QR.
+    join::lock(&joins).set_relay(tenants[0].bot.relay_text().is_some());
     // A QR opens the bot's Main Mini App only when the bot serves its own page: BotFather's
     // Main Mini App must be that page (README). Read at start; a change needs a restart.
     if live_page(&config, &secret).is_some() {
@@ -2071,8 +1772,16 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
             set_menu(&tg, &config, &t.bot, owner).await;
         }
     }
-    let mut mail_tick = tokio::time::interval(MAIL_POLL);
-    let (checked_tx, mut checked_rx) = tokio::sync::mpsc::unbounded_channel::<Checked>();
+    // What the host still cannot do without a relay or a live page: say it once at start.
+    if let Some(note) = tenants[0].bot.pairing_gap()
+        && let Some(chat) = tenants[0].bot.owner_user
+    {
+        devicemesh_store::log_line!("{}", devicemesh_bot::pairing_gap_text(note, Lang::En));
+        let text = devicemesh_bot::pairing_gap_text(note, tenants[0].bot.lang()).to_owned();
+        tenants[0].outbox.push(chat, text, Keys::App);
+    }
+    let mut tick = tokio::time::interval(CHECK_EVERY);
+    let (setups_tx, mut setups_rx) = tokio::sync::mpsc::unbounded_channel::<SetupCall>();
     let mut strangers = Strangers::default();
     let latest = Arc::new(std::sync::Mutex::new(None));
     tokio::spawn(watch_release(latest.clone()));
@@ -2080,7 +1789,7 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
     let mut upd = SelfUpdate::default();
     let (upd_tx, mut upd_rx) = tokio::sync::mpsc::unbounded_channel();
     let upd_tx: UpdateDone = upd_tx;
-    devicemesh_store::log_line!("Polling Telegram and the mailbox.");
+    devicemesh_store::log_line!("Polling Telegram.");
     loop {
         if let Ok(l) = latest.lock() {
             for t in &mut tenants {
@@ -2140,31 +1849,12 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
                 continue;
             }
             r = tg.get_updates(offset) => r,
-            _ = mail_tick.tick() => {
+            _ = tick.tick() => {
                 for (i, t) in tenants.iter_mut().enumerate().filter(|(_, t)| !t.gone) {
                     for (chat, note) in t.bot.update_checks(now_ms())? {
                         t.outbox.push(chat, note, Keys::App);
                     }
                     start_dials(t, i, &done_tx);
-                    start_read(t, i, &mail_tx);
-                }
-                flush(&tg, &config, &mut tenants).await?;
-                continue;
-            }
-            Some(m) = mail_rx.recv() => {
-                match m {
-                    MailIn::New(i) => if let Some(t) = tenants.get_mut(i) {
-                        start_read(t, i, &mail_tx);
-                    },
-                    MailIn::Read(i, r) => if let Some(t) = tenants.get_mut(i).filter(|t| !t.gone) {
-                        apply_mail(t, i, &mail_tx, r)?;
-                    },
-                    MailIn::Labeled(i, uid_validity, back) => if let Some(t) = tenants.get_mut(i) {
-                        t.labeling = false;
-                        if let Some(labels) = back {
-                            t.labels.add(uid_validity, labels);
-                        }
-                    },
                 }
                 flush(&tg, &config, &mut tenants).await?;
                 continue;
@@ -2195,7 +1885,7 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
                         answer_live(&tg, &config, &secret.bot_token, &mut tenants[i], call, &downloads).await?;
                         start_dials(&mut tenants[i], i, &done_tx);
                     }
-                    None => stranger_call(&config, &tenants, (&mut strangers, &joins), &checked_tx, call),
+                    None => stranger_call(&config, &tenants, (&mut strangers, &joins), &setups_tx, call),
                 }
                 flush(&tg, &config, &mut tenants).await?;
                 continue;
@@ -2205,7 +1895,7 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
                 flush(&tg, &config, &mut tenants).await?;
                 continue;
             }
-            Some(c) = checked_rx.recv() => {
+            Some(c) = setups_rx.recv() => {
                 finish_setup(&tg, paths, &host, &mut tenants, (&users, &joins), &mut strangers, c).await;
                 flush(&tg, &config, &mut tenants).await?;
                 continue;
@@ -2326,37 +2016,10 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
     }
 }
 
-/// The owner confirmed `/mailoff`: stop the mailbox watch, delete the app password from the
-/// secret file and from memory, and tell the owner. A failed write keeps mail on.
-fn mail_off(t: &mut Tenant) {
-    let note = match devicemesh_bot::clear_mail_password(&t.paths) {
-        Ok(()) => {
-            t.watch.abort();
-            zeroize::Zeroize::zeroize(&mut t.secret.mail_password);
-            t.labels = mail::PendingLabels::default();
-            t.bot.mail_off = true;
-            t.bot.mail_checked_at = None;
-            devicemesh_store::log_line!("Mail is off: the mailbox app password was deleted.");
-            t.bot.mail_off_done()
-        }
-        Err(e) => {
-            devicemesh_store::log_line!("Mail not turned off: {e}");
-            format!("Mail is still on: {e}")
-        }
-    };
-    if let Some(chat) = t.bot.owner_user {
-        t.outbox.push(chat, note, Keys::App);
-    }
-}
-
-/// Send what waits in every setup, and delete the pairing code messages that closed.
+/// Send what waits in every setup.
 async fn flush(tg: &Telegram, config: &Config, tenants: &mut [Tenant]) -> Result<(), BotError> {
     for t in tenants.iter_mut().filter(|t| !t.gone) {
-        if t.bot.take_mail_off() {
-            mail_off(t);
-        }
         send_all(tg, config, &mut t.bot, &mut t.outbox).await?;
-        delete_closed_codes(tg, &mut t.bot).await;
     }
     Ok(())
 }
@@ -2370,11 +2033,6 @@ async fn run(mut args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             println!("Restart `devicemesh-bot run` if it is running, then open this link");
             println!("in Telegram within 10 minutes. It works once:");
             println!("{link}");
-            Ok(())
-        }
-        Some("set-mail-password") => {
-            set_mail_password(&paths, env("DEVICEMESH_MAIL_PASSWORD")?)?;
-            println!("Mail app password replaced. Restart `devicemesh-bot run` if it is running.");
             Ok(())
         }
         Some("rotate-controller-key") if args.iter().any(|a| a == "--finish") => {
@@ -2413,21 +2071,18 @@ async fn run(mut args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     }
 }
 
-/// `init --bot USERNAME --mail ADDRESS`: a new bot folder and the owner's start link.
+/// `init --bot USERNAME`: a new bot folder and the owner's start link. A `--mail` from an
+/// installer before 1.5.0 is ignored.
 fn init_cmd(paths: &Paths, mut args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
-    let (Some(bot), Some(mail)) = (
-        take_flag(&mut args, "--bot"),
-        take_flag(&mut args, "--mail"),
-    ) else {
+    let _ = take_flag(&mut args, "--mail");
+    let Some(bot) = take_flag(&mut args, "--bot") else {
         return Err(USAGE.into());
     };
     let out = init(
         paths,
         InitInput {
             bot_username: &bot,
-            mail_address: &mail,
             bot_token: env("DEVICEMESH_BOT_TOKEN")?,
-            mail_password: env("DEVICEMESH_MAIL_PASSWORD")?,
             now_ms: now_ms(),
         },
     )?;
@@ -2458,7 +2113,7 @@ fn rotate_controller_key_cmd(paths: &Paths) -> Result<(), Box<dyn std::error::Er
     let out = rotate_controller_key(paths, now_ms())?;
     if out.started {
         println!("New controller key. Fingerprint: {}", out.fingerprint);
-        println!("Restart `devicemesh-bot run` if it is running. New pairing codes carry");
+        println!("Restart `devicemesh-bot run` if it is running. New QR joins carry");
         println!("the new key; each device gets it at its next command.");
     } else {
         println!(
@@ -2561,7 +2216,7 @@ fn run_service(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
                                 () = stop.notified() => Ok(()),
                             }
                         });
-                        // A dial or mail read in progress must not hold the stop past the SCM wait.
+                        // A dial in progress must not hold the stop past the SCM wait.
                         rt.shutdown_timeout(Duration::from_secs(5));
                         r
                     });

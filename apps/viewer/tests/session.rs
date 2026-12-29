@@ -141,9 +141,6 @@ async fn start_sessions(sessions: Vec<(Target, Vec<ToViewer>)>) -> Device {
         PairInput {
             code: &code.encode(),
             alias: "TEST-PC",
-            mail_address: "owner@example.com",
-            smtp_server: "smtp.example.com:465",
-            mail_password: "unused".into(),
             now_ms: now_ms(),
         },
     )

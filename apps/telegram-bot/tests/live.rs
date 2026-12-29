@@ -134,9 +134,7 @@ fn bot_with_owner() -> Bot {
         &paths,
         InitInput {
             bot_username: "devicemesh_test_bot",
-            mail_address: "owner@example.com",
             bot_token: TOKEN.into(),
-            mail_password: "app-password".into(),
             now_ms: NOW,
         },
     )
@@ -167,26 +165,23 @@ fn the_owner_gets_a_fresh_list_and_a_pairing_code_from_the_live_page() {
     assert!(chat.is_none());
     assert!(text.is_some());
     assert_eq!(snapshot["d"], serde_json::json!([]));
-    assert_eq!(snapshot["p"], serde_json::Value::Null);
+    // No mail since 1.5.0: no mail check time and no pairing code expiry.
+    assert!(snapshot.get("m").is_none() && snapshot.get("p").is_none());
 
-    let Live::Done {
-        text,
-        chat,
-        snapshot,
-        ..
-    } = bot
+    let Live::Done { text, chat, .. } = bot
         .live(TOKEN, &data, r#"{"v":2,"op":"pair"}"#, NOW)
         .unwrap()
     else {
         panic!("the owner was refused");
     };
-    let (to, code) = chat.unwrap();
+    // This bot has no relay: the chat says what it lacks, the page points there.
+    let (to, steps) = chat.unwrap();
     assert_eq!(to, OWNER);
-    assert!(code.contains("dm1-"));
-    // The page never gets the code (T24, audit M2).
-    assert!(!text.unwrap().contains("dm1-"));
-    assert!(snapshot["p"].as_u64().unwrap() > NOW);
-    assert!(matches!(bot.take_keys(), Keys::Copy(_)));
+    assert_eq!(
+        steps,
+        pairing_gap_text(PairingGap::NoRelay, devicemesh_bot::i18n::Lang::En)
+    );
+    assert_eq!(text.unwrap(), "The pairing steps are in the chat.");
 }
 
 /// ADR 0035: in live mode page data from a keyboard button (another copy of the page) does
@@ -211,8 +206,6 @@ fn page_data_from_a_keyboard_button_does_nothing_in_live_mode() {
     let (chat, text) = bot.handle(&update, NOW).unwrap().unwrap();
     assert_eq!(chat, OWNER);
     assert_eq!(text, live_only(devicemesh_bot::i18n::Lang::En));
-    // No pairing code was opened.
-    assert!(!matches!(bot.take_keys(), Keys::Copy(_)));
 }
 
 /// ADR 0035: the menu button opens the page that the bot serves, with its key.
@@ -728,9 +721,7 @@ fn load_checks_the_live_settings() {
         &paths,
         InitInput {
             bot_username: "devicemesh_test_bot",
-            mail_address: "owner@example.com",
             bot_token: TOKEN.into(),
-            mail_password: "app-password".into(),
             now_ms: NOW,
         },
     )

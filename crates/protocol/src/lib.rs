@@ -17,7 +17,6 @@ mod peer;
 mod relay;
 mod rotate;
 mod rules;
-mod sealed;
 mod viewer_link;
 
 pub use ask::{
@@ -35,9 +34,7 @@ pub use desktop_pipe::{
 };
 pub use display::{DisplayInfo, DisplayKind, DisplaySession, MAX_DISPLAY_SESSIONS, ScreenSize};
 pub use ed25519_dalek::{SigningKey, VerifyingKey};
-pub use envelope::{
-    ARMOR_BEGIN, ARMOR_END, Envelope, FromDevice, Kind, MAX_ENVELOPE_BYTES, SCHEMA_VERSION,
-};
+pub use envelope::{Envelope, FromDevice, Kind, MAX_ENVELOPE_BYTES, SCHEMA_VERSION};
 pub use file::{
     FileEntry, FileName, FileOffer, MAX_FILE_BYTES, MAX_FILE_NAME, MAX_GET_BYTES, MAX_LISTING,
     Sha256Text,
@@ -61,7 +58,6 @@ pub use peer::{
 pub use relay::{MAX_RELAY_URL, RelayText};
 pub use rotate::{ControllerKeyChange, KeyRotation};
 pub use rules::{CLOCK_SKEW_MS, MAX_COMMAND_TTL_MS, check_command, next_seq};
-pub use sealed::{SEALED_BEGIN, SEALED_END};
 /// The session id type of [`DesktopGrant`].
 pub use uuid::Uuid;
 pub use viewer_link::{
@@ -95,8 +91,6 @@ pub enum Error {
     PairingExpired,
     #[error("random number generator failed")]
     Rng,
-    #[error("sealed mail body is not for a controller key of this bot, or was changed")]
-    Sealed,
     #[error("message expired, is not for this session, or its time is ahead; check the clock")]
     Stale,
 }

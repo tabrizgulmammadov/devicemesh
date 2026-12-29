@@ -9,9 +9,6 @@ pub const SCHEMA_VERSION: u8 = 1;
 /// Upper limit for one serialized envelope. Checked before any parsing.
 pub const MAX_ENVELOPE_BYTES: usize = 64 * 1024;
 
-pub const ARMOR_BEGIN: &str = "-----BEGIN DEVICEMESH ENVELOPE-----";
-pub const ARMOR_END: &str = "-----END DEVICEMESH ENVELOPE-----";
-
 /// What a signed body is. Part of the signed bytes, so a signature for one
 /// kind never verifies as another kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -96,37 +93,6 @@ impl Envelope {
             return Err(Error::UnsupportedVersion(env.v));
         }
         Ok(env)
-    }
-
-    /// Email body form (docs/EMAIL_INTEGRATION.md): base64url of the JSON
-    /// envelope between two marker lines, at most 76 characters per line.
-    pub fn to_armor(&self) -> String {
-        let text = b64::encode(&self.to_bytes());
-        let mut out = format!("{ARMOR_BEGIN}\r\n");
-        // base64url is ASCII, so a split by bytes keeps whole characters.
-        for line in text.as_bytes().chunks(76) {
-            out.push_str(&String::from_utf8_lossy(line));
-            out.push_str("\r\n");
-        }
-        out.push_str(ARMOR_END);
-        out.push_str("\r\n");
-        out
-    }
-
-    /// Read the first armored envelope in a mail body. Whitespace and line
-    /// breaks between the markers are ignored. The size limit applies first.
-    pub fn from_armor(text: &str) -> Result<Self, Error> {
-        let missing = || Error::Malformed("no DeviceMesh envelope markers".into());
-        let start = text.find(ARMOR_BEGIN).ok_or_else(missing)? + ARMOR_BEGIN.len();
-        let len = text[start..].find(ARMOR_END).ok_or_else(missing)?;
-        let inner: String = text[start..start + len]
-            .chars()
-            .filter(|c| !c.is_whitespace())
-            .collect();
-        if inner.len() > MAX_ENVELOPE_BYTES.div_ceil(3) * 4 {
-            return Err(Error::TooLarge);
-        }
-        Self::from_bytes(&b64::decode(&inner)?)
     }
 
     /// The claimed signer. Use it only to look up the key in a local registry,

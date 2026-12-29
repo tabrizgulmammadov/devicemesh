@@ -2,7 +2,6 @@
 
 use devicemesh_agent::*;
 use devicemesh_protocol::*;
-use lettre::transport::stub::StubTransport;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -19,7 +18,7 @@ fn temp_dir() -> PathBuf {
     dir
 }
 
-/// The controller key in these tests, so a test can open the sealed mail.
+/// The controller key in these tests.
 fn code_key() -> SigningKey {
     SigningKey::from_bytes(&[5u8; 32])
 }
@@ -39,15 +38,12 @@ fn input(code: &str) -> PairInput<'_> {
     PairInput {
         code,
         alias: "OFFICE-PC",
-        mail_address: "devicemesh.app@gmail.com",
-        smtp_server: "smtp.example.test:465",
-        mail_password: "app-password".into(),
         now_ms: NOW,
     }
 }
 
 #[test]
-fn pair_queues_a_request_that_the_bot_side_accepts() {
+fn pair_gives_a_request_that_the_bot_side_accepts_and_queues_nothing() {
     let paths = Paths::new(temp_dir());
     let code = code();
     let text = code.encode();
@@ -58,16 +54,11 @@ fn pair_queues_a_request_that_the_bot_side_accepts() {
     assert_eq!(config.owner_id, code.owner_id);
     assert_eq!(config.controller_key, key_to_text(&code.controller_key));
 
-    let config_text = std::fs::read_to_string(paths.config()).unwrap();
-    assert!(
-        !config_text.contains("app-password"),
-        "secret leaked into config.toml"
-    );
-
-    let items = pending(&paths).unwrap();
-    assert_eq!(items.len(), 1);
-    assert_eq!(items[0].event_type, "PAIR_REQUEST");
-    let req = code.verify_request(&items[0].envelope, NOW + 1).unwrap();
+    // No mail since 1.5.0: nothing is queued, and the mail fields are written empty.
+    assert!(pending(&paths).unwrap().is_empty());
+    assert!(secret.mail_password.is_empty());
+    assert!(config.mail_address.is_empty());
+    let req = out.request;
     assert_eq!(req.device_id, out.device_id);
     assert_eq!(req.alias, "OFFICE-PC");
     assert_eq!(req.os, std::env::consts::OS);
@@ -121,127 +112,10 @@ fn deleted_secret_stops_the_agent_with_a_clear_message() {
     };
     let e = e.to_string();
     assert!(
-        e.contains("no device identity; run `devicemesh-agent pair` first"),
+        e.contains("no device identity; run devicemesh-pair first"),
         "{e}"
     );
     assert!(!paths.secret().exists());
-}
-
-/// RFC 5322 unfolding, so that a long subject compares as one line.
-fn unfold(raw: &str) -> String {
-    raw.replace("\r\n ", " ").replace("\r\n\t", "\t")
-}
-
-#[test]
-fn send_delivers_the_pair_request_once_in_the_documented_format() {
-    let paths = Paths::new(temp_dir());
-    let code = code();
-    let out = pair(&paths, input(&code.encode())).unwrap();
-    let (_, config) = load(&paths).unwrap();
-    let queued = pending(&paths).unwrap();
-    let stub = StubTransport::new_ok();
-
-    assert_eq!(
-        mail::flush(
-            &paths,
-            &config,
-            &stub,
-            NOW,
-            devicemesh_agent::mail::MailScope::All
-        )
-        .unwrap()
-        .sent,
-        1
-    );
-    assert_eq!(
-        mail::flush(
-            &paths,
-            &config,
-            &stub,
-            NOW,
-            devicemesh_agent::mail::MailScope::All
-        )
-        .unwrap()
-        .sent,
-        0
-    );
-    assert!(pending(&paths).unwrap().is_empty());
-
-    let messages = stub.messages();
-    assert_eq!(messages.len(), 1);
-    let raw = unfold(&messages[0].1);
-    for line in [
-        format!(
-            "Subject: [DeviceMesh][{}][PAIR_REQUEST] OFFICE-PC",
-            out.device_id
-        ),
-        format!("X-DeviceMesh-User-ID: {}", code.owner_id),
-        format!("X-DeviceMesh-Device-ID: {}", out.device_id),
-        format!("X-DeviceMesh-Event-ID: {}", queued[0].id),
-        "X-DeviceMesh-Event-Type: PAIR_REQUEST".into(),
-        "X-DeviceMesh-Schema-Version: 1".into(),
-        "From: devicemesh.app@gmail.com".into(),
-        "To: devicemesh.app@gmail.com".into(),
-    ] {
-        assert!(
-            raw.contains(&line),
-            "missing {line:?} in
-{raw}"
-        );
-    }
-    assert!(
-        !raw.contains("app-password"),
-        "secret leaked into the email"
-    );
-    let controller = code_key();
-    assert!(
-        raw.contains(SEALED_BEGIN),
-        "the body is sealed to the controller key"
-    );
-    let envelope = Envelope::from_mail(&raw, &[&controller]).unwrap();
-    assert_eq!(envelope, queued[0].envelope);
-    code.verify_request(&envelope, NOW + 1).unwrap();
-}
-
-#[test]
-fn failed_send_keeps_the_item_for_the_next_try() {
-    let paths = Paths::new(temp_dir());
-    pair(&paths, input(&code().encode())).unwrap();
-    let (_, config) = load(&paths).unwrap();
-
-    assert!(
-        mail::flush(
-            &paths,
-            &config,
-            &StubTransport::new_error(),
-            NOW,
-            devicemesh_agent::mail::MailScope::All
-        )
-        .is_err()
-    );
-    assert_eq!(pending(&paths).unwrap().len(), 1);
-    assert_eq!(
-        mail::flush(
-            &paths,
-            &config,
-            &StubTransport::new_ok(),
-            NOW,
-            devicemesh_agent::mail::MailScope::All
-        )
-        .unwrap()
-        .sent,
-        1
-    );
-    assert!(pending(&paths).unwrap().is_empty());
-}
-
-#[test]
-fn smtp_server_must_be_host_and_port() {
-    for bad in ["smtp.gmail.com", "smtp.gmail.com:smtp", ":465x"] {
-        assert!(mail::smtp_transport(bad, "u", "p").is_err(), "{bad}");
-    }
-    assert!(mail::smtp_transport("smtp.gmail.com:465", "u", "p").is_ok());
-    assert!(mail::smtp_transport("smtp.gmail.com:587", "u", "p").is_ok());
 }
 
 #[test]
@@ -360,42 +234,6 @@ fn a_relay_line_written_before_pairing_wins() {
     );
 }
 
-/// `set-mail-password` replaces only the mail password; the identity stays the same.
-#[test]
-fn write_mail_password_keeps_the_identity() {
-    let paths = Paths::new(temp_dir());
-    pair(&paths, input(&code().encode())).unwrap();
-    let (before, _) = load(&paths).unwrap();
-    assert!(write_mail_password(&paths, "new app password").unwrap());
-    assert!(!write_mail_password(&paths, "new app password").unwrap());
-    let (after, _) = load(&paths).unwrap();
-    assert_eq!(after.mail_password, "new app password");
-    assert_eq!(after.device_id, before.device_id);
-    assert_eq!(
-        after.signing_key().unwrap().to_bytes(),
-        before.signing_key().unwrap().to_bytes()
-    );
-    assert!(write_mail_password(&paths, "").is_err());
-    assert!(
-        !paths.dir.join("secret.bak").exists(),
-        "no copy of the old password stays"
-    );
-}
-
-#[test]
-fn a_gmail_address_needs_no_smtp_server_and_others_do() {
-    for gmail in ["a@gmail.com", " A@GMail.com ", "a@googlemail.com"] {
-        assert_eq!(
-            mail::default_smtp(gmail),
-            Some("smtp.gmail.com:465"),
-            "{gmail}"
-        );
-    }
-    for other in ["a@fastmail.com", "a@gmail.com.evil.test", "gmail.com", ""] {
-        assert_eq!(mail::default_smtp(other), None, "{other}");
-    }
-}
-
 /// `unpair` from the bot: every pairing file goes, the folder, the update folder and the log stay,
 /// and a plain pairing (no `--reset`) works on the same folder.
 #[test]
@@ -407,6 +245,7 @@ fn forget_deletes_the_pairing_and_the_computer_pairs_again() {
     for name in [
         "state.json",
         "state.json.bak",
+        "outbox.jsonl",
         "ops.jsonl",
         "ops.jsonl.1",
         "config.toml.bak",
@@ -442,7 +281,7 @@ fn forget_deletes_the_pairing_and_the_computer_pairs_again() {
         .into_iter()
         .map(|i| i.event_type)
         .collect();
-    assert_eq!(queued, ["PAIR_REQUEST"], "no old outbox item stays");
+    assert!(queued.is_empty(), "no old outbox item stays");
 }
 
 /// An agent that starts without an identity waits (the service manager would start a failing one
@@ -463,33 +302,4 @@ fn startup_without_an_identity_waits_and_a_damaged_one_fails() {
     std::fs::write(paths.secret(), b"garbage").unwrap();
     assert!(load_if_paired(&paths).is_err());
     assert!(NOT_PAIRED.contains("devicemesh-pair"));
-}
-
-/// A join from a bot that no longer uses mail gives no mail password: with the bot's relay that
-/// is enough, since events go straight to the bot. Without a relay the device has no way to
-/// report, so the password stays required.
-#[test]
-fn an_identity_without_a_mail_password_needs_the_relay() {
-    let identity = |relay: Option<&str>| Identity {
-        owner_id: OwnerId::new(),
-        controller_key: code_key().verifying_key(),
-        alias: "PC",
-        mail_address: "",
-        smtp_server: "",
-        mail_password: String::new(),
-        relay_url: relay.map(|r| r.parse().unwrap()),
-    };
-    let key = generate_signing_key().unwrap();
-    let paths = Paths::new(temp_dir());
-    assert!(write_identity(&paths, &key, DeviceId::new(), identity(None)).is_err());
-    let config = write_identity(
-        &paths,
-        &key,
-        DeviceId::new(),
-        identity(Some("https://relay.example.com/")),
-    )
-    .unwrap();
-    assert!(config.mail_address.is_empty());
-    let (secret, _) = load(&paths).unwrap();
-    assert!(secret.mail_password.is_empty());
 }

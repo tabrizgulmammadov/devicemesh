@@ -10,7 +10,6 @@
 //! The HTTP calls and the terminal are behind [`JoinApi`] and [`Console`], so the loop is tested
 //! without a server or a terminal.
 
-use crate::mail::app_password;
 use crate::{AGENT_VERSION, AgentError, Config, Identity, Paths, Secret, write_identity};
 use devicemesh_protocol::{
     DEFAULT_BOT_URL, DeviceId, JoinConfig, JoinHello, JoinState, JoinTicket, JoinWait, MAX_ALIAS,
@@ -32,7 +31,11 @@ pub const NET_GIVE_UP_MS: u64 = 10 * 60 * 1000;
 /// The longest answer body that the device reads.
 const MAX_ANSWER: usize = 16 * 1024;
 
-const BUSY: &str = "The bot is busy. Try again in a minute, or pair with --code.";
+const BUSY: &str = "The bot is busy. Try again in a minute.";
+/// A join answer without a relay, from a bot before 1.5.0 that ran without one: this agent
+/// reports to the bot only through a relay.
+pub const NO_RELAY: &str = "This bot has no relay, and this agent needs one to reach the bot. \
+                            Nothing was saved.";
 const PROMPT: &str = "Code: ";
 
 /// How a join ends without a pairing: the exit code (1 failed or refused, 2 usage) and why.
@@ -366,14 +369,11 @@ pub fn run(
             }
             Reply::KnownKey => {
                 return Err(fail(
-                    "The bot already knows this device key. Pair with devicemesh-pair --code.",
+                    "The bot already knows this device key. Pair again with devicemesh-pair --reset.",
                 ));
             }
             Reply::NotFound => {
-                return Err(fail(
-                    "This bot has no QR pairing. Check the bot address, or pair with \
-                     devicemesh-pair --code.",
-                ));
+                return Err(fail("This bot has no QR pairing. Check the bot address."));
             }
             Reply::Busy => return Err(fail(BUSY)),
             Reply::Error(e) => {
@@ -540,6 +540,10 @@ fn finish(
                 .ok_or_else(|| bad("relay address"))?,
         ),
     };
+    // A relay line written before pairing counts (it wins over the bot's, ADR 0032).
+    if relay_url.is_none() && crate::preset_relay(paths)?.is_none() {
+        return Err(fail(NO_RELAY));
+    }
     let written = write_identity(
         paths,
         key,
@@ -548,10 +552,6 @@ fn finish(
             owner_id: config.owner_id,
             controller_key,
             alias: &options.alias,
-            mail_address: config.mail_address.trim(),
-            smtp_server: config.smtp_server.trim(),
-            // Stored as code pairing stores the typed one.
-            mail_password: app_password(&config.mail_password),
             relay_url,
         },
     )?;
@@ -790,6 +790,7 @@ mod tests {
         hellos: Vec<JoinHello>,
         waits: Vec<JoinWait>,
         owner_id: OwnerId,
+        relay: Option<String>,
     }
 
     impl FakeApi {
@@ -799,6 +800,7 @@ mod tests {
                 hellos: Vec::new(),
                 waits: Vec::new(),
                 owner_id: OwnerId::new(),
+                relay: Some("https://relay.example.com/".into()),
             }
         }
 
@@ -807,7 +809,8 @@ mod tests {
                 device_id,
                 owner_id: self.owner_id,
                 controller_key: key_to_text(&controller().verifying_key()),
-                relay_url: Some("https://relay.example.com/".into()),
+                relay_url: self.relay.clone(),
+                // What a bot before 1.5.0 sent: not stored.
                 mail_address: "devicemesh.app@gmail.com".into(),
                 smtp_server: "smtp.gmail.com:465".into(),
                 mail_password: "abcd efgh ijkl mnop".into(),
@@ -1005,11 +1008,12 @@ mod tests {
             key_to_text(&secret.signing_key().unwrap().verifying_key()),
             api.hellos[0].device_public_key
         );
-        assert_eq!(secret.mail_password, "abcdefghijklmnop");
+        // The bot's mail fields are not stored (no mail since 1.5.0).
+        assert!(secret.mail_password.is_empty());
         assert_eq!(config, joined.config);
         assert_eq!(config.owner_id, api.owner_id);
         assert_eq!(config.alias, "OFFICE-PC");
-        assert_eq!(config.smtp_server, "smtp.gmail.com:465");
+        assert!(config.smtp_server.is_empty());
         assert_eq!(
             config.relay_url.as_ref().map(|u| u.as_str()),
             Some("https://relay.example.com/")
@@ -1081,6 +1085,38 @@ mod tests {
             Some("https://mine.example.com/")
         );
         assert!(!config.remote_desktop);
+    }
+
+    /// A bot without a relay (before 1.5.0): the device could never report, so nothing is saved,
+    /// unless a relay line was written before pairing.
+    #[test]
+    fn an_answer_without_a_relay_is_refused_unless_one_was_set_before() {
+        let script = || vec![Step::Ticket(TOKEN_A), Step::Pending(true, None), Step::Done];
+        let paths = Paths::new(temp_dir());
+        let mut api = FakeApi::new(script());
+        api.relay = None;
+        let mut console = FakeConsole::new(vec!["482913"]);
+        let Err(e) = run(&paths, &options(), &mut api, &mut console) else {
+            panic!("a join without a relay must fail");
+        };
+        assert!(e.to_string().contains(NO_RELAY), "{e}");
+        assert!(!paths.secret().exists());
+
+        let paths = Paths::new(temp_dir());
+        std::fs::create_dir_all(&paths.dir).unwrap();
+        std::fs::write(
+            paths.config(),
+            "relay_url = \"https://mine.example.com/\"\n",
+        )
+        .unwrap();
+        let mut api = FakeApi::new(script());
+        api.relay = None;
+        let mut console = FakeConsole::new(vec!["482913"]);
+        let joined = run(&paths, &options(), &mut api, &mut console).unwrap();
+        assert_eq!(
+            joined.config.relay_url.as_ref().map(|u| u.as_str()),
+            Some("https://mine.example.com/")
+        );
     }
 
     #[test]

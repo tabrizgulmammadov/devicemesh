@@ -24,7 +24,7 @@ pub const RECOVERED_AGENT_CRASH: &str = "agent_crash";
 /// `RECOVERED` reason: no STUN server gave a public IPv4 for at least 30 minutes.
 pub const RECOVERED_NETWORK_OUTAGE: &str = "network_outage";
 
-/// An event that an agent sends by email (docs/EMAIL_INTEGRATION.md).
+/// An event that an agent sends to the bot (`Ask::Event`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Event {
     pub owner_id: OwnerId,

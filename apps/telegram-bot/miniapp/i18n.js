@@ -40,30 +40,18 @@ const S = {
   // Setup for an account without one
   setupTitle: ["Set up your devices", "Cihazlarınızı quraşdırın", "Настройте свои устройства"],
   setupLead: [
-    "Your computers send their mail through a Gmail account of yours. The bot reads only DeviceMesh mail in it.",
-    "Kompüterləriniz məktublarını sizin Gmail hesabınızla göndərir. Bot orada yalnız DeviceMesh məktublarını oxuyur.",
-    "Ваши компьютеры отправляют письма через ваш аккаунт Gmail. Бот читает в нём только письма DeviceMesh.",
+    "Your own DeviceMesh on this bot: your computers, your controller key. Nothing else is needed.",
+    "Bu botda öz DeviceMesh-iniz: öz kompüterləriniz, öz idarəetmə açarınız. Başqa heç nə lazım deyil.",
+    "Ваш собственный DeviceMesh в этом боте: ваши компьютеры, ваш ключ управления. Больше ничего не нужно.",
   ],
-  setupMail: ["Gmail address", "Gmail ünvanı", "Адрес Gmail"],
-  setupPw: ["App password", "Tətbiq şifrəsi", "Пароль приложения"],
-  setupPwHint: [
-    "16 letters from Google, not your Gmail password. It needs 2-Step Verification.",
-    "Google-un verdiyi 16 hərf, Gmail şifrəniz deyil. 2 addımlı doğrulama lazımdır.",
-    "16 букв от Google, не пароль Gmail. Нужна двухэтапная проверка.",
-  ],
-  setupHowto: ["Make an app password", "Tətbiq şifrəsi yarat", "Создать пароль приложения"],
-  setupNotGmail: ["Not Gmail?", "Gmail deyil?", "Не Gmail?"],
-  setupImap: ["IMAP server", "IMAP serveri", "IMAP-сервер"],
   setupGo: ["Set up", "Quraşdır", "Настроить"],
-  setupChecking: ["Checking your mailbox…", "Poçt qutunuz yoxlanılır…", "Проверяем почтовый ящик…"],
+  setupChecking: ["Setting up…", "Quraşdırılır…", "Настраиваем…"],
   setupNote: [
-    "The password is kept on the server that runs this bot, and the person who runs it can see what the bot sees. To delete your setup, send /leave in the chat.",
-    "Şifrə bu botu işlədən serverdə saxlanılır və onu işlədən şəxs botun gördüyünü görə bilər. Quraşdırmanı silmək üçün çatda /leave göndərin.",
-    "Пароль хранится на сервере, где работает бот, и тот, кто им управляет, видит то же, что и бот. Чтобы удалить настройку, отправьте /leave в чате.",
+    "The person who runs the server of this bot can see what the bot sees. To delete your setup, send /leave in the chat.",
+    "Bu botun serverini işlədən şəxs botun gördüyünü görə bilər. Quraşdırmanı silmək üçün çatda /leave göndərin.",
+    "Тот, кто управляет сервером этого бота, видит то же, что и бот. Чтобы удалить настройку, отправьте /leave в чате.",
   ],
   setupFull: ["This bot has no room for another setup right now.", "Bu botda hazırda yeni quraşdırma üçün yer yoxdur.", "Сейчас у этого бота нет места для новой настройки."],
-  setupNeedMail: ["Enter your Gmail address.", "Gmail ünvanınızı daxil edin.", "Введите адрес Gmail."],
-  setupNeedPw: ["Paste the 16-letter app password from Google.", "Google-un 16 hərfli tətbiq şifrəsini yapışdırın.", "Вставьте 16-буквенный пароль приложения от Google."],
   setupReady: ["Your DeviceMesh is ready.", "DeviceMesh-iniz hazırdır.", "Ваш DeviceMesh готов."],
   setupFailed: ["Not set up: {why}", "Quraşdırılmadı: {why}", "Не настроено: {why}"],
 
@@ -111,10 +99,10 @@ const S = {
     "Bu QR kodunun vaxtı bitib. Kompüterdə devicemesh-pair-i yenidən işlədin.",
     "Срок этого QR-кода истёк. Снова запустите devicemesh-pair на компьютере.",
   ],
-  joinNotGmail: [
-    "QR pairing needs a Gmail mailbox. Pair with devicemesh-pair --code.",
-    "QR ilə qoşulma üçün Gmail poçtu lazımdır. devicemesh-pair --code ilə qoşun.",
-    "Для подключения по QR нужен ящик Gmail. Подключите через devicemesh-pair --code.",
+  joinNoRelay: [
+    "This bot has no relay, so a device cannot reach it. Send /pair in the chat to see what it needs.",
+    "Bu botda relay yoxdur, ona görə cihaz ona çata bilmir. Nə lazım olduğunu görmək üçün çatda /pair göndərin.",
+    "У этого бота нет relay, поэтому устройство не может до него достучаться. Отправьте /pair в чате, чтобы узнать, что нужно.",
   ],
   joinTooMany: [
     "Too many wrong codes. Run devicemesh-pair on the computer again.",
@@ -129,13 +117,6 @@ const S = {
   ],
   joinNoAnswer: ["No answer from the bot: {why}. Trying again.", "Botdan cavab yoxdur: {why}. Yenidən yoxlanılır.", "Бот не отвечает: {why}. Пробуем снова."],
   joinClose: ["Close", "Bağla", "Закрыть"],
-  pairingTitle: ["A pairing code is open", "Qoşulma kodu açıqdır", "Код подключения активен"],
-  pairingText: [
-    "Enter it on the new device by {until} ({left} min left). The device shows here in about 2 minutes.",
-    "Onu yeni cihazda {until}-dək daxil edin ({left} dəq qalıb). Cihaz təxminən 2 dəqiqəyə burada görünəcək.",
-    "Введите его на новом устройстве до {until} (осталось {left} мин). Устройство появится здесь примерно через 2 минуты.",
-  ],
-  pairingMail: [" Mail checked at {at}.", " Son poçt yoxlanışı: {at}.", " Почта проверена в {at}."],
 
   // List
   filter: ["Filter devices", "Cihazları süz", "Фильтр устройств"],
@@ -355,29 +336,17 @@ const S = {
   guideSub: ["Which system is the new device on?", "Yeni cihazda hansı sistem var?", "Какая система на новом устройстве?"],
   guidePick: ["System of the new device", "Yeni cihazın sistemi", "Система нового устройства"],
   guideNone: ["Pick a system to see its steps.", "Addımları görmək üçün sistemi seçin.", "Выберите систему, чтобы увидеть шаги."],
-  guideGo: ["Get a pairing code", "Qoşulma kodu al", "Получить код подключения"],
-  guideNote: ["The code comes in the chat. It works once, for 10 minutes.", "Kod çata gəlir. Bir dəfə, 10 dəqiqə işləyir.", "Код придёт в чат. Он работает один раз, 10 минут."],
-  guideOlder: ["Older agent? Get a pairing code", "Köhnə agent? Qoşulma kodu al", "Старый агент? Получить код подключения"],
+  guideGo: ["Show what the bot needs", "Botun nəyə ehtiyacı olduğunu göstər", "Показать, что нужно боту"],
+  pairNeedsBot: [
+    "This bot cannot pair a device yet: it needs a relay and a public page. Tap the button below, and the bot says in the chat what it lacks.",
+    "Bu bot hələ cihaz qoşa bilmir: ona relay və açıq səhifə lazımdır. Aşağıdakı düyməyə basın, bot çatda nəyin çatışmadığını yazacaq.",
+    "Этот бот пока не может подключить устройство: ему нужны relay и открытая страница. Нажмите кнопку ниже, и бот напишет в чате, чего не хватает.",
+  ],
   openReleases: ["Open releases", "Buraxılışları aç", "Открыть выпуски"],
-  pairAsks: [
-    "It asks for the code, the Gmail address of your DeviceMesh and its app password.",
-    "Kodu, DeviceMesh-inizin Gmail ünvanını və onun tətbiq şifrəsini soruşacaq.",
-    "Он спросит код, адрес Gmail вашего DeviceMesh и пароль приложения.",
-  ],
-  approveStep: [
-    "Back here, the device shows as pending. Compare its fingerprint with the one the device showed, then tap Approve.",
-    "Burada cihaz gözləyən kimi görünəcək. Barmaq izini cihazın göstərdiyi ilə müqayisə edin, sonra Təsdiqlə düyməsinə basın.",
-    "Здесь устройство появится как ожидающее. Сравните его отпечаток с тем, что показало устройство, и нажмите Одобрить.",
-  ],
   winStep1: [
     "Download devicemesh-agent-VERSION-setup.exe and open it. Windows asks for permission: click Yes.",
     "devicemesh-agent-VERSION-setup.exe faylını yükləyib açın. Windows icazə soruşacaq: Yes düyməsinə basın.",
     "Скачайте devicemesh-agent-VERSION-setup.exe и откройте его. Windows спросит разрешение: нажмите Yes.",
-  ],
-  winStep2: [
-    "On the last page, keep Pair this device now ticked. Tap Get a pairing code below, then click Finish.",
-    "Son səhifədə Pair this device now işarəli qalsın. Aşağıdakı Qoşulma kodu al düyməsinə basın, sonra Finish-ə basın.",
-    "На последней странице оставьте отмеченным Pair this device now. Нажмите Получить код подключения ниже, затем Finish.",
   ],
   winLater: [
     "To pair later or again, open PowerShell as administrator and run:",
@@ -416,7 +385,6 @@ const S = {
     "Açılan pəncərədə yenə Open Anyway-ə basın. Quraşdırıcı başlayır.",
     "В открывшемся окне снова нажмите Open Anyway. Запустится установщик.",
   ],
-  macStep2: ["Tap Get a pairing code below, then run this in Terminal:", "Aşağıdakı Qoşulma kodu al düyməsinə basın, sonra Terminal-da bunu işlədin:", "Нажмите Получить код подключения ниже и выполните в Терминале:"],
   macScreen: [
     "On the Mac, once: in System Settings > Privacy & Security, turn on devicemesh-desktop under Screen Recording and under Accessibility. If it is not in the list, press +, then Cmd+Shift+G, and open /Library/Application Support/DeviceMesh/bin/devicemesh-desktop. Without this, the screen stays black.",
     "Mac-də bir dəfə: System Settings > Privacy & Security bölməsində Screen Recording və Accessibility altında devicemesh-desktop-u yandırın. Siyahıda yoxdursa, + düyməsinə, sonra Cmd+Shift+G basın və bunu açın: /Library/Application Support/DeviceMesh/bin/devicemesh-desktop. Bunsuz ekran qara qalır.",
@@ -424,7 +392,6 @@ const S = {
   ],
   linuxStep1: ["Download the .deb (Ubuntu, Debian) or .rpm (Fedora, RHEL) for your processor.", "Prosessorunuz üçün .deb (Ubuntu, Debian) və ya .rpm (Fedora, RHEL) faylını yükləyin.", "Скачайте .deb (Ubuntu, Debian) или .rpm (Fedora, RHEL) для вашего процессора."],
   linuxStep2: ["Install it from the folder you downloaded it to:", "Yüklədiyiniz qovluqdan qurun:", "Установите его из папки, куда скачали:"],
-  linuxStep3: ["Tap Get a pairing code below, then run:", "Aşağıdakı Qoşulma kodu al düyməsinə basın, sonra işlədin:", "Нажмите Получить код подключения ниже и выполните:"],
   // Pair guide with QR pairing (the snapshot has `jp`)
   qrWin2: [
     "On the last page, keep Pair this device now ticked and click Finish. A window shows a QR code: scan it with your phone camera.",

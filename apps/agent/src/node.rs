@@ -28,6 +28,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::Notify;
 
+/// The relay is the device's only way to reach the bot: it cannot be turned off.
+pub const NEEDS_RELAY: &str = "this device needs a relay: it is its only way to reach the bot";
+
 /// Default UDP port of the agent endpoint. Fixed, so the address in an email stays valid.
 pub const DEFAULT_PORT: u16 = 47100;
 
@@ -416,9 +419,10 @@ impl Agent {
         &self.paths
     }
 
-    /// Events reach the bot straight (crate::direct): remove the mailbox password from the secret
-    /// file. Under the state lock, like a key rotation, so neither write loses the other's change.
-    /// `Ok(false)`: there was none.
+    /// No mail since 1.5.0: remove an old mailbox password from the secret file. `run` calls it
+    /// only with a relay, so a rollback to 1.4.0 without a relay still has mail. Under the state
+    /// lock, like a key rotation, so neither write loses the other's change. `Ok(false)`: there
+    /// was none.
     pub fn drop_mail_password(&self) -> Result<bool, AgentError> {
         let _inner = self.lock()?;
         let secret = load_secret(&self.paths)?;
@@ -436,7 +440,10 @@ impl Agent {
     /// `set_relay` (ADR 0032): write the relay to `config.toml`. `Ok(true)`: it changed, and the
     /// endpoint binds again once the result went out.
     fn set_relay(&self, url: Option<devicemesh_protocol::RelayText>) -> Result<bool, AgentError> {
-        let url = url
+        let Some(url) = url else {
+            return Err(AgentError::Usage(NEEDS_RELAY.into()));
+        };
+        let url = Some(url)
             .map(|u| u.as_str().parse::<RelayUrl>())
             .transpose()
             .map_err(|e| AgentError::Usage(format!("not a relay URL: {e}")))?;
@@ -1279,7 +1286,7 @@ pub async fn serve_keys(
     agent: Arc<Agent>,
     mut endpoint: Endpoint,
     bound: impl Fn(&Endpoint),
-    direct: crate::direct::Wake,
+    direct: Arc<tokio::sync::Notify>,
 ) -> Result<(), AgentError> {
     // Send windows (`crate::send`) use the endpoint that is bound now. None while binding
     // again: the old sockets close only when no handle holds them.
@@ -1288,8 +1295,7 @@ pub async fn serve_keys(
     let _events = AbortOnDrop(tokio::spawn(crate::direct::send_loop(
         agent.clone(),
         now_rx.clone(),
-        direct.wake,
-        direct.mail_off,
+        direct,
     )));
     let sends = agent.take_sends().map(|rx| {
         let task = tokio::spawn(crate::send::run(agent.clone(), rx, now_rx));
@@ -1468,9 +1474,6 @@ mod tests {
         let input = crate::PairInput {
             code: &code.encode(),
             alias: "PC",
-            mail_address: "owner@example.com",
-            smtp_server: "smtp.example.com:465",
-            mail_password: "unused".into(),
             now_ms: crate::now_ms(),
         };
         crate::pair(&paths, input).unwrap();
@@ -1528,7 +1531,7 @@ mod tests {
         assert!(load_secret(&paths).unwrap().rotating().is_none());
     }
 
-    /// Events reached the bot straight: the password goes, the rest of the secret stays.
+    /// An old password goes, the rest of the secret stays.
     #[test]
     fn the_mail_password_goes_and_the_device_key_stays() {
         let dir = std::env::temp_dir().join(format!("dm-no-mail-{}", EventId::new()));
@@ -1544,13 +1547,16 @@ mod tests {
         let input = crate::PairInput {
             code: &code.encode(),
             alias: "PC",
-            mail_address: "owner@example.com",
-            smtp_server: "smtp.example.com:465",
-            mail_password: "app-password".into(),
             now_ms: crate::now_ms(),
         };
         crate::pair(&paths, input).unwrap();
+        // A secret from before 1.5.0, with a password.
+        let text = std::fs::read_to_string(paths.secret()).unwrap();
+        let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        v["mail_password"] = "app-password".into();
+        std::fs::write(paths.secret(), v.to_string()).unwrap();
         let (secret, config) = crate::load(&paths).unwrap();
+        assert_eq!(secret.mail_password, "app-password");
         let key = secret.signing_key().unwrap().verifying_key();
         let agent = Agent::open(&paths, &secret, &config).unwrap();
         assert!(agent.drop_mail_password().unwrap());
@@ -1559,6 +1565,9 @@ mod tests {
         assert_eq!(after.signing_key().unwrap().verifying_key(), key);
         assert_eq!(after.device_id, secret.device_id);
         assert!(!agent.drop_mail_password().unwrap(), "once");
+        // The relay is the only way to the bot: a remote `set_relay` off is refused.
+        let e = agent.set_relay(None).unwrap_err().to_string();
+        assert!(e.contains(NEEDS_RELAY), "{e}");
         // A secret file without the password field loads (the field is gone, not empty).
         let text = std::fs::read_to_string(paths.secret()).unwrap();
         let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();

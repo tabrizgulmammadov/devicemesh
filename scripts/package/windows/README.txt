@@ -26,20 +26,14 @@ in the window. To pair later, run:
 For a self-hosted bot, add -Bot and the address that the bot's /pair
 message shows. -Alias NAME names the computer (default: its computer name).
 
-A bot from before QR pairing gives a pairing code instead:
-1. In the Mini App, tap "Get a pairing code". The code comes in the chat.
-2. Run the command above with -Code.
-3. Give a name (Enter keeps the computer name), the Gmail address of your
-   DeviceMesh, the code and the app password. For a mailbox that is not
-   Gmail, it also asks for its SMTP server as HOST:PORT.
-4. In the Mini App, compare the fingerprint and tap Approve.
+The bot needs a relay to pair a device: /pair in the bot says what it lacks.
 
 A computer deleted in the bot while it was online forgot its pairing then:
 run the command above again, without -Reset.
 To pair an already paired computer again, for example with another bot,
 add -Reset to the command above. The old identity moves to
 C:\ProgramData\DeviceMesh\agent.old-<time>. Delete the device in the old
-bot (/delete), then remove that folder: it holds the old key and mailbox password.
+bot (/delete), then remove that folder: it holds the old key.
 
 Remote desktop
 --------------

@@ -23,7 +23,6 @@ concurrency:
 
 env:
   TOKEN: "123456:ci-fake-token"
-  MAIL_PASSWORD: ci-fake-mail-password
 
 jobs:
   linux:
@@ -49,8 +48,8 @@ jobs:
           set -x
           s=scripts/install/linux/install-bot.sh d=/var/lib/devicemesh-bot
           if sudo sh $s target/debug/devicemesh-bot </dev/null; then exit 1; fi
-          printf '%s\n%s\n' "$TOKEN" "$MAIL_PASSWORD" |
-            sudo sh $s target/debug/devicemesh-bot --bot devicemesh_ci_bot --mail ci@example.invalid | tee out.txt
+          printf '%s\n' "$TOKEN" |
+            sudo sh $s target/debug/devicemesh-bot --bot devicemesh_ci_bot | tee out.txt
           grep -q '^https://t.me/devicemesh_ci_bot?start=' out.txt
           sleep 15
           systemctl is-active devicemesh-bot
@@ -61,7 +60,7 @@ jobs:
           test "$(sudo stat -c %a:%U $d)" = 700:devicemesh-bot
           test "$(sudo stat -c %a:%U $d/secret)" = 600:devicemesh-bot
           test -z "$(sudo find $d ! -user devicemesh-bot)"
-          if sudo journalctl -u devicemesh-bot --no-pager | grep -e "$TOKEN" -e "$MAIL_PASSWORD"; then exit 1; fi
+          if sudo journalctl -u devicemesh-bot --no-pager | grep -e "$TOKEN"; then exit 1; fi
           sudo journalctl -u devicemesh-bot --no-pager | grep -q 'deleteWebhook: Unauthorized'
           # The bot account starts its update helper from inside the bot's sandbox, with the command of
           # selfupdate.rs: the unit's own sandbox options in a transient unit, then systemctl through polkit.
@@ -210,8 +209,8 @@ jobs:
           set -x
           s=scripts/install/macos/install-bot.sh d="/Library/Application Support/DeviceMesh/bot"
           if sudo sh $s target/debug/devicemesh-bot </dev/null; then exit 1; fi
-          printf '%s\n%s\n' "$TOKEN" "$MAIL_PASSWORD" |
-            sudo sh $s target/debug/devicemesh-bot --bot devicemesh_ci_bot --mail ci@example.invalid | tee out.txt
+          printf '%s\n' "$TOKEN" |
+            sudo sh $s target/debug/devicemesh-bot --bot devicemesh_ci_bot | tee out.txt
           grep -q '^https://t.me/devicemesh_ci_bot?start=' out.txt
           sleep 15
           sudo launchctl print system/devicemesh.bot | tee print.txt
@@ -221,7 +220,7 @@ jobs:
           test "$(sudo stat -f %Lp:%Su "$d")" = 700:_devicemeshbot
           test "$(sudo stat -f %Lp:%Su "$d/secret")" = 600:_devicemeshbot
           test -z "$(sudo find "$d" ! -user _devicemeshbot)"
-          if sudo grep -r -e "$TOKEN" -e "$MAIL_PASSWORD" /Library/Logs/DeviceMeshBot; then exit 1; fi
+          if sudo grep -r -e "$TOKEN" /Library/Logs/DeviceMeshBot; then exit 1; fi
           sudo grep -q 'deleteWebhook: Unauthorized' /Library/Logs/DeviceMeshBot/bot.log
           # The bot writes bot.log itself, capped (DEVICEMESH_LOG_FILE in the plist): each line starts with
           # a millisecond time. launchd's own file gets only what comes before that.
@@ -274,10 +273,9 @@ jobs:
 
           # Read-Host cannot read a secret on a runner, so init runs first, as an administrator.
           $env:DEVICEMESH_BOT_TOKEN = $env:TOKEN
-          $env:DEVICEMESH_MAIL_PASSWORD = $env:MAIL_PASSWORD
-          & $bin --config $data init --bot devicemesh_ci_bot --mail ci@example.invalid
+          & $bin --config $data init --bot devicemesh_ci_bot
           if ($LASTEXITCODE -ne 0) { throw "init failed" }
-          Remove-Item Env:DEVICEMESH_BOT_TOKEN, Env:DEVICEMESH_MAIL_PASSWORD
+          Remove-Item Env:DEVICEMESH_BOT_TOKEN
 
           Invoke-Install @("-Binary", $bin)
           $svc = Get-CimInstance Win32_Service -Filter "Name='DeviceMeshBot'"

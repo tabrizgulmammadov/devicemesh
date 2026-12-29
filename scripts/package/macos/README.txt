@@ -24,24 +24,22 @@ Run the commands below in Terminal.
 
 Pair this Mac
 -------------
-1. In the bot's Mini App, tap "Pair a device", pick macOS, then tap
-   "Get a pairing code". The code comes in the chat.
-2. Run:
+1. Run:
    sudo devicemesh-pair
-   It asks for a name for this Mac (Enter keeps the computer name) and the bot's
-   mailbox address. For a Gmail address it uses smtp.gmail.com:465; for another
-   provider it also asks for the SMTP server as HOST:PORT.
-   It also asks how remote desktop should work: on with no question at the screen,
+   It shows a QR code. Scan it with your phone camera: Telegram opens your
+   bot and shows a 6-digit code. Type that code in Terminal.
+   --alias NAME names the Mac (default: its computer name). For a
+   self-hosted bot, add --bot and the address that the bot's /pair message shows.
+2. It also asks how remote desktop should work: on with no question at the screen,
    on with the person at the screen allowing each session, or off. Run it again to change it.
-3. Paste the code and the mailbox app password when it asks.
-4. In the Mini App, compare the fingerprint and tap Approve.
+The bot needs a relay to pair a device: /pair in the bot says what it lacks.
 
 A Mac deleted in the bot while it was online forgot its pairing then: run
 sudo devicemesh-pair again, without --reset.
 To pair an already paired Mac again, for example with another bot, run
 sudo devicemesh-pair --reset. The old identity moves to
 "/Library/Application Support/DeviceMesh/agent.old-<time>". Delete the device
-in the old bot (/delete), then remove that folder: it holds the old key and mailbox password.
+in the old bot (/delete), then remove that folder: it holds the old key.
 
 Screen access (once)
 --------------------

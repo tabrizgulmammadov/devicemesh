@@ -157,9 +157,6 @@ impl Lab {
             PairInput {
                 code: &code.encode(),
                 alias: "LAB-PC",
-                mail_address: "owner@example.com",
-                smtp_server: "smtp.example.com:465",
-                mail_password: "unused".into(),
                 now_ms: now_ms(),
             },
         )

@@ -8,7 +8,6 @@ pub mod direct;
 pub mod display;
 pub mod file;
 pub mod join;
-pub mod mail;
 pub mod net;
 pub mod node;
 pub mod ops;
@@ -19,7 +18,7 @@ pub mod stun;
 pub mod update;
 
 use devicemesh_protocol::{
-    Addresses, Consent, DeviceId, Envelope, EventId, KeyRotation, Kind, OwnerId, PairRequest,
+    Addresses, Consent, DeviceId, Envelope, EventId, KeyRotation, OwnerId, PairRequest,
     PairingCode, SigningKey, fingerprint, generate_signing_key, key_from_text, key_to_text,
     pair_mac, secret_key_from_text, secret_key_to_text,
 };
@@ -34,7 +33,8 @@ pub const AGENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub struct Secret {
     pub device_id: DeviceId,
     device_key: String,
-    /// Empty once events go straight to the bot (crate::direct): the device keeps no password.
+    /// Unused since 1.5.0 (no mail). Written so 1.4.0 can read the file after a rollback. With a
+    /// relay, `run` empties an old password ([`node::Agent::drop_mail_password`]).
     #[serde(default)]
     pub mail_password: String,
     /// A key rotation whose `KEY_ROTATED` event and journal record may be missing (ADR 0019).
@@ -99,10 +99,13 @@ pub struct Config {
     /// Pinned controller public key, base64url.
     pub controller_key: String,
     pub alias: String,
-    /// Owner mailbox: agents send events to it and log in to it.
+    /// Unused since 1.5.0 (no mail). The next three are written so 1.4.0 can read the file after
+    /// a rollback.
+    #[serde(default)]
     pub mail_address: String,
-    /// SMTP submission server, `host:port`.
+    #[serde(default)]
     pub smtp_server: String,
+    #[serde(default = "send_budget")]
     pub send_budget_per_day: u32,
     /// UDP port of the iroh endpoint. 0 picks a free port at each start.
     #[serde(default = "default_port")]
@@ -125,6 +128,10 @@ pub struct Config {
     pub remote_desktop_consent: Consent,
 }
 
+fn send_budget() -> u32 {
+    20
+}
+
 fn default_port() -> u16 {
     node::DEFAULT_PORT
 }
@@ -143,7 +150,7 @@ pub fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// One email event waiting to be sent (docs/EMAIL_INTEGRATION.md).
+/// One event waiting to go to the bot (crate::direct).
 #[derive(Debug, Serialize, Deserialize)]
 pub struct OutboxItem {
     /// The body `event_id` for events; a new ID for a pairing request.
@@ -159,8 +166,7 @@ pub struct OutboxItem {
 #[serde(tag = "rec", rename_all = "snake_case")]
 pub(crate) enum OutboxRecord {
     Queued(OutboxItem),
-    /// `at` counts against the send budget. Records from before the budget, and events that went
-    /// straight to the bot (crate::direct), have 0.
+    /// `at`: the send time of a mail before 1.5.0; 0 for the direct path (crate::direct).
     Sent {
         id: EventId,
         #[serde(default)]
@@ -176,8 +182,6 @@ pub(crate) enum OutboxRecord {
 pub(crate) struct Outbox {
     /// Queued and not yet sent or replaced, oldest first.
     pub pending: Vec<OutboxItem>,
-    /// Send times of every sent item.
-    pub sent_at: Vec<u64>,
 }
 
 #[derive(Debug)]
@@ -185,7 +189,6 @@ pub enum AgentError {
     Protocol(devicemesh_protocol::Error),
     Store(StoreError),
     Usage(String),
-    Mail(String),
     Net(String),
 }
 
@@ -195,7 +198,6 @@ impl std::fmt::Display for AgentError {
             AgentError::Protocol(e) => write!(f, "{e}"),
             AgentError::Store(e) => write!(f, "{e}"),
             AgentError::Usage(m) => write!(f, "{m}"),
-            AgentError::Mail(m) => write!(f, "mail: {m}"),
             AgentError::Net(m) => write!(f, "network: {m}"),
         }
     }
@@ -244,8 +246,7 @@ impl Paths {
         self.dir.join("join-key")
     }
 
-    /// Every file of a pairing: the identity, the config with the owner, controller key, mailbox
-    /// and relay, the state, the outbox and the command journal, with their `.bak`, `.tmp`, `.new`
+    /// Every file of a pairing: the identity, the config with the owner, controller key and relay, the state, the outbox and the command journal, with their `.bak`, `.tmp`, `.new`
     /// and rotated copies, and an unfinished QR pairing. Not the update folder, not the logs.
     pub fn pairing_files(&self) -> Vec<PathBuf> {
         let mut files = Vec::new();
@@ -296,26 +297,26 @@ pub fn load_if_paired(paths: &Paths) -> Result<Option<(Secret, Config)>, AgentEr
     load(paths).map(Some)
 }
 
+#[doc(hidden)]
 pub struct PairInput<'a> {
     pub code: &'a str,
     pub alias: &'a str,
-    pub mail_address: &'a str,
-    pub smtp_server: &'a str,
-    pub mail_password: String,
     pub now_ms: u64,
 }
 
+#[doc(hidden)]
 pub struct PairOutput {
     pub device_id: DeviceId,
     pub fingerprint: String,
-    /// Fingerprint of the controller key in the code. The user compares it with the one the
-    /// bot host printed, so a fake code cannot pin a wrong controller unseen (audit L8).
     pub controller_fingerprint: String,
+    /// The request a bot takes for this device (`Bot::pair_for_tests` in the bot's tests).
+    pub request: PairRequest,
 }
 
-/// `devicemesh-agent pair`: create the device identity, pin the controller key,
-/// and queue a signed `PAIR_REQUEST` for the owner mailbox (ADR 0004). QR pairing (`join`) writes
-/// the identity with [`write_identity`] too, and queues no request.
+/// For tests and `examples/pair_throwaway.rs` only (no command uses it since 1.5.0, when pairing
+/// by code left with mail): create a device identity from a [`PairingCode`] and pin its controller
+/// key, as QR pairing does with [`write_identity`]. Nothing is queued.
+#[doc(hidden)]
 pub fn pair(paths: &Paths, input: PairInput<'_>) -> Result<PairOutput, AgentError> {
     let code = PairingCode::decode(input.code).map_err(|_| {
         AgentError::Usage(
@@ -344,9 +345,6 @@ pub fn pair(paths: &Paths, input: PairInput<'_>) -> Result<PairOutput, AgentErro
             owner_id: code.owner_id,
             controller_key: code.controller_key,
             alias: input.alias,
-            mail_address: input.mail_address,
-            smtp_server: input.smtp_server,
-            mail_password: input.mail_password,
             relay_url: bot_relay,
         },
     )?;
@@ -366,32 +364,19 @@ pub fn pair(paths: &Paths, input: PairInput<'_>) -> Result<PairOutput, AgentErro
         created_at: input.now_ms,
         mac: pair_mac(&code, device_id, &public),
     };
-    queue(
-        paths,
-        OutboxItem {
-            id: EventId::new(),
-            queued_at: input.now_ms,
-            event_type: "PAIR_REQUEST".into(),
-            device_id,
-            envelope: Envelope::seal(Kind::Pair, &request, &key)?,
-        },
-    )?;
-
     Ok(PairOutput {
         device_id,
         fingerprint: fingerprint(&public),
         controller_fingerprint: fingerprint(&code.controller_key),
+        request,
     })
 }
 
-/// What the bot gives a new device: by a pairing code and the person (`pair`) or by a join.
+/// What the bot gives a new device by a join (or a code, in tests: [`pair`]).
 pub struct Identity<'a> {
     pub owner_id: OwnerId,
     pub controller_key: devicemesh_protocol::VerifyingKey,
     pub alias: &'a str,
-    pub mail_address: &'a str,
-    pub smtp_server: &'a str,
-    pub mail_password: String,
     /// The bot's relay. A relay line written before pairing wins over it (ADR 0032).
     pub relay_url: Option<iroh::RelayUrl>,
 }
@@ -405,14 +390,8 @@ pub fn write_identity(
     device_id: DeviceId,
     identity: Identity<'_>,
 ) -> Result<Config, AgentError> {
-    // With the bot's relay, events go straight to the bot (crate::direct): a join from a bot that
-    // no longer uses mail gives no mail password.
-    if identity.alias.trim().is_empty()
-        || (identity.mail_password.is_empty() && identity.relay_url.is_none())
-    {
-        return Err(AgentError::Usage(
-            "alias and mail password are required".into(),
-        ));
+    if identity.alias.trim().is_empty() {
+        return Err(AgentError::Usage("an alias is required".into()));
     }
     if !matches!(load_json::<Secret>(&paths.secret())?, Loaded::Missing) {
         return Err(AgentError::Usage(format!(
@@ -428,7 +407,7 @@ pub fn write_identity(
         &Secret {
             device_id,
             device_key: secret_key_to_text(key),
-            mail_password: identity.mail_password,
+            mail_password: String::new(),
             rotating: None,
         },
     )?;
@@ -436,9 +415,9 @@ pub fn write_identity(
         owner_id: identity.owner_id,
         controller_key: key_to_text(&identity.controller_key),
         alias: identity.alias.trim().to_owned(),
-        mail_address: identity.mail_address.to_owned(),
-        smtp_server: identity.smtp_server.to_owned(),
-        send_budget_per_day: 20,
+        mail_address: String::new(),
+        smtp_server: String::new(),
+        send_budget_per_day: send_budget(),
         listen_port: default_port(),
         stun_servers: default_stun(),
         relay_url: preset.relay_url.or(identity.relay_url),
@@ -465,6 +444,11 @@ struct RemoteDesktopLines {
     relay_url: Option<iroh::RelayUrl>,
 }
 
+/// The relay line of a `config.toml` written before pairing (`set-relay`), if any.
+pub(crate) fn preset_relay(paths: &Paths) -> Result<Option<iroh::RelayUrl>, AgentError> {
+    Ok(remote_desktop_before_pairing(paths)?.relay_url)
+}
+
 fn remote_desktop_before_pairing(paths: &Paths) -> Result<RemoteDesktopLines, AgentError> {
     match std::fs::read_to_string(paths.config()) {
         Ok(text) => toml::from_str(&text)
@@ -482,8 +466,8 @@ pub(crate) fn queue(paths: &Paths, item: OutboxItem) -> Result<(), AgentError> {
     record(paths, &OutboxRecord::Queued(item))
 }
 
-/// One reader or writer of `outbox.jsonl` at a time in this process: the mail and the direct send
-/// loops and the event queue all use it, and opening the journal trims a half-written last line.
+/// One reader or writer of `outbox.jsonl` at a time in this process: the direct send loop and the
+/// event queue both use it, and opening the journal trims a half-written last line.
 static OUTBOX: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn outbox_lock() -> std::sync::MutexGuard<'static, ()> {
@@ -505,14 +489,9 @@ pub(crate) fn read_outbox(paths: &Paths) -> Result<Outbox, AgentError> {
         Journal::open::<OutboxRecord>(&paths.outbox())?
     };
     let mut done = std::collections::HashSet::new();
-    let mut sent_at = Vec::new();
     for r in &records {
         match r {
-            OutboxRecord::Sent { id, at } => {
-                done.insert(*id);
-                sent_at.push(*at);
-            }
-            OutboxRecord::Replaced { id } => {
+            OutboxRecord::Sent { id, .. } | OutboxRecord::Replaced { id } => {
                 done.insert(*id);
             }
             OutboxRecord::Queued(_) => {}
@@ -525,10 +504,10 @@ pub(crate) fn read_outbox(paths: &Paths) -> Result<Outbox, AgentError> {
             _ => None,
         })
         .collect();
-    Ok(Outbox { pending, sent_at })
+    Ok(Outbox { pending })
 }
 
-/// Items queued and not yet accepted by the SMTP server, oldest first.
+/// Items queued and not yet taken or refused by the bot, oldest first.
 pub fn pending(paths: &Paths) -> Result<Vec<OutboxItem>, AgentError> {
     Ok(read_outbox(paths)?.pending)
 }
@@ -539,7 +518,7 @@ pub(crate) fn load_secret(paths: &Paths) -> Result<Secret, AgentError> {
         Loaded::Primary(s) | Loaded::Backup(s) => s,
         Loaded::Missing => {
             return Err(AgentError::Usage(
-                "no device identity; run `devicemesh-agent pair` first".into(),
+                "no device identity; run devicemesh-pair first".into(),
             ));
         }
         // Never create a new identity silently (docs/TESTING.md).
@@ -568,25 +547,8 @@ pub fn write_relay(paths: &Paths, url: Option<&iroh::RelayUrl>) -> Result<bool, 
     Ok(true)
 }
 
-/// Replace the mailbox app password in the secret file. `Ok(false)`: it already held it.
-pub fn write_mail_password(paths: &Paths, password: &str) -> Result<bool, AgentError> {
-    if password.is_empty() {
-        return Err(AgentError::Usage("the mail password is empty".into()));
-    }
-    let mut secret = load_secret(paths)?;
-    if secret.mail_password == password {
-        return Ok(false);
-    }
-    zeroize::Zeroize::zeroize(&mut secret.mail_password);
-    secret.mail_password = password.to_owned();
-    keep_owner(&paths.secret(), || {
-        save_secret_json(&paths.secret(), &secret)
-    })?;
-    Ok(true)
-}
-
 /// Run `write`, which replaces `path`, and give the new file the old one's owner.
-/// `set-relay` and `set-mail-password` run as root or an administrator; the service account must
+/// `set-relay` runs as root or an administrator; the service account must
 /// still read the new file. On Windows the file takes the folder's ACL; on Unix it gets the old
 /// owner back.
 fn keep_owner(

@@ -1,8 +1,8 @@
 # Install devicemesh-bot as the Windows service DeviceMeshBot (ADR 0007, ADR 0016).
 # Run in an elevated PowerShell on the controller host:
-#   powershell -ExecutionPolicy Bypass -File scripts\install\windows\install-bot.ps1 -Binary <devicemesh-bot.exe> -Bot <USERNAME> -Mail <ADDRESS>
-# If the bot has no identity yet, the script asks for the bot token and the mailbox app password, runs init,
-# starts the service and shows the one-time owner link. -Bot and -Mail are needed only for that first run.
+#   powershell -ExecutionPolicy Bypass -File scripts\install\windows\install-bot.ps1 -Binary <devicemesh-bot.exe> -Bot <USERNAME>
+# If the bot has no identity yet, the script asks for the bot token, runs init,
+# starts the service and shows the one-time owner link. -Bot is needed only for that first run.
 # -Uninstall removes the service. It keeps the data directory (controller key, registry, journal).
 # The script also installs the update helper (ADR 0024, bot self-update): the demand-start SYSTEM service
 # DeviceMeshBotUpdate, which the bot service may only start. An install from before 2026-12-15 needs one
@@ -11,7 +11,6 @@
 param(
     [string]$Binary,
     [string]$Bot,
-    [string]$Mail,
     [switch]$Uninstall
 )
 $ErrorActionPreference = "Stop"
@@ -70,7 +69,7 @@ if ($Uninstall) {
 if ($Binary -and -not (Test-Path $Binary)) { throw "No file at $Binary." }
 if (-not $Binary -and -not (Test-Path $Exe)) { throw "Give -Binary with the path to devicemesh-bot.exe." }
 $initialized = Test-Path (Join-Path $DataDir "secret")
-if (-not $initialized -and (-not $Bot -or -not $Mail)) { throw "The bot has no identity yet: give -Bot and -Mail." }
+if (-not $initialized -and -not $Bot) { throw "The bot has no identity yet: give -Bot." }
 
 # A folder that a normal user made first could hold a planted controller key or registry (T26),
 # so refuse links and folders not owned by Administrators, SYSTEM or this user.
@@ -106,7 +105,7 @@ Invoke-Native sc.exe @("privs", $Name, "SeChangeNotifyPrivilege") | Out-Null
 Invoke-Native sc.exe @("failure", $Name, "reset=", "86400", "actions=", "restart/60000/restart/60000/restart/60000") | Out-Null
 Invoke-Native sc.exe @("failureflag", $Name, "1") | Out-Null
 
-# The data directory holds the controller key, the bot token and the mailbox password.
+# The data directory holds the controller key, the bot token.
 # Only the bot service, SYSTEM and Administrators get access; the agent service gets none.
 # OWNER RIGHTS replaces the implicit WRITE_DAC of the file owner, so the owner cannot widen the ACL.
 # icacls accepts the service SID only after sc.exe create (error 1332 before), so this runs after it.
@@ -152,14 +151,13 @@ Invoke-Native sc.exe @("sdset", $UpdateName, $sd) | Out-Null
 $link = $null
 if (-not $initialized) {
     Write-Host "Create the bot identity. Get the bot token from @BotFather."
-    Write-Host "Paste with a right click. Each character shows as one *: the token has about 46, a Gmail app password 16."
+    Write-Host "Paste with a right click. Each character shows as one *: the token has about 46."
     $env:DEVICEMESH_BOT_TOKEN = Read-Secret "Bot token"
-    $env:DEVICEMESH_MAIL_PASSWORD = Read-Secret "Mailbox app password"
     try {
-        $out = & $Exe --config $DataDir init --bot $Bot --mail $Mail
+        $out = & $Exe --config $DataDir init --bot $Bot
         if ($LASTEXITCODE -ne 0) { throw "init failed. Run the script again." }
     } finally {
-        Remove-Item Env:DEVICEMESH_BOT_TOKEN, Env:DEVICEMESH_MAIL_PASSWORD -ErrorAction SilentlyContinue
+        Remove-Item Env:DEVICEMESH_BOT_TOKEN -ErrorAction SilentlyContinue
     }
     $out | Where-Object { $_ -match "^(Owner ID|Controller fingerprint):" } | Write-Host
     $link = $out | Where-Object { $_ -match "^https://t\.me/" } | Select-Object -First 1

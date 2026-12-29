@@ -45,9 +45,7 @@ impl T {
             &paths,
             InitInput {
                 bot_username: "devicemesh_test_bot",
-                mail_address: "owner@example.com",
                 bot_token: "123:token".into(),
-                mail_password: "app-password".into(),
                 now_ms: NOW,
             },
         )
@@ -56,9 +54,7 @@ impl T {
         let bot = Bot::open(&paths).unwrap();
         let mut t = Self { paths, bot, n: 0 };
         t.say(&format!("/start {token}"));
-        let reply = t.say("/pair");
-        let word = reply.split_whitespace().find(|w| w.starts_with("dm1-"));
-        let code = PairingCode::decode(word.unwrap()).unwrap();
+        let code = common::code_of(&t.bot);
         let key = generate_signing_key().unwrap();
         let id = DeviceId::new();
         let req = PairRequest {
@@ -79,7 +75,7 @@ impl T {
             mac: pair_mac(&code, id, &key.verifying_key()),
         };
         let env = Envelope::seal(Kind::Pair, &req, &key).unwrap();
-        t.bot.accept_pair(&env, NOW + 1).unwrap().unwrap();
+        common::accept(&mut t.bot, &env, NOW + 1).unwrap().unwrap();
         t.say(&format!("/approve {id}"));
         (t, id, key)
     }

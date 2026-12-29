@@ -1,6 +1,5 @@
 //! A paired agent folder for measurements (docs/TESTING.md, Resource use): a new identity paired
-//! to a new, thrown-away controller key, with SMTP at `127.0.0.1:1` (refused, so the send retry
-//! runs) and no controller that ever connects. `scripts/measure-resources.sh` uses it.
+//! to a new, thrown-away controller key, with no relay and no controller that ever connects. `scripts/measure-resources.sh` uses it.
 //!
 //! `cargo run -p devicemesh-agent --example pair_throwaway -- DIR`
 
@@ -22,9 +21,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         PairInput {
             code: &code.encode(),
             alias: "MEASURE",
-            mail_address: "owner@example.com",
-            smtp_server: "127.0.0.1:1",
-            mail_password: "unused".into(),
             now_ms: now_ms(),
         },
     )?;

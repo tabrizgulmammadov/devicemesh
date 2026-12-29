@@ -1,14 +1,14 @@
 #!/bin/sh
 # Install devicemesh-bot as the LaunchDaemon devicemesh.bot on the controller host (ADR 0007, ADR 0016).
-#   sudo sh install-bot.sh [BINARY] [--bot USERNAME --mail ADDRESS]
+#   sudo sh install-bot.sh [BINARY] [--bot USERNAME]
 #   sudo sh install-bot.sh --uninstall
-# If the bot has no identity yet, the script asks for the bot token and the mailbox app password, runs init,
-# starts the daemon and shows the one-time owner link. --bot and --mail are needed only for that first run.
+# If the bot has no identity yet, the script asks for the bot token, runs init,
+# starts the daemon and shows the one-time owner link. --bot is needed only for that first run.
 # --uninstall keeps the data directory (controller key, registry, journal) and the _devicemeshbot user.
 # The script also installs the update helper (ADR 0024, bot self-update): the LaunchDaemon
 # devicemesh.bot.update as root, its folder, and one sudoers line that lets _devicemeshbot start it.
 # An install from before 2026-12-15 needs one more run of this script.
-# Without BINARY the installed binary stays: run it so after rebind-owner or set-mail-password as root.
+# Without BINARY the installed binary stays: run it so after rebind-owner as root.
 # Safe to run again: each step converges to the same end state.
 set -eu
 
@@ -81,12 +81,11 @@ fi
 
 binary=""
 case ${1:-} in --* | "") ;; *) binary=$1; shift ;; esac
-bot="" mail=""
+bot=""
 while [ $# -gt 0 ]; do
     [ $# -ge 2 ] || fail "missing value for $1"
     case $1 in
         --bot) bot=$2 ;;
-        --mail) mail=$2 ;;
         *) fail "unknown argument $1" ;;
     esac
     shift 2
@@ -114,8 +113,8 @@ for dir in "/Library/Application Support/DeviceMesh" "$bindir"; do
 done
 initialized=no
 [ -e "$data/secret" ] && initialized=yes
-if [ $initialized = no ] && { [ -z "$bot" ] || [ -z "$mail" ]; }; then
-    fail "The bot has no identity yet: give --bot and --mail."
+if [ $initialized = no ] && [ -z "$bot" ]; then
+    fail "The bot has no identity yet: give --bot."
 fi
 
 # A hidden system user and group with the same free ID below 500, no shell and no password.
@@ -154,15 +153,14 @@ if [ $initialized = no ]; then
     echo "Create the bot identity. Get the bot token from @BotFather."
     read_secret "Bot token"
     token=$secret
-    read_secret "Mailbox app password"
     umask 077
-    out=$(DEVICEMESH_BOT_TOKEN=$token DEVICEMESH_MAIL_PASSWORD=$secret "$bin" --config "$data" init --bot "$bot" --mail "$mail") ||
+    out=$(DEVICEMESH_BOT_TOKEN=$token "$bin" --config "$data" init --bot "$bot") ||
         fail "init failed. Run the script again."
     token="" secret=""
     echo "$out" | grep -E '^(Owner ID|Controller fingerprint):' || true
     link=$(echo "$out" | grep -m1 '^https://t\.me/' || true)
 fi
-# Files written by root (init, rebind-owner, set-mail-password) go to the service user on every run.
+# Files written by root (init, rebind-owner) go to the service user on every run.
 # Only root-owned folders and single-link files: a hard link that the service user made to a system file
 # stays as it is (T27). -h changes a symbolic link itself, never its target.
 find "$data" -user root \( -type d -o -type f -links 1 \) -exec chown -h $user:$user {} +

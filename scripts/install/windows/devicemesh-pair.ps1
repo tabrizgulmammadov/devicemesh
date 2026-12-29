@@ -4,9 +4,7 @@
 # QR pairing (the default): shows a QR code; scan it with the phone camera, then type the 6-digit code that
 # Telegram shows in this window. -Bot names a self-hosted bot (the address that its /pair message shows).
 # -Alias defaults to the computer name.
-# -Code pairs with a /pair code instead (agents and bots before QR pairing): asks for the code, the mailbox
-# app password and -Mail if not given; -Smtp is asked only for a mailbox that is not Gmail. -Mail or -Smtp
-# also choose -Code.
+# -Code, -Mail and -Smtp ended in 1.5.0 with pairing by code; they stay as names only, to say so.
 # If the device is already paired, it asks whether to pair it again (Enter keeps the pairing, and the run only
 # starts the service); -Reset pairs again without asking.
 # A device deleted in the bot while it was online forgot its pairing then, and pairs again without -Reset.
@@ -37,8 +35,10 @@ try {
     if (-not $admin) { throw "Run this script in an elevated PowerShell." }
     $service = Get-Service -Name $Name -ErrorAction SilentlyContinue
     if (-not $service) { throw "The service $Name does not exist. Install the agent first." }
+    if ($Code -or $Mail -or $Smtp) {
+        throw "-Code, -Mail and -Smtp are gone: pairing is by QR code only. Run devicemesh-pair.ps1 without them."
+    }
 
-    $wasPaired = $false
     if (-not $Reset -and (Test-Path (Join-Path $DataDir "secret")) -and [Environment]::UserInteractive) {
         # A second run usually means "pair again" (the device was deleted in the bot): ask, so no flag
         # is needed. Enter keeps the pairing.
@@ -60,18 +60,14 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "install-agent.ps1 -NoPair failed ($LASTEXITCODE)." }
     }
     $pairedNow = $false
-    $joined = $false
     if (Test-Path (Join-Path $DataDir "secret")) {
-        $wasPaired = $true
         # Said before anything else asks a question: a run without -Reset changes no pairing.
         Write-Host "This computer is already paired, so no QR code is shown and no pairing changes."
         Write-Host "To pair it again (for example after you deleted it in the bot), run as administrator:"
         Write-Host '  powershell -ExecutionPolicy Bypass -File "C:\Program Files\DeviceMesh\devicemesh-pair.ps1" -Reset'
     }
-    # A mailbox is part of code pairing only.
-    $withCode = $Code -or $Mail -or $Smtp
-    if (-not $withCode -and -not (Test-Path (Join-Path $DataDir "secret"))) {
-        # QR pairing: the agent shows the QR code and asks for the code in this window, and sends no mail.
+    if (-not (Test-Path (Join-Path $DataDir "secret"))) {
+        # QR pairing: the agent shows the QR code and asks for the code in this window.
         # It runs with this console attached and nothing captured, so the QR code and the prompt show.
         if (-not $Alias) { $Alias = $env:COMPUTERNAME }
         $joinArgs = @("--config", $DataDir, "join", "--alias", $Alias)
@@ -79,65 +75,20 @@ try {
         Write-Host "[1/2] Pairing this device with a QR code..."
         & $Exe @joinArgs
         $exit = $LASTEXITCODE
-        # 0xC0000135, STATUS_DLL_NOT_FOUND: see the code pairing below.
+        # 0xC0000135, STATUS_DLL_NOT_FOUND: Windows could not start the program at all.
         if ($exit -eq -1073741515) {
             throw ("devicemesh-agent.exe could not start: Windows is missing a DLL that it needs (0xC0000135). " +
                 "Install the newest DeviceMesh setup, then run devicemesh-pair.ps1 again.")
         }
         if ($exit -eq 3) {
-            # This agent knows no bot address: pair with a /pair code below.
-            Write-Host "No bot address for QR pairing: pairing with a /pair code instead (-Bot URL pairs with a QR code)."
+            # This agent knows no bot address.
+            throw "No bot address for QR pairing. Run again with the address that the bot's /pair message shows: devicemesh-pair.ps1 -Bot URL"
         } elseif ($exit -ne 0) {
-            throw "Pairing did not finish. Run devicemesh-pair.ps1 again, or pair with a /pair code: devicemesh-pair.ps1 -Code"
-        } else {
-            $pairedNow = $true
-            $joined = $true
+            throw "Pairing did not finish. Run devicemesh-pair.ps1 again."
         }
+        $pairedNow = $true
     }
-    if (-not (Test-Path (Join-Path $DataDir "secret"))) {
-        Write-Host "Pair this device. In Telegram, send /pair to your bot and copy the dm1-... or dm2-... code."
-        Write-Host "Mailbox: the address that the bot reads (mail_address in its config.toml), with its app password."
-        if (-not $Alias) {
-            $Alias = Read-Host "Device name (Enter for $env:COMPUTERNAME)"
-            if (-not $Alias) { $Alias = $env:COMPUTERNAME }
-        }
-        if (-not $Mail) { $Mail = Read-Host "Bot mailbox address (from the /pair message)" }
-        # The agent knows the Gmail server; only another provider needs it here.
-        if (-not $Smtp -and $Mail -notmatch '@(gmail|googlemail)\.com\s*$') {
-            $Smtp = Read-Host "SMTP server (HOST:PORT)"
-        }
-        $smtpArgs = if ($Smtp) { @("--smtp", $Smtp) } else { @() }
-        $code = Read-Host "Pairing code"
-        $secure = Read-Host "Mailbox app password" -AsSecureString
-        $env:DEVICEMESH_MAIL_PASSWORD = [Net.NetworkCredential]::new("", $secure).Password
-        $env:DEVICEMESH_PAIR_CODE = $code
-        Write-Host "[1/3] Checking the mail sign-in (up to 30 seconds) and saving the device identity..."
-        try {
-            # The agent writes why it failed to stderr, which a console can lose. Catch it and show it
-            # here; "Stop" would turn the first stderr line into an error instead.
-            $ErrorActionPreference = "Continue"
-            $out = & $Exe --config $DataDir pair --alias $Alias --mail $Mail @smtpArgs 2>&1
-            $exit = $LASTEXITCODE
-            $ErrorActionPreference = "Stop"
-            $out | ForEach-Object { Write-Host "      $_" }
-            # 0xC0000135, STATUS_DLL_NOT_FOUND: Windows could not start the program at all. Releases before
-            # 1.1.2 needed the Visual C++ runtime DLL; the code is still unused.
-            if ($exit -eq -1073741515) {
-                throw ("devicemesh-agent.exe could not start: Windows is missing a DLL that it needs (0xC0000135). " +
-                    "Install the newest DeviceMesh setup, or the Microsoft Visual C++ Redistributable (x64), " +
-                    "then run devicemesh-pair.ps1 again (with a new code if this one expired).")
-            }
-            if ($exit -ne 0) { throw "Pairing failed. Run devicemesh-pair.ps1 again with a new code." }
-            $pairedNow = $true
-        } finally {
-            $ErrorActionPreference = "Stop"
-            Remove-Item Env:DEVICEMESH_MAIL_PASSWORD -ErrorAction SilentlyContinue
-            Remove-Item Env:DEVICEMESH_PAIR_CODE -ErrorAction SilentlyContinue
-        }
-    }
-    $step = if ($joined -or $wasPaired) { "[2/2]" } else { "[2/3]" }
-    Write-Host "$step Starting $Name..."
-    $since = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    Write-Host "[2/2] Starting $Name..."
     $wasRunning = (Get-Service -Name $Name).Status -eq "Running"
     # Pairing turns remote desktop on (ADR 0031), which needs the service as LocalSystem (ADR 0027). Only the
     # config.toml that pairing just wrote in this run counts: on a paired device the agent's own account may have
@@ -172,36 +123,6 @@ try {
     }
     Write-Host "      $Name is running."
 
-    if ($joined -or $wasPaired) {
-        # QR pairing sends no mail: the bot paired the device already. A device paired before this run
-        # has no new pairing mail either.
-    } elseif ($wasRunning -and -not $pairedNow) {
-        Write-Host "[3/3] $Name was already running; no new mail. Approve the device in Telegram if it is new."
-    } else {
-        # The service sends the queued mail at start: for a new device, the signed pairing request.
-        Write-Host "[3/3] Sending the device mail (up to 90 seconds)" -NoNewline
-        $log = Join-Path $DataDir "service.log"
-        $result = $null
-        for ($i = 0; $i -lt 45 -and -not $result; $i++) {
-            Start-Sleep -Seconds 2
-            Write-Host "." -NoNewline
-            if (-not (Test-Path $log)) { continue }
-            $result = Get-Content $log -Tail 50 | Where-Object {
-                $at = 0L
-                $_ -match '^(\d+) (Mail sent|Mail not sent)' -and [long]::TryParse($Matches[1], [ref]$at) -and $at -ge $since
-            } | Select-Object -First 1
-        }
-        Write-Host ""
-        if (-not $result) {
-            Write-Host "      No mail result after 90 seconds. Check $log." -ForegroundColor Yellow
-        } elseif ($result -match 'Mail not sent: (.*)') {
-            throw "The mail was not sent: $($Matches[1])"
-        } else {
-            Write-Host "      Mail sent."
-            Write-Host "Next, in Telegram: the bot checks the mailbox about every 2 minutes, then asks you to approve."
-            Write-Host "Compare the fingerprint above with the one the bot shows before you approve."
-        }
-    }
     $status = 0
 } catch {
     Write-Host $_ -ForegroundColor Red

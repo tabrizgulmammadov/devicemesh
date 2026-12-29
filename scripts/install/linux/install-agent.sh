@@ -1,9 +1,9 @@
 #!/bin/sh
 # Install devicemesh-agent as the systemd service devicemesh-agent (ADR 0007, ADR 0016).
-#   sudo sh install-agent.sh BINARY [--alias NAME --mail ADDRESS --smtp HOST:PORT]
+#   sudo sh install-agent.sh BINARY [--alias NAME]
 #   sudo sh install-agent.sh --uninstall
-# If the device is not paired yet, the script asks for the /pair code and the mailbox app password;
-# --alias, --mail and --smtp are optional; missing values are asked or derived.
+# If the device is not paired yet, the script pairs it with a QR code (devicemesh-pair);
+# --alias is optional, the host name otherwise.
 # --uninstall keeps /var/lib/devicemesh (the device identity).
 # Safe to run again: each step converges to the same end state.
 set -eu
@@ -28,16 +28,14 @@ if [ "${1:-}" = "--uninstall" ]; then
     exit 0
 fi
 
-[ $# -ge 1 ] || fail "usage: sudo sh install-agent.sh BINARY [--alias NAME --mail ADDRESS --smtp HOST:PORT]"
+[ $# -ge 1 ] || fail "usage: sudo sh install-agent.sh BINARY [--alias NAME]"
 binary=$1
 shift
-alias="" mail="" smtp=""
+alias=""
 while [ $# -gt 0 ]; do
     [ $# -ge 2 ] || fail "missing value for $1"
     case $1 in
         --alias) alias=$2 ;;
-        --mail) mail=$2 ;;
-        --smtp) smtp=$2 ;;
         *) fail "unknown argument $1" ;;
     esac
     shift 2
@@ -60,8 +58,6 @@ systemctl daemon-reload
 if [ $paired = no ]; then
     set --
     [ -z "$alias" ] || set -- "$@" --alias "$alias"
-    [ -z "$mail" ] || set -- "$@" --mail "$mail"
-    [ -z "$smtp" ] || set -- "$@" --smtp "$smtp"
 else
     set --
 fi

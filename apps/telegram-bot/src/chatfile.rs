@@ -402,17 +402,11 @@ pub(crate) mod tests {
     /// Pair and approve one more device of `os` (updates `first`, `first + 1`); `ready`: it
     /// reports 1.1.16 and remote desktop on.
     pub(crate) fn add_device(bot: &mut Bot, os: &str, ready: bool, first: i64) -> DeviceId {
-        let reply = bot.handle(&text(first, "/pair"), NOW).unwrap().unwrap().1;
-        let word = reply
-            .split_whitespace()
-            .find(|w| w.starts_with("dm1-"))
-            .unwrap();
-        let code = PairingCode::decode(word).unwrap();
         let key = generate_signing_key().unwrap();
         let id = DeviceId::new();
         let req = PairRequest {
-            pairing_id: code.pairing_id,
-            owner_id: code.owner_id,
+            pairing_id: devicemesh_protocol::PairingId::new(),
+            owner_id: bot.owner_id,
             device_id: id,
             device_public_key: key_to_text(&key.verifying_key()),
             alias: if first == 2 {
@@ -425,10 +419,9 @@ pub(crate) mod tests {
             agent_version: "1.1.14".into(),
             addresses: Addresses::default(),
             created_at: NOW,
-            mac: pair_mac(&code, id, &key.verifying_key()),
+            mac: String::new(),
         };
-        let env = Envelope::seal(Kind::Pair, &req, &key).unwrap();
-        bot.accept_pair(&env, NOW + 1).unwrap().unwrap();
+        bot.pair_for_tests(&req, NOW + 1).unwrap().unwrap();
         bot.handle(&text(first + 1, &format!("/approve {id}")), NOW)
             .unwrap();
         if ready {
@@ -459,9 +452,7 @@ pub(crate) mod tests {
             &paths,
             InitInput {
                 bot_username: "devicemesh_test_bot",
-                mail_address: "owner@example.com",
                 bot_token: "123:token".into(),
-                mail_password: "app-password".into(),
                 now_ms: NOW,
             },
         )

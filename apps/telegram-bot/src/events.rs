@@ -1,12 +1,11 @@
-//! Events that a device sends straight to the bot (`Ask::Event` on `ASK_ALPN`), in place of the
-//! mail it sent before. The same registry step as a mailed event; the answer tells the device
-//! whether to drop the item from its outbox.
+//! Events that a device sends straight to the bot (`Ask::Event` on `ASK_ALPN`), the only way
+//! since 1.5.0 (no mail). The answer tells the device whether to drop the item from its outbox.
 
 use crate::registry::{AuthState, Outcome};
 use crate::{Bot, BotError, Keys, i18n::Lang};
 use devicemesh_protocol::{AskReply, DeviceId, Envelope, Kind, key_to_text};
 
-/// The chat line for an event that breaks a rule, by mail or straight from the device.
+/// The chat line for an event that breaks a rule.
 pub fn security_note(l: Lang, device: DeviceId, reason: &str) -> String {
     crate::t!(
         l,
@@ -62,7 +61,7 @@ impl Bot {
             return refused("signed by a key of another device");
         }
         if env.kind == Kind::Pair {
-            return refused("pairing goes by mail or QR");
+            return refused("pairing goes by QR");
         }
         let l = self.lang();
         let mut notes = Vec::new();

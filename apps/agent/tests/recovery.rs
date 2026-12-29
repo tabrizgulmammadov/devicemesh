@@ -1,16 +1,16 @@
-//! Recovery of the agent's files after a crash and an SMTP outage (ADR 0008, docs/EMAIL_INTEGRATION.md),
-//! with the real agent code on real files. Only SMTP is a stub.
+//! Recovery of the agent's files after a crash and a bot outage (ADR 0008), with the real agent
+//! code on real files. Only the bot is a stub: the `send` function of `direct::pass`.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use devicemesh_agent::mail::{backoff, flush};
+use devicemesh_agent::direct::pass;
 use devicemesh_agent::net::bind;
 use devicemesh_agent::node::Agent;
 use devicemesh_agent::{PairInput, Paths, load, now_ms, pair, pending};
 use devicemesh_protocol::*;
-use lettre::transport::stub::StubTransport;
 use std::io::Write;
+use std::sync::{Arc, Mutex};
 
-/// A paired agent directory with its controller key, and an unused SMTP server.
+/// A paired agent directory with its controller key.
 fn paired(tag: &str) -> (Paths, SigningKey) {
     let dir = std::env::temp_dir().join(format!("{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -29,9 +29,6 @@ fn paired(tag: &str) -> (Paths, SigningKey) {
         PairInput {
             code: &code.encode(),
             alias: "TEST-PC",
-            mail_address: "owner@example.com",
-            smtp_server: "smtp.example.com:465",
-            mail_password: "unused".into(),
             now_ms: now_ms(),
         },
     )
@@ -39,50 +36,36 @@ fn paired(tag: &str) -> (Paths, SigningKey) {
     (paths, controller)
 }
 
-/// RFC 5322 unfolding, so that a header reads as one line.
-fn unfold(raw: &str) -> String {
-    raw.replace("\r\n ", " ").replace("\r\n\t", "\t")
-}
+/// What the stub bot took, in order.
+type Taken = Arc<Mutex<Vec<Envelope>>>;
 
-fn header(raw: &str, name: &str) -> String {
-    raw.lines()
-        .find_map(|l| l.strip_prefix(name))
-        .unwrap()
-        .trim()
-        .to_owned()
-}
-
-/// The event type and event ID of each mail the stub took, in order.
-fn sent(stub: &StubTransport) -> Vec<(String, String)> {
-    stub.messages()
-        .iter()
-        .map(|(_, raw)| {
-            let raw = unfold(raw);
-            (
-                header(&raw, "X-DeviceMesh-Event-Type:"),
-                header(&raw, "X-DeviceMesh-Event-ID:"),
-            )
+/// A bot that is down (`up` false: every send fails) or takes every event (`Noted`).
+fn bot(
+    up: bool,
+) -> (
+    Taken,
+    impl FnMut(Envelope) -> std::future::Ready<Result<AskReply, String>>,
+) {
+    let taken: Taken = Arc::default();
+    let t = taken.clone();
+    let send = move |e: Envelope| {
+        std::future::ready(if up {
+            t.lock().unwrap().push(e);
+            Ok(AskReply::Noted)
+        } else {
+            Err("Cannot reach the bot".into())
         })
-        .collect()
+    };
+    (taken, send)
 }
 
-/// The signed event in the first mail of `event_type` that the stub took, as the bot reads it.
-fn mailed_event(
-    stub: &StubTransport,
-    controller: &SigningKey,
-    device: &VerifyingKey,
-    event_type: &str,
-) -> Event {
-    let raw = stub
-        .messages()
-        .into_iter()
-        .map(|(_, raw)| unfold(&raw))
-        .find(|raw| header(raw, "X-DeviceMesh-Event-Type:") == event_type)
-        .unwrap();
-    Envelope::from_mail(&raw, &[controller])
+fn events(taken: &Taken, device: &VerifyingKey) -> Vec<Event> {
+    taken
+        .lock()
         .unwrap()
-        .open(Kind::Event, device)
-        .unwrap()
+        .iter()
+        .map(|e| e.open(Kind::Event, device).unwrap())
+        .collect()
 }
 
 fn waiting_types(paths: &Paths) -> Vec<String> {
@@ -94,82 +77,47 @@ fn waiting_types(paths: &Paths) -> Vec<String> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn outbox_survives_an_smtp_outage_and_an_agent_crash_and_goes_out_once_in_order() {
-    let (paths, controller) = paired("dm-rec-outbox");
+async fn outbox_survives_a_bot_outage_and_an_agent_crash_and_goes_out_once_in_order() {
+    let (paths, _) = paired("dm-rec-outbox");
     let (secret, config) = load(&paths).unwrap();
     let device = secret.signing_key().unwrap().verifying_key();
     let endpoint = bind(&secret.signing_key().unwrap(), 0, None).await.unwrap();
     let t0 = now_ms();
 
-    // First start; SMTP refuses every try for an hour.
+    // First start; the bot cannot be reached.
     let agent = Agent::open(&paths, &secret, &config).unwrap();
     agent.queue_start(&endpoint, t0).unwrap();
-    let (mut at, mut failures) = (t0, 0);
-    while at < t0 + 3_600_000 {
-        assert!(
-            flush(
-                &paths,
-                &config,
-                &StubTransport::new_error(),
-                at,
-                devicemesh_agent::mail::MailScope::All
-            )
-            .is_err()
-        );
-        failures += 1;
-        at += backoff(failures, 128).as_millis() as u64;
+    for _ in 0..3 {
+        let (_, send) = bot(false);
+        let p = pass(&paths, send).await.unwrap();
+        assert_eq!(p.noted, 0);
+        assert!(p.stopped.is_some());
     }
-    // The process is killed: no `stopped`. A new process on the same files, SMTP still down.
+    // The process is killed: no `stopped`. A new process on the same files, the bot still down.
     drop(agent);
     let agent = Agent::open(&paths, &secret, &config).unwrap();
-    let queued = agent.queue_start(&endpoint, at).unwrap();
+    let queued = agent.queue_start(&endpoint, t0 + 3_600_000).unwrap();
     assert!(queued.contains(&"RECOVERED"), "{queued:?}");
-    assert!(
-        flush(
-            &paths,
-            &config,
-            &StubTransport::new_error(),
-            at,
-            devicemesh_agent::mail::MailScope::All
-        )
-        .is_err()
-    );
+    let (_, send) = bot(false);
+    pass(&paths, send).await.unwrap();
     let waiting = waiting_types(&paths);
-    assert_eq!(waiting[..3], ["PAIR_REQUEST", "BOOT", "RECOVERED"]);
-    let ids: Vec<String> = pending(&paths)
-        .unwrap()
-        .iter()
-        .map(|i| i.id.to_string())
-        .collect();
+    assert_eq!(waiting[..2], ["BOOT", "RECOVERED"]);
+    let ids: Vec<EventId> = pending(&paths).unwrap().iter().map(|i| i.id).collect();
 
-    // SMTP is back: every event goes out once, in queue order.
-    let stub = StubTransport::new_ok();
-    let f = flush(
-        &paths,
-        &config,
-        &stub,
-        at + 30_000,
-        devicemesh_agent::mail::MailScope::All,
-    )
-    .unwrap();
-    assert_eq!((f.sent, f.waiting), (waiting.len(), 0));
-    let expected: Vec<(String, String)> = waiting.iter().cloned().zip(ids).collect();
-    assert_eq!(sent(&stub), expected);
-    assert_eq!(
-        flush(
-            &paths,
-            &config,
-            &stub,
-            at + 60_000,
-            devicemesh_agent::mail::MailScope::All
-        )
-        .unwrap()
-        .sent,
-        0
-    );
-    assert_eq!(stub.messages().len(), expected.len(), "nothing twice");
+    // The bot is back: every event goes out once, in queue order.
+    let (taken, send) = bot(true);
+    let p = pass(&paths, send).await.unwrap();
+    assert_eq!((p.noted, p.stopped), (waiting.len(), None));
+    let got = events(&taken, &device);
+    assert_eq!(got.iter().map(|e| e.event_id).collect::<Vec<_>>(), ids);
+    let (again, send) = bot(true);
+    assert_eq!(pass(&paths, send).await.unwrap().noted, 0);
+    assert!(again.lock().unwrap().is_empty(), "nothing twice");
 
-    let event = mailed_event(&stub, &controller, &device, "RECOVERED");
+    let event = got
+        .into_iter()
+        .find(|e| matches!(e.data, EventData::Recovered { .. }))
+        .unwrap();
     assert_eq!(event.device_id, secret.device_id);
     let EventData::Recovered { reason, .. } = event.data else {
         panic!("not RECOVERED");
@@ -178,47 +126,31 @@ async fn outbox_survives_an_smtp_outage_and_an_agent_crash_and_goes_out_once_in_
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_crash_after_smtp_took_a_mail_sends_it_again_with_the_same_event_id() {
+async fn a_crash_after_the_bot_took_an_event_sends_it_again_with_the_same_event_id() {
     let (paths, _) = paired("dm-rec-resend");
     let (secret, config) = load(&paths).unwrap();
+    let device = secret.signing_key().unwrap().verifying_key();
     let endpoint = bind(&secret.signing_key().unwrap(), 0, None).await.unwrap();
     Agent::open(&paths, &secret, &config)
         .unwrap()
         .queue_start(&endpoint, now_ms())
         .unwrap();
-    let stub = StubTransport::new_ok();
-    flush(
-        &paths,
-        &config,
-        &stub,
-        now_ms(),
-        devicemesh_agent::mail::MailScope::All,
-    )
-    .unwrap();
-    let first = sent(&stub);
-    assert!(first.len() >= 2, "{first:?}");
+    let (taken, send) = bot(true);
+    pass(&paths, send).await.unwrap();
+    let first = events(&taken, &device);
+    assert!(!first.is_empty());
 
-    // The crash came after the server took the last mail and before its `sent` record.
+    // The crash came after the bot took the last event and before its `sent` record.
     let outbox = std::fs::read_to_string(paths.outbox()).unwrap();
     let cut = outbox.trim_end().rfind('\n').unwrap() + 1;
     assert!(outbox[cut..].contains("\"sent\""), "{}", &outbox[cut..]);
     std::fs::write(paths.outbox(), &outbox[..cut]).unwrap();
 
-    let again = StubTransport::new_ok();
-    assert_eq!(
-        flush(
-            &paths,
-            &config,
-            &again,
-            now_ms(),
-            devicemesh_agent::mail::MailScope::All
-        )
-        .unwrap()
-        .sent,
-        1
-    );
-    // The same event ID, so the bot applies it once (tests/mail.rs in the bot).
-    assert_eq!(sent(&again), first[first.len() - 1..]);
+    let (again, send) = bot(true);
+    assert_eq!(pass(&paths, send).await.unwrap().noted, 1);
+    // The same event ID, so the bot applies it once.
+    let resent = events(&again, &device);
+    assert_eq!(resent[0].event_id, first[first.len() - 1].event_id);
     assert!(pending(&paths).unwrap().is_empty());
 }
 
@@ -253,18 +185,7 @@ async fn torn_last_lines_and_a_left_temporary_file_do_not_stop_the_next_start() 
     assert_eq!(waiting_types(&paths)[..expected.len()], expected[..]);
     assert!(!tmp.exists(), "the next state write replaced it");
     let all = waiting_types(&paths).len();
-    let stub = StubTransport::new_ok();
-    assert_eq!(
-        flush(
-            &paths,
-            &config,
-            &stub,
-            now_ms(),
-            devicemesh_agent::mail::MailScope::All
-        )
-        .unwrap()
-        .sent,
-        all
-    );
+    let (_, send) = bot(true);
+    assert_eq!(pass(&paths, send).await.unwrap().noted, all);
     assert!(pending(&paths).unwrap().is_empty());
 }

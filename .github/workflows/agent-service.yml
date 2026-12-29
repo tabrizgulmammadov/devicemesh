@@ -3,8 +3,8 @@ name: agent-service
 # Runs devicemesh-agent as its systemd service, in the unit's sandbox (audit O6), on Ubuntu, and
 # checks from inside that sandbox what the agent does on a device: the desktop helper socket,
 # logind through busctl and loginctl, and the start of the update helper through polkit.
-# The identity is written by an ignored test without a mail sign-in; mail fails and the agent
-# keeps running. No device is restarted: the power check asks logind CanReboot only.
+# The identity is written by an ignored test, with no relay; the agent logs that it cannot reach
+# a bot and keeps running. No device is restarted: the power check asks logind CanReboot only.
 on:
   pull_request:
     paths:
@@ -44,7 +44,7 @@ jobs:
         run: |
           set -x
           user=_devicemesh d=/var/lib/devicemesh unit=/etc/systemd/system/devicemesh-agent.service
-          # The steps of install-agent.sh, without its pairing (no mailbox here).
+          # The steps of install-agent.sh, without its pairing (no bot here).
           sudo useradd --system --user-group --no-create-home --home-dir $d --shell /usr/sbin/nologin $user
           sudo install -m 0755 target/debug/devicemesh-agent /usr/local/bin/devicemesh-agent
           sudo install -m 0755 target/debug/devicemesh-agent /usr/bin/devicemesh-agent
@@ -66,7 +66,6 @@ jobs:
           grep -q '^NoNewPrivs:\s*1' /proc/$pid/status
           grep -q '^Seccomp:\s*2' /proc/$pid/status
           sudo journalctl -u devicemesh-agent --no-pager | grep -q 'Listening on'
-          if sudo journalctl -u devicemesh-agent --no-pager | grep -q 'ci-fake-mail-password'; then exit 1; fi
           # The desktop helper socket (ADR 0027): helpers of every user connect to it.
           test -S /run/devicemesh/desktop.sock
           test "$(stat -c %U /run/devicemesh)" = $user

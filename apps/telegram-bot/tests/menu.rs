@@ -45,9 +45,7 @@ impl T {
             &paths,
             InitInput {
                 bot_username: "devicemesh_test_bot",
-                mail_address: "owner@example.com",
                 bot_token: "123:token".into(),
-                mail_password: "app-password".into(),
                 now_ms: NOW,
             },
         )
@@ -86,9 +84,7 @@ impl T {
     }
 
     fn pending(&mut self, alias: &str) -> (DeviceId, SigningKey) {
-        let reply = self.say("/pair");
-        let word = reply.split_whitespace().find(|w| w.starts_with("dm1-"));
-        let code = PairingCode::decode(word.unwrap()).unwrap();
+        let code = common::code_of(&self.bot);
         let key = generate_signing_key().unwrap();
         let id = DeviceId::new();
         let req = PairRequest {
@@ -109,7 +105,9 @@ impl T {
             mac: pair_mac(&code, id, &key.verifying_key()),
         };
         let env = Envelope::seal(Kind::Pair, &req, &key).unwrap();
-        self.bot.accept_pair(&env, NOW + 1).unwrap().unwrap();
+        common::accept(&mut self.bot, &env, NOW + 1)
+            .unwrap()
+            .unwrap();
         (id, key)
     }
 
@@ -510,12 +508,11 @@ fn an_approved_device_has_a_delete_button() {
 }
 
 #[test]
-fn pair_sends_the_code_as_a_new_message_and_old_buttons_show_the_list() {
+fn pair_sends_the_steps_as_a_new_message_and_old_buttons_show_the_list() {
     let mut t = T::new();
     let (reply, view) = t.tap_at(Tap::Pair, NOW);
     assert!(view.is_none());
-    assert!(reply.unwrap().contains("dm1-"));
-    assert!(matches!(t.bot.take_keys(), Keys::Copy(_)));
+    assert!(reply.unwrap().contains("relay"));
 
     t.n += 1;
     t.bot

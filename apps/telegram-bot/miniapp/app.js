@@ -175,18 +175,6 @@ function renderFresh() {
   chip.className = "chip " + (old ? "old" : "fresh");
 }
 
-function renderPairing() {
-  const until = snap && typeof snap.p === "number" ? snap.p : 0;
-  const open = until > Date.now();
-  $("pairing").hidden = !open;
-  if (open) {
-    const left = Math.max(1, Math.round((until - Date.now()) / 60000));
-    // When the bot last read its mailbox: a new device shows below after the next read.
-    const read = typeof snap.m === "number" ? t("pairingMail", { at: clock(snap.m) }) : "";
-    $("pairing-text").textContent = t("pairingText", { until: clock(until), left }) + read;
-  }
-}
-
 // The bot sends `b` only when a newer bot release is known (ADR 0030).
 function renderBotUpdate() {
   const v = snap && typeof snap.b === "string" ? snap.b : null;
@@ -243,7 +231,6 @@ function render() {
   $("empty-title").textContent = t(none && all.length > 0 ? "nothingHere" : "emptyTitle");
   $("empty-text").textContent = t(none && all.length > 0 ? "noneInGroup" : "emptyText");
   renderFresh();
-  renderPairing();
   renderBotUpdate();
   renderViewers();
   if (!$("guide").hidden && guideState(guideOs()) !== guideDrawn) pickOs(guideOs());
@@ -587,36 +574,12 @@ function joinCmds() {
 // The steps of "Pair a device" for one system: [text, commands, note, link, warning]. A warning is
 // [title, lead, steps] and shows as a callout under the step. The setup .exe asks
 // Windows for administrator rights itself and pairs on its last page; sudo does it on macOS and Linux.
-// With `jp` the device shows a QR code and the person types the code that Telegram shows.
+// With `jp` the device shows a QR code and the person types the code that Telegram shows. Without
+// it the bot cannot pair a device (no relay or no live page): the button under the steps asks the
+// bot, which says in the chat what it lacks. Pairing by code ended in 1.5.0.
 function pairSteps(os) {
   const jp = joinCmds();
-  if (jp) return joinSteps(os, jp);
-  if (os === "windows") {
-    return [
-      [t("winStep1"), [], "", RELEASES],
-      [t("winStep2"), [], t("pairAsks")],
-      [t("approveStep"), [], ""],
-      [t("winLater"), [["", `${WIN_PS}"${WIN_DIR}devicemesh-pair.ps1"`]], ""],
-    ];
-  }
-  if (os === "macos") {
-    return [
-      [t("macStep1"), [], "", RELEASES, macBlocked()],
-      [t("macStep2"), [["", "sudo devicemesh-pair"]], t("pairAsks")],
-      [t("macScreen"), [], ""],
-      [t("approveStep"), [], ""],
-    ];
-  }
-  return [
-    [t("linuxStep1"), [], "", RELEASES],
-    [
-      t("linuxStep2"),
-      [["Ubuntu, Debian:", "sudo apt install ./devicemesh-agent_*.deb"], ["Fedora, RHEL:", "sudo dnf install ./devicemesh-agent-*.rpm"]],
-      "",
-    ],
-    [t("linuxStep3"), [["", "sudo devicemesh-pair"]], `${t("pairAsks")} ${t("linuxSignin")}`],
-    [t("approveStep"), [], ""],
-  ];
+  return jp ? joinSteps(os, jp) : [[t("pairNeedsBot"), [], ""]];
 }
 
 function joinSteps(os, jp) {
@@ -727,16 +690,13 @@ function pickOs(os) {
     t.setAttribute("aria-checked", String(on));
     t.tabIndex = on || !os ? 0 : -1;
   }
-  // With QR pairing the code button stays for agents before it, as a quiet text button.
+  // With QR pairing the steps say it all; without it, a button asks the bot what it lacks.
   const join = !!joinCmds();
-  $("guide-pair").className = join ? "btn text" : "btn primary";
-  $("guide-pair-label").textContent = t(join ? "guideOlder" : "guideGo");
-  $("guide-note").hidden = join;
   guideDrawn = guideState(os);
   const known = !!os;
   $("guide-none").hidden = known;
   $("guide-steps").hidden = !known;
-  $("guide-go").hidden = !known;
+  $("guide-go").hidden = !known || join;
   if (!known) return;
   const steps = $("guide-steps");
   steps.replaceChildren();
@@ -1060,8 +1020,7 @@ async function sendLive(op, dev, ver, extra) {
   }
 }
 
-// The setup form (live mode, an account without a setup). The password goes only to the
-// bot's own endpoint and is not kept in the page.
+// The setup page (live mode, an account without a setup): one tap, no fields.
 function showSetup(open) {
   document.body.classList.add("needs-setup");
   $("setup").hidden = false;
@@ -1079,29 +1038,20 @@ function hideSetup() {
 async function sendSetup(e) {
   e.preventDefault();
   if (busy) return;
-  const mail = $("setup-mail").value.trim();
-  const pw = $("setup-pw").value;
-  const imap = $("setup-imap").value.trim();
   const err = $("setup-error");
-  const say = (text, field) => {
+  const say = (text) => {
     err.textContent = text;
     err.hidden = false;
-    if (field) field.focus();
     haptic("error");
   };
-  if (!mail.includes("@")) return say(t("setupNeedMail"), $("setup-mail"));
-  if (pw.replace(/\s/g, "").length < 8) return say(t("setupNeedPw"), $("setup-pw"));
   err.hidden = true;
   busy = true;
   document.body.classList.add("busy");
   const go = $("setup-go");
   go.disabled = true;
   go.textContent = t("setupChecking");
-  const a = { v: 2, op: "setup", mail, pw };
-  if (imap) a.imap = imap;
   try {
-    const j = await postAction(JSON.stringify(a));
-    $("setup-pw").value = "";
+    const j = await postAction(JSON.stringify({ v: 2, op: "setup" }));
     haptic("success");
     toast(j.text || t("setupReady"), "ok");
   } catch (x) {
@@ -1281,7 +1231,7 @@ function stopJoin() {
 
 // The bot's reasons are English constants (join.rs); the known ones get the page's language.
 function refusedText(why) {
-  if (/not Gmail/i.test(why)) return t("joinNotGmail");
+  if (/has no relay/i.test(why)) return t("joinNoRelay");
   if (/too many wrong codes/i.test(why)) return t("joinTooMany");
   return t("joinRefused", { why });
 }
@@ -1417,7 +1367,6 @@ for (const t of document.querySelectorAll(".os-tile")) {
 $("ping").addEventListener("click", () => send("ping"));
 $("lang").addEventListener("change", (e) => pickLang(e.target.value));
 $("setup-form").addEventListener("submit", sendSetup);
-$("setup-howto").addEventListener("click", () => openLink("https://myaccount.google.com/apppasswords"));
 $("load-error-retry").addEventListener("click", loadList);
 $("viewers-show").addEventListener("click", () => send("viewers"));
 $("botupdate-go").addEventListener("click", () => {

@@ -9,7 +9,7 @@ use std::collections::HashSet;
 impl Bot {
     /// The relay in the form a pairing code and `set_relay` carry. None: no relay, or one that
     /// is not https, such as a local test relay (ADR 0032).
-    pub(crate) fn relay_text(&self) -> Option<RelayText> {
+    pub fn relay_text(&self) -> Option<RelayText> {
         self.relay
             .as_ref()
             .and_then(|u| RelayText::new(u.as_str()).ok())

@@ -1,6 +1,5 @@
 //! Installation files of the bot: the secret file, `config.toml` and the commands that
-//! change them before or beside a run (`init`, `rebind-owner`, `rotate-controller-key`,
-//! `set-mail-password`).
+//! change them before or beside a run (`init`, `rebind-owner`, `rotate-controller-key`).
 
 use crate::{Bot, Record, START_TOKEN_TTL_MS, live};
 use devicemesh_protocol::{
@@ -19,6 +18,9 @@ pub struct Secret {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     new_controller_key: Option<String>,
     pub bot_token: String,
+    /// Unused since 1.5.0 (no mail). Written so 1.4.0 can read the file after a rollback. With
+    /// a relay, `run` empties an old password ([`clear_mail_password`]).
+    #[serde(default)]
     pub mail_password: String,
 }
 
@@ -39,7 +41,6 @@ impl Secret {
     }
 
     /// Every controller key this bot holds: one, or two during a key change (ADR 0019).
-    /// Mail from an agent is sealed to one of them (ADR 0023).
     pub fn controller_keys(&self) -> Result<Vec<SigningKey>, BotError> {
         std::iter::once(&self.controller_key)
             .chain(&self.new_controller_key)
@@ -66,7 +67,9 @@ pub struct Config {
     pub owner_id: OwnerId,
     /// Telegram username of the bot, without `@`. Only used to print the start link.
     pub bot_username: String,
-    /// Owner mailbox that the bot reads.
+    /// Unused since 1.5.0 (no mail). It and `imap_server` are written so 1.4.0 can read the
+    /// file after a rollback.
+    #[serde(default)]
     pub mail_address: String,
     /// IMAP server with implicit TLS, `host:port`.
     #[serde(default = "gmail_imap")]
@@ -94,7 +97,7 @@ pub struct Config {
     #[serde(default = "yes")]
     pub auto_update: bool,
     /// How many other Telegram accounts may set up their own DeviceMesh on this bot, each with
-    /// its own mailbox, devices and controller key. 0: only the owner uses the bot.
+    /// its own devices and controller key. 0: only the owner uses the bot.
     #[serde(default = "max_users")]
     pub max_users: u32,
 }
@@ -203,21 +206,17 @@ pub fn tenants(paths: &Paths) -> Result<Vec<i64>, BotError> {
 pub struct TenantInput<'a> {
     pub user: i64,
     pub bot_username: &'a str,
-    pub mail_address: &'a str,
-    pub imap_server: &'a str,
-    pub mail_password: String,
     pub now_ms: u64,
 }
 
 /// Set up DeviceMesh for another Telegram account on this host: its own owner ID, controller
-/// key, journal and mailbox, in its own folder. Its devices trust only its controller key, so
+/// key and journal, in its own folder. Its devices trust only its controller key, so
 /// they never take a command from the owner's setup or another account's. The account is bound
 /// at once: it proved itself with the page's signed `initData`.
 pub fn tenant_init(host: &Paths, input: TenantInput<'_>) -> Result<Paths, BotError> {
     if input.user <= 0 {
         return Err(BotError::Usage("not a Telegram user ID".into()));
     }
-    check_mail_password(&input.mail_password)?;
     let paths = host.tenant(input.user);
     std::fs::create_dir_all(&paths.dir).map_err(StoreError::Io)?;
     let (mut journal, records) = Journal::open::<Record>(&paths.journal())?;
@@ -234,14 +233,14 @@ pub fn tenant_init(host: &Paths, input: TenantInput<'_>) -> Result<Paths, BotErr
             controller_key: secret_key_to_text(&key),
             new_controller_key: None,
             bot_token: String::new(),
-            mail_password: input.mail_password,
+            mail_password: String::new(),
         },
     )?;
     let config = Config {
         owner_id,
         bot_username: input.bot_username.to_owned(),
-        mail_address: input.mail_address.to_owned(),
-        imap_server: input.imap_server.to_owned(),
+        mail_address: String::new(),
+        imap_server: gmail_imap(),
         miniapp_url: None,
         api_listen: None,
         api_url: None,
@@ -263,8 +262,7 @@ pub fn tenant_init(host: &Paths, input: TenantInput<'_>) -> Result<Paths, BotErr
     Ok(paths)
 }
 
-/// Delete one account's setup on this host: its mailbox password, its controller key and its
-/// devices. Those devices no longer take commands from anyone.
+/// Delete one account's setup on this host: its controller key and its devices. Those devices no longer take commands from anyone.
 pub fn tenant_remove(host: &Paths, user: i64) -> Result<(), BotError> {
     let paths = host.tenant(user);
     match std::fs::remove_dir_all(&paths.dir) {
@@ -276,9 +274,7 @@ pub fn tenant_remove(host: &Paths, user: i64) -> Result<(), BotError> {
 
 pub struct InitInput<'a> {
     pub bot_username: &'a str,
-    pub mail_address: &'a str,
     pub bot_token: String,
-    pub mail_password: String,
     pub now_ms: u64,
 }
 
@@ -327,18 +323,6 @@ fn check_bot_token(token: &str) -> Result<(), BotError> {
     }
 }
 
-/// A Gmail app password has 16 letters; anything under 8 characters is a failed paste.
-fn check_mail_password(password: &str) -> Result<(), BotError> {
-    let n = password.chars().filter(|c| !c.is_whitespace()).count();
-    if n >= 8 {
-        Ok(())
-    } else {
-        Err(BotError::Usage(format!(
-            "the mail password has {n} characters; a Gmail app password has 16, paste it again"
-        )))
-    }
-}
-
 fn new_start_link(journal: &mut Journal, username: &str, now_ms: u64) -> Result<String, BotError> {
     let token = bytes_to_text(&random_bytes::<32>()?);
     journal.append(&Record::StartToken {
@@ -353,7 +337,6 @@ fn new_start_link(journal: &mut Journal, username: &str, now_ms: u64) -> Result<
 pub fn init(paths: &Paths, input: InitInput<'_>) -> Result<InitOutput, BotError> {
     let username = check_username(input.bot_username)?;
     check_bot_token(&input.bot_token)?;
-    check_mail_password(&input.mail_password)?;
     std::fs::create_dir_all(&paths.dir).map_err(StoreError::Io)?;
     let (mut journal, records) = Journal::open::<Record>(&paths.journal())?;
     if !records.is_empty() || !matches!(load_json::<Secret>(&paths.secret())?, Loaded::Missing) {
@@ -372,13 +355,13 @@ pub fn init(paths: &Paths, input: InitInput<'_>) -> Result<InitOutput, BotError>
             controller_key: secret_key_to_text(&key),
             new_controller_key: None,
             bot_token: input.bot_token,
-            mail_password: input.mail_password,
+            mail_password: String::new(),
         },
     )?;
     let config = Config {
         owner_id,
         bot_username: username.to_owned(),
-        mail_address: input.mail_address.to_owned(),
+        mail_address: String::new(),
         imap_server: gmail_imap(),
         miniapp_url: None,
         api_listen: None,
@@ -513,21 +496,11 @@ pub fn finish_controller_key_in_run(
     Ok(save_secret_json(&paths.secret(), &secret)?)
 }
 
-/// `/mailoff`: delete the mailbox app password from the secret file. `set-mail-password` puts one
-/// back.
+/// No mail since 1.5.0: empty an old mailbox app password in the secret file (`run` with a
+/// relay, crate's main).
 pub fn clear_mail_password(paths: &Paths) -> Result<(), BotError> {
     let (mut secret, _) = load(paths)?;
     zeroize::Zeroize::zeroize(&mut secret.mail_password);
-    Ok(save_secret_json(&paths.secret(), &secret)?)
-}
-
-/// `devicemesh-bot set-mail-password`: replace the mailbox app password, for
-/// example after a Google account password change revoked all app passwords.
-pub fn set_mail_password(paths: &Paths, password: String) -> Result<(), BotError> {
-    check_mail_password(&password)?;
-    let (mut secret, _) = load(paths)?;
-    zeroize::Zeroize::zeroize(&mut secret.mail_password);
-    secret.mail_password = password;
     Ok(save_secret_json(&paths.secret(), &secret)?)
 }
 

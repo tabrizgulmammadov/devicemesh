@@ -59,7 +59,7 @@ pub struct DeviceRecord {
     /// Device public key, base64url. The key accepted for this device.
     pub public_key: String,
     /// The key before the last rotation (ADR 0019), with the last `seq` it may still sign:
-    /// events it signed before the rotation can still be in the mailbox.
+    /// events it signed before the rotation can still be in its outbox.
     #[serde(default)]
     pub retired_key: Option<Field<String>>,
     /// The controller public key this device pins, base64url. None: the bot's key at pairing,
@@ -84,7 +84,7 @@ pub struct DeviceRecord {
     /// settings again with the same key and Device ID.
     #[serde(default)]
     pub via_join: bool,
-    /// The pairing ID of the request this record came from: one per pairing code or QR join.
+    /// The pairing ID of the request this record came from: one per QR join (or old pairing code).
     /// The journal replay tells this pairing from an earlier one of the same Device ID by it.
     /// None in files of older bots.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -501,7 +501,7 @@ impl DeviceRecord {
             AuthState::Authorized => {}
         }
         if let Some(limit) = retired_until {
-            // The same rotation again, from the mail after the result applied it, or a resend after a crash.
+            // The same rotation again, from an event after the result applied it, or a resend after a crash.
             if let EventData::KeyRotated { rotation } = &ev.data
                 && rotation.new_key == self.public_key
             {

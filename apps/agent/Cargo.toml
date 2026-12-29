@@ -17,7 +17,6 @@ devicemesh-protocol = { version = "1.4.0", path = "../../crates/protocol" }
 devicemesh-release = { version = "1.4.0", path = "../../crates/release" }
 devicemesh-store = { version = "1.4.0", path = "../../crates/store" }
 iroh = { version = "1.6.0", default-features = false, features = ["portmapper", "tls-aws-lc-rs"] }
-lettre = { version = "0.11.26", default-features = false, features = ["smtp-transport", "builder", "rustls", "aws-lc-rs", "rustls-native-certs"] }
 netdev = { version = "0.48.1", default-features = false }
 # The QR code of QR pairing (`join`), as text only.
 qrcode = { version = "0.15.0", default-features = false }

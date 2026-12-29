@@ -23,7 +23,7 @@ PrivateTmp=yes
 CapabilityBoundingSet=
 # More sandboxing (systemd.exec(5), audit O6), the set of the bot unit. The agent needs its state
 # folder, its runtime folder for the desktop helper socket (helpers in the users' sessions connect to
-# it; the agent starts no program there), outgoing TCP and UDP (iroh, STUN, SMTP), netlink (iroh
+# it; the agent starts no program there), outgoing TCP and UDP (iroh, STUN, the relay), netlink (iroh
 # watches the network interfaces) and the system bus: /usr/bin/busctl asks logind to restart or
 # shut down, /usr/bin/loginctl checks a helper's session, /usr/bin/systemctl starts the update helper
 # (ADR 0024), each allowed by polkit.

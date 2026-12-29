@@ -1,9 +1,9 @@
 #!/bin/sh
 # Install devicemesh-agent as the LaunchDaemon devicemesh.agent (ADR 0007, ADR 0016).
-#   sudo sh install-agent.sh BINARY [--alias NAME --mail ADDRESS --smtp HOST:PORT]
+#   sudo sh install-agent.sh BINARY [--alias NAME]
 #   sudo sh install-agent.sh --uninstall
-# If the device is not paired yet, the script asks for the /pair code and the mailbox app password;
-# --alias, --mail and --smtp are optional; missing values are asked or derived.
+# If the device is not paired yet, the script pairs it with a QR code (devicemesh-pair);
+# --alias is optional, the host name otherwise.
 # --uninstall keeps the data directory (the device identity) and the _devicemesh user.
 # Safe to run again: each step converges to the same end state.
 set -eu
@@ -21,7 +21,7 @@ if [ "${1:-}" = "--uninstall" ]; then
     exec sh "$here/uninstall.sh"
 fi
 
-[ $# -ge 1 ] || fail "usage: sudo sh install-agent.sh BINARY [--alias NAME --mail ADDRESS --smtp HOST:PORT]"
+[ $# -ge 1 ] || fail "usage: sudo sh install-agent.sh BINARY [--alias NAME]"
 binary=$1
 shift
 [ -f "$binary" ] || fail "No file at $binary."
