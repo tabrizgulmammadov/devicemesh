@@ -874,6 +874,51 @@ pub fn lock_workstation() -> io::Result<()> {
     Ok(())
 }
 
+/// Moves the pointer to `x`, `y` on the virtual screen, in pixels: any monitor, also one left
+/// of or above the primary one. `SendInput` with `MOUSEEVENTF_VIRTUALDESK`, so the move reaches
+/// every monitor (a plain absolute move covers only the primary one).
+///
+/// # Errors
+///
+/// Fails when Windows takes no input, for example on a desktop this thread may not play into.
+pub fn move_mouse(x: i32, y: i32) -> io::Result<()> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_MOVE,
+        MOUSEEVENTF_VIRTUALDESK, MOUSEINPUT, SendInput,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+        SM_YVIRTUALSCREEN,
+    };
+    // SAFETY: GetSystemMetrics takes a constant and reads no memory of ours.
+    let metric = |m| unsafe { GetSystemMetrics(m) };
+    let origin = (metric(SM_XVIRTUALSCREEN), metric(SM_YVIRTUALSCREEN));
+    let size = (metric(SM_CXVIRTUALSCREEN), metric(SM_CYVIRTUALSCREEN));
+    if size.0 <= 0 || size.1 <= 0 {
+        return Err(io::Error::other("no virtual screen size"));
+    }
+    let (dx, dy) = rules::virtual_desk_point((x, y), origin, size);
+    let input = INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx,
+                dy,
+                mouseData: 0,
+                dwFlags: MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    };
+    // SAFETY: one INPUT value that lives for the call, with its true size.
+    let sent = unsafe { SendInput(1, &input, std::mem::size_of::<INPUT>() as i32) };
+    if sent != 1 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 /// Switch the console's output code page to UTF-8 (65001), so the agent can print the QR code of
 /// QR pairing with block characters. `false`: the process has no console or Windows refused; the
 /// caller then prints the QR code with ASCII characters.
