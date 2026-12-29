@@ -1348,8 +1348,17 @@ async fn join_start(
     }
 }
 
-/// The code card of a join claimed by setup `t`, in its chat. A mailbox other than Gmail
-/// cannot give a device its settings: the join is refused, and the chat says so.
+/// The mailbox of setup `t`, for a joining device's settings.
+fn mailbox(t: &Tenant) -> join::Mailbox<'_> {
+    join::Mailbox {
+        address: &t.config.mail_address,
+        imap_server: &t.config.imap_server,
+        password: &t.secret.mail_password,
+    }
+}
+
+/// The code card of a join claimed by setup `t`, in its chat. A setup that cannot give the
+/// device its settings ([`Bot::join_mail`]) refuses the join, and the chat says why.
 async fn show_card(
     tg: &Telegram,
     t: &Tenant,
@@ -1361,9 +1370,13 @@ async fn show_card(
         return;
     };
     let l = t.bot.lang();
-    if join::smtp_for(&t.config.imap_server).is_none() {
-        join::lock(joins).refuse(token, join::NOT_GMAIL, now_ms());
-        return tell(tg, chat, join::not_gmail(l)).await;
+    let version = join::lock(joins).view(token).map(|v| v.hello.agent_version);
+    if let Err(why) = t
+        .bot
+        .join_mail(version.as_deref().unwrap_or(""), &mailbox(t))
+    {
+        join::lock(joins).refuse(token, why, now_ms());
+        return tell(tg, chat, join::not_joinable(why, l)).await;
     }
     devicemesh_store::log_line!(
         "Join link opened by Telegram user ID {chat}; the code card goes out."
@@ -1585,7 +1598,15 @@ fn join_page(
     if tenants[0].bot.owner_user.is_none() {
         store.refuse(token, join::not_set_up(Lang::En), now);
     }
-    let mailbox = tenant.map(|i| (i, join::smtp_for(&tenants[i].config.imap_server).is_some()));
+    let version = store.view(token).map(|v| v.hello.agent_version);
+    let mailbox = tenant.map(|i| {
+        let t = &tenants[i];
+        let why = t
+            .bot
+            .join_mail(version.as_deref().unwrap_or(""), &mailbox(t))
+            .err();
+        (i, why)
+    });
     let name = if launch.name.is_empty() {
         call.user.to_string()
     } else {

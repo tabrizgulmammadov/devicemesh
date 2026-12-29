@@ -464,3 +464,32 @@ fn startup_without_an_identity_waits_and_a_damaged_one_fails() {
     assert!(load_if_paired(&paths).is_err());
     assert!(NOT_PAIRED.contains("devicemesh-pair"));
 }
+
+/// A join from a bot that no longer uses mail gives no mail password: with the bot's relay that
+/// is enough, since events go straight to the bot. Without a relay the device has no way to
+/// report, so the password stays required.
+#[test]
+fn an_identity_without_a_mail_password_needs_the_relay() {
+    let identity = |relay: Option<&str>| Identity {
+        owner_id: OwnerId::new(),
+        controller_key: code_key().verifying_key(),
+        alias: "PC",
+        mail_address: "",
+        smtp_server: "",
+        mail_password: String::new(),
+        relay_url: relay.map(|r| r.parse().unwrap()),
+    };
+    let key = generate_signing_key().unwrap();
+    let paths = Paths::new(temp_dir());
+    assert!(write_identity(&paths, &key, DeviceId::new(), identity(None)).is_err());
+    let config = write_identity(
+        &paths,
+        &key,
+        DeviceId::new(),
+        identity(Some("https://relay.example.com/")),
+    )
+    .unwrap();
+    assert!(config.mail_address.is_empty());
+    let (secret, _) = load(&paths).unwrap();
+    assert!(secret.mail_password.is_empty());
+}
