@@ -17,7 +17,7 @@ mod win;
 #[cfg(windows)]
 pub use win::{
     Child, InputDesktop, Job, SessionInfo, UserToken, check_admin_folder, client_session_and_pid,
-    current_session, downloads_folder, input_desktop_name, lock_workstation, pipe_server,
-    pipe_server_session, sessions, set_console_utf8, spawn_as_user, spawn_in_session,
+    current_session, downloads_folder, input_desktop_name, lock_workstation, move_mouse,
+    pipe_server, pipe_server_session, sessions, set_console_utf8, spawn_as_user, spawn_in_session,
     user_pipe_next, user_pipe_server,
 };

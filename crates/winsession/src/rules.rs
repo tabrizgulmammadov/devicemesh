@@ -227,6 +227,27 @@ pub(crate) fn admin_only_folder(owner: &str, dacl: Option<&[Ace]>) -> Result<(),
     Ok(())
 }
 
+/// A point on the virtual screen (all monitors, in pixels; a monitor left of or above the
+/// primary one has negative coordinates) as the 0..=65535 value that `SendInput` takes with
+/// `MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK`. `origin` and `size` are the virtual screen's
+/// (`SM_XVIRTUALSCREEN`, `SM_CXVIRTUALSCREEN`, ...). A point outside is kept on its edge.
+pub(crate) fn virtual_desk_point(
+    point: (i32, i32),
+    origin: (i32, i32),
+    size: (i32, i32),
+) -> (i32, i32) {
+    let one = |p: i32, o: i32, s: i32| {
+        let last = i64::from(s.max(2)) - 1;
+        let v = (i64::from(p) - i64::from(o)).clamp(0, last);
+        // Round to the nearest: Windows maps the value back with v * last / 65535.
+        ((v * 65535 + last / 2) / last) as i32
+    };
+    (
+        one(point.0, origin.0, size.0),
+        one(point.1, origin.1, size.1),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -516,7 +537,7 @@ pub(crate) fn sid_like(text: &str) -> bool {
 
 #[cfg(test)]
 mod sid_tests {
-    use super::sid_like;
+    use super::{sid_like, virtual_desk_point};
 
     #[test]
     fn only_plain_sid_text_passes() {
@@ -533,5 +554,21 @@ mod sid_tests {
         ] {
             assert!(!sid_like(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_point_on_a_second_monitor_maps_into_the_virtual_screen() {
+        // Primary 2560x1440 at 0,0; a second 1920x1080 to its right: virtual 4480x1440.
+        let (o, s) = ((0, 0), (4480, 1440));
+        assert_eq!(virtual_desk_point((0, 0), o, s), (0, 0));
+        assert_eq!(virtual_desk_point((4479, 1439), o, s), (65535, 65535));
+        // The middle of the second monitor is right of the primary one, not clamped to it.
+        let (x, _) = virtual_desk_point((2560 + 960, 540), o, s);
+        assert_eq!(x, ((2560 + 960) * 65535 + 4479 / 2) / 4479);
+        assert!(x > 65535 * 2560 / 4480);
+        // A monitor left of the primary one: negative coordinates.
+        let (o, s) = ((-1920, 0), (4480, 1440));
+        assert_eq!(virtual_desk_point((-1920, 0), o, s).0, 0);
+        assert_eq!(virtual_desk_point((-5000, 9999), o, s), (0, 65535));
     }
 }

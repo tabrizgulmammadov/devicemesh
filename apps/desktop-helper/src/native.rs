@@ -20,7 +20,9 @@ use crate::desktop::{Desktop, DesktopKind};
 use crate::input::InputSink;
 use crate::keys::{Key, Side};
 use devicemesh_protocol::{Button, Monitor};
-use enigo::{Axis, Coordinate, Direction, Enigo, Keyboard, Mouse, Settings};
+#[cfg(not(windows))]
+use enigo::Coordinate;
+use enigo::{Axis, Direction, Enigo, Keyboard, Mouse, Settings};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -382,6 +384,14 @@ fn direction(down: bool) -> Direction {
 
 impl InputSink for EnigoInput {
     fn mouse_move(&mut self, x: i32, y: i32) -> Result<(), String> {
+        // enigo's absolute move on Windows reaches the primary monitor only: a point on another
+        // monitor lands on the primary one's edge, so clicks there did nothing.
+        #[cfg(windows)]
+        {
+            self.get()?;
+            devicemesh_winsession::move_mouse(x, y).map_err(|e| format!("mouse move: {e}"))
+        }
+        #[cfg(not(windows))]
         self.get()?
             .move_mouse(x, y, Coordinate::Abs)
             .map_err(|e| e.to_string())
