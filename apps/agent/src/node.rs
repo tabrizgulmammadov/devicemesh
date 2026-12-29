@@ -412,6 +412,23 @@ impl Agent {
         self.sends.lock().ok().and_then(|mut s| s.take())
     }
 
+    pub(crate) fn paths(&self) -> &Paths {
+        &self.paths
+    }
+
+    /// Events reach the bot straight (crate::direct): remove the mailbox password from the secret
+    /// file. Under the state lock, like a key rotation, so neither write loses the other's change.
+    /// `Ok(false)`: there was none.
+    pub fn drop_mail_password(&self) -> Result<bool, AgentError> {
+        let _inner = self.lock()?;
+        let secret = load_secret(&self.paths)?;
+        if secret.mail_password.is_empty() {
+            return Ok(false);
+        }
+        save_secret_json(&self.paths.secret(), &secret.without_mail_password())?;
+        Ok(true)
+    }
+
     pub fn relay(&self) -> Result<Option<RelayUrl>, AgentError> {
         Ok(self.lock()?.relay.clone())
     }
@@ -1262,10 +1279,18 @@ pub async fn serve_keys(
     agent: Arc<Agent>,
     mut endpoint: Endpoint,
     bound: impl Fn(&Endpoint),
+    direct: crate::direct::Wake,
 ) -> Result<(), AgentError> {
     // Send windows (`crate::send`) use the endpoint that is bound now. None while binding
     // again: the old sockets close only when no handle holds them.
     let (now, now_rx) = tokio::sync::watch::channel(Some(endpoint.clone()));
+    // Events straight to the bot use the same endpoint (crate::direct).
+    let _events = AbortOnDrop(tokio::spawn(crate::direct::send_loop(
+        agent.clone(),
+        now_rx.clone(),
+        direct.wake,
+        direct.mail_off,
+    )));
     let sends = agent.take_sends().map(|rx| {
         let task = tokio::spawn(crate::send::run(agent.clone(), rx, now_rx));
         AbortOnDrop(task)
@@ -1501,5 +1526,44 @@ mod tests {
             .count();
         assert_eq!(count, 1);
         assert!(load_secret(&paths).unwrap().rotating().is_none());
+    }
+
+    /// Events reached the bot straight: the password goes, the rest of the secret stays.
+    #[test]
+    fn the_mail_password_goes_and_the_device_key_stays() {
+        let dir = std::env::temp_dir().join(format!("dm-no-mail-{}", EventId::new()));
+        let paths = Paths::new(dir);
+        let code = devicemesh_protocol::PairingCode {
+            pairing_id: devicemesh_protocol::PairingId::new(),
+            secret: random_bytes().unwrap(),
+            owner_id: OwnerId::new(),
+            controller_key: generate_signing_key().unwrap().verifying_key(),
+            expires_at: crate::now_ms() + 60_000,
+            relay_url: None,
+        };
+        let input = crate::PairInput {
+            code: &code.encode(),
+            alias: "PC",
+            mail_address: "owner@example.com",
+            smtp_server: "smtp.example.com:465",
+            mail_password: "app-password".into(),
+            now_ms: crate::now_ms(),
+        };
+        crate::pair(&paths, input).unwrap();
+        let (secret, config) = crate::load(&paths).unwrap();
+        let key = secret.signing_key().unwrap().verifying_key();
+        let agent = Agent::open(&paths, &secret, &config).unwrap();
+        assert!(agent.drop_mail_password().unwrap());
+        let after = load_secret(&paths).unwrap();
+        assert!(after.mail_password.is_empty());
+        assert_eq!(after.signing_key().unwrap().verifying_key(), key);
+        assert_eq!(after.device_id, secret.device_id);
+        assert!(!agent.drop_mail_password().unwrap(), "once");
+        // A secret file without the password field loads (the field is gone, not empty).
+        let text = std::fs::read_to_string(paths.secret()).unwrap();
+        let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        v.as_object_mut().unwrap().remove("mail_password");
+        std::fs::write(paths.secret(), v.to_string()).unwrap();
+        assert!(load_secret(&paths).unwrap().mail_password.is_empty());
     }
 }

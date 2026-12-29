@@ -187,6 +187,11 @@ impl Registry {
         self.devices.get(&id)
     }
 
+    #[cfg(test)]
+    pub(crate) fn get_mut(&mut self, id: DeviceId) -> Option<&mut DeviceRecord> {
+        self.devices.get_mut(&id)
+    }
+
     pub fn devices(&self) -> impl Iterator<Item = &DeviceRecord> {
         self.devices.values()
     }

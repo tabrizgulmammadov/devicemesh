@@ -2,7 +2,7 @@
 //! The agent only sends. It never reads the mailbox.
 
 use crate::{AgentError, Config, OutboxItem, OutboxRecord, Paths, now_ms, read_outbox, record};
-use devicemesh_protocol::{EventData, SCHEMA_VERSION, key_from_text, random_bytes};
+use devicemesh_protocol::{EventData, Kind, SCHEMA_VERSION, key_from_text, random_bytes};
 use lettre::message::header::{ContentType, HeaderName, HeaderValue};
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::{Message, SmtpTransport, Transport};
@@ -96,35 +96,52 @@ pub struct Flushed {
     /// The budget is used up: the next email may go at this time. `None` with
     /// `waiting > 0` means a budget of 0.
     pub budget_free_at: Option<u64>,
+    /// Items that `scope` left for the direct path for now; mail may take them later.
+    pub later: usize,
 }
 
-/// Send pending items oldest first, within the send budget. A replaceable
-/// event with a newer unsent one of the same type is replaced, not sent.
-/// Stops at the first failure so the order stays the same; unsent items stay in the outbox.
-pub fn flush<T: Transport>(
-    paths: &Paths,
-    config: &Config,
-    transport: &T,
-    now_ms: u64,
-) -> Result<Flushed, AgentError>
-where
-    T::Error: std::fmt::Display,
-{
+/// Which outbox items mail carries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MailScope {
+    /// Every item: the device has no relay, so mail is its only path to the bot.
+    All,
+    /// With a relay, events go straight to the bot (crate::direct). Mail carries the pairing
+    /// request, which the bot takes only by mail, and an item the bot has not taken directly
+    /// within [`DIRECT_FIRST`], while the device still has its mail password.
+    PairAndLate,
+}
+
+/// How long an item waits for the direct path before mail carries it too.
+pub const DIRECT_FIRST: u64 = 10 * 60 * 1000;
+
+impl MailScope {
+    pub fn for_relay(relay: bool) -> Self {
+        if relay { Self::PairAndLate } else { Self::All }
+    }
+
+    fn takes(self, item: &OutboxItem, now_ms: u64) -> bool {
+        match self {
+            Self::All => true,
+            Self::PairAndLate => {
+                item.envelope.kind == Kind::Pair
+                    || now_ms.saturating_sub(item.queued_at) >= DIRECT_FIRST
+            }
+        }
+    }
+}
+
+/// The items to send, oldest first. A replaceable event with a newer unsent one of the same type
+/// is replaced (recorded), not sent. Shared by mail and the direct path.
+pub fn due_items(paths: &Paths) -> Result<(Vec<OutboxItem>, Vec<u64>), AgentError> {
     let outbox = read_outbox(paths)?;
-    let mut sent_at: Vec<u64> = outbox
-        .sent_at
-        .into_iter()
-        .filter(|&at| at.saturating_add(DAY_MS) > now_ms)
-        .collect();
-    sent_at.sort_unstable();
-    let newest: HashMap<&str, _> = outbox
+    let newest: HashMap<String, _> = outbox
         .pending
         .iter()
         .filter(|i| EventData::is_replaceable_type(&i.event_type))
-        .map(|i| (i.event_type.as_str(), i.id))
+        .map(|i| (i.event_type.clone(), i.id))
         .collect();
     let mut send = Vec::new();
-    for item in &outbox.pending {
+    for item in outbox.pending {
         if newest
             .get(item.event_type.as_str())
             .is_some_and(|id| *id != item.id)
@@ -134,6 +151,29 @@ where
             send.push(item);
         }
     }
+    Ok((send, outbox.sent_at))
+}
+
+/// Send the items of `scope` oldest first, within the send budget.
+/// Stops at the first failure so the order stays the same; unsent items stay in the outbox.
+pub fn flush<T: Transport>(
+    paths: &Paths,
+    config: &Config,
+    transport: &T,
+    now_ms: u64,
+    scope: MailScope,
+) -> Result<Flushed, AgentError>
+where
+    T::Error: std::fmt::Display,
+{
+    let (all, sent_at) = due_items(paths)?;
+    let mut sent_at: Vec<u64> = sent_at
+        .into_iter()
+        .filter(|&at| at.saturating_add(DAY_MS) > now_ms)
+        .collect();
+    sent_at.sort_unstable();
+    let send: Vec<&OutboxItem> = all.iter().filter(|i| scope.takes(i, now_ms)).collect();
+    let later = all.len() - send.len();
     let budget = config.send_budget_per_day as usize;
     for (n, item) in send.iter().enumerate() {
         if sent_at.len() >= budget {
@@ -143,6 +183,7 @@ where
                 sent: n,
                 waiting: send.len() - n,
                 budget_free_at: free_at,
+                later,
             });
         }
         transport
@@ -161,6 +202,7 @@ where
         sent: send.len(),
         waiting: 0,
         budget_free_at: None,
+        later,
     })
 }
 
@@ -171,22 +213,39 @@ pub fn backoff(failures: u32, jitter: u8) -> Duration {
     Duration::from_millis(base * (800 + u64::from(jitter) * 400 / 255) / 1000)
 }
 
+/// How often mail looks again at items it left for the direct path.
+const LATER_CHECK: Duration = Duration::from_secs(60);
+
 /// Send the outbox: wait for the budget, back off after a failure, and when it is empty wait for `wake`.
+/// `relay` says each time whether the device has a relay now ([`MailScope::for_relay`]). Ends
+/// when `mail_off` is set: events go straight to the bot and the password is gone.
 pub async fn send_loop(
     paths: Arc<Paths>,
     config: Arc<Config>,
     transport: SmtpTransport,
     wake: Arc<tokio::sync::Notify>,
+    relay: impl Fn() -> bool,
+    mail_off: Arc<std::sync::atomic::AtomicBool>,
 ) {
+    use std::sync::atomic::Ordering;
     let mut failures = 0;
     loop {
+        if mail_off.load(Ordering::Relaxed) {
+            devicemesh_store::log_line!("Mail stopped: events go straight to the bot.");
+            return;
+        }
+        let scope = MailScope::for_relay(relay());
         let (p, c, t) = (paths.clone(), config.clone(), transport.clone());
-        let wait = match tokio::task::spawn_blocking(move || flush(&p, &c, &t, now_ms())).await {
+        let flushed = tokio::task::spawn_blocking(move || flush(&p, &c, &t, now_ms(), scope));
+        let wait = match flushed.await {
             Ok(Ok(f)) => {
                 failures = 0;
-                devicemesh_store::log_line!("Mail sent: {}. Waiting: {}.", f.sent, f.waiting);
+                if f.sent > 0 || f.waiting > 0 {
+                    devicemesh_store::log_line!("Mail sent: {}. Waiting: {}.", f.sent, f.waiting);
+                }
                 match f.budget_free_at {
                     Some(at) => Duration::from_millis(at.saturating_sub(now_ms())),
+                    None if f.later > 0 => LATER_CHECK,
                     None => {
                         wake.notified().await;
                         continue;
@@ -207,7 +266,10 @@ pub async fn send_loop(
                 return;
             }
         };
-        tokio::time::sleep(wait).await;
+        tokio::select! {
+            () = tokio::time::sleep(wait) => {}
+            () = wake.notified(), if scope == MailScope::PairAndLate => {}
+        }
     }
 }
 
@@ -282,26 +344,28 @@ mod tests {
     fn budget_stops_sending_until_the_oldest_send_is_a_day_old() {
         let (paths, config, ids) = setup(2, &["OPERATION_RESULT"; 3]);
         let stub = StubTransport::new_ok();
-        let first = flush(&paths, &config, &stub, NOW).unwrap();
+        let first = flush(&paths, &config, &stub, NOW, MailScope::All).unwrap();
         assert_eq!(
             first,
             Flushed {
                 sent: 2,
                 waiting: 1,
-                budget_free_at: Some(NOW + DAY_MS)
+                budget_free_at: Some(NOW + DAY_MS),
+                later: 0
             }
         );
         // Order is kept: the third event waits, it is not skipped.
         assert_eq!(pending(&paths).unwrap()[0].id, ids[2]);
-        let later = flush(&paths, &config, &stub, NOW + DAY_MS - 1).unwrap();
+        let later = flush(&paths, &config, &stub, NOW + DAY_MS - 1, MailScope::All).unwrap();
         assert_eq!(later.sent, 0);
-        let next_day = flush(&paths, &config, &stub, NOW + DAY_MS).unwrap();
+        let next_day = flush(&paths, &config, &stub, NOW + DAY_MS, MailScope::All).unwrap();
         assert_eq!(
             next_day,
             Flushed {
                 sent: 1,
                 waiting: 0,
-                budget_free_at: None
+                budget_free_at: None,
+                later: 0
             }
         );
         assert_eq!(
@@ -317,7 +381,12 @@ mod tests {
             &["IP_CHANGED", "BOOT", "IP_CHANGED", "OPERATION_RESULT"],
         );
         let stub = StubTransport::new_ok();
-        assert_eq!(flush(&paths, &config, &stub, NOW).unwrap().sent, 3);
+        assert_eq!(
+            flush(&paths, &config, &stub, NOW, MailScope::All)
+                .unwrap()
+                .sent,
+            3
+        );
         assert_eq!(
             sent_ids(&stub),
             [ids[1], ids[2], ids[3]].map(|i| i.to_string())
@@ -333,7 +402,16 @@ mod tests {
         let mut at = NOW;
         let mut failures = 0;
         while at < NOW + 2 * 3_600_000 {
-            assert!(flush(&paths, &config, &StubTransport::new_error(), at).is_err());
+            assert!(
+                flush(
+                    &paths,
+                    &config,
+                    &StubTransport::new_error(),
+                    at,
+                    MailScope::All
+                )
+                .is_err()
+            );
             assert_eq!(pending(&paths).unwrap().len(), 3, "kept after a failure");
             failures += 1;
             at += backoff(failures, 255).as_millis() as u64;
@@ -344,7 +422,12 @@ mod tests {
         );
         // A failure does not count against the budget: all 3 fit in a budget of 3.
         let stub = StubTransport::new_ok();
-        assert_eq!(flush(&paths, &config, &stub, at).unwrap().sent, 3);
+        assert_eq!(
+            flush(&paths, &config, &stub, at, MailScope::All)
+                .unwrap()
+                .sent,
+            3
+        );
         let expected: Vec<String> = ids.iter().map(ToString::to_string).collect();
         assert_eq!(sent_ids(&stub), expected);
         assert!(pending(&paths).unwrap().is_empty());
@@ -353,13 +436,21 @@ mod tests {
     #[test]
     fn zero_budget_never_sends_and_never_panics() {
         let (paths, config, _) = setup(0, &["BOOT"]);
-        let f = flush(&paths, &config, &StubTransport::new_ok(), NOW).unwrap();
+        let f = flush(
+            &paths,
+            &config,
+            &StubTransport::new_ok(),
+            NOW,
+            MailScope::All,
+        )
+        .unwrap();
         assert_eq!(
             f,
             Flushed {
                 sent: 0,
                 waiting: 1,
-                budget_free_at: None
+                budget_free_at: None,
+                later: 0
             }
         );
     }
@@ -374,5 +465,46 @@ mod tests {
         assert!(
             (0..=255).all(|j| backoff(3, j) >= backoff(3, 0) && backoff(3, j) <= backoff(3, 255))
         );
+    }
+
+    #[test]
+    fn with_a_relay_mail_takes_the_pairing_request_and_late_items_only() {
+        let (paths, config, ids) = setup(20, &["BOOT", "VPN_CHANGED"]);
+        let key = generate_signing_key().unwrap();
+        let pair = EventId::new();
+        queue(
+            &paths,
+            OutboxItem {
+                id: pair,
+                queued_at: NOW,
+                event_type: "PAIR_REQUEST".into(),
+                device_id: DeviceId::new(),
+                envelope: Envelope::seal(Kind::Pair, &"p", &key).unwrap(),
+            },
+        )
+        .unwrap();
+        let stub = StubTransport::new_ok();
+        let f = flush(&paths, &config, &stub, NOW + 1, MailScope::PairAndLate).unwrap();
+        assert_eq!(
+            (f.sent, f.later),
+            (1, 2),
+            "only the pairing request, at once"
+        );
+        let left: Vec<EventId> = pending(&paths).unwrap().iter().map(|i| i.id).collect();
+        assert_eq!(left, ids);
+        let f = flush(
+            &paths,
+            &config,
+            &stub,
+            NOW + DIRECT_FIRST,
+            MailScope::PairAndLate,
+        )
+        .unwrap();
+        assert_eq!(
+            (f.sent, f.later),
+            (2, 0),
+            "after 10 minutes mail takes them too"
+        );
+        assert!(pending(&paths).unwrap().is_empty());
     }
 }

@@ -120,7 +120,7 @@ pub async fn bind(
 fn endpoint_addr(target: &Target) -> Result<EndpointAddr, DialError> {
     if target.addrs.is_empty() && target.relay.is_none() {
         return Err(DialError::Unreachable(
-            "no address known yet; the device reports it by email when its agent starts".into(),
+            "no address known yet; the device reports it when its agent starts".into(),
         ));
     }
     let id = PublicKey::from_bytes(target.key.as_bytes())

@@ -218,7 +218,7 @@ pub async fn arrive(sink: &SendSink, session: &str, io: Box<dyn HelperIo>) -> Re
 }
 
 /// The bot's address for this agent's requests: its controller key through the relay.
-fn bot_addr(agent: &Agent) -> Result<EndpointAddr, String> {
+pub(crate) fn bot_addr(agent: &Agent) -> Result<EndpointAddr, String> {
     if let Some(addr) = agent.bot_addr_override() {
         return Ok(addr);
     }

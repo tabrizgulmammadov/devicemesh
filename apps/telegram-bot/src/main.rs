@@ -251,7 +251,12 @@ async fn open_tenant(
 }
 
 /// A device's request: answer it now, or keep its answer for the grant dial (`agent_ask`).
-fn device_ask(tenants: &mut [Tenant], call: devicemesh_bot::ask::AskCall, done_tx: &Done) {
+/// A state write error of an event stops the bot, as for mail.
+fn device_ask(
+    tenants: &mut [Tenant],
+    call: devicemesh_bot::ask::AskCall,
+    done_tx: &Done,
+) -> Result<(), BotError> {
     let found = tenants.iter().position(|t| {
         let (current, new) = t.bot.controller_keys();
         !t.gone && (current == call.controller || new == Some(call.controller))
@@ -260,9 +265,12 @@ fn device_ask(tenants: &mut [Tenant], call: devicemesh_bot::ask::AskCall, done_t
         let _ = call.reply.send(devicemesh_protocol::AskReply::No {
             reason: "this account is gone".into(),
         });
-        return;
+        return Ok(());
     };
     let t = &mut tenants[i];
+    if let devicemesh_protocol::Ask::Event { envelope } = &call.ask {
+        return device_event(t, call.device_key, envelope, call.reply);
+    }
     match t.bot.agent_ask(call.device_key, call.ask, now_ms()) {
         Ok(a) => {
             if let (Some(chat), Some(user)) = (a.chat, t.bot.owner_user) {
@@ -287,6 +295,43 @@ fn device_ask(tenants: &mut [Tenant], call: devicemesh_bot::ask::AskCall, done_t
         }
     }
     start_dials(&mut tenants[i], i, done_tx);
+    Ok(())
+}
+
+/// An event straight from a device: on disk before the device hears `Noted`, so it never drops an
+/// event that the bot does not hold.
+fn device_event(
+    t: &mut Tenant,
+    device_key: [u8; 32],
+    env: &devicemesh_protocol::Envelope,
+    reply: tokio::sync::oneshot::Sender<devicemesh_protocol::AskReply>,
+) -> Result<(), BotError> {
+    let done = t
+        .bot
+        .device_event(device_key, env, now_ms())
+        .and_then(|(r, notes)| {
+            if r == devicemesh_protocol::AskReply::Noted {
+                t.bot.state.save(&t.paths)?;
+            }
+            Ok((r, notes))
+        });
+    let (r, notes) = match done {
+        Ok(d) => d,
+        Err(e) => {
+            let _ = reply.send(devicemesh_protocol::AskReply::No {
+                reason: "the bot could not do it".into(),
+            });
+            return Err(e);
+        }
+    };
+    let _ = reply.send(r);
+    for (note, keys) in notes {
+        devicemesh_store::log_line!("{note}");
+        if let Some(chat) = t.bot.owner_user {
+            t.outbox.push(chat, note, keys);
+        }
+    }
+    Ok(())
 }
 
 /// Answers for devices whose grant dial ended.
@@ -587,12 +632,7 @@ fn apply_mail(
             }
             MailOutcome::Event(Outcome::Security { device, reason }) => {
                 notes.push((
-                    devicemesh_bot::t!(
-                        bot.lang(),
-                        "Security note: device {device}: {reason}",
-                        "Təhlükəsizlik qeydi: cihaz {device}: {reason}",
-                        "Замечание о безопасности: устройство {device}: {reason}",
-                    ),
+                    devicemesh_bot::events::security_note(bot.lang(), device, &reason),
                     Keys::App,
                 ));
             }
@@ -2067,7 +2107,7 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
         let offset = tenants[0].bot.offset();
         let polled = tokio::select! {
             Some(call) = ask_rx.recv() => {
-                device_ask(&mut tenants, call, &done_tx);
+                device_ask(&mut tenants, call, &done_tx)?;
                 flush(&tg, &config, &mut tenants).await?;
                 continue;
             }

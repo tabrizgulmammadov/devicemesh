@@ -106,7 +106,16 @@ async fn outbox_survives_an_smtp_outage_and_an_agent_crash_and_goes_out_once_in_
     agent.queue_start(&endpoint, t0).unwrap();
     let (mut at, mut failures) = (t0, 0);
     while at < t0 + 3_600_000 {
-        assert!(flush(&paths, &config, &StubTransport::new_error(), at).is_err());
+        assert!(
+            flush(
+                &paths,
+                &config,
+                &StubTransport::new_error(),
+                at,
+                devicemesh_agent::mail::MailScope::All
+            )
+            .is_err()
+        );
         failures += 1;
         at += backoff(failures, 128).as_millis() as u64;
     }
@@ -115,7 +124,16 @@ async fn outbox_survives_an_smtp_outage_and_an_agent_crash_and_goes_out_once_in_
     let agent = Agent::open(&paths, &secret, &config).unwrap();
     let queued = agent.queue_start(&endpoint, at).unwrap();
     assert!(queued.contains(&"RECOVERED"), "{queued:?}");
-    assert!(flush(&paths, &config, &StubTransport::new_error(), at).is_err());
+    assert!(
+        flush(
+            &paths,
+            &config,
+            &StubTransport::new_error(),
+            at,
+            devicemesh_agent::mail::MailScope::All
+        )
+        .is_err()
+    );
     let waiting = waiting_types(&paths);
     assert_eq!(waiting[..3], ["PAIR_REQUEST", "BOOT", "RECOVERED"]);
     let ids: Vec<String> = pending(&paths)
@@ -126,11 +144,29 @@ async fn outbox_survives_an_smtp_outage_and_an_agent_crash_and_goes_out_once_in_
 
     // SMTP is back: every event goes out once, in queue order.
     let stub = StubTransport::new_ok();
-    let f = flush(&paths, &config, &stub, at + 30_000).unwrap();
+    let f = flush(
+        &paths,
+        &config,
+        &stub,
+        at + 30_000,
+        devicemesh_agent::mail::MailScope::All,
+    )
+    .unwrap();
     assert_eq!((f.sent, f.waiting), (waiting.len(), 0));
     let expected: Vec<(String, String)> = waiting.iter().cloned().zip(ids).collect();
     assert_eq!(sent(&stub), expected);
-    assert_eq!(flush(&paths, &config, &stub, at + 60_000).unwrap().sent, 0);
+    assert_eq!(
+        flush(
+            &paths,
+            &config,
+            &stub,
+            at + 60_000,
+            devicemesh_agent::mail::MailScope::All
+        )
+        .unwrap()
+        .sent,
+        0
+    );
     assert_eq!(stub.messages().len(), expected.len(), "nothing twice");
 
     let event = mailed_event(&stub, &controller, &device, "RECOVERED");
@@ -151,7 +187,14 @@ async fn a_crash_after_smtp_took_a_mail_sends_it_again_with_the_same_event_id() 
         .queue_start(&endpoint, now_ms())
         .unwrap();
     let stub = StubTransport::new_ok();
-    flush(&paths, &config, &stub, now_ms()).unwrap();
+    flush(
+        &paths,
+        &config,
+        &stub,
+        now_ms(),
+        devicemesh_agent::mail::MailScope::All,
+    )
+    .unwrap();
     let first = sent(&stub);
     assert!(first.len() >= 2, "{first:?}");
 
@@ -162,7 +205,18 @@ async fn a_crash_after_smtp_took_a_mail_sends_it_again_with_the_same_event_id() 
     std::fs::write(paths.outbox(), &outbox[..cut]).unwrap();
 
     let again = StubTransport::new_ok();
-    assert_eq!(flush(&paths, &config, &again, now_ms()).unwrap().sent, 1);
+    assert_eq!(
+        flush(
+            &paths,
+            &config,
+            &again,
+            now_ms(),
+            devicemesh_agent::mail::MailScope::All
+        )
+        .unwrap()
+        .sent,
+        1
+    );
     // The same event ID, so the bot applies it once (tests/mail.rs in the bot).
     assert_eq!(sent(&again), first[first.len() - 1..]);
     assert!(pending(&paths).unwrap().is_empty());
@@ -200,6 +254,17 @@ async fn torn_last_lines_and_a_left_temporary_file_do_not_stop_the_next_start() 
     assert!(!tmp.exists(), "the next state write replaced it");
     let all = waiting_types(&paths).len();
     let stub = StubTransport::new_ok();
-    assert_eq!(flush(&paths, &config, &stub, now_ms()).unwrap().sent, all);
+    assert_eq!(
+        flush(
+            &paths,
+            &config,
+            &stub,
+            now_ms(),
+            devicemesh_agent::mail::MailScope::All
+        )
+        .unwrap()
+        .sent,
+        all
+    );
     assert!(pending(&paths).unwrap().is_empty());
 }
