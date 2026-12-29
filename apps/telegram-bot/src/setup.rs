@@ -513,6 +513,14 @@ pub fn finish_controller_key_in_run(
     Ok(save_secret_json(&paths.secret(), &secret)?)
 }
 
+/// `/mailoff`: delete the mailbox app password from the secret file. `set-mail-password` puts one
+/// back.
+pub fn clear_mail_password(paths: &Paths) -> Result<(), BotError> {
+    let (mut secret, _) = load(paths)?;
+    zeroize::Zeroize::zeroize(&mut secret.mail_password);
+    Ok(save_secret_json(&paths.secret(), &secret)?)
+}
+
 /// `devicemesh-bot set-mail-password`: replace the mailbox app password, for
 /// example after a Google account password change revoked all app passwords.
 pub fn set_mail_password(paths: &Paths, password: String) -> Result<(), BotError> {

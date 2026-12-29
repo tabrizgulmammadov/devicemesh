@@ -17,6 +17,7 @@ pub mod join;
 mod journal;
 pub mod live;
 pub mod mail;
+mod mailoff;
 pub mod menu;
 pub mod outbox;
 mod pairing;
@@ -115,6 +116,7 @@ pub fn help(live: bool, join: bool, l: Lang) -> String {
          /viewer: list your remote desktop viewers; /viewer add CODE, /viewer revoke FINGERPRINT\n\
          /desktop NAME: view the screen in DeviceMesh Viewer; /desktop NAME control asks first, \
          /desktop NAME stop ends a session\n\
+         /mailoff: stop reading mail and delete its app password (asks to confirm)\n\
          /lang: change the language\n\
          /help: show this text",
         "DeviceMesh botu. Hər şey tətbiqdədir: {open}. Səhifə açılmasa, /menu göndərin: hər \
@@ -134,6 +136,7 @@ pub fn help(live: bool, join: bool, l: Lang) -> String {
          /viewer: uzaq masaüstü viewer-ləriniz; /viewer add KOD, /viewer revoke BARMAQ-İZİ\n\
          /desktop AD: ekrana DeviceMesh Viewer-də baxmaq; /desktop AD control əvvəl soruşur, \
          /desktop AD stop sessiyanı bitirir\n\
+         /mailoff: poçtu oxumağı dayandırır və app parolunu silir (təsdiq soruşur)\n\
          /lang: dili dəyişir\n\
          /help: bu mətni göstərir",
         "Бот DeviceMesh. Всё есть в приложении: {open}. Если страница не открывается, отправьте \
@@ -153,6 +156,7 @@ pub fn help(live: bool, join: bool, l: Lang) -> String {
          /viewer: ваши программы просмотра; /viewer add КОД, /viewer revoke ОТПЕЧАТОК\n\
          /desktop ИМЯ: смотреть экран в DeviceMesh Viewer; /desktop ИМЯ control сначала \
          спрашивает, /desktop ИМЯ stop завершает сеанс\n\
+         /mailoff: перестать читать почту и удалить пароль приложения (с подтверждением)\n\
          /lang: сменить язык\n\
          /help: показать этот текст",
     )
@@ -257,7 +261,7 @@ pub fn profile_description(l: Lang) -> &'static str {
 }
 
 /// Command menu, shown only in the owner's chat. Every entry is a command that `handle` knows.
-pub const COMMAND_NAMES: [&str; 19] = [
+pub const COMMAND_NAMES: [&str; 20] = [
     "menu",
     "devices",
     "status",
@@ -275,13 +279,14 @@ pub const COMMAND_NAMES: [&str; 19] = [
     "delete",
     "desktop",
     "viewer",
+    "mailoff",
     "lang",
     "help",
 ];
 
 /// The command menu in one language: [`COMMAND_NAMES`] with their descriptions.
 pub fn commands(l: Lang) -> Vec<(&'static str, &'static str)> {
-    let desc: [&str; 19] = match l {
+    let desc: [&str; 20] = match l {
         Lang::En => [
             "Buttons for every device and action",
             "List your devices",
@@ -300,6 +305,7 @@ pub fn commands(l: Lang) -> Vec<(&'static str, &'static str)> {
             "Delete a device from the bot: /delete NAME",
             "Remote desktop: /desktop NAME [view|control|stop]",
             "Your viewers: /viewer, /viewer add CODE",
+            "Stop reading mail, delete its password (asks to confirm)",
             "Change the language",
             "Show help",
         ],
@@ -321,6 +327,7 @@ pub fn commands(l: Lang) -> Vec<(&'static str, &'static str)> {
             "Cihazı botdan sil: /delete AD",
             "Uzaq masaüstü: /desktop AD [view|control|stop]",
             "Viewer-ləriniz: /viewer, /viewer add KOD",
+            "Poçtu oxumağı dayandır, parolunu sil (təsdiq soruşur)",
             "Dili dəyiş",
             "Kömək",
         ],
@@ -342,6 +349,7 @@ pub fn commands(l: Lang) -> Vec<(&'static str, &'static str)> {
             "Удалить устройство из бота: /delete ИМЯ",
             "Удалённый рабочий стол: /desktop ИМЯ [view|control|stop]",
             "Программы просмотра: /viewer, /viewer add КОД",
+            "Перестать читать почту, удалить пароль (с подтверждением)",
             "Сменить язык",
             "Справка",
         ],
@@ -524,6 +532,12 @@ pub struct Bot {
     /// The mailbox that the bot reads, from the config. The pairing code message names it,
     /// because a device that sends to another mailbox is never seen.
     pub mailbox: Option<String>,
+    /// The bot holds no mailbox password: it reads no mail (crate::mailoff). The caller sets it.
+    pub mail_off: bool,
+    /// `/mailoff` asked for its confirm, valid until this time.
+    mail_off_asked: Option<u64>,
+    /// `/mailoff confirm`: the caller deletes the password and stops reading ([`Bot::take_mail_off`]).
+    mail_off_now: bool,
     /// Another Telegram account's setup on this host, not the host owner's own bot. It
     /// cannot update the bot; the host does.
     pub guest: bool,
@@ -627,6 +641,9 @@ impl Bot {
             relay: None,
             relay_pushed: HashSet::new(),
             mailbox: None,
+            mail_off: false,
+            mail_off_asked: None,
+            mail_off_now: false,
             mail_checked_at: None,
             app: false,
             live_page: None,

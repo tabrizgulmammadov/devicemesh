@@ -226,13 +226,20 @@ async fn open_tenant(
         }
         None => None,
     };
-    let watch = tokio::spawn(watch_mail(
-        config.imap_server.clone(),
-        config.mail_address.clone(),
-        secret.mail_password.clone(),
-        host.mail.clone(),
-        i,
-    ));
+    // `/mailoff` left no password: no mailbox watch and no reads (start_read).
+    bot.mail_off = secret.mail_password.is_empty();
+    let watch = if bot.mail_off {
+        devicemesh_store::log_line!("Mail is off: the bot does not read the mailbox.");
+        tokio::spawn(async {})
+    } else {
+        tokio::spawn(watch_mail(
+            config.imap_server.clone(),
+            config.mail_address.clone(),
+            secret.mail_password.clone(),
+            host.mail.clone(),
+            i,
+        ))
+    };
     Ok(Tenant {
         paths,
         config,
@@ -361,7 +368,7 @@ type MailTx = tokio::sync::mpsc::UnboundedSender<MailIn>;
 
 /// Read one setup's mailbox beside the main loop, unless a read is under way.
 fn start_read(t: &mut Tenant, i: usize, tx: &MailTx) {
-    if t.reading || t.gone {
+    if t.reading || t.gone || t.secret.mail_password.is_empty() {
         return;
     }
     t.reading = true;
@@ -379,7 +386,7 @@ fn start_read(t: &mut Tenant, i: usize, tx: &MailTx) {
 
 /// Add the labels that wait, beside the main loop. A failure brings them back for the next read.
 fn start_labels(t: &mut Tenant, i: usize, tx: &MailTx) {
-    if t.labeling || t.labels.labels.is_empty() {
+    if t.labeling || t.labels.labels.is_empty() || t.secret.mail_password.is_empty() {
         return;
     }
     t.labeling = true;
@@ -1348,8 +1355,17 @@ async fn join_start(
     }
 }
 
-/// The code card of a join claimed by setup `t`, in its chat. A mailbox other than Gmail
-/// cannot give a device its settings: the join is refused, and the chat says so.
+/// The mailbox of setup `t`, for a joining device's settings.
+fn mailbox(t: &Tenant) -> join::Mailbox<'_> {
+    join::Mailbox {
+        address: &t.config.mail_address,
+        imap_server: &t.config.imap_server,
+        password: &t.secret.mail_password,
+    }
+}
+
+/// The code card of a join claimed by setup `t`, in its chat. A setup that cannot give the
+/// device its settings ([`Bot::join_mail`]) refuses the join, and the chat says why.
 async fn show_card(
     tg: &Telegram,
     t: &Tenant,
@@ -1361,9 +1377,13 @@ async fn show_card(
         return;
     };
     let l = t.bot.lang();
-    if join::smtp_for(&t.config.imap_server).is_none() {
-        join::lock(joins).refuse(token, join::NOT_GMAIL, now_ms());
-        return tell(tg, chat, join::not_gmail(l)).await;
+    let version = join::lock(joins).view(token).map(|v| v.hello.agent_version);
+    if let Err(why) = t
+        .bot
+        .join_mail(version.as_deref().unwrap_or(""), &mailbox(t))
+    {
+        join::lock(joins).refuse(token, why, now_ms());
+        return tell(tg, chat, join::not_joinable(why, l)).await;
     }
     devicemesh_store::log_line!(
         "Join link opened by Telegram user ID {chat}; the code card goes out."
@@ -1585,7 +1605,15 @@ fn join_page(
     if tenants[0].bot.owner_user.is_none() {
         store.refuse(token, join::not_set_up(Lang::En), now);
     }
-    let mailbox = tenant.map(|i| (i, join::smtp_for(&tenants[i].config.imap_server).is_some()));
+    let version = store.view(token).map(|v| v.hello.agent_version);
+    let mailbox = tenant.map(|i| {
+        let t = &tenants[i];
+        let why = t
+            .bot
+            .join_mail(version.as_deref().unwrap_or(""), &mailbox(t))
+            .err();
+        (i, why)
+    });
     let name = if launch.name.is_empty() {
         call.user.to_string()
     } else {
@@ -2298,9 +2326,35 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
     }
 }
 
+/// The owner confirmed `/mailoff`: stop the mailbox watch, delete the app password from the
+/// secret file and from memory, and tell the owner. A failed write keeps mail on.
+fn mail_off(t: &mut Tenant) {
+    let note = match devicemesh_bot::clear_mail_password(&t.paths) {
+        Ok(()) => {
+            t.watch.abort();
+            zeroize::Zeroize::zeroize(&mut t.secret.mail_password);
+            t.labels = mail::PendingLabels::default();
+            t.bot.mail_off = true;
+            t.bot.mail_checked_at = None;
+            devicemesh_store::log_line!("Mail is off: the mailbox app password was deleted.");
+            t.bot.mail_off_done()
+        }
+        Err(e) => {
+            devicemesh_store::log_line!("Mail not turned off: {e}");
+            format!("Mail is still on: {e}")
+        }
+    };
+    if let Some(chat) = t.bot.owner_user {
+        t.outbox.push(chat, note, Keys::App);
+    }
+}
+
 /// Send what waits in every setup, and delete the pairing code messages that closed.
 async fn flush(tg: &Telegram, config: &Config, tenants: &mut [Tenant]) -> Result<(), BotError> {
     for t in tenants.iter_mut().filter(|t| !t.gone) {
+        if t.bot.take_mail_off() {
+            mail_off(t);
+        }
         send_all(tg, config, &mut t.bot, &mut t.outbox).await?;
         delete_closed_codes(tg, &mut t.bot).await;
     }

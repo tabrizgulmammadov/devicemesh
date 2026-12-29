@@ -155,6 +155,8 @@ In the Mini App (live mode), open a device and press **Send file**. You can pick
 
 Other bot commands: `set-mail-password`, `rebind-owner`, `rotate-controller-key`, `backup`, `restore`. Stop the service before you run one with `--config <data folder>`.
 
+Mail off: once every device runs agent 1.3.0 or newer, send `/mailoff` in the bot chat and confirm. The bot then stops reading the mailbox and deletes its app password. Devices report straight to the bot, and new devices pair by QR code with agent 1.4.0 or newer. To turn mail on again, run `set-mail-password` and restart the bot.
+
 ## Build and test
 
 Rust is pinned in `rust-toolchain.toml`. Each pull request must pass:

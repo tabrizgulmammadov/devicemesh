@@ -405,7 +405,11 @@ pub fn write_identity(
     device_id: DeviceId,
     identity: Identity<'_>,
 ) -> Result<Config, AgentError> {
-    if identity.alias.trim().is_empty() || identity.mail_password.is_empty() {
+    // With the bot's relay, events go straight to the bot (crate::direct): a join from a bot that
+    // no longer uses mail gives no mail password.
+    if identity.alias.trim().is_empty()
+        || (identity.mail_password.is_empty() && identity.relay_url.is_none())
+    {
         return Err(AgentError::Usage(
             "alias and mail password are required".into(),
         ));

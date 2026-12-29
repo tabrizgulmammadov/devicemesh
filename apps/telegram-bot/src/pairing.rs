@@ -79,6 +79,12 @@ impl Bot {
 
     pub(crate) fn open_pairing(&mut self, now_ms: u64) -> Result<String, BotError> {
         self.pairing.retain(|c| c.expires_at >= now_ms);
+        // Mail is off (crate::mailoff): a code would come back by mail, so only QR pairing works.
+        if self.mail_off
+            && let Some(api_url) = self.join_url.as_deref()
+        {
+            return Ok(mailfree_pair_text(api_url, self.lang()));
+        }
         let code = PairingCode {
             pairing_id: PairingId::new(),
             secret: random_bytes()?,
@@ -500,6 +506,40 @@ fn code_pair_text(encoded: &str, mailbox: &str, l: Lang) -> String {
          Вставьте код, когда он спросит. Также он спросит {mailbox} и пароль приложения.\n\n\
          Примерно через 2 минуты устройство появится здесь. Сравните его отпечаток с тем, \
          что на устройстве, и одобрите его.",
+    )
+}
+
+/// The `/pair` text once mail is off: QR pairing only, with agent 1.4.0 or newer.
+fn mailfree_pair_text(api_url: &str, l: Lang) -> String {
+    let crate::join::PairCommands { windows, unix } = crate::join::pair_commands(api_url);
+    t!(
+        l,
+        "Pair a new device (agent 1.4.0 or newer):\n\
+         1. On the device: Windows: run the DeviceMesh setup; on its last page keep \"Pair this \
+         device now\" ticked and click Finish (later: {windows}). macOS, Linux: in Terminal, run \
+         {unix}\n\
+         2. A QR code shows on the computer. Scan it with your phone camera: Telegram opens and \
+         shows a 6-digit code.\n\
+         3. Type that code on the computer. The device is paired at once.\n\
+         Mail is off on this bot, so older agents cannot pair: install the latest release first.",
+        "Yeni cihazı qoşun (agent 1.4.0 və ya daha yenisi):\n\
+         1. Cihazda: Windows: DeviceMesh quraşdırmasını işlədin; son səhifəsində \"Pair this \
+         device now\" işarəli qalsın və Finish-ə basın (sonra: {windows}). macOS, Linux: \
+         Terminal-da {unix} işlədin\n\
+         2. Kompüterdə QR kod görünəcək. Onu telefon kamerası ilə skan edin: Telegram açılacaq \
+         və 6 rəqəmli kod göstərəcək.\n\
+         3. Həmin kodu kompüterdə yazın. Cihaz dərhal qoşulacaq.\n\
+         Bu botda poçt sönülüdür, ona görə köhnə agentlər qoşula bilməz: əvvəlcə son buraxılışı \
+         quraşdırın.",
+        "Подключите новое устройство (агент 1.4.0 или новее):\n\
+         1. На устройстве: Windows: запустите установку DeviceMesh; на её последней странице \
+         оставьте отмеченным \"Pair this device now\" и нажмите Finish (позже: {windows}). \
+         macOS, Linux: в Терминале выполните {unix}\n\
+         2. На компьютере появится QR-код. Отсканируйте его камерой телефона: откроется \
+         Telegram и покажет 6-значный код.\n\
+         3. Введите этот код на компьютере. Устройство подключится сразу.\n\
+         Почта на этом боте отключена, поэтому старые агенты подключиться не могут: сначала \
+         установите последний выпуск.",
     )
 }
 

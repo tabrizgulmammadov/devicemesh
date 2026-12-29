@@ -311,3 +311,75 @@ fn pair_and_help_lead_with_the_qr_way_only_in_live_mode() {
         assert!(!t.starts_with("Pair a new device:"), "{t}");
     }
 }
+
+/// An agent of 1.4.0 or newer on a bot with a relay gets no mailbox settings: its events go
+/// straight to the bot. It needs no Gmail either. An older agent still gets them, and once the bot
+/// has no mailbox password it is refused before pairing.
+#[test]
+fn a_new_agent_on_a_relay_gets_no_mail_settings_and_an_old_one_needs_the_mailbox() {
+    let (_paths, mut bot) = setup();
+    bot.relay = Some("https://relay.example.com/".parse().unwrap());
+    let other = Mailbox {
+        address: "owner@example.com",
+        imap_server: "imap.example.com:993",
+        password: "pw",
+    };
+    let key = generate_signing_key().unwrap();
+    let new = JoinHello::sign(&key, DeviceId::new(), "PC", "linux", "1", "1.4.0", NOW).unwrap();
+    let joined = bot.join_device(&new, &other, NOW).unwrap().unwrap();
+    let c = &joined.config;
+    assert_eq!(
+        (
+            c.mail_address.as_str(),
+            c.smtp_server.as_str(),
+            c.mail_password.as_str()
+        ),
+        ("", "", "")
+    );
+    assert_eq!(c.relay_url.as_deref(), Some("https://relay.example.com/"));
+    // The settings again: still none.
+    let again = bot.rejoin_config(&new, &other).unwrap();
+    assert!(again.mail_password.is_empty());
+
+    // An older agent: the mailbox, and Gmail, as before.
+    let old_key = generate_signing_key().unwrap();
+    let old =
+        JoinHello::sign(&old_key, DeviceId::new(), "PC2", "linux", "1", "1.3.0", NOW).unwrap();
+    assert_eq!(
+        bot.join_device(&old, &other, NOW).unwrap().err().as_deref(),
+        Some(NOT_GMAIL)
+    );
+    let joined = bot.join_device(&old, &gmail(), NOW).unwrap().unwrap();
+    assert_eq!(joined.config.mail_password, "app-password");
+    // Mail off on the bot: an older agent is refused, nothing is paired.
+    let off = Mailbox {
+        password: "",
+        ..gmail()
+    };
+    let older_key = generate_signing_key().unwrap();
+    let older = JoinHello::sign(
+        &older_key,
+        DeviceId::new(),
+        "PC3",
+        "linux",
+        "1",
+        "1.3.0",
+        NOW,
+    )
+    .unwrap();
+    assert_eq!(
+        bot.join_device(&older, &off, NOW).unwrap().err().as_deref(),
+        Some(devicemesh_bot::join::UPDATE_AGENT)
+    );
+    assert!(bot.state.registry.get(older.device_id).is_none());
+    // Without a relay a new agent needs the mailbox too.
+    bot.relay = None;
+    assert_eq!(
+        bot.join_mail("1.4.0", &off),
+        Err(devicemesh_bot::join::UPDATE_AGENT)
+    );
+    assert_eq!(
+        bot.join_mail("1.4.0", &gmail()),
+        Ok(Some("smtp.gmail.com:465"))
+    );
+}

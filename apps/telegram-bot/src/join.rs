@@ -35,6 +35,13 @@ pub const WAIT_PATH: &str = "/v1/join/wait";
 
 /// The refusal for a mailbox that the device cannot send from with the settings of a join.
 pub const NOT_GMAIL: &str = "This mailbox is not Gmail; pair with devicemesh-pair --code";
+/// The refusal for an older agent once the bot's mail is off: it would get no mail settings and
+/// has no other way to report.
+pub const UPDATE_AGENT: &str =
+    "this bot no longer uses mail: update the agent on this device to 1.4.0 or newer";
+/// The first agent that needs no mail settings: its events go straight to the bot (1.3.0) and it
+/// takes a join without a mailbox password (1.4.0).
+pub const FIRST_MAILFREE_AGENT: &str = "1.4.0";
 /// The refusal after too many wrong codes.
 pub const TOO_MANY_WRONG: &str = "too many wrong codes; run devicemesh-pair again";
 /// The refusal when the setup that claimed the join is gone.
@@ -213,7 +220,8 @@ impl PageStep {
 }
 
 /// The join of a Mini App opened from a QR (`start_param` `j{token}`), for Telegram account
-/// `user` named `by`. `tenant`: its setup and whether that setup's mailbox is Gmail. The page
+/// `user` named `by`. `tenant`: its setup and, when that setup cannot give this device its
+/// settings, why ([`Bot::join_mail`]). The page
 /// claims the join as `/start j{token}` does, but the code goes to the page, not to the chat:
 /// the API takes a code only in a wait signed by the hello's key, so the code alone pairs no
 /// other device.
@@ -221,7 +229,7 @@ pub fn page_step(
     store: &mut JoinStore,
     token: &str,
     user: i64,
-    tenant: Option<(usize, bool)>,
+    tenant: Option<(usize, Option<&'static str>)>,
     by: &str,
     now_ms: u64,
 ) -> Result<PageStep, BotError> {
@@ -233,9 +241,9 @@ pub fn page_step(
             // A claim of a setup that is gone: as `/start` does.
             Claimed::Card { .. } if tenant.is_none() => PageStep::Shown(PageJoin::Gone),
             Claimed::Card { code, alias, os } => {
-                if tenant.is_some_and(|t| !t.1) {
-                    store.refuse(token, NOT_GMAIL, now_ms);
-                    return Ok(PageStep::Shown(PageJoin::Refused(NOT_GMAIL.into())));
+                if let Some((_, Some(why))) = tenant {
+                    store.refuse(token, why, now_ms);
+                    return Ok(PageStep::Shown(PageJoin::Refused(why.into())));
                 }
                 let (wrong, ends) = store.progress(token).unwrap_or((0, now_ms));
                 PageStep::Code {
@@ -708,22 +716,47 @@ impl Bot {
         self.new_controller.unwrap_or(self.controller_key)
     }
 
-    /// The device's settings; the device has `controller`.
+    /// Whether a joining agent of `agent_version` gets mail settings: `Ok(Some(smtp))` it does,
+    /// `Ok(None)` it needs none (the bot has a relay and the agent is 1.4.0 or newer, so its
+    /// events go straight to the bot), `Err` this setup cannot give it settings.
+    pub fn join_mail(
+        &self,
+        agent_version: &str,
+        mailbox: &Mailbox<'_>,
+    ) -> Result<Option<&'static str>, &'static str> {
+        if self.relay_text().is_some()
+            && crate::updates::version_at_least(agent_version, FIRST_MAILFREE_AGENT)
+        {
+            return Ok(None);
+        }
+        if mailbox.password.is_empty() {
+            return Err(UPDATE_AGENT);
+        }
+        smtp_for(mailbox.imap_server).map(Some).ok_or(NOT_GMAIL)
+    }
+
+    /// The device's settings; the device has `controller`. A device that needs no mail gets no
+    /// mailbox password ([`Bot::join_mail`]).
     fn join_config(
         &self,
         device_id: DeviceId,
         controller: String,
+        agent_version: &str,
         mailbox: &Mailbox<'_>,
     ) -> Result<JoinConfig, String> {
-        let smtp = smtp_for(mailbox.imap_server).ok_or(NOT_GMAIL)?;
+        let smtp = self.join_mail(agent_version, mailbox)?;
+        let (address, server, password) = match smtp {
+            Some(smtp) => (mailbox.address, smtp, mailbox.password),
+            None => ("", "", ""),
+        };
         Ok(JoinConfig {
             device_id,
             owner_id: self.owner_id,
             controller_key: controller,
             relay_url: self.relay_text().map(|r| r.as_str().to_owned()),
-            mail_address: mailbox.address.to_owned(),
-            smtp_server: smtp.to_owned(),
-            mail_password: mailbox.password.to_owned(),
+            mail_address: address.to_owned(),
+            smtp_server: server.to_owned(),
+            mail_password: password.to_owned(),
         })
     }
 
@@ -736,9 +769,9 @@ impl Bot {
         mailbox: &Mailbox<'_>,
         now_ms: u64,
     ) -> Result<Result<Joined, String>, BotError> {
-        // The device could not send mail with the settings: refuse before it is paired.
-        if smtp_for(mailbox.imap_server).is_none() {
-            return Ok(Err(NOT_GMAIL.into()));
+        // The device could not report with the settings: refuse before it is paired.
+        if let Err(why) = self.join_mail(&hello.agent_version, mailbox) {
+            return Ok(Err(why.into()));
         }
         let req = PairRequest {
             pairing_id: PairingId::new(),
@@ -765,10 +798,11 @@ impl Bot {
         if self.approve(id, now_ms)?.is_none() {
             return Ok(Err("the device is not pending".into()));
         }
-        let config = match self.join_config(id, key_to_text(&controller), mailbox) {
-            Ok(c) => c,
-            Err(why) => return Ok(Err(why)),
-        };
+        let config =
+            match self.join_config(id, key_to_text(&controller), &hello.agent_version, mailbox) {
+                Ok(c) => c,
+                Err(why) => return Ok(Err(why)),
+            };
         let l = self.lang();
         let (alias, os) = (shown(&req.alias), shown(&req.os));
         let mac = if self.on_mac(id) {
@@ -809,7 +843,7 @@ impl Bot {
             .controller_key
             .clone()
             .unwrap_or_else(|| key_to_text(&self.controller_key));
-        self.join_config(hello.device_id, controller, mailbox)
+        self.join_config(hello.device_id, controller, &hello.agent_version, mailbox)
     }
 
     /// Every device key of this setup, for the hello check of the live API: current keys,
@@ -885,6 +919,24 @@ pub fn not_set_up(l: Lang) -> &'static str {
         "Bu bot hələ quraşdırılmayıb.",
         "Этот бот ещё не настроен.",
     )
+}
+
+/// The chat line for a join refused by [`Bot::join_mail`].
+pub fn not_joinable(why: &str, l: Lang) -> &'static str {
+    if why == UPDATE_AGENT {
+        ts!(
+            l,
+            "This bot no longer uses mail, so this device needs agent 1.4.0 or newer to pair. \
+             Install the newest DeviceMesh on it, then scan the QR code again.",
+            "Bu bot artıq poçtdan istifadə etmir, ona görə bu cihazın qoşulması üçün agent 1.4.0 \
+             və ya daha yenisi lazımdır. Cihaza ən yeni DeviceMesh-i qurun, sonra QR kodu yenidən \
+             oxudun.",
+            "Этот бот больше не использует почту, поэтому устройству нужен агент 1.4.0 или новее. \
+             Установите на него новейший DeviceMesh и снова отсканируйте QR-код.",
+        )
+    } else {
+        not_gmail(l)
+    }
 }
 
 pub fn not_gmail(l: Lang) -> &'static str {
@@ -1100,7 +1152,7 @@ mod tests {
         let (key, h) = new_hello(T0);
         let id = h.device_id;
         let t = s.hello(h, T0).unwrap().token;
-        let step = page_step(&mut s, &t, 111, Some((0, true)), "Tabriz", T0).unwrap();
+        let step = page_step(&mut s, &t, 111, Some((0, None)), "Tabriz", T0).unwrap();
         let PageStep::Code {
             code, wrong, ends, ..
         } = &step
@@ -1113,15 +1165,15 @@ mod tests {
         assert_eq!(page["a"], "OFFICE-PC");
         assert_eq!(page["left"], JOIN_MAX_WRONG);
         // Asked again: the same code. Another account: taken, no code.
-        let again = page_step(&mut s, &t, 111, Some((0, true)), "Tabriz", T0 + 1).unwrap();
+        let again = page_step(&mut s, &t, 111, Some((0, None)), "Tabriz", T0 + 1).unwrap();
         assert!(matches!(&again, PageStep::Code { code: c, .. } if c == code));
         assert_eq!(
-            page_step(&mut s, &t, 222, Some((1, true)), "Other", T0 + 1).unwrap(),
+            page_step(&mut s, &t, 222, Some((1, None)), "Other", T0 + 1).unwrap(),
             PageStep::Shown(PageJoin::Taken)
         );
         // A wrong code shows.
         s.wait(&wait(&key, &t, Some("000000"), T0 + 2), T0 + 2);
-        let wrong = page_step(&mut s, &t, 111, Some((0, true)), "Tabriz", T0 + 3).unwrap();
+        let wrong = page_step(&mut s, &t, 111, Some((0, None)), "Tabriz", T0 + 3).unwrap();
         assert!(matches!(wrong, PageStep::Code { wrong: 1, .. }) || code == "000000");
         let done = JoinState::Done {
             config: JoinConfig {
@@ -1169,16 +1221,24 @@ mod tests {
         );
         // After the setup: the code.
         assert!(matches!(
-            page_step(&mut s, &t, 333, Some((2, true)), "New", T0 + 2).unwrap(),
+            page_step(&mut s, &t, 333, Some((2, None)), "New", T0 + 2).unwrap(),
             PageStep::Code { .. }
         ));
         let t2 = s.hello(new_hello(T0).1, T0).unwrap().token;
         assert_eq!(
-            page_step(&mut s, &t2, 111, Some((0, false)), "Tabriz", T0).unwrap(),
+            page_step(&mut s, &t2, 111, Some((0, Some(NOT_GMAIL))), "Tabriz", T0).unwrap(),
             PageStep::Shown(PageJoin::Refused(NOT_GMAIL.into()))
         );
         assert_eq!(
-            page_step(&mut s, &t2, 111, Some((0, false)), "Tabriz", T0 + 1).unwrap(),
+            page_step(
+                &mut s,
+                &t2,
+                111,
+                Some((0, Some(NOT_GMAIL))),
+                "Tabriz",
+                T0 + 1
+            )
+            .unwrap(),
             PageStep::Shown(PageJoin::Refused(NOT_GMAIL.into()))
         );
     }
