@@ -1104,7 +1104,11 @@ mod tests {
 
         let paths = Paths::new(temp_dir());
         std::fs::create_dir_all(&paths.dir).unwrap();
-        std::fs::write(paths.config(), "relay_url = \"https://mine.example.com/\"\n").unwrap();
+        std::fs::write(
+            paths.config(),
+            "relay_url = \"https://mine.example.com/\"\n",
+        )
+        .unwrap();
         let mut api = FakeApi::new(script());
         api.relay = None;
         let mut console = FakeConsole::new(vec!["482913"]);

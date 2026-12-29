@@ -90,8 +90,9 @@ pub enum JoinState {
     Refused { reason: String },
 }
 
-/// What the device needs to run, the same values that code pairing takes from the code and
-/// from the person. `mail_password` is a secret.
+/// What the device needs to run. The three mail fields are always empty since 1.5.0 (no mail):
+/// they stay because agent 1.4.0 needs them to read the answer, and a bot before 1.5.0 may still
+/// fill them (`mail_password` is then a secret).
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct JoinConfig {
@@ -100,8 +101,11 @@ pub struct JoinConfig {
     pub controller_key: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relay_url: Option<String>,
+    #[serde(default)]
     pub mail_address: String,
+    #[serde(default)]
     pub smtp_server: String,
+    #[serde(default)]
     pub mail_password: String,
 }
 

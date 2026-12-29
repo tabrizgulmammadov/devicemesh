@@ -372,28 +372,6 @@ fn keys_round_trip_through_text() {
 }
 
 #[test]
-fn armor_round_trips_through_a_reformatted_mail_body() {
-    let env = Envelope::seal(
-        Kind::Event,
-        &event(DeviceId::new(), OwnerId::new(), 1),
-        &key(),
-    )
-    .unwrap();
-    let armor = env.to_armor();
-    assert!(armor.lines().all(|l| l.len() <= 76));
-    let mail_body = format!("Hi\n\n{}\n-- \nfooter", armor.replace("\r\n", "\n  "));
-    assert_eq!(Envelope::from_armor(&mail_body).unwrap(), env);
-
-    assert!(Envelope::from_armor("no markers here").is_err());
-    assert!(Envelope::from_armor(ARMOR_BEGIN).is_err());
-    let huge = format!(
-        "{ARMOR_BEGIN}\n{}\n{ARMOR_END}",
-        "A".repeat(2 * MAX_ENVELOPE_BYTES)
-    );
-    assert!(matches!(Envelope::from_armor(&huge), Err(Error::TooLarge)));
-}
-
-#[test]
 fn key_rotation_proof_needs_the_new_key_and_names_device_old_key_and_command() {
     let (old, new) = (
         generate_signing_key().unwrap(),
@@ -587,68 +565,6 @@ fn controller_key_change_expires_and_is_bound_to_the_session() {
     }
     let old_bot: ControllerKeyChange = serde_json::from_value(wire).unwrap();
     assert_eq!(ok(&old_bot, "n1", T), Err(Error::Stale));
-}
-
-fn signed_event() -> (Envelope, SigningKey) {
-    let device = key();
-    let env = Envelope::seal(
-        Kind::Event,
-        &event(DeviceId::new(), OwnerId::new(), 1),
-        &device,
-    )
-    .unwrap();
-    (env, device)
-}
-
-#[test]
-fn a_sealed_mail_body_opens_only_with_its_controller_key() {
-    let (env, device) = signed_event();
-    let controller = key();
-    let text = env.to_sealed_armor(&controller.verifying_key()).unwrap();
-    assert!(text.starts_with(SEALED_BEGIN));
-    assert!(!text.contains("203.0.113.7"));
-    let opened = Envelope::from_mail(&text, &[&controller]).unwrap();
-    assert_eq!(opened, env);
-    let _: Event = opened.open(Kind::Event, &device.verifying_key()).unwrap();
-    assert_eq!(
-        Envelope::from_mail(&text, &[&key()]),
-        Err(Error::Sealed),
-        "another controller key"
-    );
-}
-
-#[test]
-fn during_a_controller_key_change_both_keys_open_mail() {
-    let (env, _) = signed_event();
-    let (old, new) = (key(), key());
-    let to_new = env.to_sealed_armor(&new.verifying_key()).unwrap();
-    let to_old = env.to_sealed_armor(&old.verifying_key()).unwrap();
-    assert_eq!(Envelope::from_mail(&to_new, &[&old, &new]).unwrap(), env);
-    assert_eq!(Envelope::from_mail(&to_old, &[&old, &new]).unwrap(), env);
-}
-
-#[test]
-fn a_changed_sealed_body_is_refused_and_plain_mail_still_reads() {
-    let (env, _) = signed_event();
-    let controller = key();
-    let text = env.to_sealed_armor(&controller.verifying_key()).unwrap();
-    let line = text.lines().nth(2).unwrap();
-    let flipped = line.replacen(&line[..1], if &line[..1] == "A" { "B" } else { "A" }, 1);
-    let changed = text.replacen(line, &flipped, 1);
-    assert_eq!(
-        Envelope::from_mail(&changed, &[&controller]),
-        Err(Error::Sealed)
-    );
-    // A plain body is refused: every released agent seals (audit N4).
-    assert!(matches!(
-        Envelope::from_mail(&env.to_armor(), &[&controller]),
-        Err(Error::Malformed(_))
-    ));
-    assert_ne!(
-        env.to_sealed_armor(&controller.verifying_key()).unwrap(),
-        text,
-        "a new ephemeral key each time"
-    );
 }
 
 #[test]

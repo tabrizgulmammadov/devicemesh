@@ -94,7 +94,7 @@ pub enum Ask {
         ok: bool,
         text: String,
     },
-    /// A signed event from the device's outbox, the one it mailed before. The connection is the
+    /// A signed event from the device's outbox. The connection is the
     /// device's own key; the envelope may be signed by its key before a rotation.
     Event { envelope: Envelope },
 }
