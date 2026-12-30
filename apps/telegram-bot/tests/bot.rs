@@ -271,6 +271,26 @@ fn an_old_mail_password_is_emptied_and_the_files_still_read_in_1_4_0() {
 }
 
 #[test]
+fn other_accounts_may_set_up_without_a_limit_unless_the_owner_keeps_the_bot() {
+    let (paths, _) = setup();
+    let text = std::fs::read_to_string(paths.config()).unwrap();
+    assert!(
+        !text.contains("max_users") && !text.contains("guests"),
+        "{text}"
+    );
+    assert!(load(&paths).unwrap().1.guests_open());
+    for (line, open) in [
+        ("max_users = 20", true),
+        ("max_users = 0", false),
+        ("guests = false", false),
+        ("guests = true\nmax_users = 0", true),
+    ] {
+        std::fs::write(paths.config(), format!("{text}{line}\n")).unwrap();
+        assert_eq!(load(&paths).unwrap().1.guests_open(), open, "{line}");
+    }
+}
+
+#[test]
 fn damaged_journal_stops_the_bot() {
     let (paths, _) = setup();
     let mut text = std::fs::read_to_string(paths.journal()).unwrap();

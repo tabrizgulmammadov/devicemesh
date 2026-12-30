@@ -96,14 +96,22 @@ pub struct Config {
     /// default; `false` leaves only `/updatebot` and the menu button.
     #[serde(default = "yes")]
     pub auto_update: bool,
-    /// How many other Telegram accounts may set up their own DeviceMesh on this bot, each with
-    /// its own devices and controller key. 0: only the owner uses the bot.
-    #[serde(default = "max_users")]
-    pub max_users: u32,
+    /// Other Telegram accounts may set up their own DeviceMesh on this bot, each with its own
+    /// devices and controller key, with no limit on how many. `false`: only the owner uses the
+    /// bot. None: on, unless an older `max_users = 0` says otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guests: Option<bool>,
+    /// Before 1.7.0 the number of accounts that might set up. Only 0 still counts: it keeps
+    /// the bot for the owner alone. Not written, so 1.6.0 reads its default after a rollback.
+    #[serde(default, skip_serializing)]
+    pub max_users: Option<u32>,
 }
 
-fn max_users() -> u32 {
-    20
+impl Config {
+    /// Other accounts may set up on this bot now.
+    pub fn guests_open(&self) -> bool {
+        self.guests.unwrap_or(self.max_users != Some(0))
+    }
 }
 
 fn gmail_imap() -> String {
@@ -247,7 +255,8 @@ pub fn tenant_init(host: &Paths, input: TenantInput<'_>) -> Result<Paths, BotErr
         relay_url: None,
         relay_access_listen: None,
         auto_update: false,
-        max_users: 0,
+        guests: Some(false),
+        max_users: None,
     };
     let toml = toml::to_string(&config).map_err(|e| BotError::Usage(e.to_string()))?;
     write_atomic(&paths.config(), toml.as_bytes())?;
@@ -369,7 +378,8 @@ pub fn init(paths: &Paths, input: InitInput<'_>) -> Result<InitOutput, BotError>
         relay_url: None,
         relay_access_listen: None,
         auto_update: true,
-        max_users: max_users(),
+        guests: None,
+        max_users: None,
     };
     let toml = toml::to_string(&config).map_err(|e| BotError::Usage(e.to_string()))?;
     write_atomic(&paths.config(), toml.as_bytes())?;

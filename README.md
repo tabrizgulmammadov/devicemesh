@@ -49,7 +49,7 @@ In live mode, anyone who opens your bot can set up their own DeviceMesh on it. T
 - their own controller key and device list, in `tenants/<Telegram user ID>/` in the bot's data folder;
 - their devices trust only their key, so they never take a command from your setup or another person's.
 
-They pair devices by QR code, the same way you do, through your relay. `/leave` deletes their setup and its keys. Your host keeps the keys, so the people who use your bot must trust you. `max_users` in `config.toml` sets how many may set up (20 by default; 0 turns it off). Backups carry their setups too.
+They pair devices by QR code, the same way you do, through your relay. `/leave` deletes their setup and its keys. Your host keeps the keys, so the people who use your bot must trust you. There is no limit on how many; `guests = false` in `config.toml` turns setups for others off. Backups carry their setups too.
 
 ## Limits
 
@@ -149,7 +149,7 @@ In the Mini App (live mode), open a device and press **Send file**. You can pick
    - `api_listen = "127.0.0.1:8787"` and `api_url = "https://NAME.TAILNET.ts.net"`: the live Mini App, QR pairing and the device's screen, published with `tailscale funnel --bg 8787`.
      So that a device's QR opens the page itself: in BotFather, **Bot Settings > Configure Mini App**, set the Main Mini App to the bot's own page. Its address is under **Diagnostics > Main Mini App URL** in the page that the chat's DeviceMesh button opens. Then restart the bot. Without it, the QR opens the chat.
    - `auto_update = false`: the bot stops updating itself from the latest signed release, which it checks every 15 minutes.
-   - `max_users = 20`: how many other Telegram accounts may set up their own DeviceMesh on this bot. 0: only you.
+   - `guests = false`: only you use the bot; other Telegram accounts can't set up their own DeviceMesh on it. On by default, with no limit on how many since 1.7.0. An older `max_users = 0` still means only you; any other `max_users` is ignored.
 
 Other bot commands: `rebind-owner`, `rotate-controller-key`, `backup`, `restore`. Stop the service before you run one with `--config <data folder>`.
 

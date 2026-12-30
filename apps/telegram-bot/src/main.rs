@@ -997,11 +997,6 @@ fn route_by(owners: &[Option<i64>], update: &telegram::Update) -> Route {
     Route::Stranger(user)
 }
 
-/// Setups of other accounts that are served now.
-fn guests(tenants: &[Tenant]) -> usize {
-    tenants.iter().skip(1).filter(|t| !t.gone).count()
-}
-
 /// Accounts without a setup: when each was last told how to set one up. In memory.
 #[derive(Default)]
 struct Strangers {
@@ -1043,7 +1038,7 @@ async fn welcome(
         return true;
     }
     s.told.insert(user, now);
-    let (text, markup) = if guests(tenants) < config.max_users as usize {
+    let (text, markup) = if config.guests_open() {
         let text = if join {
             format!("{}\n\n{}", join::set_up_first(l), signup::welcome(l))
         } else {
@@ -1298,7 +1293,7 @@ fn setup_refused(config: &Config, tenants: &[Tenant], user: i64, l: Lang) -> Opt
             "у этого аккаунта Telegram уже есть настройка в этом боте",
         ));
     }
-    if guests(tenants) >= config.max_users as usize {
+    if !config.guests_open() {
         return Some(signup::full(l));
     }
     None
@@ -1359,7 +1354,7 @@ fn join_page(
     };
     let mut body = serde_json::json!({ "ok": true, "join": step.json() });
     match (&step, tenant) {
-        (join::PageStep::Setup, _) if guests(tenants) >= config.max_users as usize => {
+        (join::PageStep::Setup, _) if !config.guests_open() => {
             let full = signup::full(Lang::En);
             store.refuse(token, full, now);
             body["join"] = serde_json::json!({ "st": "refused", "why": full });
@@ -1388,7 +1383,7 @@ fn stranger_call(
     setups: &tokio::sync::mpsc::UnboundedSender<SetupCall>,
     call: live::Call,
 ) {
-    let room = guests(tenants) < config.max_users as usize;
+    let room = config.guests_open();
     let l = call.lang;
     match signup::parse(&call.action) {
         PageCall::Look => page_answer(

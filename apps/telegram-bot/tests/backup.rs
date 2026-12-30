@@ -121,7 +121,7 @@ fn another_account_gets_its_own_setup_bound_to_it() {
         host_secret.controller_key().unwrap().to_bytes(),
         "its devices trust only its own key"
     );
-    assert_eq!(config.max_users, 0);
+    assert!(!config.guests_open());
     // Only the owner's setup offers to update the bot.
     let mut bot = bot;
     bot.latest_release = devicemesh_release::Version::parse("999.0.0");
