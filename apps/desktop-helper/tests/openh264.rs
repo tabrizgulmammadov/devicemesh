@@ -24,7 +24,7 @@ fn a_key_frame_has_its_parameter_sets_and_later_frames_are_not_keys() {
         return;
     };
     let (w, h) = (320u32, 240u32);
-    let mut e = OpenH264::at(path).encoder(w, h).unwrap();
+    let mut e = OpenH264::at(path).encoder(w, h, 2_000_000).unwrap();
     let gradient: Vec<u8> = (0..w * h)
         .flat_map(|i| {
             let v = (i % 251) as u8;

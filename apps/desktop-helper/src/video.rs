@@ -4,7 +4,7 @@
 //! conversion, the Annex B scan) are tested everywhere.
 
 use crate::capture::Frame;
-use devicemesh_protocol::ToViewer;
+use devicemesh_protocol::{Quality, ToViewer};
 use std::time::{Duration, Instant};
 
 /// A key frame at least this often while the picture changes, so a page that joins late or
@@ -17,9 +17,10 @@ pub const FPS: u32 = 30;
 /// too few for sharp text; each repeat spends the budget on what the last one lost, so a still
 /// screen becomes sharp and then costs nothing.
 pub const REFINE_FRAMES: u32 = FPS;
-/// Most bits a second asked of the encoder (ADR 0034, Decision 5). 8 Mbit/s lets a 1920 × 1080
-/// screen have its full 0.1 bit a pixel, so text stays sharp while the picture moves; a screen
-/// that does not change costs far less. A free Oracle micro host has 50 Mbit/s.
+/// Most bits a second asked of the encoder at [`Quality::Balanced`] (ADR 0034, Decision 5).
+/// 8 Mbit/s lets a 1920 × 1080 screen have its full 0.1 bit a pixel, so text stays sharp while
+/// the picture moves; a screen that does not change costs far less. A free Oracle micro host
+/// has 50 Mbit/s. [`Quality::Sharp`] allows twice this, [`Quality::Fast`] half.
 pub const MAX_BITRATE: u32 = 8_000_000;
 
 /// One encoded frame in Annex B, the parameter sets in front of a key frame.
@@ -40,14 +41,25 @@ pub trait VideoEncoder {
 /// Makes encoders. A backend that can encode has one (macOS: VideoToolbox; Windows: Media
 /// Foundation).
 pub trait VideoMaker {
-    fn encoder(&mut self, width: u32, height: u32) -> Result<Box<dyn VideoEncoder>, String>;
+    fn encoder(
+        &mut self,
+        width: u32,
+        height: u32,
+        bitrate: u32,
+    ) -> Result<Box<dyn VideoEncoder>, String>;
 }
 
-/// The bit rate for a picture: about 0.1 bit a pixel at [`FPS`], at most [`MAX_BITRATE`], at
-/// least 250 kbit/s.
-pub fn bitrate(width: u32, height: u32) -> u32 {
-    let wanted = u64::from(width) * u64::from(height) * u64::from(FPS) / 10;
-    wanted.clamp(250_000, u64::from(MAX_BITRATE)) as u32
+/// The bit rate for a picture at [`FPS`], at least 250 kbit/s: [`Quality::Balanced`] about
+/// 0.1 bit a pixel up to [`MAX_BITRATE`]; [`Quality::Fast`] half of both; [`Quality::Sharp`]
+/// twice both.
+pub fn bitrate(width: u32, height: u32, quality: Quality) -> u32 {
+    let (num, den, max) = match quality {
+        Quality::Fast => (1, 20, MAX_BITRATE / 2),
+        Quality::Balanced => (1, 10, MAX_BITRATE),
+        Quality::Sharp => (1, 5, MAX_BITRATE * 2),
+    };
+    let wanted = u64::from(width) * u64::from(height) * u64::from(FPS) * num / den;
+    wanted.clamp(250_000, u64::from(max)) as u32
 }
 
 /// The encoded size for a `width` × `height` monitor when the viewer wants at most `max`
@@ -190,6 +202,8 @@ pub struct VideoState {
     maker: Box<dyn VideoMaker>,
     /// The width the viewer asked for.
     pub width: u16,
+    /// The quality the viewer asked for: the encoder's bit rate.
+    pub quality: Quality,
     encoder: Option<(Box<dyn VideoEncoder>, (u32, u32))>,
     /// The last picture given to the encoder, to skip a frame that did not change.
     last: Vec<u8>,
@@ -200,10 +214,11 @@ pub struct VideoState {
 }
 
 impl VideoState {
-    pub fn new(maker: Box<dyn VideoMaker>, width: u16) -> Self {
+    pub fn new(maker: Box<dyn VideoMaker>, width: u16, quality: Quality) -> Self {
         Self {
             maker,
             width,
+            quality,
             encoder: None,
             last: Vec::new(),
             force_key: true,
@@ -212,8 +227,13 @@ impl VideoState {
         }
     }
 
-    /// The viewer asked again: a new width, or the same one for a key frame.
-    pub fn ask(&mut self, width: u16) {
+    /// The viewer asked again: a new width or quality, or the same for a key frame. A new
+    /// quality needs a new encoder, made at the next frame.
+    pub fn ask(&mut self, width: u16, quality: Quality) {
+        if quality != self.quality {
+            self.quality = quality;
+            self.encoder = None;
+        }
         self.width = width;
         self.force_key = true;
     }
@@ -234,7 +254,8 @@ impl VideoState {
     pub fn frame(&mut self, frame: &Frame) -> Result<Option<ToViewer>, String> {
         let size = target_size(frame.width, frame.height, u32::from(self.width));
         if self.encoder.as_ref().is_none_or(|(_, s)| *s != size) {
-            self.encoder = Some((self.maker.encoder(size.0, size.1)?, size));
+            let rate = bitrate(size.0, size.1, self.quality);
+            self.encoder = Some((self.maker.encoder(size.0, size.1, rate)?, size));
             self.force_key = true;
             self.last.clear();
         }
@@ -279,7 +300,7 @@ impl VideoState {
 /// macOS: VideoToolbox through `devicemesh-macvideo`.
 #[cfg(target_os = "macos")]
 pub mod mac {
-    use super::{Encoded, FPS, KEY_EVERY, VideoEncoder, VideoMaker, avcc_to_annexb, bitrate};
+    use super::{Encoded, FPS, KEY_EVERY, VideoEncoder, VideoMaker, avcc_to_annexb};
     use std::sync::OnceLock;
 
     /// Makes VideoToolbox encoders.
@@ -288,7 +309,7 @@ pub mod mac {
     /// `true` when this Mac makes an encoder: tried once per helper run.
     pub fn available() -> bool {
         static OK: OnceLock<bool> = OnceLock::new();
-        *OK.get_or_init(|| match VideoToolbox.encoder(64, 64) {
+        *OK.get_or_init(|| match VideoToolbox.encoder(64, 64, 250_000) {
             Ok(_) => true,
             Err(e) => {
                 crate::log(&format!("no H.264 encoder: {e}"));
@@ -298,11 +319,16 @@ pub mod mac {
     }
 
     impl VideoMaker for VideoToolbox {
-        fn encoder(&mut self, width: u32, height: u32) -> Result<Box<dyn VideoEncoder>, String> {
+        fn encoder(
+            &mut self,
+            width: u32,
+            height: u32,
+            bitrate: u32,
+        ) -> Result<Box<dyn VideoEncoder>, String> {
             let e = devicemesh_macvideo::Encoder::new(
                 width,
                 height,
-                bitrate(width, height),
+                bitrate,
                 FPS,
                 KEY_EVERY.as_secs_f64(),
             )?;
@@ -332,7 +358,7 @@ pub mod mac {
 /// Windows: Media Foundation through `devicemesh-winvideo`.
 #[cfg(windows)]
 pub mod win {
-    use super::{Encoded, FPS, KEY_EVERY, VideoEncoder, VideoMaker, bitrate};
+    use super::{Encoded, FPS, KEY_EVERY, VideoEncoder, VideoMaker};
     use std::sync::OnceLock;
 
     /// Makes Media Foundation encoders.
@@ -351,11 +377,16 @@ pub mod win {
     }
 
     impl VideoMaker for MediaFoundation {
-        fn encoder(&mut self, width: u32, height: u32) -> Result<Box<dyn VideoEncoder>, String> {
+        fn encoder(
+            &mut self,
+            width: u32,
+            height: u32,
+            bitrate: u32,
+        ) -> Result<Box<dyn VideoEncoder>, String> {
             let e = devicemesh_winvideo::Encoder::new(
                 width,
                 height,
-                bitrate(width, height),
+                bitrate,
                 FPS,
                 FPS * KEY_EVERY.as_secs() as u32,
             )?;
@@ -386,7 +417,7 @@ pub mod win {
 /// its SHA-256 is one of Cisco's binaries (the crate's check). Without it the helper keeps tiles.
 #[cfg(target_os = "linux")]
 pub mod linux {
-    use super::{Encoded, FPS, KEY_EVERY, VideoEncoder, VideoMaker, bgra_to_i420, bitrate, is_key};
+    use super::{Encoded, FPS, KEY_EVERY, VideoEncoder, VideoMaker, bgra_to_i420, is_key};
     use openh264::encoder::{
         BitRate, Complexity, Encoder, EncoderConfig, FrameRate, IntraFramePeriod, Profile,
         RateControlMode, UsageType, VuiConfig,
@@ -428,7 +459,7 @@ pub mod linux {
     pub fn available() -> bool {
         static OK: OnceLock<bool> = OnceLock::new();
         *OK.get_or_init(|| {
-            match OpenH264::installed().and_then(|mut o| o.encoder(64, 64).map(drop)) {
+            match OpenH264::installed().and_then(|mut o| o.encoder(64, 64, 250_000).map(drop)) {
                 Ok(()) => true,
                 Err(e) => {
                     crate::log(&format!("no H.264 encoder, the screen uses tiles: {e}"));
@@ -473,8 +504,13 @@ pub mod linux {
     }
 
     impl VideoMaker for OpenH264 {
-        fn encoder(&mut self, width: u32, height: u32) -> Result<Box<dyn VideoEncoder>, String> {
-            Ok(Box::new(Oh264::new(&self.path, width, height)?))
+        fn encoder(
+            &mut self,
+            width: u32,
+            height: u32,
+            bitrate: u32,
+        ) -> Result<Box<dyn VideoEncoder>, String> {
+            Ok(Box::new(Oh264::new(&self.path, width, height, bitrate)?))
         }
     }
 
@@ -489,7 +525,7 @@ pub mod linux {
     }
 
     impl Oh264 {
-        fn new(path: &Path, width: u32, height: u32) -> Result<Self, String> {
+        fn new(path: &Path, width: u32, height: u32, bitrate: u32) -> Result<Self, String> {
             // The crate reads the file, compares its SHA-256 with the Cisco binaries it knows and
             // only then loads it.
             let api = OpenH264API::from_blob_path(path)
@@ -498,7 +534,7 @@ pub mod linux {
                 .usage_type(UsageType::ScreenContentRealTime)
                 .profile(Profile::Baseline)
                 .rate_control_mode(RateControlMode::Bitrate)
-                .bitrate(BitRate::from_bps(bitrate(width, height)))
+                .bitrate(BitRate::from_bps(bitrate))
                 .max_frame_rate(FrameRate::from_hz(FPS as f32))
                 // Each frame comes back: a still picture is not sent at all (`VideoState`), so a
                 // skipped frame would only lose a change.
@@ -585,10 +621,12 @@ pub(crate) mod testing {
     use super::*;
     use std::sync::{Arc, Mutex};
 
-    /// What the fake encoders were asked: `(width, height, key)` for each frame.
+    /// What the fake encoders were asked: `(width, height, key)` for each frame, and the bit
+    /// rate of each encoder made.
     #[derive(Clone, Default)]
     pub struct FakeMaker {
         pub frames: Arc<Mutex<Vec<(u32, u32, bool)>>>,
+        pub rates: Arc<Mutex<Vec<u32>>>,
         pub fail: bool,
     }
 
@@ -599,7 +637,15 @@ pub(crate) mod testing {
     }
 
     impl VideoMaker for FakeMaker {
-        fn encoder(&mut self, width: u32, height: u32) -> Result<Box<dyn VideoEncoder>, String> {
+        fn encoder(
+            &mut self,
+            width: u32,
+            height: u32,
+            bitrate: u32,
+        ) -> Result<Box<dyn VideoEncoder>, String> {
+            if let Ok(mut r) = self.rates.lock() {
+                r.push(bitrate);
+            }
             Ok(Box::new(FakeEncoder {
                 size: (width, height),
                 frames: self.frames.clone(),
@@ -643,14 +689,24 @@ mod tests {
 
     #[test]
     fn the_bit_rate_follows_the_size_within_its_limits() {
-        assert_eq!(bitrate(1280, 720), 2_764_800);
+        let b = Quality::Balanced;
+        assert_eq!(bitrate(1280, 720, b), 2_764_800);
         assert_eq!(
-            bitrate(1920, 1080),
+            bitrate(1920, 1080, b),
             6_220_800,
             "a full HD screen is not capped"
         );
-        assert_eq!(bitrate(3840, 2160), MAX_BITRATE);
-        assert_eq!(bitrate(64, 64), 250_000);
+        assert_eq!(bitrate(3840, 2160, b), MAX_BITRATE);
+        assert_eq!(bitrate(64, 64, b), 250_000);
+    }
+
+    #[test]
+    fn fast_halves_and_sharp_doubles_the_bits_and_the_cap() {
+        assert_eq!(bitrate(1280, 720, Quality::Fast), 1_382_400);
+        assert_eq!(bitrate(3840, 2160, Quality::Fast), MAX_BITRATE / 2);
+        assert_eq!(bitrate(1920, 1080, Quality::Sharp), 12_441_600);
+        assert_eq!(bitrate(2560, 1440, Quality::Sharp), MAX_BITRATE * 2);
+        assert_eq!(bitrate(64, 64, Quality::Sharp), 250_000);
     }
 
     #[test]
@@ -797,7 +853,7 @@ mod tests {
         );
         assert!(trusted_path(&dir.join("missing.so")).is_err());
         // A file that is not one of Cisco's binaries is refused before it is loaded.
-        let err = match OpenH264::at(&lib).encoder(64, 64) {
+        let err = match OpenH264::at(&lib).encoder(64, 64, 250_000) {
             Err(e) => e,
             Ok(_) => panic!("a file that is not Cisco's binary was loaded"),
         };
@@ -818,7 +874,7 @@ mod tests {
     #[test]
     fn video_starts_with_a_key_frame_skips_still_pictures_and_keys_on_request() {
         let maker = FakeMaker::default();
-        let mut v = VideoState::new(Box::new(maker.clone()), 50);
+        let mut v = VideoState::new(Box::new(maker.clone()), 50, Quality::Balanced);
         let still = Frame::new(100, 70, vec![9; 100 * 70 * 4]).unwrap();
         let Some(ToViewer::Video {
             width,
@@ -851,7 +907,7 @@ mod tests {
         }
         assert_eq!(v.frame(&moved).unwrap(), None);
         maker.frames.lock().unwrap().truncate(2);
-        v.ask(50);
+        v.ask(50, Quality::Balanced);
         assert!(
             matches!(
                 v.frame(&moved).unwrap(),
@@ -859,7 +915,7 @@ mod tests {
             ),
             "asked again: a key frame even for the same picture"
         );
-        v.ask(40);
+        v.ask(40, Quality::Balanced);
         assert!(matches!(
             v.frame(&moved).unwrap(),
             Some(ToViewer::Video {
@@ -883,7 +939,38 @@ mod tests {
                 ..FakeMaker::default()
             }),
             50,
+            Quality::Balanced,
         );
         assert!(failing.frame(&still).is_err());
+    }
+
+    #[test]
+    fn a_new_quality_makes_a_new_encoder_with_its_bit_rate() {
+        let maker = FakeMaker::default();
+        let mut v = VideoState::new(Box::new(maker.clone()), 1280, Quality::Balanced);
+        let frame = Frame::new(1280, 720, vec![9; 1280 * 720 * 4]).unwrap();
+        assert!(v.frame(&frame).unwrap().is_some());
+        v.ask(1280, Quality::Balanced);
+        assert!(v.frame(&frame).unwrap().is_some());
+        assert_eq!(
+            maker.rates.lock().unwrap().len(),
+            1,
+            "the same quality keeps the encoder"
+        );
+        v.ask(1280, Quality::Sharp);
+        assert!(matches!(
+            v.frame(&frame).unwrap(),
+            Some(ToViewer::Video { key: true, .. })
+        ));
+        v.ask(1280, Quality::Fast);
+        assert!(v.frame(&frame).unwrap().is_some());
+        assert_eq!(
+            maker.rates.lock().unwrap().clone(),
+            [
+                bitrate(1280, 720, Quality::Balanced),
+                bitrate(1280, 720, Quality::Sharp),
+                bitrate(1280, 720, Quality::Fast)
+            ]
+        );
     }
 }

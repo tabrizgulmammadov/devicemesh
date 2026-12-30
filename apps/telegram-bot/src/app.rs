@@ -27,8 +27,9 @@ pub enum Live {
 /// A grant to the Mini App screen that finished (ADR 0031).
 #[derive(Debug)]
 pub enum WebEvent {
-    /// The link, and whether the device's agent knows `ToAgent::Video` (ADR 0034).
-    Granted(Box<ViewerLink>, bool),
+    /// The link, whether the device's agent knows `ToAgent::Video` (ADR 0034), and whether it
+    /// reads a video quality ([`crate::screen::QUALITY_AGENT_VERSION`]).
+    Granted(Box<ViewerLink>, bool, bool),
     Failed(DeviceId, String),
 }
 

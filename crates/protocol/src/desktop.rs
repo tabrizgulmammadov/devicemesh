@@ -27,6 +27,38 @@ pub const MAX_DESKTOP_MESSAGE: usize = 4 * 1024 * 1024;
 /// Largest compressed tile: raw BGRA plus the zstd worst-case overhead, rounded up.
 pub const MAX_TILE_BYTES: usize = TILE_SIZE as usize * TILE_SIZE as usize * 4 + 1024;
 
+/// How the viewer wants the video: bits for sharpness against bandwidth (ADR 0034). The page
+/// also picks the width for it. [`Quality::Balanced`] is what agents before 1.6.0 do.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Quality {
+    /// Fewer bits, for a slow network.
+    Fast,
+    #[default]
+    Balanced,
+    /// More bits, for sharp text.
+    Sharp,
+}
+
+impl Quality {
+    fn byte(self) -> u8 {
+        match self {
+            Quality::Fast => 0,
+            Quality::Balanced => 1,
+            Quality::Sharp => 2,
+        }
+    }
+
+    fn from_byte(b: u8) -> Result<Self, Error> {
+        match b {
+            0 => Ok(Quality::Fast),
+            1 => Ok(Quality::Balanced),
+            2 => Ok(Quality::Sharp),
+            _ => Err(malformed("quality")),
+        }
+    }
+}
+
 /// What the viewer may do in a session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -266,8 +298,11 @@ pub enum ToAgent {
     /// [`ToViewer::Video`] and [`ToViewer::InputBlocked`]; without it the agent sends neither.
     /// Sent again, it asks for a key frame. Not input: it works in view mode too. Only to an agent
     /// that knows it: an older agent ends the session on an unknown tag.
+    /// `quality` other than [`Quality::Balanced`] adds a byte, which agents before 1.6.0 refuse
+    /// as trailing bytes, so a viewer sends it only to 1.6.0 or later.
     Video {
         width: u16,
+        quality: Quality,
     },
 }
 
@@ -487,9 +522,12 @@ impl ToAgent {
                 out.extend(session.to_be_bytes());
                 out.extend(monitor.to_be_bytes());
             }
-            ToAgent::Video { width } => {
+            ToAgent::Video { width, quality } => {
                 out.push(T_WANT_VIDEO);
                 out.extend(width.to_be_bytes());
+                if quality != Quality::Balanced {
+                    out.push(quality.byte());
+                }
             }
         }
         out
@@ -531,7 +569,15 @@ impl ToAgent {
                 session: r.u32()?,
                 monitor: r.u32()?,
             },
-            T_WANT_VIDEO => ToAgent::Video { width: r.u16()? },
+            T_WANT_VIDEO => {
+                let width = r.u16()?;
+                let quality = match r.rest() {
+                    [] => Quality::Balanced,
+                    [b] => Quality::from_byte(*b)?,
+                    _ => return Err(malformed("trailing bytes")),
+                };
+                ToAgent::Video { width, quality }
+            }
             _ => return Err(malformed("message tag")),
         };
         r.finish()?;

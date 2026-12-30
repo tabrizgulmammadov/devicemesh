@@ -2,7 +2,7 @@
 
 use devicemesh_protocol::{
     Consent, DesktopMode, EndReason, FromHelper, MAX_MONITORS, MAX_NAME, MAX_TARGETS, Monitor,
-    SessionKind, TAG_WANT_VIDEO, Target, ToAgent, ToHelper, ToViewer, Uuid,
+    Quality, SessionKind, TAG_WANT_VIDEO, Target, ToAgent, ToHelper, ToViewer, Uuid,
 };
 
 fn monitor(id: u32) -> Monitor {
@@ -178,8 +178,13 @@ fn new_end_reasons_round_trip_and_an_unknown_one_is_refused() {
 #[test]
 fn video_messages_round_trip_and_refuse_empty_frames() {
     // ADR 0034: the viewer asks for video, the agent sends frames, the helper says it can.
-    let want = ToAgent::Video { width: 1280 };
+    let want = ToAgent::Video {
+        width: 1280,
+        quality: Quality::Balanced,
+    };
     assert_eq!(ToAgent::decode(&want.encode()).unwrap(), want);
+    // Balanced keeps the 1.5.0 form, so an older agent reads it.
+    assert_eq!(want.encode(), [TAG_WANT_VIDEO, 0x05, 0x00]);
     assert!(!want.is_input(), "asking for video works in view mode too");
     assert_eq!(want.encode()[0], TAG_WANT_VIDEO);
 
@@ -228,4 +233,19 @@ fn video_messages_round_trip_and_refuse_empty_frames() {
         features
     );
     assert!(FromHelper::decode(&[0x33, 2]).is_err());
+}
+
+#[test]
+fn a_video_quality_other_than_balanced_adds_one_byte() {
+    for (quality, byte) in [(Quality::Fast, 0u8), (Quality::Sharp, 2)] {
+        let want = ToAgent::Video {
+            width: 1600,
+            quality,
+        };
+        let body = want.encode();
+        assert_eq!(body, [TAG_WANT_VIDEO, 0x06, 0x40, byte]);
+        assert_eq!(ToAgent::decode(&body).unwrap(), want);
+    }
+    assert!(ToAgent::decode(&[TAG_WANT_VIDEO, 0x06, 0x40, 3]).is_err());
+    assert!(ToAgent::decode(&[TAG_WANT_VIDEO, 0x06, 0x40, 2, 0]).is_err());
 }

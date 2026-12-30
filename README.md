@@ -101,6 +101,7 @@ Setup asks how remote desktop works: on with no question at the screen (the defa
 | macOS | `sudo devicemesh-remote-desktop on --consent allow` |
 
 - **macOS:** once, in System Settings > Privacy & Security, turn on `devicemesh-desktop` under Screen Recording and under Accessibility. If it is missing, add `/Library/Application Support/DeviceMesh/bin/devicemesh-desktop` with **+**. The helper is signed with a key made on the Mac, so updates keep these permissions.
+- **Picture quality:** the picker under the screen in the Mini App: **Fast** (1280 pixels across, video at most 4 Mbit/s), **Balanced** (1600 pixels, 8 Mbit/s, the default) or **Sharp** (the device's own pixels up to 2560, 16 Mbit/s). The phone keeps the choice. The bit rate needs agent 1.6.0 or newer; an older agent gets only the width.
 - **Linux H.264:** `devicemesh-pair` offers to download Cisco's OpenH264 binary and checks its pinned SHA-256. Change it later with `sudo devicemesh-openh264 on` or `off`. Without it, the screen uses JPEG pictures.
 - **Wayland:** the Wayland helper shares the screen through the desktop portal: view and control on GNOME and KDE Plasma, view only on wlroots desktops. It was tested in CI only, not by hand.
 

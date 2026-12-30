@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::i18n::Lang;
+use devicemesh_protocol::Quality;
 use hmac::{KeyInit, Mac};
 use http_body_util::{BodyExt, Full, Limited, combinators::BoxBody};
 use hyper::body::{Body, Bytes, Frame, Incoming};
@@ -470,9 +471,10 @@ impl Windows {
 /// action returned; it is the only way to the session.
 #[derive(Debug, PartialEq, Eq)]
 enum ScreenCall {
-    /// `{"v":2,"op":"screenstream","tk":"...","w":1280,"vc":1}`: the picture stream; `vc` 1
-    /// asks for H.264 where the device can (ADR 0034).
-    Stream(String, u16, bool),
+    /// `{"v":2,"op":"screenstream","tk":"...","w":1280,"vc":1,"q":2}`: the picture stream; `vc` 1
+    /// asks for H.264 where the device can (ADR 0034); `q` the video quality: 0 fast, 1 (or
+    /// none) balanced, 2 sharp.
+    Stream(String, u16, bool, Quality),
     /// `{"v":2,"op":"screeninput","tk":"...","e":[...]}`: input events.
     Input(String, Vec<screen::Event>),
     /// `{"v":2,"op":"screenstop","tk":"..."}`: end the session.
@@ -480,6 +482,8 @@ enum ScreenCall {
     /// `{"v":2,"op":"screenwidth","tk":"...","w":2560}`: the page zoomed; the stream sends the
     /// picture this wide at most from now on.
     Width(String, u16),
+    /// `{"v":2,"op":"screenquality","tk":"...","q":2}`: the page picked another video quality.
+    Quality(String, Quality),
 }
 
 impl ScreenCall {
@@ -493,13 +497,14 @@ impl ScreenCall {
             tk: String,
             w: Option<u16>,
             vc: Option<u8>,
+            q: Option<u8>,
             e: Option<serde_json::Value>,
         }
         let head: serde_json::Value = serde_json::from_str(action).ok()?;
         let op = head.get("op")?.as_str()?;
         if !matches!(
             op,
-            "screenstream" | "screeninput" | "screenstop" | "screenwidth"
+            "screenstream" | "screeninput" | "screenstop" | "screenwidth" | "screenquality"
         ) {
             return None;
         }
@@ -515,13 +520,21 @@ impl ScreenCall {
             Some(1) if w.op == "screenstream" => true,
             Some(_) => return Some(Err(())),
         };
+        let takes_q = matches!(w.op.as_str(), "screenstream" | "screenquality");
+        let quality = match w.q {
+            None | Some(1) => Quality::Balanced,
+            Some(0) if takes_q => Quality::Fast,
+            Some(2) if takes_q => Quality::Sharp,
+            Some(_) => return Some(Err(())),
+        };
         Some(match (w.op.as_str(), w.w, w.e) {
-            ("screenstream", Some(width), None) => Ok(Self::Stream(w.tk, width, video)),
+            ("screenstream", Some(width), None) => Ok(Self::Stream(w.tk, width, video, quality)),
             ("screeninput", None, Some(e)) => screen::parse_events(&e)
                 .map(|e| Self::Input(w.tk, e))
                 .ok_or(()),
             ("screenstop", None, None) => Ok(Self::Stop(w.tk)),
             ("screenwidth", Some(width), None) => Ok(Self::Width(w.tk, width)),
+            ("screenquality", None, None) if w.q.is_some() => Ok(Self::Quality(w.tk, quality)),
             _ => Err(()),
         })
     }
@@ -864,8 +877,8 @@ async fn handle(
             return answer(403, error(no_setup(l)));
         }
         (Some(Err(())), _) => return answer(400, error("bad screen request")),
-        (Some(Ok(ScreenCall::Stream(token, width, video))), Some(screen)) => {
-            let Some(rx) = screen.stream(&token, width, video) else {
+        (Some(Ok(ScreenCall::Stream(token, width, video, quality))), Some(screen)) => {
+            let Some(rx) = screen.stream(&token, width, video, quality) else {
                 return answer(
                     410,
                     error(ts!(
@@ -890,6 +903,13 @@ async fn handle(
         }
         (Some(Ok(ScreenCall::Width(token, width))), Some(screen)) => {
             return if screen.resize(&token, width) {
+                answer(200, serde_json::json!({ "ok": true }).to_string())
+            } else {
+                answer(409, error("this screen session ended"))
+            };
+        }
+        (Some(Ok(ScreenCall::Quality(token, quality))), Some(screen)) => {
+            return if screen.set_quality(&token, quality) {
                 answer(200, serde_json::json!({ "ok": true }).to_string())
             } else {
                 answer(409, error("this screen session ended"))
@@ -1365,14 +1385,51 @@ mod tests {
             ScreenCall::parse(&format!(
                 r#"{{"v":2,"op":"screenstream","tk":"{tk}","w":1280}}"#
             )),
-            Some(Ok(ScreenCall::Stream(tk.clone(), 1280, false)))
+            Some(Ok(ScreenCall::Stream(
+                tk.clone(),
+                1280,
+                false,
+                Quality::Balanced
+            )))
         );
+        // `q` picks the video quality, only on the stream.
+        for (q, quality) in [
+            (0, Quality::Fast),
+            (1, Quality::Balanced),
+            (2, Quality::Sharp),
+        ] {
+            assert_eq!(
+                ScreenCall::parse(&format!(
+                    r#"{{"v":2,"op":"screenstream","tk":"{tk}","w":1600,"vc":1,"q":{q}}}"#
+                )),
+                Some(Ok(ScreenCall::Stream(tk.clone(), 1600, true, quality)))
+            );
+        }
+        assert_eq!(
+            ScreenCall::parse(&format!(
+                r#"{{"v":2,"op":"screenquality","tk":"{tk}","q":0}}"#
+            )),
+            Some(Ok(ScreenCall::Quality(tk.clone(), Quality::Fast)))
+        );
+        for bad in [
+            format!(r#"{{"v":2,"op":"screenstream","tk":"{tk}","w":1600,"q":3}}"#),
+            format!(r#"{{"v":2,"op":"screenwidth","tk":"{tk}","w":1600,"q":2}}"#),
+            format!(r#"{{"v":2,"op":"screenquality","tk":"{tk}"}}"#),
+            format!(r#"{{"v":2,"op":"screenquality","tk":"{tk}","q":2,"w":1600}}"#),
+        ] {
+            assert_eq!(ScreenCall::parse(&bad), Some(Err(())), "{bad}");
+        }
         // ADR 0034: `vc` 1 asks for video, only on the stream.
         assert_eq!(
             ScreenCall::parse(&format!(
                 r#"{{"v":2,"op":"screenstream","tk":"{tk}","w":1280,"vc":1}}"#
             )),
-            Some(Ok(ScreenCall::Stream(tk.clone(), 1280, true)))
+            Some(Ok(ScreenCall::Stream(
+                tk.clone(),
+                1280,
+                true,
+                Quality::Balanced
+            )))
         );
         for bad in [
             format!(r#"{{"v":2,"op":"screenstream","tk":"{tk}","w":1280,"vc":2}}"#),
