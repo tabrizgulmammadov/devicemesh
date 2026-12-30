@@ -25,13 +25,13 @@ pub fn welcome(l: Lang) -> &'static str {
     )
 }
 
-/// The reply when the bot has no room for another setup.
+/// The reply when the owner keeps the bot for themselves (`guests = false`).
 pub fn full(l: Lang) -> &'static str {
     ts!(
         l,
-        "This bot has no room for another setup right now.",
-        "Bu botda hazırda yeni quraşdırma üçün yer yoxdur.",
-        "Сейчас у этого бота нет места для новой настройки.",
+        "This bot takes no new setups.",
+        "Bu bot yeni quraşdırma qəbul etmir.",
+        "Этот бот не принимает новые настройки.",
     )
 }
 
