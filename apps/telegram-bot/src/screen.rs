@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use crate::i18n::Lang;
 use devicemesh_protocol::{
-    Button, DesktopMode, DeviceId, EndReason, SigningKey, ToAgent, ViewerLink,
+    Button, DesktopMode, DeviceId, EndReason, Quality, SigningKey, ToAgent, ViewerLink,
     generate_signing_key, key_to_text,
 };
 use devicemesh_viewer_session::{
@@ -88,6 +88,10 @@ struct Inner {
     note: Option<String>,
     /// The device's agent knows `ToAgent::Video` (ADR 0034).
     knows_video: bool,
+    /// The device's agent knows a video quality other than Balanced ([`QUALITY_AGENT_VERSION`]).
+    knows_quality: bool,
+    /// The quality the page asked for; an older agent gets Balanced ([`Inner::sent_quality`]).
+    quality: Quality,
     /// The page's video width, 0 for JPEG patches (ADR 0034).
     video_width: u16,
     /// The width the page asked for last: more while it shows the picture zoomed in.
@@ -99,6 +103,21 @@ struct Inner {
 /// The first agent version that knows `ToAgent::Video` (ADR 0034). The bot asks an older one
 /// for nothing new: it would end the session on the unknown tag.
 pub const VIDEO_AGENT_VERSION: &str = "0.1.15";
+
+/// The first agent version that reads a video quality other than Balanced: an older one ends
+/// the session on the byte it does not expect, so it gets Balanced.
+pub const QUALITY_AGENT_VERSION: &str = "1.6.0";
+
+impl Inner {
+    /// The quality to ask the device for: the page's, where its agent reads it.
+    fn sent_quality(&self) -> Quality {
+        if self.knows_quality {
+            self.quality
+        } else {
+            Quality::Balanced
+        }
+    }
+}
 
 fn bump(tx: &watch::Sender<u64>) {
     tx.send_modify(|v| *v = v.wrapping_add(1));
@@ -151,8 +170,9 @@ impl WebScreen {
     }
 
     /// The device took the grant: dial it. Ignored when the page asked for another device since.
-    /// `knows_video`: the device's agent is [`VIDEO_AGENT_VERSION`] or later.
-    pub fn granted(&self, link: &ViewerLink, knows_video: bool) {
+    /// `knows_video`: the device's agent is [`VIDEO_AGENT_VERSION`] or later; `knows_quality`:
+    /// [`QUALITY_AGENT_VERSION`] or later.
+    pub fn granted(&self, link: &ViewerLink, knows_video: bool, knows_quality: bool) {
         let mut inner = self.inner();
         if inner.device != Some(link.device_id) || inner.session.is_some() {
             return;
@@ -165,9 +185,10 @@ impl WebScreen {
             Limits::WEB,
             move || bump(&tx),
         ));
+        inner.knows_quality = knows_quality;
         if knows_video {
             // Width 0 keeps tiles; either way this viewer reads `Video` and `InputBlocked`.
-            session.ask_video(inner.video_width);
+            session.ask_video(inner.video_width, inner.sent_quality());
         }
         inner.knows_video = knows_video;
         inner.session = Some(session);
@@ -268,12 +289,13 @@ impl WebScreen {
     /// The picture stream for the page, `width` pixels wide at most. None: wrong token.
     /// Each message is a `u32` big-endian length and a body that starts with its kind.
     /// `video`: H.264 from the device where it can (ADR 0034); the page falls back by asking
-    /// again without it.
+    /// again without it. `quality`: the bits for the video, where the device's agent reads it.
     pub fn stream(
         self: &Arc<Self>,
         token: &str,
         width: u16,
         video: bool,
+        quality: Quality,
     ) -> Option<mpsc::Receiver<Bytes>> {
         if !self.token_ok(token) {
             return None;
@@ -287,10 +309,11 @@ impl WebScreen {
             let mut inner = self.inner();
             inner.width = width;
             inner.video_width = if video { width } else { 0 };
+            inner.quality = quality;
             if inner.knows_video
                 && let Some(s) = &inner.session
             {
-                s.ask_video(inner.video_width);
+                s.ask_video(inner.video_width, inner.sent_quality());
             }
             inner
                 .session
@@ -322,8 +345,31 @@ impl WebScreen {
                 if inner.knows_video
                     && let Some(s) = &inner.session
                 {
-                    s.ask_video(width);
+                    s.ask_video(width, inner.sent_quality());
                 }
+            }
+        }
+        bump(&self.changed);
+        true
+    }
+
+    /// The page picked another video quality: the device is asked again, where its agent reads
+    /// it ([`QUALITY_AGENT_VERSION`]). `false`: wrong token.
+    pub fn set_quality(&self, token: &str, quality: Quality) -> bool {
+        if !self.token_ok(token) {
+            return false;
+        }
+        {
+            let mut inner = self.inner();
+            if inner.quality == quality {
+                return true;
+            }
+            inner.quality = quality;
+            if inner.knows_quality
+                && inner.video_width != 0
+                && let Some(s) = &inner.session
+            {
+                s.ask_video(inner.video_width, quality);
             }
         }
         bump(&self.changed);
@@ -357,6 +403,7 @@ impl WebScreen {
             let (note, session, mac, lang) = {
                 let inner = self.inner();
                 feed.set_width(inner.width);
+                feed.quality = inner.sent_quality();
                 (
                     inner.note.clone(),
                     inner.session.clone(),
@@ -413,6 +460,8 @@ struct NewVideo {
 struct Feed {
     tx: mpsc::Sender<Bytes>,
     width: u16,
+    /// The quality to ask for again with a key frame.
+    quality: Quality,
     /// The page asked for H.264 (ADR 0034).
     video: bool,
     out: Scaler,
@@ -436,6 +485,7 @@ impl Feed {
         Self {
             tx,
             width,
+            quality: Quality::Balanced,
             video: video.is_some(),
             out: Scaler::default(),
             last_status: None,
@@ -576,7 +626,7 @@ impl Feed {
             // The page fell behind past every kept key frame: ask for one.
             if !self.asked_key {
                 self.asked_key = true;
-                s.ask_video(self.width);
+                s.ask_video(self.width, self.quality);
             }
             return Ok(());
         };

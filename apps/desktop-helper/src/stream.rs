@@ -28,7 +28,7 @@ use crate::tiler::Tiler;
 use crate::video::{VideoMaker, VideoState};
 use devicemesh_framing::{Bodies, Limit, write_body};
 use devicemesh_protocol::{
-    Consent, DesktopMode, EndReason, MAX_FPS, Monitor, ToAgent, ToHelper, ToViewer,
+    Consent, DesktopMode, EndReason, MAX_FPS, Monitor, Quality, ToAgent, ToHelper, ToViewer,
 };
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -187,7 +187,7 @@ async fn serve<W: AsyncWrite + Unpin>(
     monitor: Monitor,
     mut showing: Showing,
     maker: Option<Box<dyn VideoMaker>>,
-    video_width: Option<u16>,
+    video_width: Option<(u16, Quality)>,
 ) -> Result<(), String> {
     let mut tick = tokio::time::interval(FRAME_INTERVAL);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -210,8 +210,8 @@ async fn serve<W: AsyncWrite + Unpin>(
         failing_since: None,
         tick,
     };
-    if let Some(width) = video_width {
-        s.video_wanted(width).await?;
+    if let Some((width, quality)) = video_width {
+        s.video_wanted(width, quality).await?;
     }
     loop {
         // Each branch only reads; the handlers below run after the futures are gone.
@@ -276,8 +276,8 @@ impl<W: AsyncWrite + Unpin> Streaming<'_, '_, W> {
         let Ok(msg) = ToAgent::decode(body) else {
             return Err("bad input body from the agent".into());
         };
-        if let ToAgent::Video { width } = msg {
-            return self.video_wanted(width).await;
+        if let ToAgent::Video { width, quality } = msg {
+            return self.video_wanted(width, quality).await;
         }
         self.follow_desktop().await?;
         if let Err(e) = apply(self.sink, self.mode, &self.shown, &msg) {
@@ -296,8 +296,8 @@ impl<W: AsyncWrite + Unpin> Streaming<'_, '_, W> {
     }
 
     /// The viewer's `Video` request, and the screen notice it can read now.
-    async fn video_wanted(&mut self, width: u16) -> Result<(), String> {
-        self.video_request(width);
+    async fn video_wanted(&mut self, width: u16, quality: Quality) -> Result<(), String> {
+        self.video_request(width, quality);
         // The viewer reads notices now. Once: the OS shows only the helper's own windows.
         if !self.screen_told && self.capturer.screen_blocked() {
             self.screen_told = true;
@@ -325,7 +325,7 @@ impl<W: AsyncWrite + Unpin> Streaming<'_, '_, W> {
     }
 
     /// The viewer's `Video` request (ADR 0034): width 0 goes back to tiles.
-    fn video_request(&mut self, width: u16) {
+    fn video_request(&mut self, width: u16, quality: Quality) {
         match (width, self.video.as_mut()) {
             // Back to tiles: a whole new picture.
             (0, _) => {
@@ -335,10 +335,10 @@ impl<W: AsyncWrite + Unpin> Streaming<'_, '_, W> {
                     self.tiler.reset();
                 }
             }
-            (width, Some(v)) => v.ask(width),
+            (width, Some(v)) => v.ask(width, quality),
             (width, None) => {
                 if let Some(m) = self.maker.take() {
-                    self.video = Some(VideoState::new(m, width));
+                    self.video = Some(VideoState::new(m, width, quality));
                     self.need_screen = true;
                 }
             }
@@ -540,7 +540,7 @@ async fn ask<R: AsyncRead + Unpin>(
     mode: DesktopMode,
     bodies: &mut Bodies<R>,
     monitor: &mut u32,
-    video_width: &mut Option<u16>,
+    video_width: &mut Option<(u16, Quality)>,
 ) -> Asked {
     let answer = tokio::time::timeout(ASK_WAIT, ui.dialog.ask(mode));
     match meanwhile(answer, bodies, monitor, video_width).await {
@@ -558,7 +558,7 @@ async fn meanwhile<R: AsyncRead + Unpin, T>(
     work: impl Future<Output = T>,
     bodies: &mut Bodies<R>,
     monitor: &mut u32,
-    video_width: &mut Option<u16>,
+    video_width: &mut Option<(u16, Quality)>,
 ) -> Option<T> {
     tokio::pin!(work);
     loop {
@@ -568,8 +568,8 @@ async fn meanwhile<R: AsyncRead + Unpin, T>(
                 Ok(Some(body)) => {
                     if let Ok(ToHelper::Monitor { id }) = ToHelper::decode(&body) {
                         *monitor = id;
-                    } else if let Ok(ToAgent::Video { width }) = ToAgent::decode(&body) {
-                        *video_width = Some(width);
+                    } else if let Ok(ToAgent::Video { width, quality }) = ToAgent::decode(&body) {
+                        *video_width = Some((width, quality));
                     }
                 }
                 Ok(None) | Err(_) => return None,
@@ -687,7 +687,15 @@ mod tests {
             agent.start(DesktopMode::View, 1).await;
             assert!(matches!(agent.next().await, ToViewer::Screen { .. }));
             assert!(tile_count(&agent.next().await) > 0);
-            agent.send(&ToAgent::Video { width: 50 }.encode()).await;
+            agent
+                .send(
+                    &ToAgent::Video {
+                        width: 50,
+                        quality: devicemesh_protocol::Quality::Balanced,
+                    }
+                    .encode(),
+                )
+                .await;
             assert_eq!(
                 agent.next().await,
                 ToViewer::Screen {
@@ -715,7 +723,15 @@ mod tests {
                 agent.next().await,
                 ToViewer::Video { key: true, .. }
             ));
-            agent.send(&ToAgent::Video { width: 0 }.encode()).await;
+            agent
+                .send(
+                    &ToAgent::Video {
+                        width: 0,
+                        quality: devicemesh_protocol::Quality::Balanced,
+                    }
+                    .encode(),
+                )
+                .await;
             assert!(matches!(agent.next().await, ToViewer::Screen { .. }));
             assert!(tile_count(&agent.next().await) > 0);
             drop(agent);
@@ -749,7 +765,15 @@ mod tests {
             agent
                 .start_with(Consent::Ask, DesktopMode::Control, 1)
                 .await;
-            agent.send(&ToAgent::Video { width: 50 }.encode()).await;
+            agent
+                .send(
+                    &ToAgent::Video {
+                        width: 50,
+                        quality: devicemesh_protocol::Quality::Balanced,
+                    }
+                    .encode(),
+                )
+                .await;
             assert!(matches!(agent.next().await, ToViewer::Screen { .. }));
             assert!(matches!(
                 agent.next().await,
@@ -783,14 +807,30 @@ mod tests {
             agent.start(DesktopMode::View, 1).await;
             assert!(matches!(agent.next().await, ToViewer::Screen { .. }));
             assert!(tile_count(&agent.next().await) > 0);
-            agent.send(&ToAgent::Video { width: 50 }.encode()).await;
+            agent
+                .send(
+                    &ToAgent::Video {
+                        width: 50,
+                        quality: devicemesh_protocol::Quality::Balanced,
+                    }
+                    .encode(),
+                )
+                .await;
             assert_eq!(agent.next().await, ToViewer::ScreenBlocked);
             assert!(matches!(agent.next().await, ToViewer::Screen { .. }));
             assert!(matches!(
                 agent.next().await,
                 ToViewer::Video { key: true, .. }
             ));
-            agent.send(&ToAgent::Video { width: 50 }.encode()).await;
+            agent
+                .send(
+                    &ToAgent::Video {
+                        width: 50,
+                        quality: devicemesh_protocol::Quality::Balanced,
+                    }
+                    .encode(),
+                )
+                .await;
             assert!(matches!(
                 agent.next().await,
                 ToViewer::Video { key: true, .. }
@@ -829,7 +869,15 @@ mod tests {
                 agent.start(DesktopMode::View, 1).await;
                 assert!(matches!(agent.next().await, ToViewer::Screen { .. }));
                 assert!(tile_count(&agent.next().await) > 0);
-                agent.send(&ToAgent::Video { width: 50 }.encode()).await;
+                agent
+                    .send(
+                        &ToAgent::Video {
+                            width: 50,
+                            quality: devicemesh_protocol::Quality::Balanced,
+                        }
+                        .encode(),
+                    )
+                    .await;
                 if has {
                     // The encoder failed: a new picture in tiles.
                     assert!(matches!(agent.next().await, ToViewer::Screen { .. }));

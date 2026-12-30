@@ -799,7 +799,7 @@ fn dial_finished(
     let text = bot.finish_dial(d, result, now_ms())?;
     for event in bot.take_web_events() {
         match (event, web) {
-            (WebEvent::Granted(link, video), Some(w)) => w.granted(&link, video),
+            (WebEvent::Granted(link, video, quality), Some(w)) => w.granted(&link, video, quality),
             (WebEvent::Failed(id, why), Some(w)) => w.failed(id, why),
             _ => {}
         }

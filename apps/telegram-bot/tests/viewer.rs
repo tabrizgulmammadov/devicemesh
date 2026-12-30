@@ -693,7 +693,7 @@ async fn real_agent_seen(
                 // Like a Mac without Accessibility: the first input is dropped and said so.
                 let mut told = false;
                 while let Ok(Some(body)) = read_body(&mut theirs, Limit::PIPE).await {
-                    if let Ok(ToAgent::Video { width }) = ToAgent::decode(&body)
+                    if let Ok(ToAgent::Video { width, .. }) = ToAgent::decode(&body)
                         && width > 0
                     {
                         for (key, data) in [(true, KEY_FRAME.to_vec()), (false, P_FRAME.to_vec())] {
@@ -890,7 +890,9 @@ async fn the_mini_app_screen_gets_the_picture_from_the_agent_without_a_chat_mess
     let token = web
         .begin(id, false, devicemesh_bot::i18n::Lang::En)
         .unwrap();
-    let mut rx = web.stream(&token, 640, false).unwrap();
+    let mut rx = web
+        .stream(&token, 640, false, devicemesh_protocol::Quality::Balanced)
+        .unwrap();
     read_stream(&mut rx, |kind, body| kind == 1 && body[0] == 0).await;
     assert_eq!(t.page(&action), None);
     // With a relay set, other replies name the path; a screen opened from the page still sends no
@@ -911,13 +913,13 @@ async fn the_mini_app_screen_gets_the_picture_from_the_agent_without_a_chat_mess
     let mut knows_video = false;
     for event in t.bot.take_web_events() {
         match event {
-            WebEvent::Granted(link, video) => {
+            WebEvent::Granted(link, video, quality) => {
                 let this = devicemesh_release::Version::parse(env!("CARGO_PKG_VERSION")).unwrap();
                 let first =
                     devicemesh_release::Version::parse(screen::VIDEO_AGENT_VERSION).unwrap();
                 assert_eq!(video, this >= first, "the test agent is this version");
                 knows_video = video;
-                web.granted(&link, video)
+                web.granted(&link, video, quality)
             }
             WebEvent::Failed(_, why) => panic!("{why}"),
         }
@@ -1030,17 +1032,25 @@ async fn the_mini_app_screen_gets_h264_from_a_device_that_encodes() {
     let token = web
         .begin(id, false, devicemesh_bot::i18n::Lang::En)
         .unwrap();
-    let mut rx = web.stream(&token, 640, true).unwrap();
+    let mut rx = web
+        .stream(&token, 640, true, devicemesh_protocol::Quality::Balanced)
+        .unwrap();
     t.page(&format!(
         r#"{{"v":2,"op":"screen","dev":"{id}","mode":"view"}}"#
     ));
     dial_op(&mut t).await;
     let mut knows = false;
+    let mut knows_quality = false;
     for event in t.bot.take_web_events() {
         match event {
-            WebEvent::Granted(link, video) => {
+            WebEvent::Granted(link, video, quality) => {
                 knows = video;
-                web.granted(&link, video)
+                knows_quality = quality;
+                let this = devicemesh_release::Version::parse(env!("CARGO_PKG_VERSION")).unwrap();
+                let first =
+                    devicemesh_release::Version::parse(screen::QUALITY_AGENT_VERSION).unwrap();
+                assert_eq!(quality, this >= first, "the test agent is this version");
+                web.granted(&link, video, quality)
             }
             WebEvent::Failed(_, why) => panic!("{why}"),
         }
@@ -1078,11 +1088,54 @@ async fn the_mini_app_screen_gets_h264_from_a_device_that_encodes() {
             .await
             .expect("the request reaches the helper")
             .expect("the helper is open");
-        if ToAgent::decode(&body).unwrap() == (ToAgent::Video { width: 1280 }) {
+        if ToAgent::decode(&body).unwrap()
+            == (ToAgent::Video {
+                width: 1280,
+                quality: devicemesh_protocol::Quality::Balanced,
+            })
+        {
             break;
         }
     }
+    // The page asks for Sharp: an agent that reads it gets it, an older one Balanced.
+    let rx2 = web
+        .stream(&token, 1280, true, devicemesh_protocol::Quality::Sharp)
+        .unwrap();
+    let sent = if knows_quality {
+        devicemesh_protocol::Quality::Sharp
+    } else {
+        devicemesh_protocol::Quality::Balanced
+    };
+    loop {
+        let body = tokio::time::timeout(std::time::Duration::from_secs(10), seen.recv())
+            .await
+            .expect("the request reaches the helper")
+            .expect("the helper is open");
+        if let Ok(ToAgent::Video {
+            width: 1280,
+            quality,
+        }) = ToAgent::decode(&body)
+        {
+            assert_eq!(quality, sent);
+            break;
+        }
+    }
+    // Another pick while the stream runs asks again, only of an agent that reads it.
+    assert!(web.set_quality(&token, devicemesh_protocol::Quality::Fast));
+    if knows_quality {
+        loop {
+            let body = tokio::time::timeout(std::time::Duration::from_secs(10), seen.recv())
+                .await
+                .expect("the request reaches the helper")
+                .expect("the helper is open");
+            if let Ok(ToAgent::Video { quality, .. }) = ToAgent::decode(&body) {
+                assert_eq!(quality, devicemesh_protocol::Quality::Fast);
+                break;
+            }
+        }
+    }
     // The page closes during video: the session ends without waiting for a new frame.
+    drop(rx2);
     drop(rx);
     let mut ended = false;
     for _ in 0..30 {
@@ -1104,7 +1157,9 @@ async fn a_mini_app_screen_on_a_device_with_remote_desktop_off_gives_the_reason(
     let token = web
         .begin(id, false, devicemesh_bot::i18n::Lang::En)
         .unwrap();
-    let mut rx = web.stream(&token, 640, false).unwrap();
+    let mut rx = web
+        .stream(&token, 640, false, devicemesh_protocol::Quality::Balanced)
+        .unwrap();
     t.page(&format!(
         r#"{{"v":2,"op":"screen","dev":"{id}","mode":"view"}}"#
     ));

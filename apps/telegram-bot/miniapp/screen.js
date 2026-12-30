@@ -44,6 +44,13 @@ const ZOOM_STEP = 1.5;
 // A zoomed picture asks for this many pixels across at most (the bot's limit, screen.rs
 // MAX_WIDTH), never more than the device's screen has.
 const ZOOM_STREAM_MAX = 2560;
+// Picture quality, kept on this phone: the width asked for, and on agent 1.6.0 or later the
+// video's bits (the bot's `q`: 0 fast, 1 balanced, 2 sharp). Sharp asks for the device's own
+// pixels, up to the bot's limit.
+const QUALITY_KEY = "devicemesh.screen-quality";
+const QUALITY_Q = { fast: 0, balanced: 1, sharp: 2 };
+const QUALITY_WIDTH = { fast: 1280, balanced: MAX_STREAM_WIDTH, sharp: ZOOM_STREAM_MAX };
+const QUALITY_RATIO = { fast: 1.5, balanced: MAX_STREAM_RATIO, sharp: 3 };
 // The new width goes out once the zoom stays put this long.
 const WIDEN_AFTER_MS = 400;
 // In control mode with the mouse, a zoomed picture moves when the pointer is this close to an edge.
@@ -137,6 +144,8 @@ const scr = {
   // ADR 0034: H.264 from the device. `noVideo` once the bot, the device or the decoder could not;
   // the decoder, frames waiting for it while it starts, and the next timestamp.
   noVideo: false,
+  // The bot is older than 1.6.0: no `q`, no screenquality.
+  noQuality: false,
   decoder: null,
   videoQueue: null,
   videoTs: 0,
@@ -283,10 +292,50 @@ function stopScreen() {
   return true;
 }
 
+function quality() {
+  try {
+    const q = localStorage.getItem(QUALITY_KEY);
+    return Object.prototype.hasOwnProperty.call(QUALITY_Q, q) ? q : "balanced";
+  } catch {
+    return "balanced";
+  }
+}
+
 function streamWidth() {
-  const ratio = Math.min(MAX_STREAM_RATIO, window.devicePixelRatio || 1);
+  const q = quality();
+  const ratio = Math.min(QUALITY_RATIO[q], window.devicePixelRatio || 1);
   const across = Math.max(window.innerWidth, window.innerHeight) * ratio;
-  return Math.max(320, Math.min(MAX_STREAM_WIDTH, Math.round(across)));
+  return Math.max(320, Math.min(QUALITY_WIDTH[q], Math.round(across)));
+}
+
+// Another quality: kept on this phone, then the running stream gets the bits and the width.
+async function pickQuality(q) {
+  if (!Object.prototype.hasOwnProperty.call(QUALITY_Q, q)) return;
+  try {
+    localStorage.setItem(QUALITY_KEY, q);
+  } catch {
+    /* private mode: only this session */
+  }
+  $("screen-quality").value = q;
+  haptic("tap");
+  const tk = scr.tk;
+  if (!tk || scr.ended) return;
+  if (!scr.noQuality) {
+    try {
+      const r = await fetch(API + "/v1", {
+        method: "POST",
+        headers: { "Content-Type": "text/plain" },
+        body: JSON.stringify({ init_data: tg.initData, key: PAGE_KEY, action: JSON.stringify({ v: 2, op: "screenquality", tk, q: QUALITY_Q[q] }) }),
+        cache: "no-store",
+        credentials: "omit",
+      });
+      // A bot older than this request refuses it: only the width follows.
+      if (r.status === 400) scr.noQuality = true;
+    } catch (_) {
+      // The stream shows when the connection is gone.
+    }
+  }
+  if (scr.tk === tk) widen();
 }
 
 // The width worth asking for at this zoom: zoomed in, the device's own pixels, so the picture
@@ -376,16 +425,18 @@ async function stream(renew = false) {
       body: JSON.stringify({
         init_data: tg.initData,
         key: PAGE_KEY,
-        action: JSON.stringify(
-          wantsVideo()
-            ? { v: 2, op: "screenstream", tk, w: scr.askedW, vc: 1 }
-            : { v: 2, op: "screenstream", tk, w: scr.askedW },
-        ),
+        action: JSON.stringify(streamAction(tk)),
       }),
       cache: "no-store",
       credentials: "omit",
       signal: scr.abort.signal,
     });
+    if (r.status === 400 && QUALITY_Q[quality()] !== 1 && !scr.noQuality) {
+      // A bot older than 1.6.0 refuses `q`: ask again without it.
+      scr.noQuality = true;
+      if (scr.tk === tk) stream();
+      return;
+    }
     if (r.status === 400 && wantsVideo()) {
       // A bot older than ADR 0034 refuses the field: ask again for JPEG.
       scr.noVideo = true;
@@ -596,6 +647,16 @@ function noPictureWatch(tk) {
 }
 
 // --- Video (ADR 0034) ---
+
+// The stream request: `vc` for H.264 where the page decodes it, `q` only when not balanced, so
+// a bot before 1.6.0 reads the request as before.
+function streamAction(tk) {
+  const a = { v: 2, op: "screenstream", tk, w: scr.askedW };
+  if (wantsVideo()) a.vc = 1;
+  const q = QUALITY_Q[quality()];
+  if (q !== 1 && !scr.noQuality) a.q = q;
+  return a;
+}
 
 function wantsVideo() {
   return !scr.noVideo && typeof window.VideoDecoder === "function";
@@ -1174,6 +1235,8 @@ function keyLabels() {
   if (typeof ResizeObserver === "function") new ResizeObserver(applyZoom).observe(stage());
   else window.addEventListener("resize", applyZoom);
   $("screen-monitor").addEventListener("change", (e) => pickMonitor(e.target.value));
+  $("screen-quality").value = quality();
+  $("screen-quality").addEventListener("change", (e) => pickQuality(e.target.value));
   $("screen-retry").addEventListener("click", () => {
     const d = snap && snap.d.find((x) => String(x.id) === scr.dev);
     if (d) {

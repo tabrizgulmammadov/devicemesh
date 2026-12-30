@@ -12,8 +12,8 @@
 
 use devicemesh_framing::{Limit, read_body, write_body};
 use devicemesh_protocol::{
-    DESKTOP_ALPN, DesktopMode, EndReason, Monitor, SessionKind, SignedViewerLink, SigningKey,
-    TILE_SIZE, Target, Tile, ToAgent, ToViewer, ViewerLink,
+    DESKTOP_ALPN, DesktopMode, EndReason, Monitor, Quality, SessionKind, SignedViewerLink,
+    SigningKey, TILE_SIZE, Target, Tile, ToAgent, ToViewer, ViewerLink,
 };
 use iroh::endpoint::presets;
 use iroh::{Endpoint, EndpointAddr, PublicKey, RelayMap, RelayMode, RelayUrl, SecretKey};
@@ -634,10 +634,11 @@ impl Session {
 
     /// Say that this viewer reads `Video` and `InputBlocked`, and ask for H.264 at most `width`
     /// pixels across (0: tiles). Sent again, it asks for a key frame. Only for an agent that
-    /// knows it (ADR 0034): an older one ends the session. `false`: the session is over.
-    pub fn ask_video(&self, width: u16) -> bool {
+    /// knows it (ADR 0034): an older one ends the session. `quality` other than
+    /// [`Quality::Balanced`] only for an agent 1.6.0 or later. `false`: the session is over.
+    pub fn ask_video(&self, width: u16, quality: Quality) -> bool {
         !matches!(self.status(), Status::Ended(_))
-            && self.input.send(ToAgent::Video { width }).is_ok()
+            && self.input.send(ToAgent::Video { width, quality }).is_ok()
     }
 
     /// Ask the agent to show this monitor of this session. Works in `view` mode too: it is not

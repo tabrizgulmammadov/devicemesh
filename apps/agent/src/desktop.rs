@@ -15,8 +15,8 @@
 
 use devicemesh_framing::{Bodies, Limit, read_body, write_body};
 use devicemesh_protocol::{
-    Consent, DesktopGrant, DisplayKind, DisplaySession, EndReason, MAX_TARGETS, SessionKind,
-    Target, ToAgent, ToHelper, ToViewer, Uuid, ViewerKey,
+    Consent, DesktopGrant, DisplayKind, DisplaySession, EndReason, MAX_TARGETS, Quality,
+    SessionKind, Target, ToAgent, ToHelper, ToViewer, Uuid, ViewerKey,
 };
 use std::future::Future;
 use std::ops::ControlFlow;
@@ -521,7 +521,7 @@ struct Relay<'a> {
     stream: Stream,
     /// ADR 0034: the viewer's `Video` request, once it sent one. Only such a viewer gets
     /// `Video` and `InputBlocked`; the native viewer and older bots never ask.
-    wants: Option<u16>,
+    wants: Option<(u16, Quality)>,
 }
 
 impl Relay<'_> {
@@ -551,8 +551,8 @@ impl Relay<'_> {
                 ControlFlow::Break(Outcome::error("second Hello from the viewer"))
             }
             // Not input: allowed in view mode too (ADR 0034).
-            ToAgent::Video { width } => {
-                self.wants = Some(width);
+            ToAgent::Video { width, quality } => {
+                self.wants = Some((width, quality));
                 // Width 0 too: a helper that encodes goes back to tiles.
                 if self.helpers.video(self.stream.session) {
                     self.send_to_helper(body).await?;
@@ -592,11 +592,11 @@ impl Relay<'_> {
             self.targets = list(self.helpers);
             return self.send_targets(to_viewer).await;
         };
-        if let Some(width) = self.wants
+        if let Some((width, quality)) = self.wants
             && self.helpers.video(next.session)
             && write_body(
                 &mut next.to_helper,
-                &ToAgent::Video { width }.encode(),
+                &ToAgent::Video { width, quality }.encode(),
                 Limit::PIPE,
             )
             .await
@@ -1161,7 +1161,10 @@ mod tests {
                 let (mut v, task) = connect(&d, VIEWER, 1).await;
                 v.targets().await;
                 let (_, _, mut h) = next_stream(&mut rx).await;
-                let want = ToAgent::Video { width: 1280 };
+                let want = ToAgent::Video {
+                    width: 1280,
+                    quality: devicemesh_protocol::Quality::Balanced,
+                };
                 if asks {
                     v.send(want).await;
                     if encodes {
