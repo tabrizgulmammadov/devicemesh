@@ -12,15 +12,15 @@ keywords = ["remote-desktop", "p2p", "devices", "self-hosted"]
 categories = ["gui", "network-programming"]
 
 [dependencies]
-devicemesh-protocol = { version = "1.6.0", path = "../../crates/protocol" }
-devicemesh-store = { version = "1.6.0", path = "../../crates/store" }
-devicemesh-viewer-session = { version = "1.6.0", path = "../../crates/viewer-session" }
+devicemesh-protocol = { version = "1.7.0", path = "../../crates/protocol" }
+devicemesh-store = { version = "1.7.0", path = "../../crates/store" }
+devicemesh-viewer-session = { version = "1.7.0", path = "../../crates/viewer-session" }
 # No default features: no wgpu, no bundled fonts (OFL and Ubuntu font licenses), no accesskit.
 # glow and winit load OpenGL, X11 and Wayland at run time, so no system packages at build time.
 # Text uses the fonts of the OS (`system_fonts`). No `clipboard`: on Windows it needs `clipboard-win`
 # (BSL-1.0), which deny.toml does not allow; the viewer calls the OS clipboard tools (clipboard.rs).
 eframe = { version = "0.38.0", default-features = false, features = ["glow", "x11", "wayland", "system_fonts"] }
-iroh = { version = "1.6.0", default-features = false, features = ["tls-aws-lc-rs"] }
+iroh = { version = "1.7.0", default-features = false, features = ["tls-aws-lc-rs"] }
 serde = { version = "1.0.229", features = ["derive"] }
 tokio = { version = "1.54.1", features = ["rt", "rt-multi-thread", "macros", "time", "sync", "io-util"] }
 # winit through eframe; this only turns on loading Wayland at run time and the window frame on Wayland.
@@ -36,12 +36,12 @@ eframe = { version = "0.38.0", default-features = false, features = ["wgpu_no_de
 wgpu = { version = "30.0.2", default-features = false, features = ["dx12"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-devicemesh-macurl = { version = "1.6.0", path = "../../crates/macurl" }
+devicemesh-macurl = { version = "1.7.0", path = "../../crates/macurl" }
 
 [dev-dependencies]
-devicemesh-agent = { version = "1.6.0", path = "../agent" }
-devicemesh-framing = { version = "1.6.0", path = "../../crates/framing" }
-devicemesh-bot = { version = "1.6.0", path = "../telegram-bot" }
+devicemesh-agent = { version = "1.7.0", path = "../agent" }
+devicemesh-framing = { version = "1.7.0", path = "../../crates/framing" }
+devicemesh-bot = { version = "1.7.0", path = "../telegram-bot" }
 
 [lints]
 workspace = true

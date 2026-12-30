@@ -12,11 +12,11 @@ keywords = ["telegram", "remote-management", "p2p", "devices", "self-hosted"]
 categories = ["command-line-utilities", "network-programming"]
 
 [dependencies]
-devicemesh-framing = { version = "1.6.0", path = "../../crates/framing" }
-devicemesh-protocol = { version = "1.6.0", path = "../../crates/protocol" }
-devicemesh-release = { version = "1.6.0", path = "../../crates/release" }
-devicemesh-store = { version = "1.6.0", path = "../../crates/store" }
-iroh = { version = "1.6.0", default-features = false, features = ["portmapper", "tls-aws-lc-rs"] }
+devicemesh-framing = { version = "1.7.0", path = "../../crates/framing" }
+devicemesh-protocol = { version = "1.7.0", path = "../../crates/protocol" }
+devicemesh-release = { version = "1.7.0", path = "../../crates/release" }
+devicemesh-store = { version = "1.7.0", path = "../../crates/store" }
+iroh = { version = "1.7.0", default-features = false, features = ["portmapper", "tls-aws-lc-rs"] }
 netdev = { version = "0.48.1", default-features = false }
 # The QR code of QR pairing (`join`), as text only.
 qrcode = { version = "0.15.0", default-features = false }
@@ -36,7 +36,7 @@ n0-watcher = "1.0.1"
 tokio = { version = "1.54.1", features = ["test-util"] }
 
 [target.'cfg(windows)'.dependencies]
-devicemesh-winsession = { version = "1.6.0", path = "../../crates/winsession" }
+devicemesh-winsession = { version = "1.7.0", path = "../../crates/winsession" }
 windows-services = "0.101.0"
 
 [lints]
