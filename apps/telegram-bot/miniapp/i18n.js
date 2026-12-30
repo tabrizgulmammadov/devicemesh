@@ -51,7 +51,7 @@ const S = {
     "Bu botun serverini işlədən şəxs botun gördüyünü görə bilər. Quraşdırmanı silmək üçün çatda /leave göndərin.",
     "Тот, кто управляет сервером этого бота, видит то же, что и бот. Чтобы удалить настройку, отправьте /leave в чате.",
   ],
-  setupFull: ["This bot has no room for another setup right now.", "Bu botda hazırda yeni quraşdırma üçün yer yoxdur.", "Сейчас у этого бота нет места для новой настройки."],
+  setupFull: ["This bot takes no new setups.", "Bu bot yeni quraşdırma qəbul etmir.", "Этот бот не принимает новые настройки."],
   setupReady: ["Your DeviceMesh is ready.", "DeviceMesh-iniz hazırdır.", "Ваш DeviceMesh готов."],
   setupFailed: ["Not set up: {why}", "Quraşdırılmadı: {why}", "Не настроено: {why}"],
 
