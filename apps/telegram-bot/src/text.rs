@@ -187,18 +187,19 @@ pub(crate) fn describe(
             )
         }
         OpState::Completed { output: Some(out) }
-            if matches!(r.op, Op::FileGet(_)) && out.starts_with("sent ") =>
+            if r.op.file_to_get().is_some() && out.starts_with("sent ") =>
         {
-            let Op::FileGet(file) = r.op else {
+            let Some((folder, file)) = r.op.file_to_get() else {
                 unreachable!()
             };
+            let place = crate::folders::folder_name(l, folder);
             (
                 "ok",
                 t!(
                     l,
-                    "{name}: {file} from the Downloads folder.",
-                    "{name}: Downloads qovluğundan {file}.",
-                    "{name}: {file} из папки «Загрузки».",
+                    "{name}: {file} from the {place} folder.",
+                    "{name}: {place} qovluğundan {file}.",
+                    "{name}: {file} из папки «{place}».",
                 ),
             )
         }
@@ -362,8 +363,8 @@ pub(crate) fn op_name(op: Op) -> &'static str {
         Op::SetRelay(_) => "setrelay",
         Op::Unpair => "delete",
         Op::FilePut(_) => "file",
-        Op::FileList => "files",
-        Op::FileGet(_) => "getfile",
+        Op::FileList | Op::FileListIn(_) => "files",
+        Op::FileGet(_) | Op::FileGetIn(_) => "getfile",
         Op::FileGrant(_) => "filegrant",
         Op::FileSendTo(_) => "sendfile",
         Op::Screenshot => "screenshot",
@@ -390,8 +391,8 @@ pub(crate) fn op_label(op: Op, l: Lang) -> &'static str {
             Op::SetRelay(_) => "relay",
             Op::Unpair => "silinmə",
             Op::FilePut(_) => "fayl",
-            Op::FileList => "fayllar",
-            Op::FileGet(_) => "faylın alınması",
+            Op::FileList | Op::FileListIn(_) => "fayllar",
+            Op::FileGet(_) | Op::FileGetIn(_) => "faylın alınması",
             Op::FileGrant(_) => "fayl icazəsi",
             Op::FileSendTo(_) => "cihaza fayl göndərmə",
             Op::Screenshot => "ekran şəkli",
@@ -412,8 +413,8 @@ pub(crate) fn op_label(op: Op, l: Lang) -> &'static str {
             Op::SetRelay(_) => "relay",
             Op::Unpair => "удаление",
             Op::FilePut(_) => "файл",
-            Op::FileList => "файлы",
-            Op::FileGet(_) => "получить файл",
+            Op::FileList | Op::FileListIn(_) => "файлы",
+            Op::FileGet(_) | Op::FileGetIn(_) => "получить файл",
             Op::FileGrant(_) => "разрешение на файл",
             Op::FileSendTo(_) => "файл на устройство",
             Op::Screenshot => "снимок экрана",

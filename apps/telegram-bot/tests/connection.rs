@@ -1597,6 +1597,7 @@ async fn a_file_goes_from_one_device_straight_to_another() {
     );
     let send = FileSendTo {
         name,
+        folder: devicemesh_protocol::Folder::Downloads,
         to: b.device_id,
         key: PeerKey(*b.key.as_bytes()),
         addrs: PeerAddrs::new(&b.addrs),
@@ -1737,6 +1738,7 @@ async fn a_file_from_a_window_on_one_device_reaches_another_through_its_agent() 
                         AskReply::Go {
                             to: FileSendTo {
                                 name,
+                                folder: devicemesh_protocol::Folder::Downloads,
                                 to,
                                 key: PeerKey(*b.key.as_bytes()),
                                 addrs: PeerAddrs::new(&b.addrs),

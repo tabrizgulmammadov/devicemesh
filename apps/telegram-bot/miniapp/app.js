@@ -404,6 +404,7 @@ function openSheet(d) {
   if (live && d.s === "authorized" && d.fg === 1) {
     fileOps.append(button(t("getFile"), "op", "i-download", () => act("filelist", d)));
   }
+  renderFolders(d);
   renderFiles(d);
   renderFileHelp(d);
   // Each card opens with the help closed; it stays as the person leaves it while the card is open.
@@ -523,11 +524,15 @@ function renderFiles(d) {
   const list = $("sheet-files-list");
   list.replaceChildren();
   const files = live && d.s === "authorized" && d.fg === 1 && Array.isArray(d.fl) ? d.fl : null;
-  box.dataset.key = JSON.stringify([d.fl || null, d.fb || 0, (snap ? snap.d : []).filter((x) => x.fb === 1).map((x) => x.id)]);
+  box.dataset.key = filesKey(d);
   box.hidden = !files;
+  const where = listingPlace(d);
+  const other = where.f !== "downloads";
+  $("sheet-files-head").textContent = other ? t("filesHeadIn", { folder: folderText(where.f) }) : t("filesHead");
+  renderPages(d, where);
   if (!files) return;
   if (files.length === 0) {
-    list.append(el("li", "file-empty", t("filesEmpty")));
+    list.append(el("li", "file-empty", other ? t("filesEmptyIn", { folder: folderText(where.f) }) : t("filesEmpty")));
     return;
   }
   const others = (snap ? snap.d : []).filter((x) => x.s === "authorized" && x.fb === 1 && String(x.id) !== String(d.id));
@@ -545,6 +550,58 @@ function renderFiles(d) {
     li.append(head, acts.childElementCount ? acts : el("p", "sub", t("fileNeedsUpdate")));
     list.append(li);
   });
+}
+
+// The folders an agent from 1.9.0 lists (`fx`), by their wire names; Downloads first.
+const FOLDERS = ["downloads", "desktop", "documents", "pictures"];
+const FOLDER_TEXT = { downloads: "folderDownloads", desktop: "folderDesktop", documents: "folderDocuments", pictures: "folderPictures" };
+function folderText(f) {
+  return t(FOLDER_TEXT[f] || "folderDownloads");
+}
+
+// `fw`: the folder and page of the listing in `fl`, `{f, p, n}` (n: pages). Without it, the
+// newest files of Downloads, one page.
+function listingPlace(d) {
+  const w = d.fw && typeof d.fw === "object" ? d.fw : {};
+  const f = FOLDERS.includes(w.f) ? w.f : "downloads";
+  const p = Number.isInteger(w.p) && w.p >= 0 ? w.p : 0;
+  const n = Number.isInteger(w.n) && w.n > p ? w.n : p + 1;
+  return { f, p, n };
+}
+
+function filesKey(d) {
+  return JSON.stringify([d.fl || null, d.fw || null, d.fx || 0, d.fb || 0, (snap ? snap.d : []).filter((x) => x.fb === 1).map((x) => x.id)]);
+}
+
+// One button per folder; the listed one is pressed. A tap lists that folder's newest files.
+function renderFolders(d) {
+  const box = $("sheet-folders");
+  box.replaceChildren();
+  box.hidden = !(live && d.s === "authorized" && d.fg === 1 && d.fx === 1);
+  if (box.hidden) return;
+  const shown = Array.isArray(d.fl) ? listingPlace(d).f : null;
+  for (const f of FOLDERS) {
+    const b = button(folderText(f), "fbtn fchip", "i-folder", () => act("filelist", d, { folder: f }));
+    b.dataset.folder = f;
+    b.setAttribute("aria-pressed", String(f === shown));
+    box.append(b);
+  }
+}
+
+// Back and Next under a listing of more than one page.
+function renderPages(d, where) {
+  const box = $("sheet-files-pages");
+  box.replaceChildren();
+  box.hidden = !(Array.isArray(d.fl) && d.fx === 1 && where.n > 1);
+  if (box.hidden) return;
+  const go = (page) => () => act("filelist", d, { folder: where.f, page });
+  const back = button(t("filesBack"), "fbtn", "i-chevron", go(where.p - 1));
+  back.classList.add("back");
+  back.disabled = where.p === 0;
+  const next = button(t("filesNext"), "fbtn", "i-chevron", go(where.p + 1));
+  next.append(next.firstChild);
+  next.disabled = where.p + 1 >= where.n;
+  box.append(back, el("p", "sub", t("filesPage", { p: where.p + 1, n: where.n })), next);
 }
 
 // "How files move": shown with any file button, closed until the person opens it; the rows show
@@ -566,8 +623,8 @@ function refreshSheetFiles() {
   if ($("sheet").hidden || !snap) return;
   const d = snap.d.find((x) => String(x.id) === $("sheet").dataset.dev);
   if (!d) return;
-  const key = JSON.stringify([d.fl || null, d.fb || 0, snap.d.filter((x) => x.fb === 1).map((x) => x.id)]);
-  if ($("sheet-files").dataset.key === key) return;
+  if ($("sheet-files").dataset.key === filesKey(d)) return;
+  renderFolders(d);
   renderFiles(d);
   renderFileHelp(d);
 }
@@ -955,6 +1012,8 @@ function action(op, dev, ver, extra) {
   if (extra && typeof extra.on === "boolean") a.on = extra.on;
   if (extra && typeof extra.name === "string") a.name = extra.name;
   if (extra && typeof extra.label === "string") a.label = extra.label;
+  if (extra && typeof extra.folder === "string") a.folder = extra.folder;
+  if (extra && Number.isInteger(extra.page)) a.page = extra.page;
   if (extra && typeof extra.act === "string") a.act = extra.act;
   return JSON.stringify(a);
 }
@@ -1195,7 +1254,8 @@ async function sendLive(op, dev, ver, extra) {
     } else if (op === "updatebot" && !j.text) {
       toast(t("botUpdating"), "ok");
     } else if (op === "filelist" && !j.text) {
-      toast(t("filesInChat"), "ok");
+      const f = extra && FOLDERS.includes(extra.folder) ? extra.folder : "downloads";
+      toast(f === "downloads" ? t("filesInChat") : t("filesInChatIn", { folder: folderText(f) }), "ok");
       // The bot waits up to 90 s for the device: watch a little longer, for the listing only.
       watchResult(dev, before, 40, "files");
     } else if (op === "actions" && !j.text) {

@@ -72,6 +72,13 @@ pub enum FromHelper {
     /// On a file stream, after [`ToHelper::Get`]: the file is open; `size` bytes follow in data
     /// bodies. [`FromHelper::NotSaved`] may still come instead of the rest.
     Sending { size: u64 },
+    /// On a file stream, after a [`ToHelper::List`] that named a page: at most
+    /// [`crate::MAX_LISTING`] files of that page, and how many files the folder has. An older
+    /// agent never asks for a page, so it never gets this.
+    Page {
+        total: u32,
+        files: Vec<crate::FileEntry>,
+    },
 }
 
 /// Agent to helper.
@@ -98,10 +105,16 @@ pub enum ToHelper {
     File { name: crate::FileName, size: u64 },
     /// Last body on a file stream: `ok` keeps the file, otherwise the helper deletes it.
     FileEnd { ok: bool },
-    /// On a file stream, after [`ToHelper::Consent`]: list the user's Downloads folder.
-    List,
-    /// On a file stream, after [`ToHelper::Consent`]: send this file from the Downloads folder.
-    Get { name: crate::FileName },
+    /// On a file stream, after [`ToHelper::Consent`]: list a folder of the user. `None` is the
+    /// older form: the newest files of Downloads, answered with [`FromHelper::Listing`]. A page is
+    /// answered with [`FromHelper::Page`]; an older helper refuses it.
+    List { at: Option<crate::FolderPage> },
+    /// On a file stream, after [`ToHelper::Consent`]: send this file from that folder. Downloads
+    /// has the older form, without the folder byte; an older helper refuses another folder.
+    Get {
+        name: crate::FileName,
+        folder: crate::Folder,
+    },
 }
 
 const T_HELPER_HELLO: u8 = 0x30;
@@ -114,6 +127,7 @@ const T_NOT_SAVED: u8 = 0x36;
 const T_READY: u8 = 0x37;
 const T_LISTING: u8 = 0x38;
 const T_SENDING: u8 = 0x39;
+const T_PAGE: u8 = 0x3A;
 const T_OPEN: u8 = 0x40;
 const T_START: u8 = 0x41;
 const T_MONITOR: u8 = 0x42;
@@ -159,6 +173,42 @@ pub fn short_reason(text: &str) -> String {
     text[..end].to_owned()
 }
 
+fn folder_from(b: u8) -> Result<crate::Folder, Error> {
+    crate::Folder::from_byte(b).ok_or_else(|| malformed("folder"))
+}
+
+fn put_files(out: &mut Vec<u8>, files: &[crate::FileEntry]) -> Result<(), Error> {
+    if files.len() > crate::MAX_LISTING {
+        return Err(Error::TooLarge);
+    }
+    out.push(files.len() as u8);
+    for f in files {
+        put_name(out, &f.name)?;
+        out.extend(f.size.to_be_bytes());
+        out.extend(f.modified.to_be_bytes());
+    }
+    Ok(())
+}
+
+fn read_files(r: &mut Reader<'_>) -> Result<Vec<crate::FileEntry>, Error> {
+    let n = usize::from(r.u8()?);
+    if n > crate::MAX_LISTING {
+        return Err(malformed("listing"));
+    }
+    let mut files = Vec::with_capacity(n);
+    for _ in 0..n {
+        let name = r.name()?;
+        // Only names that a `Get` can carry back.
+        crate::FileName::new(&name)?;
+        files.push(crate::FileEntry {
+            name,
+            size: r.u64()?,
+            modified: r.u64()?,
+        });
+    }
+    Ok(files)
+}
+
 impl FromHelper {
     pub fn encode(&self) -> Result<Vec<u8>, Error> {
         let mut out = Vec::new();
@@ -196,20 +246,17 @@ impl FromHelper {
                 put_name(&mut out, &short_reason(reason))?;
             }
             FromHelper::Listing(files) => {
-                if files.len() > crate::MAX_LISTING {
-                    return Err(Error::TooLarge);
-                }
                 out.push(T_LISTING);
-                out.push(files.len() as u8);
-                for f in files {
-                    put_name(&mut out, &f.name)?;
-                    out.extend(f.size.to_be_bytes());
-                    out.extend(f.modified.to_be_bytes());
-                }
+                put_files(&mut out, files)?;
             }
             FromHelper::Sending { size } => {
                 out.push(T_SENDING);
                 out.extend(size.to_be_bytes());
+            }
+            FromHelper::Page { total, files } => {
+                out.push(T_PAGE);
+                out.extend(total.to_be_bytes());
+                put_files(&mut out, files)?;
             }
         }
         Ok(out)
@@ -230,25 +277,12 @@ impl FromHelper {
             T_READY => FromHelper::Ready,
             T_SAVED => FromHelper::Saved { name: r.name()? },
             T_NOT_SAVED => FromHelper::NotSaved { reason: r.name()? },
-            T_LISTING => {
-                let n = usize::from(r.u8()?);
-                if n > crate::MAX_LISTING {
-                    return Err(malformed("listing"));
-                }
-                let mut files = Vec::with_capacity(n);
-                for _ in 0..n {
-                    let name = r.name()?;
-                    // Only names that a `Get` can carry back.
-                    crate::FileName::new(&name)?;
-                    files.push(crate::FileEntry {
-                        name,
-                        size: r.u64()?,
-                        modified: r.u64()?,
-                    });
-                }
-                FromHelper::Listing(files)
-            }
+            T_LISTING => FromHelper::Listing(read_files(&mut r)?),
             T_SENDING => FromHelper::Sending { size: r.u64()? },
+            T_PAGE => FromHelper::Page {
+                total: r.u32()?,
+                files: read_files(&mut r)?,
+            },
             _ => return Err(malformed("helper message tag")),
         };
         r.finish()?;
@@ -301,12 +335,21 @@ impl ToHelper {
                 out.push(T_FILE_END);
                 out.push(u8::from(ok));
             }
-            ToHelper::List => out.push(T_LIST),
-            ToHelper::Get { name } => {
+            ToHelper::List { at } => {
+                out.push(T_LIST);
+                if let Some(at) = at {
+                    out.push(at.folder.byte());
+                    out.extend(at.page.to_be_bytes());
+                }
+            }
+            ToHelper::Get { name, folder } => {
                 out.push(T_GET);
                 let name = name.as_str();
                 out.extend((name.len() as u16).to_be_bytes());
                 out.extend(name.as_bytes());
+                if !folder.is_downloads() {
+                    out.push(folder.byte());
+                }
             }
         }
         out
@@ -341,10 +384,21 @@ impl ToHelper {
                 size: r.u64()?,
             },
             T_FILE_END => ToHelper::FileEnd { ok: r.bool()? },
-            T_LIST => ToHelper::List,
-            T_GET => ToHelper::Get {
-                name: crate::FileName::new(&r.name()?)?,
-            },
+            T_LIST if r.at_end() => ToHelper::List { at: None },
+            T_LIST => {
+                let folder = folder_from(r.u8()?)?;
+                let at = crate::FolderPage::new(folder, r.u16()?)?;
+                ToHelper::List { at: Some(at) }
+            }
+            T_GET => {
+                let name = crate::FileName::new(&r.name()?)?;
+                let folder = if r.at_end() {
+                    crate::Folder::Downloads
+                } else {
+                    folder_from(r.u8()?)?
+                };
+                ToHelper::Get { name, folder }
+            }
             _ => return Err(malformed("helper message tag")),
         };
         r.finish()?;
@@ -396,8 +450,9 @@ mod tests {
         );
         let get = ToHelper::Get {
             name: crate::FileName::new("a.txt").unwrap(),
+            folder: crate::Folder::Downloads,
         };
-        for m in [ToHelper::List, get] {
+        for m in [ToHelper::List { at: None }, get] {
             assert_eq!(ToHelper::decode(&m.encode()).unwrap(), m);
         }
         // A listing with a name that a Get could not carry back does not decode.
@@ -410,6 +465,63 @@ mod tests {
         // An older `Features` still decodes the same.
         let f = FromHelper::Features { video: true };
         assert_eq!(FromHelper::decode(&f.encode().unwrap()).unwrap(), f);
+    }
+
+    #[test]
+    fn folders_and_pages_keep_the_older_forms_for_downloads() {
+        use crate::{FileEntry, FileName, Folder, FolderPage};
+        // What an agent before 1.9.0 sends, byte for byte.
+        assert_eq!(ToHelper::List { at: None }.encode(), vec![T_LIST]);
+        let name = FileName::new("a.txt").unwrap();
+        let get = ToHelper::Get {
+            name,
+            folder: Folder::Downloads,
+        };
+        let mut old = vec![T_GET];
+        old.extend(5u16.to_be_bytes());
+        old.extend(b"a.txt");
+        assert_eq!(get.encode(), old);
+        assert_eq!(ToHelper::decode(&old).unwrap(), get);
+        for folder in Folder::ALL {
+            for page in [0, 1, crate::MAX_PAGE] {
+                let at = FolderPage::new(folder, page).unwrap();
+                let m = ToHelper::List { at: Some(at) };
+                assert_eq!(ToHelper::decode(&m.encode()).unwrap(), m);
+            }
+            let m = ToHelper::Get { name, folder };
+            assert_eq!(ToHelper::decode(&m.encode()).unwrap(), m);
+        }
+        // An unknown folder or a page past the last one does not decode.
+        assert!(ToHelper::decode(&[T_LIST, 4, 0, 0]).is_err());
+        assert!(ToHelper::decode(&[T_LIST, 1, 0, 100]).is_err());
+        assert!(ToHelper::decode(&[T_LIST, 1, 0]).is_err());
+        let mut bad = old.clone();
+        bad.push(9);
+        assert!(ToHelper::decode(&bad).is_err());
+        let mut long = old;
+        long.extend([1, 1]);
+        assert!(ToHelper::decode(&long).is_err());
+        let page = FromHelper::Page {
+            total: 1234,
+            files: vec![FileEntry {
+                name: "IMG_1.jpeg".into(),
+                size: 9,
+                modified: 1,
+            }],
+        };
+        assert_eq!(FromHelper::decode(&page.encode().unwrap()).unwrap(), page);
+        let too_many = FromHelper::Page {
+            total: 99,
+            files: vec![
+                FileEntry {
+                    name: "a".into(),
+                    size: 1,
+                    modified: 1,
+                };
+                crate::MAX_LISTING + 1
+            ],
+        };
+        assert!(too_many.encode().is_err());
     }
 
     #[test]

@@ -6,8 +6,8 @@
 use crate::chatfile::ASK_TTL_MS;
 use crate::{Bot, BotError};
 use devicemesh_protocol::{
-    Ask, AskReply, CommandId, DeviceId, FileEntry, FileGrant, FileName, FileSendTo, Op, PeerAddrs,
-    PeerDevice, PeerKey, Uuid,
+    Ask, AskReply, CommandId, DeviceId, FileEntry, FileGrant, FileName, FileSendTo, Folder, Op,
+    PeerAddrs, PeerDevice, PeerKey, Uuid,
 };
 
 /// Telegram takes documents of at most 50 MB from a bot (`sendDocument`).
@@ -29,6 +29,7 @@ pub struct DownloadTicket {
     /// 32 random bytes, hex: the one-time address.
     pub token: String,
     pub device: DeviceId,
+    pub folder: Folder,
     pub name: FileName,
     pub size: u64,
     pub expires_at: u64,
@@ -39,6 +40,8 @@ pub struct DownloadTicket {
 pub(crate) struct PeerSend {
     pub sender: DeviceId,
     pub receiver: DeviceId,
+    /// The sender's folder that holds the file.
+    pub folder: Folder,
     pub name: FileName,
     pub transfer_id: Uuid,
     pub chat_id: i64,
@@ -106,13 +109,17 @@ impl Bot {
     }
 
     /// The fresh listing entry `n` of this device, or the note why there is none.
-    pub(crate) fn listed(&self, id: DeviceId, n: u8, now_ms: u64) -> Result<FileEntry, String> {
+    pub(crate) fn listed(
+        &self,
+        id: DeviceId,
+        n: u8,
+        now_ms: u64,
+    ) -> Result<(Folder, FileEntry), String> {
         self.file_lists
             .get(&id)
-            .filter(|(_, at)| now_ms.saturating_sub(*at) < ASK_TTL_MS)
-            .and_then(|(files, _)| files.get(usize::from(n)))
-            .filter(|f| FileName::new(&f.name).is_ok())
-            .cloned()
+            .filter(|l| now_ms.saturating_sub(l.at_ms) < ASK_TTL_MS)
+            .and_then(|l| Some((l.folder, l.files.get(usize::from(n))?.clone())))
+            .filter(|(_, f)| FileName::new(&f.name).is_ok())
             .ok_or_else(|| {
                 ts!(
                     self.lang(),
@@ -126,21 +133,35 @@ impl Bot {
 
     /// The listing of this device for the page, when it is fresh (live mode only).
     pub(crate) fn page_listing(&self, id: DeviceId, now_ms: u64) -> Option<serde_json::Value> {
-        let (files, at) = self.file_lists.get(&id)?;
-        if now_ms.saturating_sub(*at) >= ASK_TTL_MS {
+        let l = self.file_lists.get(&id)?;
+        if now_ms.saturating_sub(l.at_ms) >= ASK_TTL_MS {
             return None;
         }
         Some(
-            files
+            l.files
                 .iter()
                 .map(|f| serde_json::json!({ "n": f.name, "s": f.size, "m": f.modified }))
                 .collect(),
         )
     }
 
+    /// The folder and page of the fresh listing for the page: `{"f":"documents","p":0,"n":3}`,
+    /// `n` the number of pages (live mode only).
+    pub(crate) fn page_listing_place(
+        &self,
+        id: DeviceId,
+        now_ms: u64,
+    ) -> Option<serde_json::Value> {
+        let l = self.file_lists.get(&id)?;
+        if now_ms.saturating_sub(l.at_ms) >= ASK_TTL_MS {
+            return None;
+        }
+        Some(serde_json::json!({ "f": l.folder.code(), "p": l.page, "n": l.pages() }))
+    }
+
     /// The page's "Download": mint a one-time address for entry `n`. Err: the note for the page.
     pub(crate) fn file_download(&mut self, id: DeviceId, n: u8, now_ms: u64) -> Result<(), String> {
-        let entry = self.listed(id, n, now_ms)?;
+        let (folder, entry) = self.listed(id, n, now_ms)?;
         if entry.size > devicemesh_protocol::MAX_GET_BYTES {
             return Err(ts!(
                 self.lang(),
@@ -164,6 +185,7 @@ impl Bot {
         self.dl_minted = Some(DownloadTicket {
             token,
             device: id,
+            folder,
             name,
             size: entry.size,
             expires_at: now_ms + DOWNLOAD_TTL_MS,
@@ -188,7 +210,7 @@ impl Bot {
         let command_id = self.queue_dial(
             update_id,
             chat_id,
-            Op::FileGet(ticket.name),
+            crate::folders::get_op(ticket.folder, ticket.name),
             ticket.device,
             now_ms,
             false,
@@ -223,7 +245,7 @@ impl Bot {
             )
             .into());
         }
-        let entry = match self.listed(from, n, now_ms) {
+        let (folder, entry) = match self.listed(from, n, now_ms) {
             Ok(e) => e,
             Err(why) => return Ok(why),
         };
@@ -244,7 +266,7 @@ impl Bot {
         }
         let name = FileName::new(&entry.name).map_err(|e| BotError::Usage(e.to_string()))?;
         if self
-            .queue_file_grant(update_id, chat_id, from, to, name, now_ms, false)?
+            .queue_file_grant(update_id, chat_id, (from, folder), to, name, now_ms, false)?
             .is_none()
         {
             return Ok(String::new());
@@ -265,7 +287,7 @@ impl Bot {
         &mut self,
         update_id: i64,
         chat_id: i64,
-        from: DeviceId,
+        (from, folder): (DeviceId, Folder),
         to: DeviceId,
         name: FileName,
         now_ms: u64,
@@ -289,6 +311,7 @@ impl Bot {
             PeerSend {
                 sender: from,
                 receiver: to,
+                folder,
                 name,
                 transfer_id,
                 chat_id,
@@ -339,6 +362,7 @@ impl Bot {
                         });
                     Ok(FileSendTo {
                         name,
+                        folder: p.folder,
                         to: p.receiver,
                         key: PeerKey(key),
                         addrs: PeerAddrs::new(&addrs),
@@ -501,6 +525,8 @@ impl Bot {
                 }
                 let chat_id = self.owner_user.unwrap_or_default();
                 let update_id = self.last_update_id.unwrap_or(0);
+                // A file that a person at the device picked: not from a listed folder.
+                let from = (from, Folder::Downloads);
                 match self.queue_file_grant(update_id, chat_id, from, to, name, now_ms, true)? {
                     Some(id) => Ok(AgentAsk {
                         reply: None,
@@ -607,12 +633,24 @@ mod flow_tests {
             size,
             modified: NOW,
         };
+        listed_in(
+            bot,
+            id,
+            Folder::Downloads,
+            vec![entry("a.txt", 10), entry("film.mp4", 300 * 1024 * 1024)],
+        );
+    }
+
+    fn listed_in(bot: &mut Bot, id: DeviceId, folder: Folder, files: Vec<FileEntry>) {
         bot.file_lists.insert(
             id,
-            (
-                vec![entry("a.txt", 10), entry("film.mp4", 300 * 1024 * 1024)],
-                NOW,
-            ),
+            crate::folders::FileListing {
+                folder,
+                page: 0,
+                total: Some(2),
+                files,
+                at_ms: NOW,
+            },
         );
     }
 
@@ -897,5 +935,42 @@ mod flow_tests {
                 .get("fl")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn a_file_of_another_folder_downloads_and_goes_on_from_that_folder() {
+        let (mut bot, a) = bot_with("macos", true);
+        let b = add_device(&mut bot, "linux", true, 20);
+        for id in [a, b] {
+            bot.state
+                .registry
+                .accept_hello(id, u64::MAX - 100, crate::FEATURES_1_9_AGENT);
+        }
+        let entry = FileEntry {
+            name: "IMG_1.jpeg".into(),
+            size: 60 * 1024 * 1024,
+            modified: NOW,
+        };
+        listed_in(&mut bot, a, Folder::Pictures, vec![entry]);
+        bot.file_download(a, 0, NOW).unwrap();
+        let t = bot.take_download_ticket().unwrap();
+        assert_eq!(t.folder, Folder::Pictures);
+        let (sink, _rx) = tokio::sync::mpsc::channel(1);
+        bot.start_download(&t, sink, NOW).unwrap();
+        let name = FileName::new("IMG_1.jpeg").unwrap();
+        assert_eq!(
+            bot.take_dials()[0].op,
+            Op::FileGetIn(devicemesh_protocol::FolderFile {
+                folder: Folder::Pictures,
+                name
+            })
+        );
+        bot.peer_send(1, 111, a, b, 0, NOW).unwrap();
+        let grant = bot.take_dials().remove(0);
+        bot.peer_granted(grant.command_id, Ok(()), NOW + 1).unwrap();
+        let Op::FileSendTo(send) = bot.take_dials()[0].op else {
+            panic!();
+        };
+        assert_eq!((send.folder, send.name), (Folder::Pictures, name));
     }
 }

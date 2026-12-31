@@ -128,11 +128,24 @@ pub struct Config {
     /// no command changes it, so only someone at the device or an administrator can set it.
     #[serde(default, skip_serializing_if = "Consent::is_ask")]
     pub remote_desktop_consent: Consent,
+    /// The owner may list and copy files from Desktop, Documents and Pictures too, not only from
+    /// Downloads (`file_list_in`, `file_get_in`). On by default; `extra_folders = false` keeps the
+    /// bot to Downloads. Read from this file only: no command changes it.
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    pub extra_folders: bool,
     /// The owner's ready actions ([`action`]): name to program, arguments and time. Read from
     /// this file only, at each `action_list` and `run_action`; kept as written, so a relay
     /// change does not drop them. Last: TOML puts tables after the plain values.
     #[serde(default, skip_serializing_if = "toml::Table::is_empty")]
     pub actions: toml::Table,
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn is_yes(b: &bool) -> bool {
+    *b
 }
 
 fn send_budget() -> u32 {
@@ -430,6 +443,7 @@ pub fn write_identity(
         relay_url: preset.relay_url.or(identity.relay_url),
         remote_desktop: preset.remote_desktop,
         remote_desktop_consent: preset.remote_desktop_consent,
+        extra_folders: preset.extra_folders,
         actions: preset.actions,
     };
     let toml = toml::to_string(&config).map_err(|e| AgentError::Usage(e.to_string()))?;
@@ -438,10 +452,11 @@ pub fn write_identity(
 }
 
 /// The remote desktop lines of a `config.toml` written before pairing (`devicemesh-remote-desktop` or the
-/// setup's "Allow remote desktop", ADR 0026 step 7). Pairing writes a new file and keeps only these two.
+/// setup's "Allow remote desktop", ADR 0026 step 7). Pairing writes a new file and keeps only these
+/// two, the relay line, `extra_folders` and the ready actions.
 /// Without such a file, pairing turns remote desktop on without asking (ADR 0031): installing and
 /// pairing the agent as an administrator is the one consent. A file with the lines keeps them.
-#[derive(Default, Deserialize)]
+#[derive(Deserialize)]
 struct RemoteDesktopLines {
     #[serde(default)]
     remote_desktop: bool,
@@ -450,6 +465,9 @@ struct RemoteDesktopLines {
     /// A relay line written before pairing (`set-relay`) wins over the code's (ADR 0032).
     #[serde(default)]
     relay_url: Option<iroh::RelayUrl>,
+    /// `extra_folders = false` written before pairing stays.
+    #[serde(default = "yes")]
+    extra_folders: bool,
     /// Ready actions written before pairing stay too.
     #[serde(default)]
     actions: toml::Table,
@@ -468,6 +486,7 @@ fn remote_desktop_before_pairing(paths: &Paths) -> Result<RemoteDesktopLines, Ag
             remote_desktop: true,
             remote_desktop_consent: Consent::Allow,
             relay_url: None,
+            extra_folders: true,
             actions: toml::Table::new(),
         }),
         Err(e) => Err(StoreError::Io(e).into()),

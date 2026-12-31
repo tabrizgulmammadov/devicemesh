@@ -204,16 +204,7 @@ impl Bot {
                 }
                 _ => text,
             },
-            (Ok(r), Op::FileList) => match &r.state {
-                OpState::Completed { output: Some(json) } => {
-                    let files = serde_json::from_str(json).unwrap_or_default();
-                    let (text, keys) = self.file_menu(device, files, now_ms);
-                    self.result_keys.push((dial.command_id, keys));
-                    text
-                }
-                _ => text,
-            },
-            _ => text,
+            _ => self.listing_text(dial, &result, now_ms).unwrap_or(text),
         };
         // Device to device: the receiver's grant lets the sender go; the sender's result names both.
         let text = match dial.op {

@@ -41,8 +41,8 @@ pub use display::{DisplayInfo, DisplayKind, DisplaySession, MAX_DISPLAY_SESSIONS
 pub use ed25519_dalek::{SigningKey, VerifyingKey};
 pub use envelope::{Envelope, FromDevice, Kind, MAX_ENVELOPE_BYTES, SCHEMA_VERSION};
 pub use file::{
-    FileEntry, FileName, FileOffer, MAX_FILE_BYTES, MAX_FILE_NAME, MAX_GET_BYTES, MAX_LISTING,
-    Sha256Text,
+    FileEntry, FileName, FileOffer, FilePage, Folder, FolderFile, FolderPage, MAX_FILE_BYTES,
+    MAX_FILE_NAME, MAX_GET_BYTES, MAX_LISTING, MAX_PAGE, Sha256Text,
 };
 pub use ids::{CommandId, DeviceId, EventId, OwnerId, PairingId};
 pub use join::{
