@@ -360,40 +360,51 @@ mod tests {
         }
     }
 
+    /// A full path on this system, in a TOML literal string (`'…'`) so Windows backslashes stay.
+    const ABS: &str = if cfg!(windows) {
+        r"C:\Windows\System32\whoami.exe"
+    } else {
+        "/bin/true"
+    };
+
+    fn with_abs(text: &str) -> String {
+        text.replace("{ABS}", ABS)
+    }
+
     #[test]
     fn valid_entries_are_actions_and_bad_ones_are_named() {
-        let (actions, bad) = parse(&table(
+        let (actions, bad) = parse(&table(&with_abs(
             r#"
             [actions.restart-web]
-            program = "/usr/bin/systemctl"
+            program = '{ABS}'
             args = ["restart", "nginx"]
             timeout_secs = 120
 
             [actions.clear-cache]
-            program = "/usr/local/bin/clear-cache"
+            program = '{ABS}'
 
             [actions.Upper]
-            program = "/bin/true"
+            program = '{ABS}'
 
             [actions.relative]
             program = "systemctl"
 
             [actions.too-long]
-            program = "/bin/true"
+            program = '{ABS}'
             timeout_secs = 601
 
             [actions.zero]
-            program = "/bin/true"
+            program = '{ABS}'
             timeout_secs = 0
 
             [actions.extra]
-            program = "/bin/true"
+            program = '{ABS}'
             shell = true
 
             [actions.no-program]
             args = ["x"]
             "#,
-        ));
+        )));
         let names: Vec<&str> = actions.iter().map(|a| a.name.as_str()).collect();
         assert_eq!(names, ["clear-cache", "restart-web"]);
         let web = &actions[1];
@@ -418,7 +429,7 @@ mod tests {
     fn at_most_twenty_actions_are_listed() {
         let mut text = String::new();
         for i in 0..25 {
-            text += &format!("[actions.a{i:02}]\nprogram = \"/bin/true\"\n");
+            text += &format!("[actions.a{i:02}]\nprogram = '{ABS}'\n");
         }
         let (actions, bad) = parse(&table(&text));
         assert_eq!(actions.len(), MAX_ACTIONS);
