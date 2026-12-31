@@ -160,7 +160,13 @@ pub(crate) fn reject_text(reason: Reject, l: Lang) -> &'static str {
 }
 
 /// The outcome word for the Mini App and the reply text for one result (ADR 0006, "One state table").
-pub(crate) fn describe(name: &str, r: &OpResult, l: Lang) -> (&'static str, String) {
+/// `display` is the device's newest display report, for the agent's `Display:` line.
+pub(crate) fn describe(
+    name: &str,
+    r: &OpResult,
+    display: Option<&DisplayInfo>,
+    l: Lang,
+) -> (&'static str, String) {
     let op = op_label(r.op, l);
     match &r.state {
         OpState::Completed { output: Some(out) }
@@ -194,7 +200,7 @@ pub(crate) fn describe(name: &str, r: &OpResult, l: Lang) -> (&'static str, Stri
             )
         }
         OpState::Completed { output: Some(out) } => {
-            let out = shown_text(out);
+            let out = crate::agent_text::output(r.op, &shown_text(out), display, l);
             ("ok", format!("{name} {op}:\n{out}"))
         }
         OpState::Completed { output: None } => (
@@ -207,7 +213,7 @@ pub(crate) fn describe(name: &str, r: &OpResult, l: Lang) -> (&'static str, Stri
             ),
         ),
         OpState::Failed { reason } => {
-            let reason = shown_text(reason);
+            let reason = crate::agent_text::reason(&shown_text(reason), l);
             (
                 "failed",
                 t!(
