@@ -315,6 +315,12 @@
     <!-- Ready actions from the device's own config.toml (`/action`): each asks first. -->
     <div id="sheet-actions" class="actions-zone"></div>
     <div id="sheet-danger" class="danger-zone"></div>
+    <!-- Scheduled commands (`/schedule`), read-only: the chat adds and removes them. -->
+    <div id="sheet-plans" class="plans" hidden>
+      <h3 class="group-title" data-i18n="plansHead">Schedules</h3>
+      <ul id="sheet-plans-list" class="plan-list"></ul>
+      <p class="sub" data-i18n="plansHint">/schedule in the chat adds and removes schedules.</p>
+    </div>
     <!-- Rename and Group from More: a field in the page (no browser prompt). The bot checks the
          text again. -->
     <form id="sheet-edit" class="edit" hidden>
