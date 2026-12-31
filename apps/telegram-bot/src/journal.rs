@@ -386,6 +386,7 @@ mod tests {
             viewers: Vec::new(),
             lang: None,
             watched: Default::default(),
+            health: Default::default(),
         }
     }
 

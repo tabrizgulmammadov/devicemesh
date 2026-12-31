@@ -26,6 +26,11 @@ pub struct State {
     /// The devices with an offline alert (`/watch`). Absent in files of older bots.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub watched: std::collections::BTreeSet<devicemesh_protocol::DeviceId>,
+    /// The health alert settings and the alerts sent, per device (`/alert`). Absent in files of
+    /// older bots.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub health:
+        std::collections::BTreeMap<devicemesh_protocol::DeviceId, crate::health::HealthAlert>,
 }
 
 impl State {
@@ -39,6 +44,7 @@ impl State {
             viewers: Vec::new(),
             lang: None,
             watched: std::collections::BTreeSet::new(),
+            health: std::collections::BTreeMap::new(),
         };
         match load_json::<Self>(&paths.state())? {
             Loaded::Primary(s) | Loaded::Backup(s) if s.schema_version > STATE_SCHEMA_VERSION => {

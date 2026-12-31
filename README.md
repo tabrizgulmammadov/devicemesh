@@ -41,6 +41,7 @@ flowchart LR
 - Commands go to the device over QUIC (iroh). When there is no direct path, they go through an iroh relay that you run on the bot host.
 - Devices send their events (boot, recovery, IP change) to the bot through that relay. The relay is a device's only way to reach the bot, so pairing needs it. Since 1.5.0 there is no mail.
 - Offline alerts: `/watch NAME on`, or **Tell me when it goes offline** in the device's Checks tab, has the bot ask that device every 10 minutes and tell you once when it misses two checks in a row, and once when it answers again. Off by default, so a laptop that sleeps sends no notes.
+- Disk and memory alerts: while a device is watched, the 10-minute check reads the memory and main disk lines of its status (agents 1.8.0 and newer). The bot tells you once when less than 10% of the disk is free or more than 90% of memory is in use, and once when it is back to normal. `/alert NAME` shows the limits, `/alert NAME disk 15` and `/alert NAME memory 85` change them, `/alert NAME off` stops these notes and keeps the offline alert. The Checks tab shows the limits. The agent reports no CPU load or battery, so there are no alerts for those.
 - The chat and the Mini App speak English, Azerbaijani and Russian. They start in the language of your Telegram app; `/lang` in the chat or the AZ/RU/EN choice in the Mini App changes both.
 
 ## Other people on your bot

@@ -173,6 +173,7 @@ impl Bot {
             },
             "/viewer" => self.viewer_command(arg.trim(), now_ms)?,
             "/watch" => self.watch_command(arg.trim())?,
+            "/alert" => self.alert_command(arg.trim())?,
             "/desktop" => {
                 match self.desktop_command(update.update_id, msg.chat.id, arg.trim(), now_ms)? {
                     Some(text) => text,

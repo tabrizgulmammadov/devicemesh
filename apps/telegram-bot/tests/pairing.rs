@@ -2028,12 +2028,12 @@ fn a_watched_device_that_stops_answering_is_reported_once_and_again_when_back() 
         output: Some("up 1 h".into()),
     };
     let gone = || Err(dial::DialError::Unreachable("asleep".into()));
-    // One quiet uptime at a time, every 10 minutes.
+    // One quiet status at a time, every 10 minutes (the status for the health alerts).
     bot.watch_checks(NOW).unwrap();
     let check = only_dial(&mut bot);
     assert_eq!(
         (check.op, check.watch_check, check.version_check),
-        (Op::Uptime, true, false)
+        (Op::Status, true, false)
     );
     bot.watch_checks(NOW).unwrap();
     assert!(bot.take_dials().is_empty(), "one check open at a time");
@@ -2085,6 +2085,181 @@ fn a_watched_device_that_stops_answering_is_reported_once_and_again_when_back() 
     );
     bot.watch_checks(t + 10 * WATCH_EVERY_MS).unwrap();
     assert!(bot.take_dials().is_empty());
+}
+
+/// A watch check's status with the agent's memory and disk lines (agents since 1.8.0).
+fn status(memory: (f64, f64), disk: (f64, f64)) -> OpState {
+    OpState::Completed {
+        output: Some(format!(
+            "OFFICE-PC: online\nOS: Linux\nAgent: 1.8.1\nUptime: 1 h 0 m\n\
+             Memory: {:.1} of {:.1} GB in use\nDisk: {:.1} GB free of {:.1} GB\nAddresses: 1\n",
+            memory.0, memory.1, disk.0, disk.1
+        )),
+    }
+}
+
+#[test]
+fn a_watched_device_with_a_full_disk_or_memory_is_reported_once_and_again_when_normal() {
+    let (paths, mut bot) = setup();
+    let mut n = Next(1);
+    let a = approved(&mut bot, &mut n, "OFFICE-PC");
+    n.say(&mut bot, "/watch office-pc on");
+    let mut t = NOW;
+    let mut check = |bot: &mut Bot, state: OpState, version: &str| {
+        t += WATCH_EVERY_MS;
+        bot.watch_checks(t).unwrap();
+        let d = only_dial(bot);
+        assert_eq!((d.op, d.watch_check), (Op::Status, true));
+        bot.finish_dial(&d, answer(&d, state, version), t).unwrap()
+    };
+    // Room enough: nothing.
+    assert_eq!(
+        check(&mut bot, status((8.0, 16.0), (200.0, 500.0)), "1.8.1"),
+        ""
+    );
+    // 30 of 500 GB free is 6%: one alert, with how to stop it.
+    let low = check(&mut bot, status((8.0, 16.0), (30.0, 500.0)), "1.8.1");
+    assert_eq!(
+        low,
+        "OFFICE-PC: the disk is almost full: 30.0 GB free of 500.0 GB.\n\
+         Send /alert OFFICE-PC off to stop these notes."
+    );
+    // Still low ten minutes later, and after a restart: no second alert.
+    assert_eq!(
+        check(&mut bot, status((8.0, 16.0), (29.0, 500.0)), "1.8.1"),
+        ""
+    );
+    drop(bot);
+    let mut bot = Bot::open(&paths).unwrap();
+    assert_eq!(
+        check(&mut bot, status((8.0, 16.0), (28.0, 500.0)), "1.8.1"),
+        ""
+    );
+    // 10.5% free is above the limit but inside the margin: still quiet.
+    assert_eq!(
+        check(&mut bot, status((8.0, 16.0), (52.5, 500.0)), "1.8.1"),
+        ""
+    );
+    // An agent older than 1.8.0 sends no such lines: no note either way, the state stays.
+    let old = OpState::Completed {
+        output: Some("OFFICE-PC: online\nAgent: 1.7.0\nUptime: 1 h 0 m".into()),
+    };
+    assert_eq!(check(&mut bot, old, "1.7.0"), "");
+    // Memory 15 of 16 GB (94%) and the disk back to 20%: both notes in one message.
+    let both = check(&mut bot, status((15.0, 16.0), (100.0, 500.0)), "1.8.1");
+    assert_eq!(
+        both,
+        "OFFICE-PC: the disk has room again: 100.0 GB free of 500.0 GB.\n\
+         OFFICE-PC: memory is almost full: 15.0 of 16.0 GB in use.\n\
+         Send /alert OFFICE-PC off to stop these notes."
+    );
+    assert_eq!(
+        check(&mut bot, status((8.0, 16.0), (100.0, 500.0)), "1.8.1"),
+        "OFFICE-PC: memory use is back to normal: 8.0 of 16.0 GB in use."
+    );
+
+    // Own limits: memory 40% is above 30.
+    let set = n.say(&mut bot, "/alert office-pc memory 30");
+    assert!(
+        set.starts_with("Disk and memory alerts for OFFICE-PC: I tell you when less than 10% of the main disk is free or more than 30% of memory"),
+        "{set}"
+    );
+    assert!(
+        set.contains("OFFICE-PC is checked every 10 minutes."),
+        "{set}"
+    );
+    assert!(
+        check(&mut bot, status((6.4, 16.0), (100.0, 500.0)), "1.8.1")
+            .starts_with("OFFICE-PC: memory is almost full")
+    );
+    assert!(
+        n.say(&mut bot, "/alert office-pc disk 25%")
+            .contains("less than 25%")
+    );
+    assert!(
+        check(&mut bot, status((6.4, 16.0), (100.0, 500.0)), "1.8.1")
+            .starts_with("OFFICE-PC: the disk is almost full")
+    );
+    assert!(
+        n.say(&mut bot, "/alert office-pc disk 0")
+            .starts_with("Send a whole percent from 1 to 99")
+    );
+    assert!(
+        n.say(&mut bot, "/alert office-pc disk")
+            .starts_with("Disk and memory alerts tell you")
+    );
+    assert!(
+        n.say(&mut bot, "/alert")
+            .starts_with("Disk and memory alerts tell you")
+    );
+    assert!(
+        n.say(&mut bot, "/alert nobody")
+            .starts_with("No approved device matches. Send /alert NAME")
+    );
+    assert_eq!(bot.health_alert(a).disk_min(), 25);
+    assert!(
+        Bot::open(&paths).unwrap().health_alert(a).memory_high,
+        "saved"
+    );
+
+    // Off: the watch check goes back to the uptime, the offline alert stays, the limits stay.
+    let off = n.say(&mut bot, "/alert office-pc off");
+    assert!(
+        off.starts_with("Disk and memory alerts for OFFICE-PC are off."),
+        "{off}"
+    );
+    assert!(!bot.health_on(a) && bot.watched(a));
+    t += WATCH_EVERY_MS;
+    bot.watch_checks(t).unwrap();
+    let d = only_dial(&mut bot);
+    assert_eq!(d.op, Op::Uptime);
+    let quiet = bot.finish_dial(
+        &d,
+        answer(&d, status((16.0, 16.0), (0.0, 500.0)), "1.8.1"),
+        t,
+    );
+    assert_eq!(quiet.unwrap(), "");
+    let on = n.say(&mut bot, "/alert office-pc on");
+    assert!(
+        on.contains("less than 25%") && on.contains("more than 30%"),
+        "{on}"
+    );
+    let a2 = bot.health_alert(a);
+    assert!(
+        !a2.disk_low && !a2.memory_high,
+        "the alerts sent before off are forgotten"
+    );
+
+    // Without the watch nothing is checked, and /alert says how to start.
+    n.say(&mut bot, "/watch office-pc off");
+    assert!(!bot.health_on(a));
+    let shown = n.say(&mut bot, "/alert office-pc");
+    assert!(
+        shown.contains("Send /watch OFFICE-PC on to check it"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn alert_says_when_the_agent_is_too_old_for_memory_and_disk() {
+    let (_, mut bot) = setup();
+    let mut n = Next(1);
+    // The test device paired with agent 0.1.0.
+    let a = approved(&mut bot, &mut n, "OFFICE-PC");
+    n.say(&mut bot, "/watch office-pc on");
+    let shown = n.say(&mut bot, "/alert office-pc");
+    assert!(
+        shown.contains("OFFICE-PC runs agent 0.1.0, which does not report memory and disk. Send /update OFFICE-PC X.Y.Z to update it."),
+        "{shown}"
+    );
+    // The page sees the limits while both alerts are on.
+    let row = |bot: &Bot| bot.app_snapshot(NOW)["d"][0]["ha"].clone();
+    assert_eq!(row(&bot), serde_json::json!([10, 90]));
+    n.say(&mut bot, "/alert office-pc off");
+    assert!(row(&bot).is_null());
+    n.say(&mut bot, "/alert office-pc on");
+    bot.set_watch(a, false).unwrap();
+    assert!(row(&bot).is_null());
 }
 
 #[test]

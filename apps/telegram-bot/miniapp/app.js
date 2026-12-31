@@ -344,6 +344,11 @@ function openSheet(d) {
   if (d.l && typeof d.l === "object") {
     fact(facts, t("factLast"), t("factLastText", { op: opText(d.l.op), r: resultText(d.l.r), at: clock(d.l.t) }));
   }
+  // Disk and memory alerts (`/alert`): `ha` is [disk free %, memory in use %], sent only while the
+  // offline alert is on and the health alerts are not turned off.
+  if (d.wt === 1 && Array.isArray(d.ha) && d.ha.length === 2) {
+    fact(facts, t("factHealth"), t("factHealthText", { d: Number(d.ha[0]), m: Number(d.ha[1]) }));
+  }
   const ops = $("sheet-ops");
   ops.replaceChildren();
   if (d.s === "pending") ops.append(button(t("approve"), "op op-primary", "i-check", () => act("approve", d)));

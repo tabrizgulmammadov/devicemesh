@@ -545,6 +545,12 @@ impl Bot {
                 if self.watched(d.device_id) {
                     j["wt"] = 1.into();
                 }
+                // Disk and memory alerts (`/alert`): the limits for disk free and memory in use,
+                // in percent.
+                if self.health_on(d.device_id) {
+                    let a = self.health_alert(d.device_id);
+                    j["ha"] = serde_json::json!([a.disk_min(), a.memory_max()]);
+                }
                 // The page shows "Send file" (live mode only); the agent decides in the end.
                 if self.file_gate(d.device_id).is_ok() {
                     j["fs"] = 1.into();
