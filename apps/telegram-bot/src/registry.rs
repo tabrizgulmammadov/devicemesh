@@ -89,6 +89,13 @@ pub struct DeviceRecord {
     /// None in files of older bots.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pairing_id: Option<PairingId>,
+    /// The owner's own name for the device (`/rename`), shown in place of the agent's alias.
+    /// None: the alias. Only the bot keeps it; the agent never sees it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The owner's group label (`/group`), such as "Home". Lists show the device under it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
     seen: BTreeSet<EventId>,
     /// Events received while the device was pending. Applied after approval.
     held: Vec<Envelope>,
@@ -257,6 +264,8 @@ impl Registry {
                 display: None,
                 via_join: false,
                 pairing_id: Some(req.pairing_id),
+                name: None,
+                group: None,
                 seen: BTreeSet::new(),
                 held: Vec::new(),
             },
@@ -433,16 +442,43 @@ impl Registry {
         }
     }
 
-    /// Resolve a name typed by the owner to device IDs. More than one result
+    /// Set or clear (None) the owner's own name of a device.
+    pub fn set_name(&mut self, id: DeviceId, name: Option<String>) -> Result<(), String> {
+        let rec = self.devices.get_mut(&id).ok_or("unknown device")?;
+        rec.name = name;
+        Ok(())
+    }
+
+    /// Set or clear (None) the group label of a device.
+    pub fn set_group(&mut self, id: DeviceId, group: Option<String>) -> Result<(), String> {
+        let rec = self.devices.get_mut(&id).ok_or("unknown device")?;
+        rec.group = group;
+        Ok(())
+    }
+
+    /// The devices whose group label is `label`, in any letter case.
+    pub fn in_group(&self, label: &str) -> Vec<DeviceId> {
+        let label = label.trim().to_lowercase();
+        self.devices
+            .values()
+            .filter(|d| d.group.as_ref().is_some_and(|g| g.to_lowercase() == label))
+            .map(|d| d.device_id)
+            .collect()
+    }
+
+    /// Resolve a name typed by the owner to device IDs: the owner's own name, the agent's alias
+    /// (it still works after a rename) or a Device ID prefix. More than one result
     /// means the bot must ask which one (docs/TELEGRAM_INTEGRATION.md).
     pub fn resolve(&self, name: &str) -> Vec<DeviceId> {
         let name = name.trim();
+        let lower = name.to_lowercase();
         self.devices
             .values()
             .filter(|d| {
-                d.alias
-                    .as_ref()
-                    .is_some_and(|a| a.value.eq_ignore_ascii_case(name))
+                d.name.as_ref().is_some_and(|n| n.to_lowercase() == lower)
+                    || d.alias
+                        .as_ref()
+                        .is_some_and(|a| a.value.eq_ignore_ascii_case(name))
                     || d.device_id
                         .to_string()
                         .starts_with(&name.to_ascii_lowercase())
