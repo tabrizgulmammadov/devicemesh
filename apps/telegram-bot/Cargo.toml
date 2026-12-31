@@ -45,6 +45,8 @@ base64 = "0.23.1"
 devicemesh-agent = { version = "1.8.1", path = "../agent" }
 iroh-relay = { version = "1.7.0", default-features = false, features = ["server"] }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "io-util"] }
+# Screen tiles for the screenshot tests, as the desktop helper packs them.
+zstd = { version = "0.14.5", default-features = false }
 
 [lints]
 workspace = true

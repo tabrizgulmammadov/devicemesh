@@ -377,7 +377,7 @@ pub(crate) mod tests {
         serde_json::from_value(u).unwrap()
     }
 
-    fn text(id: i64, text: &str) -> Update {
+    pub(crate) fn text(id: i64, text: &str) -> Update {
         update(
             id,
             serde_json::json!({ "message": {
@@ -398,7 +398,7 @@ pub(crate) mod tests {
         )
     }
 
-    fn press(id: i64, data: &str) -> Update {
+    pub(crate) fn press(id: i64, data: &str) -> Update {
         update(
             id,
             serde_json::json!({ "callback_query": {

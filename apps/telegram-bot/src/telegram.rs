@@ -341,18 +341,7 @@ impl Telegram {
         bytes: Vec<u8>,
         caption: &str,
     ) -> Result<Message, TelegramError> {
-        // From the file's own hash: the file cannot hold a line made of its own hash.
-        let boundary = {
-            use sha2::Digest;
-            let h = sha2::Sha256::digest(&bytes);
-            h.iter()
-                .take(16)
-                .fold(String::from("devicemesh"), |mut s, x| {
-                    use std::fmt::Write;
-                    let _ = write!(s, "{x:02x}");
-                    s
-                })
-        };
+        let boundary = boundary_for(&bytes);
         let body = multipart(&boundary, chat_id, name, &bytes, caption);
         let req = self
             .post("sendDocument")
@@ -364,6 +353,35 @@ impl Telegram {
             .timeout(Duration::from_secs(600))
             .body(body);
         self.send("sendDocument", req).await
+    }
+
+    /// Send a JPEG picture to the chat (Bot API `sendPhoto`), with `caption` under it. Telegram
+    /// takes a photo of up to 10 MB whose width and height add up to at most 10000.
+    pub async fn send_photo(
+        &self,
+        chat_id: i64,
+        name: &str,
+        jpeg: Vec<u8>,
+        caption: &str,
+    ) -> Result<Message, TelegramError> {
+        let boundary = boundary_for(&jpeg);
+        let body = multipart_part(
+            &boundary,
+            chat_id,
+            ("photo", "image/jpeg"),
+            name,
+            &jpeg,
+            caption,
+        );
+        let req = self
+            .post("sendPhoto")
+            .header(
+                "content-type",
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            .timeout(Duration::from_secs(120))
+            .body(body);
+        self.send("sendPhoto", req).await
     }
 
     /// Put `markup` (inline buttons) on a message the bot sent, such as a document.
@@ -754,7 +772,39 @@ fn language_code(lang: Lang) -> &'static str {
 }
 
 /// A `multipart/form-data` body: `chat_id`, `caption` and one `document` part.
+/// A form boundary from the file's own hash: the file cannot hold a line made of its own hash.
+fn boundary_for(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    let h = sha2::Sha256::digest(bytes);
+    h.iter()
+        .take(16)
+        .fold(String::from("devicemesh"), |mut s, x| {
+            use std::fmt::Write;
+            let _ = write!(s, "{x:02x}");
+            s
+        })
+}
+
 fn multipart(boundary: &str, chat_id: i64, name: &str, bytes: &[u8], caption: &str) -> Vec<u8> {
+    multipart_part(
+        boundary,
+        chat_id,
+        ("document", "application/octet-stream"),
+        name,
+        bytes,
+        caption,
+    )
+}
+
+/// [`multipart`] with the file part's field name and content type: `("photo", "image/jpeg")`.
+fn multipart_part(
+    boundary: &str,
+    chat_id: i64,
+    (field_name, content_type): (&str, &str),
+    name: &str,
+    bytes: &[u8],
+    caption: &str,
+) -> Vec<u8> {
     // A header value: no quote, backslash or line break from the file name.
     let name: String = name
         .chars()
@@ -780,7 +830,7 @@ fn multipart(boundary: &str, chat_id: i64, name: &str, bytes: &[u8], caption: &s
     }
     b.extend_from_slice(
         format!(
-            "--{boundary}\r\ncontent-disposition: form-data; name=\"document\"; filename=\"{name}\"\r\ncontent-type: application/octet-stream\r\n\r\n"
+            "--{boundary}\r\ncontent-disposition: form-data; name=\"{field_name}\"; filename=\"{name}\"\r\ncontent-type: {content_type}\r\n\r\n"
         )
         .as_bytes(),
     );
@@ -803,5 +853,14 @@ mod multipart_tests {
              --XX\r\ncontent-disposition: form-data; name=\"document\"; filename=\"a_b__.txt\"\r\n\
              content-type: application/octet-stream\r\n\r\nhi\r\n--XX--\r\n"
         );
+    }
+
+    #[test]
+    fn a_photo_part_is_named_photo_and_is_a_jpeg() {
+        let b = super::multipart_part("XX", 42, ("photo", "image/jpeg"), "s.jpg", b"j", "c");
+        let s = String::from_utf8(b).unwrap();
+        assert!(s.contains(
+            "name=\"photo\"; filename=\"s.jpg\"\r\ncontent-type: image/jpeg\r\n\r\nj\r\n--XX--"
+        ));
     }
 }
