@@ -422,6 +422,7 @@ function openSheet(d) {
     more.append(el("summary", "", t("moreOps")), list);
     danger.append(more);
   }
+  renderPlans(d);
   $("sheet-edit").hidden = true;
   renderTabs(d, fileOps.childElementCount > 0);
   $("scrim").hidden = false;
@@ -430,6 +431,22 @@ function openSheet(d) {
   nativeButtons(false);
   if (at("6.1")) tg.BackButton.show();
   $("sheet-close").focus();
+}
+
+// Scheduled commands (`/schedule`), read-only: `pl` holds [number, every day (1) or once (0),
+// clock time, command]; `tz` is the owner's zone, such as UTC+04:00. The chat changes them.
+const PLAN_OP = { restart: "planRestart", shutdown: "planShutdown", update: "planUpdate", status: "planStatus", uptime: "planUptime" };
+function renderPlans(d) {
+  const box = $("sheet-plans");
+  const list = $("sheet-plans-list");
+  list.replaceChildren();
+  const plans = d.s === "authorized" && Array.isArray(d.pl) ? d.pl.filter((p) => Array.isArray(p) && p.length === 4) : [];
+  const tz = snap && typeof snap.tz === "string" ? snap.tz : "UTC";
+  for (const [n, daily, at, op] of plans) {
+    const what = PLAN_OP[op] ? t(PLAN_OP[op]) : String(op);
+    list.append(el("li", "", t(daily === 1 ? "planDaily" : "planOnce", { n: Number(n), at: String(at), tz, op: what })));
+  }
+  box.hidden = plans.length === 0;
 }
 
 // Rename and Group: the field's label, hint, longest text (the bot's limits) and first value.
