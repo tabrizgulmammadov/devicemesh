@@ -75,10 +75,15 @@ pub enum AppAction {
     PeerSend(DeviceId, DeviceId, u8),
     /// Turn the offline alert of a device on or off (`/watch`).
     Watch(DeviceId, bool),
+    /// The owner's own name for a device (`/rename`); empty: back to the agent's alias.
+    Rename(DeviceId, String),
+    /// The group label of a device (`/group`); empty: no group.
+    Group(DeviceId, String),
 }
 
 impl AppAction {
     /// `{"v":2,"op":"...","dev":"<Device ID>"}`, `dev` only where the action needs it,
+    /// `"name"` only with `rename`, `"label"` only with `group` (both may be empty: clear),
     /// `"ver":"X.Y.Z"` only with `update` and `updatebot`, `"mode":"view|control"` only with
     /// `desktop`, and `"fp":"<viewer fingerprint>"` only with `desktop` and `viewerrevoke`.
     /// Version 1 pages asked only; they get no action, so a cached old page cannot act without a warning.
@@ -104,6 +109,10 @@ impl AppAction {
             to: Option<DeviceId>,
             /// Only with `watch`: on or off.
             on: Option<bool>,
+            /// Only with `rename`: the new name, empty to clear it.
+            name: Option<String>,
+            /// Only with `group`: the group label, empty to clear it.
+            label: Option<String>,
         }
         // Telegram limits sendData to 4096 bytes; do not trust that here.
         if data.len() > 4096 {
@@ -119,6 +128,8 @@ impl AppAction {
             || (w.n.is_some() != matches!(op, "fileget" | "download" | "peersend"))
             || (w.to.is_some() != (op == "peersend"))
             || (w.on.is_some() != (op == "watch"))
+            || (w.name.is_some() != (op == "rename"))
+            || (w.label.is_some() != (op == "group"))
         {
             return None;
         }
@@ -155,6 +166,8 @@ impl AppAction {
             ("download", Some(id)) => Self::Download(id, w.n?),
             ("peersend", Some(id)) => Self::PeerSend(id, w.to?, w.n?),
             ("watch", Some(id)) => Self::Watch(id, w.on?),
+            ("rename", Some(id)) => Self::Rename(id, w.name?),
+            ("group", Some(id)) => Self::Group(id, w.label?),
             _ => return None,
         })
     }
@@ -233,6 +246,8 @@ impl Bot {
             Some(AppAction::Watch(id, on)) => {
                 self.watch_command(&format!("{id} {}", if on { "on" } else { "off" }))?
             }
+            Some(AppAction::Rename(id, name)) => self.rename(id, &name)?,
+            Some(AppAction::Group(id, label)) => self.set_group(id, &label)?,
             Some(AppAction::Run(op, id)) => {
                 let cmd = format!("/{}", op_name(op));
                 let reply = self.command(update_id, chat_id, op, &cmd, &id.to_string(), now_ms)?;
@@ -550,6 +565,10 @@ impl Bot {
                 if self.health_on(d.device_id) {
                     let a = self.health_alert(d.device_id);
                     j["ha"] = serde_json::json!([a.disk_min(), a.memory_max()]);
+                }
+                // The group label (`/group`); the page lists the devices under it.
+                if let Some(g) = &d.group {
+                    j["g"] = shown(g).into();
                 }
                 // The page shows "Send file" (live mode only); the agent decides in the end.
                 if self.file_gate(d.device_id).is_ok() {

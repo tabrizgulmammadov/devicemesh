@@ -131,6 +131,13 @@ impl Bot {
             let reply = self.command(update.update_id, msg.chat.id, op, cmd, arg.trim(), now_ms)?;
             return Ok(reply.map(|t| (msg.chat.id, t)));
         }
+        // `/update group LABEL X.Y.Z`: every approved device in the group, after one question.
+        if cmd == "/update"
+            && let Some(rest) = arg.trim_start().strip_prefix("group ")
+        {
+            let reply = self.group_update(update.update_id, msg.chat.id, rest, now_ms)?;
+            return Ok(Some((msg.chat.id, reply)));
+        }
         let power = match cmd {
             "/restart" => Some((Op::Restart, arg.trim().to_owned())),
             "/shutdown" => Some((Op::Shutdown, arg.trim().to_owned())),
@@ -174,6 +181,8 @@ impl Bot {
             "/viewer" => self.viewer_command(arg.trim(), now_ms)?,
             "/watch" => self.watch_command(arg.trim())?,
             "/alert" => self.alert_command(arg.trim())?,
+            "/rename" => self.rename_command(arg)?,
+            "/group" => self.group_command(arg)?,
             "/desktop" => {
                 match self.desktop_command(update.update_id, msg.chat.id, arg.trim(), now_ms)? {
                     Some(text) => text,
@@ -428,12 +437,31 @@ impl Bot {
         Ok(command_id)
     }
 
+    /// One line per device. With group labels, the devices stand under their label, and those
+    /// without one come last.
     fn device_list(&self) -> String {
+        let groups = self.has_groups();
+        let mut head: Option<Option<String>> = None;
         let lines: Vec<String> = self
-            .state
-            .registry
-            .devices()
+            .in_list_order()
+            .into_iter()
             .map(|d| {
+                let mut line = String::new();
+                if groups {
+                    let group = d.group.as_ref().map(|g| g.to_lowercase());
+                    if head.as_ref() != Some(&group) {
+                        let label = d.group.as_deref().map_or_else(
+                            || ts!(self.lang(), "No group", "Qrupsuz", "Без группы").to_owned(),
+                            shown,
+                        );
+                        if head.is_some() {
+                            line.push('\n');
+                        }
+                        line.push_str(&format!("{label}:\n"));
+                        head = Some(group);
+                    }
+                    line.push_str("  ");
+                }
                 let id = d.device_id.to_string();
                 let os = d.os.as_ref().map_or("?".into(), |f| shown(&f.value));
                 let auth = crate::menu::auth_word(d.auth, self.lang());
@@ -443,7 +471,8 @@ impl Bot {
                     .and_then(|s| crate::text::screen_marker(&s.info, self.lang()))
                     .map(|m| format!("  {m}"))
                     .unwrap_or_default();
-                format!("{}  {}  {os}  {auth}{screen}", alias(d), &id[..8])
+                line.push_str(&format!("{}  {}  {os}  {auth}{screen}", alias(d), &id[..8]));
+                line
             })
             .collect();
         if lines.is_empty() {
