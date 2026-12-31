@@ -180,6 +180,7 @@ impl Bot {
             },
             "/viewer" => self.viewer_command(arg.trim(), now_ms)?,
             "/watch" => self.watch_command(arg.trim())?,
+            "/alert" => self.alert_command(arg.trim())?,
             "/rename" => self.rename_command(arg)?,
             "/group" => self.group_command(arg)?,
             "/screenshot" => {

@@ -1,4 +1,5 @@
-//! Offline alerts: for the devices the owner picked, the bot asks for the uptime every
+//! Offline alerts: for the devices the owner picked, the bot asks for the uptime (the status,
+//! with health alerts on: [`crate::health`]) every
 //! [`WATCH_EVERY_MS`] and tells the owner once when a device stops answering, and once when it
 //! answers again. Off for every device until the owner turns it on, since a laptop that sleeps
 //! at night would otherwise send two notes a day.
@@ -29,6 +30,7 @@ impl Bot {
         } else {
             self.state.watched.remove(&id);
             self.watch.remove(&id);
+            self.health_reset(id);
         }
         self.state.save(&self.paths)
     }
@@ -61,7 +63,13 @@ impl Bot {
             })
             .collect();
         for id in due {
-            self.queue_quiet_dial(chat, Op::Uptime, id, now_ms)?;
+            // The status carries the memory and disk lines for the health alerts (`/alert`).
+            let op = if self.health_on(id) {
+                Op::Status
+            } else {
+                Op::Uptime
+            };
+            self.queue_quiet_dial(chat, op, id, now_ms)?;
             if let Some(d) = self.dials.last_mut() {
                 d.version_check = false;
                 d.watch_check = true;

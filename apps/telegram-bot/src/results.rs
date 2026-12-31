@@ -137,6 +137,13 @@ impl Bot {
     ) -> Result<String, BotError> {
         let device = dial.target.device_id;
         let watch_note = self.watch_answer(device, answer.is_ok(), dial.watch_check, now_ms);
+        let health_note = match &answer {
+            Ok(a) if dial.watch_check && dial.op == Op::Status => match &a.result.state {
+                OpState::Completed { output: Some(out) } => self.health_answer(device, out)?,
+                _ => None,
+            },
+            _ => None,
+        };
         let name = self.name(device);
         let l = self.lang();
         let mut path = None;
@@ -262,6 +269,7 @@ impl Bot {
             at: now_ms,
         })?;
         lines.extend(watch_note);
+        lines.extend(health_note);
         if dial.version_check || dial.watch_check {
             if let Some(u) = self.updates.get_mut(&device).filter(|_| dial.version_check) {
                 u.checking = false;

@@ -21,6 +21,7 @@ pub mod menu;
 pub mod outbox;
 mod pairing;
 pub use pairing::{PairingGap, cannot_pair_here, pairing_gap_text};
+pub mod health;
 pub mod registry;
 mod relay;
 pub mod relay_access;
@@ -129,6 +130,8 @@ pub fn help(live: bool, join: bool, l: Lang) -> String {
          /screenshot NAME: one picture of the device's screen, here in the chat; it asks the \
          person at the device first, like a view session\n\
          /watch NAME on: tell me when a device stops answering; /watch NAME off stops it\n\
+         /alert NAME: for a watched device, tell me when its disk is almost full or its memory \
+         almost all in use; /alert NAME disk 15, /alert NAME memory 85, /alert NAME off\n\
          /lang: change the language\n\
          /help: show this text",
         "DeviceMesh botu. Hər şey tətbiqdədir: {open}. Səhifə açılmasa, /menu göndərin: orada hər \
@@ -149,7 +152,9 @@ pub fn help(live: bool, join: bool, l: Lang) -> String {
          soruşur, /desktop AD stop sessiyanı bitirir\n/screenshot AD: cihazın ekranının bir \
          şəklini bu söhbətə göndərir; baxış sessiyası kimi, əvvəlcə cihazın yanındakı şəxsdən \
          soruşur\n/watch AD on: cihaz cavab verməyəndə \
-         xəbər verir; /watch AD off dayandırır\n/lang: dili dəyişir\n/help: bu mətni \
+         xəbər verir; /watch AD off dayandırır\n/alert AD: izlənən cihazın diskində yer az \
+         qalanda və ya yaddaşı demək olar ki, dolanda xəbər verir; /alert AD disk 15, /alert AD \
+         memory 85, /alert AD off\n/lang: dili dəyişir\n/help: bu mətni \
          göstərir",
         "Бот DeviceMesh. Всё есть в приложении: {open}. Если страница не открывается, отправьте \
          /menu: там каждое действие — кнопка.\n\
@@ -174,6 +179,8 @@ pub fn help(live: bool, join: bool, l: Lang) -> String {
          /screenshot ИМЯ: один снимок экрана устройства, сюда в чат; как и сеанс просмотра, \
          сначала спрашивает человека у устройства\n\
          /watch ИМЯ on: сообщить, когда устройство перестанет отвечать; /watch ИМЯ off отключает\n\
+         /alert ИМЯ: для отслеживаемого устройства сообщить, когда диск почти заполнен или почти \
+         вся память занята; /alert ИМЯ disk 15, /alert ИМЯ memory 85, /alert ИМЯ off\n\
          /lang: сменить язык\n\
          /help: показать этот текст",
     )
@@ -276,7 +283,7 @@ pub fn profile_description(l: Lang) -> &'static str {
 }
 
 /// Command menu, shown only in the owner's chat. Every entry is a command that `handle` knows.
-pub const COMMAND_NAMES: [&str; 23] = [
+pub const COMMAND_NAMES: [&str; 24] = [
     "menu",
     "devices",
     "status",
@@ -298,13 +305,14 @@ pub const COMMAND_NAMES: [&str; 23] = [
     "screenshot",
     "viewer",
     "watch",
+    "alert",
     "lang",
     "help",
 ];
 
 /// The command menu in one language: [`COMMAND_NAMES`] with their descriptions.
 pub fn commands(l: Lang) -> Vec<(&'static str, &'static str)> {
-    let desc: [&str; 23] = match l {
+    let desc: [&str; 24] = match l {
         Lang::En => [
             "Buttons for every device and action",
             "List your devices",
@@ -327,6 +335,7 @@ pub fn commands(l: Lang) -> Vec<(&'static str, &'static str)> {
             "A picture of the screen: /screenshot NAME",
             "Your viewers: /viewer, /viewer add CODE",
             "Tell me when a device stops answering: /watch NAME on",
+            "Disk and memory alerts: /alert NAME",
             "Change the language",
             "Show help",
         ],
@@ -352,6 +361,7 @@ pub fn commands(l: Lang) -> Vec<(&'static str, &'static str)> {
             "Ekranın şəkli: /screenshot AD",
             "Baxış proqramlarınız: /viewer, /viewer add KOD",
             "Cihaz cavab verməyəndə xəbər: /watch AD on",
+            "Disk və yaddaş xəbərdarlığı: /alert AD",
             "Dili dəyiş",
             "Köməyi göstər",
         ],
@@ -377,6 +387,7 @@ pub fn commands(l: Lang) -> Vec<(&'static str, &'static str)> {
             "Снимок экрана: /screenshot ИМЯ",
             "Программы просмотра: /viewer, /viewer add КОД",
             "Сообщить, когда устройство не отвечает: /watch ИМЯ on",
+            "Оповещения о диске и памяти: /alert ИМЯ",
             "Сменить язык",
             "Справка",
         ],
@@ -694,6 +705,7 @@ impl Bot {
         self.unpairing.retain(|_, d| *d != id);
         self.to_ack.remove(&id);
         self.updates.remove(&id);
+        self.state.health.remove(&id);
         self.dials.retain(|d| d.target.device_id != id);
         self.relay_pushed.remove(&id);
         self.switch_failed.remove(&id);

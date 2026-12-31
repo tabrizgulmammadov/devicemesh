@@ -567,6 +567,12 @@ impl Bot {
                 if self.watched(d.device_id) {
                     j["wt"] = 1.into();
                 }
+                // Disk and memory alerts (`/alert`): the limits for disk free and memory in use,
+                // in percent.
+                if self.health_on(d.device_id) {
+                    let a = self.health_alert(d.device_id);
+                    j["ha"] = serde_json::json!([a.disk_min(), a.memory_max()]);
+                }
                 // The group label (`/group`); the page lists the devices under it.
                 if let Some(g) = &d.group {
                     j["g"] = shown(g).into();

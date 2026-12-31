@@ -299,6 +299,12 @@ const S = {
   factDisplay: ["Display", "Ekran", "Экран"],
   factLast: ["Last action", "Son əməliyyat", "Последнее действие"],
   factLastText: ["{op}: {r} at {at}", "{op}: {r}, {at}", "{op}: {r} в {at}"],
+  factHealth: ["Disk and memory alerts", "Disk və yaddaş xəbərdarlığı", "Оповещения о диске и памяти"],
+  factHealthText: [
+    "When less than {d}% of the disk is free or more than {m}% of memory is in use. /alert in the chat changes this.",
+    "Diskin {d}%-dən azı boş qalanda və ya yaddaşın {m}%-dən çoxu istifadədə olanda. Söhbətdəki /alert əmri bunu dəyişir.",
+    "Когда на диске свободно меньше {d}% или занято больше {m}% памяти. Команда /alert в чате это меняет.",
+  ],
   tabsLabel: ["Device sections", "Cihaz bölmələri", "Разделы устройства"],
   tabFiles: ["Files", "Fayllar", "Файлы"],
   tabChecks: ["Checks", "Yoxlamalar", "Проверки"],
