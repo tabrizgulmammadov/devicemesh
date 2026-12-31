@@ -31,6 +31,16 @@ pub struct State {
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub health:
         std::collections::BTreeMap<devicemesh_protocol::DeviceId, crate::health::HealthAlert>,
+    /// The owner's time zone for schedules, in minutes from UTC (`/timezone`). Absent: UTC.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub tz_minutes: i16,
+    /// Commands the bot sends at a set time (`/schedule`). Absent in files of older bots.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub schedules: Vec<crate::schedule::Schedule>,
+}
+
+fn is_zero(v: &i16) -> bool {
+    *v == 0
 }
 
 impl State {
@@ -45,6 +55,8 @@ impl State {
             lang: None,
             watched: std::collections::BTreeSet::new(),
             health: std::collections::BTreeMap::new(),
+            tz_minutes: 0,
+            schedules: Vec::new(),
         };
         match load_json::<Self>(&paths.state())? {
             Loaded::Primary(s) | Loaded::Backup(s) if s.schema_version > STATE_SCHEMA_VERSION => {
