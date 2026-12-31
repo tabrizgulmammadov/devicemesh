@@ -10,10 +10,6 @@ use devicemesh_protocol::{
     PeerDevice, PeerKey, Uuid,
 };
 
-/// The first agent that sends files over 50 MiB and to another device (`file_grant`,
-/// `file_send_to`).
-pub const FIRST_BIG_FILE_AGENT: &str = "1.1.18";
-
 /// Telegram takes documents of at most 50 MB from a bot (`sendDocument`).
 pub const TELEGRAM_SEND_MAX: u64 = 50_000_000;
 
@@ -83,11 +79,11 @@ pub const MAX_GO_SENT: usize = 64;
 
 impl Bot {
     /// Can this device send files over 50 MiB and to other devices? The same as
-    /// [`Bot::file_get_gate`], with agent [`FIRST_BIG_FILE_AGENT`].
+    /// [`Bot::file_get_gate`].
     pub(crate) fn big_file_gate(&self, id: DeviceId) -> Result<(), String> {
         let l = self.lang();
-        if !crate::updates::version_at_least(&self.agent_version(id), FIRST_BIG_FILE_AGENT) {
-            let first = FIRST_BIG_FILE_AGENT;
+        if !crate::updates::version_at_least(&self.agent_version(id), crate::MIN_AGENT) {
+            let first = crate::MIN_AGENT;
             let device = self.name(id);
             return Err(t!(
                 l,
@@ -621,29 +617,28 @@ mod flow_tests {
     }
 
     #[test]
-    fn a_download_needs_a_fresh_listing_and_1_1_18_over_50_mb() {
+    fn a_download_needs_a_fresh_listing_and_the_floor_agent() {
         let (mut bot, id) = bot_with("macos", true);
-        bot.state
-            .registry
-            .accept_hello(id, u64::MAX - 3000 + 2001, "1.1.17");
         assert!(bot.file_download(id, 0, NOW).unwrap_err().contains("old"));
         listed(&mut bot, id);
-        // Small: 1.1.17 is enough.
         bot.file_download(id, 0, NOW + 1).unwrap();
         let t = bot.take_download_ticket().unwrap();
         assert_eq!((t.name.as_str(), t.size, t.device), ("a.txt", 10, id));
         assert_eq!(t.token.len(), 64);
         assert_eq!(t.expires_at, NOW + 1 + DOWNLOAD_TTL_MS);
         assert!(bot.take_download_ticket().is_none(), "taken once");
-        // Big: needs 1.1.18.
+        // Big: an agent older than the floor cannot send it.
+        bot.state
+            .registry
+            .accept_hello(id, u64::MAX - 3000 + 2001, "1.3.9");
         assert!(
             bot.file_download(id, 1, NOW + 1)
                 .unwrap_err()
-                .contains("1.1.18")
+                .contains(crate::MIN_AGENT)
         );
         bot.state
             .registry
-            .accept_hello(id, u64::MAX - 3000 + 2002, "1.1.18");
+            .accept_hello(id, u64::MAX - 3000 + 2002, crate::MIN_AGENT);
         bot.file_download(id, 1, NOW + 1).unwrap();
         let big = bot.take_download_ticket().unwrap();
         assert_ne!(big.token, t.token);
@@ -666,15 +661,18 @@ mod flow_tests {
         let (mut bot, a) = bot_with("macos", true);
         let b = add_device(&mut bot, "linux", true, 20);
         listed(&mut bot, a);
-        // Both need 1.1.18.
+        // Both need the floor agent.
+        bot.state
+            .registry
+            .accept_hello(a, u64::MAX - 3000 + 2001, "1.3.9");
         let note = bot.peer_send(1, 111, a, b, 1, NOW).unwrap();
-        assert!(note.contains("1.1.18"), "{note}");
+        assert!(note.contains(crate::MIN_AGENT), "{note}");
         bot.state
             .registry
-            .accept_hello(a, u64::MAX - 3000 + 2003, "1.1.18");
+            .accept_hello(a, u64::MAX - 3000 + 2003, crate::MIN_AGENT);
         bot.state
             .registry
-            .accept_hello(b, u64::MAX - 3000 + 2004, "1.1.18");
+            .accept_hello(b, u64::MAX - 3000 + 2004, crate::MIN_AGENT);
         assert!(bot.take_dials().is_empty());
         assert!(
             bot.peer_send(1, 111, a, a, 1, NOW)
@@ -732,6 +730,7 @@ mod flow_tests {
     fn a_device_asks_for_the_list_a_grant_per_file_and_tells_the_outcome() {
         let (mut bot, a) = bot_with("macos", true);
         let b = add_device(&mut bot, "linux", true, 20);
+        bot.state.registry.accept_hello(b, u64::MAX - 998, "1.3.9");
         let key_a = bot.device_key(a).unwrap();
         let name = FileName::new("photo.jpg").unwrap();
         // A key the bot does not know gets nothing.
@@ -749,7 +748,7 @@ mod flow_tests {
         assert!(matches!(r.reply, Some(AskReply::No { .. })), "{r:?}");
         bot.state
             .registry
-            .accept_hello(b, u64::MAX - 3000 + 2005, "1.1.18");
+            .accept_hello(b, u64::MAX - 3000 + 2005, crate::MIN_AGENT);
         let r = bot.agent_ask(key_a, Ask::Devices, NOW).unwrap();
         let Some(AskReply::Devices { devices }) = r.reply else {
             panic!("{r:?}");
@@ -883,7 +882,7 @@ mod flow_tests {
         let (mut bot, id) = bot_with("macos", true);
         bot.state
             .registry
-            .accept_hello(id, u64::MAX - 900, "1.1.18");
+            .accept_hello(id, u64::MAX - 900, crate::MIN_AGENT);
         listed(&mut bot, id);
         let dev = |bot: &Bot| bot.app_snapshot(NOW + 1)["d"][0].clone();
         assert!(dev(&bot).get("fb").is_none() && dev(&bot).get("fl").is_none());

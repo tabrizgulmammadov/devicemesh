@@ -42,15 +42,10 @@ pub const UPDATE_AGENT: &str =
     "this bot no longer uses mail: update the agent on this device to 1.4.0 or newer";
 /// The refusal when the bot has no relay: a device reports to the bot only through it.
 pub const NEEDS_RELAY: &str = "this bot has no relay, so a device cannot reach it";
-/// The first agent that needs no mail settings: its events go straight to the bot (1.3.0) and it
-/// takes a join without a mailbox password (1.4.0).
-pub const FIRST_MAILFREE_AGENT: &str = "1.4.0";
 /// The refusal after too many wrong codes.
 pub const TOO_MANY_WRONG: &str = "too many wrong codes; run devicemesh-pair again";
 /// The refusal when the setup that claimed the join is gone.
 pub const SETUP_REMOVED: &str = "setup removed";
-/// The first agent that reads `JoinTicket::app` and opens the Mini App from its QR.
-pub const FIRST_APP_AGENT: &str = "1.1.11";
 
 /// The work that only the main loop can do, because it owns the setups.
 #[derive(Debug)]
@@ -344,9 +339,9 @@ impl JoinStore {
             token: token.to_owned(),
             bot_username: self.bot_username.clone(),
             expires_at: j.expires_at(),
-            // Agents before 1.1.11 refuse a field they do not know.
+            // Agents before 1.1.11 refuse a field they do not know; a join needs MIN_AGENT.
             app: self.app
-                && crate::updates::version_at_least(&j.hello.agent_version, FIRST_APP_AGENT),
+                && crate::updates::version_at_least(&j.hello.agent_version, crate::MIN_AGENT),
         }
     }
 
@@ -727,7 +722,7 @@ impl Bot {
         if self.relay_text().is_none() {
             return Err(NEEDS_RELAY);
         }
-        if !crate::updates::version_at_least(agent_version, FIRST_MAILFREE_AGENT) {
+        if !crate::updates::version_at_least(agent_version, crate::MIN_AGENT) {
             return Err(UPDATE_AGENT);
         }
         Ok(())
@@ -1103,7 +1098,16 @@ mod tests {
         let mut s = JoinStore::new("dm_bot");
         let new_agent = |at| {
             let key = generate_signing_key().unwrap();
-            JoinHello::sign(&key, DeviceId::new(), "MAC", "macos", "15", "1.1.11", at).unwrap()
+            JoinHello::sign(
+                &key,
+                DeviceId::new(),
+                "MAC",
+                "macos",
+                "15",
+                crate::MIN_AGENT,
+                at,
+            )
+            .unwrap()
         };
         assert!(!s.hello(new_agent(T0), T0).unwrap().app, "no Main Mini App");
         s.set_app(true);
@@ -1114,7 +1118,7 @@ mod tests {
         assert!(s.hello(h, T0 + 1).unwrap().app);
         let key = generate_signing_key().unwrap();
         let h110 =
-            JoinHello::sign(&key, DeviceId::new(), "PC", "windows", "11", "1.1.10", T0).unwrap();
+            JoinHello::sign(&key, DeviceId::new(), "PC", "windows", "11", "1.3.9", T0).unwrap();
         assert!(!s.hello(h110, T0).unwrap().app);
     }
 

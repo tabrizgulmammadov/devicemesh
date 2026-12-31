@@ -100,10 +100,6 @@ struct Inner {
     mac: bool,
 }
 
-/// The first agent version that knows `ToAgent::Video` (ADR 0034). The bot asks an older one
-/// for nothing new: it would end the session on the unknown tag.
-pub const VIDEO_AGENT_VERSION: &str = "0.1.15";
-
 /// The first agent version that reads a video quality other than Balanced: an older one ends
 /// the session on the byte it does not expect, so it gets Balanced.
 pub const QUALITY_AGENT_VERSION: &str = "1.6.0";
@@ -170,7 +166,7 @@ impl WebScreen {
     }
 
     /// The device took the grant: dial it. Ignored when the page asked for another device since.
-    /// `knows_video`: the device's agent is [`VIDEO_AGENT_VERSION`] or later; `knows_quality`:
+    /// `knows_video`: the device's agent is [`crate::MIN_AGENT`] or later; `knows_quality`:
     /// [`QUALITY_AGENT_VERSION`] or later.
     pub fn granted(&self, link: &ViewerLink, knows_video: bool, knows_quality: bool) {
         let mut inner = self.inner();

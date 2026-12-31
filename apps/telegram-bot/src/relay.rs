@@ -2,7 +2,7 @@
 
 use crate::registry::AuthState;
 use crate::updates::version_at_least;
-use crate::{Bot, BotError, Dial, RELAY_AGENT_VERSION, dial};
+use crate::{Bot, BotError, Dial, MIN_AGENT, dial};
 use devicemesh_protocol::{Op, RelayText, key_from_text};
 use std::collections::HashSet;
 
@@ -27,7 +27,7 @@ impl Bot {
         let Some(want) = self.relay_text() else {
             return Ok(());
         };
-        let knows = version_at_least(&a.agent_version, RELAY_AGENT_VERSION);
+        let knows = version_at_least(&a.agent_version, MIN_AGENT);
         if matches!(dial.op, Op::SetRelay(_))
             || a.relay_url == Some(want)
             || !knows
