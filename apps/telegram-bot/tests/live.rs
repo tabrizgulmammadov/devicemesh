@@ -436,6 +436,71 @@ async fn a_file_upload_is_checked_before_its_body_and_reaches_the_main_loop() {
     assert_eq!(files_in(&dir), 0);
 }
 
+/// Read until the endpoint closes the connection: what came, and how long after `start`.
+async fn until_closed(
+    mut s: tokio::net::TcpStream,
+    start: std::time::Instant,
+) -> (String, std::time::Duration) {
+    let mut out = Vec::new();
+    // A reset counts as closed too.
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(30), s.read_to_end(&mut out))
+        .await
+        .expect("the endpoint kept a slow connection open");
+    (String::from_utf8_lossy(&out).into_owned(), start.elapsed())
+}
+
+#[tokio::test]
+async fn slow_or_silent_clients_lose_their_connection_within_a_few_seconds() {
+    let addr = endpoint().await;
+    let connect = || tokio::net::TcpStream::connect(addr);
+    let start = std::time::Instant::now();
+    // Nothing at all.
+    let silent = connect().await.unwrap();
+    // Half a request: the line and one header.
+    let mut head = connect().await.unwrap();
+    head.write_all(b"POST /v1 HTTP/1.1\r\nHost: localhost\r\n")
+        .await
+        .unwrap();
+    // All headers, half the body of a page request.
+    let mut body = connect().await.unwrap();
+    let request = post(ORIGIN, "/v1", &"x".repeat(100));
+    body.write_all(&request.as_bytes()[..request.len() - 50])
+        .await
+        .unwrap();
+    // An upload of the owner that stops after 3 of its 1000 bytes.
+    let mut upload_conn = connect().await.unwrap();
+    let query = "dev=6f9619ff-8b86-4d01-b42d-00c04fc964ff&name=a.txt";
+    upload_conn
+        .write_all(&upload(
+            &live::page_key(TOKEN),
+            &owner_init(),
+            query,
+            Some(1000),
+            b"abc",
+        ))
+        .await
+        .unwrap();
+    let (silent, head, body, up) = tokio::join!(
+        until_closed(silent, start),
+        until_closed(head, start),
+        until_closed(body, start),
+        until_closed(upload_conn, start),
+    );
+    let secs = std::time::Duration::from_secs;
+    // Headers: 5 s (was 10 s).
+    for (what, (_, took)) in [("silent", &silent), ("half headers", &head)] {
+        assert!(*took >= secs(4) && *took < secs(8), "{what}: {took:?}");
+    }
+    // A page body: 5 s (was 10 s).
+    assert!(body.0.starts_with("HTTP/1.1 413"), "{}", body.0);
+    assert!(body.1 >= secs(4) && body.1 < secs(8), "{:?}", body.1);
+    // An upload that sends nothing: 15 s (was 60 s).
+    assert!(up.0.starts_with("HTTP/1.1 408"), "{}", up.0);
+    assert!(up.0.contains("the upload stopped"), "{}", up.0);
+    assert!(up.1 >= secs(14) && up.1 < secs(20), "{:?}", up.1);
+    assert_eq!(files_in(&uploads_dir(addr)), 0);
+}
+
 /// Another account with its own setup on the bot.
 const GUEST: i64 = 333;
 
