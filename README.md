@@ -49,7 +49,7 @@ In live mode, anyone who opens your bot can set up their own DeviceMesh on it. T
 - their own controller key and device list, in `tenants/<Telegram user ID>/` in the bot's data folder;
 - their devices trust only their key, so they never take a command from your setup or another person's.
 
-They pair devices by QR code, the same way you do, through your relay. `/leave` deletes their setup and its keys. Your host keeps the keys, so the people who use your bot must trust you. There is no limit on how many; `guests = false` in `config.toml` turns setups for others off. Backups carry their setups too.
+They pair devices by QR code, the same way you do, through your relay. `/leave` deletes their setup and its keys. Your host keeps the keys, so the people who use your bot must trust you. There is no limit on how many accounts; each other setup takes at most 20 devices and 5 viewers, one account makes at most 3 setups a day and all accounts 30 an hour. `guests = false` in `config.toml` turns setups for others off. Backups carry their setups too.
 
 ## Limits
 
