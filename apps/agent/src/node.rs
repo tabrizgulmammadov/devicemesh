@@ -141,6 +141,8 @@ pub struct Agent {
     sends: Mutex<Option<tokio::sync::mpsc::Receiver<crate::send::SendConn>>>,
     /// Tests: the bot's address for requests, in place of the controller key through the relay.
     bot_addr: Mutex<Option<iroh::EndpointAddr>>,
+    /// Wake-on-LAN signals sent for the bot in the last minute ([`crate::wake`]).
+    wakes: crate::wake::Limiter,
 }
 
 struct Inner {
@@ -242,6 +244,7 @@ impl Agent {
             .with_extra_folders(config.extra_folders),
             sends: Mutex::new(Some(sends)),
             bot_addr: Mutex::new(None),
+            wakes: crate::wake::Limiter::default(),
             inner: Mutex::new(Inner {
                 controller: key_from_text(&config.controller_key)?,
                 key: secret.signing_key()?,
@@ -793,6 +796,7 @@ impl Agent {
         }
         let nonce = bytes_to_text(&random_bytes::<16>()?);
         let display = crate::display::info(&self.desktop);
+        let nics = crate::wake::nics();
         let (hello, key) = {
             let mut inner = self.lock()?;
             let hello = Hello {
@@ -812,6 +816,7 @@ impl Agent {
                     .relay
                     .as_ref()
                     .and_then(|u| devicemesh_protocol::RelayText::new(u.as_str()).ok()),
+                nics,
             };
             (hello, inner.key.clone())
         };
@@ -1130,6 +1135,9 @@ impl Agent {
                     .unwrap_or_else(|e| OpState::Failed {
                         reason: e.to_string(),
                     })
+            }
+            Op::Wake { mac, broadcast } => {
+                crate::wake::wake(&self.wakes, mac, broadcast, crate::now_ms()).await
             }
             // Answered above; never runs here.
             Op::Restart | Op::Shutdown | Op::RotateKey | Op::Unpair => OpState::Failed {

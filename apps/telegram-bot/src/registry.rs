@@ -5,8 +5,8 @@
 
 use devicemesh_protocol::{
     Addresses, DeviceId, DisplayInfo, Envelope, Error, Event, EventData, EventId, KeyRotation,
-    Kind, OpResult, OwnerId, PairRequest, PairingId, SECURITY_STATE_RESET, VerifyingKey,
-    key_from_text,
+    Kind, MAX_NIC_SUBNETS, MAX_NICS, Nic, OpResult, OwnerId, PairRequest, PairingId,
+    SECURITY_STATE_RESET, VerifyingKey, key_from_text,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -96,6 +96,11 @@ pub struct DeviceRecord {
     /// The owner's group label (`/group`), such as "Home". Lists show the device under it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
+    /// The wired and wireless network cards of the newest `Hello` that reported any, for
+    /// Wake-on-LAN (`/wake`). Kept while the device sleeps. None in files of older bots and until
+    /// an agent from 1.9.0 answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nics: Option<Field<Vec<Nic>>>,
     seen: BTreeSet<EventId>,
     /// Events received while the device was pending. Applied after approval.
     held: Vec<Envelope>,
@@ -266,6 +271,7 @@ impl Registry {
                 pairing_id: Some(req.pairing_id),
                 name: None,
                 group: None,
+                nics: None,
                 seen: BTreeSet::new(),
                 held: Vec::new(),
             },
@@ -437,6 +443,28 @@ impl Registry {
                     at: now_ms,
                 });
                 true
+            }
+            _ => false,
+        }
+    }
+
+    /// Keep the network cards of a verified `Hello`. An empty list (an agent before 1.9.0, or no
+    /// card up now) keeps the stored ones: they are what wakes the device later. Returns true if
+    /// they changed.
+    pub fn accept_nics(&mut self, device: DeviceId, seq: u64, mut nics: Vec<Nic>) -> bool {
+        if nics.is_empty() {
+            return false;
+        }
+        nics.truncate(MAX_NICS);
+        for n in &mut nics {
+            n.ipv4.truncate(MAX_NIC_SUBNETS);
+        }
+        match self.devices.get_mut(&device) {
+            Some(rec)
+                if rec.auth == AuthState::Authorized
+                    && rec.nics.as_ref().is_none_or(|f| f.value != nics) =>
+            {
+                set(&mut rec.nics, nics, seq)
             }
             _ => false,
         }

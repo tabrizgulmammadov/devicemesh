@@ -65,6 +65,8 @@ pub enum Tap {
     FileOn(i64, DeviceId),
     /// One picture of the device's screen to the chat ([`Op::Screenshot`]).
     Screenshot(DeviceId),
+    /// Wake this device through a neighbour in its network ([`Op::Wake`], `/wake`).
+    Wake(DeviceId),
 }
 
 const READS: [(&str, Op, bool); 5] = [
@@ -123,6 +125,7 @@ impl Tap {
             Self::Folder(f, page, id) => format!("fo:{}.{page}:{id}", f.code()),
             Self::FileOn(tag, id) => format!("j:{tag}:{id}"),
             Self::Screenshot(id) => format!("sc:{id}"),
+            Self::Wake(id) => format!("wk:{id}"),
         }
     }
 
@@ -153,6 +156,7 @@ impl Tap {
             ("l", Some(l), None) => Self::Lang(Lang::parse(l)?),
             ("d", Some(id), None) => Self::Device(device(id)?),
             ("sc", Some(id), None) => Self::Screenshot(device(id)?),
+            ("wk", Some(id), None) => Self::Wake(device(id)?),
             ("h", Some(at), Some(id)) => {
                 let mut parts = at.split('.');
                 let n: u8 = parts.next()?.parse().ok()?;
@@ -551,6 +555,13 @@ impl Bot {
                 ask(ts!(l, "Reject", "Rədd et", "Отклонить"), Act::Delete),
             ]],
         };
+        // Not heard from lately and a known network card: Wake first.
+        if self.wake_offered(id, now_ms) {
+            rows.insert(
+                0,
+                vec![button(ts!(l, "Wake", "Oyat", "Разбудить"), Tap::Wake(id))],
+            );
+        }
         if d.auth == AuthState::Authorized
             && let Some(v) = self.update_offer(d)
         {
@@ -799,6 +810,11 @@ impl Bot {
                     view,
                 }
             }
+            // The text names the neighbour that sends the signal, or why none can: a message.
+            Tap::Wake(id) => Press {
+                reply: Some(self.wake(update_id, chat, id, now_ms)?),
+                ..Press::default()
+            },
             Tap::Screenshot(id) => {
                 let name = self.name(id);
                 match self.screenshot(update_id, chat, id, now_ms)? {

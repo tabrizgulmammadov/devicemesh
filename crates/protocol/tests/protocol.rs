@@ -586,6 +586,7 @@ fn hello(device: DeviceId, display: Option<DisplayInfo>) -> Hello {
         unacked: Vec::new(),
         display,
         relay_url: None,
+        nics: Vec::new(),
     }
 }
 
@@ -852,4 +853,98 @@ fn folder_ops_round_trip_and_older_agents_cannot_read_them() {
     };
     let out = serde_json::to_string(&page).unwrap();
     assert_eq!(serde_json::from_str::<FilePage>(&out).unwrap(), page);
+}
+
+/// A signed `wake` command carries the MAC address and the broadcast address, and its result
+/// round-trips. A group MAC, a short one or an IPv6 address does not parse, and an agent before
+/// 1.9.0 cannot read the op at all.
+#[test]
+fn a_wake_command_and_its_result_round_trip() {
+    let k = key();
+    let mut cmd = command(DeviceId::new(), OwnerId::new(), "n");
+    let mac = Mac::parse("00:11:22:33:44:55").unwrap();
+    let broadcast: std::net::Ipv4Addr = "192.168.1.255".parse().unwrap();
+    cmd.op = Op::Wake { mac, broadcast };
+    let env = Envelope::seal(Kind::Command, &cmd, &k).unwrap();
+    let back = Envelope::from_bytes(&env.to_bytes()).unwrap();
+    let opened: Command = back.open(Kind::Command, &k.verifying_key()).unwrap();
+    assert_eq!(opened, cmd);
+    let json = serde_json::to_value(&cmd).unwrap();
+    assert_eq!(
+        json["op"],
+        serde_json::json!({ "wake": { "mac": "00:11:22:33:44:55", "broadcast": "192.168.1.255" } })
+    );
+    for bad_mac in [
+        "ff:ff:ff:ff:ff:ff",
+        "00:11:22:33:44",
+        "00:11:22:33:44:55:66",
+    ] {
+        let mut bad = json.clone();
+        bad["op"]["wake"]["mac"] = bad_mac.into();
+        assert!(serde_json::from_value::<Command>(bad).is_err(), "{bad_mac}");
+    }
+    let mut v6 = json.clone();
+    v6["op"]["wake"]["broadcast"] = "ff02::1".into();
+    assert!(serde_json::from_value::<Command>(v6).is_err());
+    assert!(!cmd.op.is_power());
+
+    let r = OpResult {
+        command_id: cmd.command_id,
+        device_id: cmd.target,
+        op: cmd.op,
+        seq: 5,
+        state: OpState::Completed {
+            output: Some("woke 00:11:22:33:44:55 192.168.1.255".into()),
+        },
+        at: NOW,
+    };
+    let json = serde_json::to_value(&r).unwrap();
+    assert_eq!(serde_json::from_value::<OpResult>(json).unwrap(), r);
+
+    #[derive(Debug, serde::Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    #[allow(dead_code)]
+    enum OlderOp {
+        Status,
+        Screenshot,
+        RunAction(String),
+    }
+    let wire = serde_json::to_string(&cmd.op).unwrap();
+    assert!(serde_json::from_str::<OlderOp>(&wire).is_err());
+}
+
+/// The network cards in `Hello`: a newer bot reads them, an older bot skips the field, and an
+/// agent before them sends none.
+#[test]
+fn hello_nics_round_trip_and_older_sides_still_read_each_other() {
+    let k = key();
+    let device = DeviceId::new();
+    let mut new = hello(device, None);
+    new.nics = vec![Nic {
+        mac: Mac::parse("00:11:22:33:44:55").unwrap(),
+        ipv4: vec!["192.168.1.20/24".parse().unwrap()],
+        wireless: false,
+    }];
+    let env = Envelope::seal(Kind::Hello, &new, &k).unwrap();
+    let env = Envelope::from_bytes(&env.to_bytes()).unwrap();
+    let back: Hello = env
+        .open_from_device(Kind::Hello, device, &k.verifying_key())
+        .unwrap();
+    assert_eq!(back, new);
+    // An older bot: the field is unknown, the rest reads.
+    let old_view: HelloBeforeDisplay = env.open(Kind::Hello, &k.verifying_key()).unwrap();
+    assert_eq!(old_view.seq, 7);
+    // No cards: no field on the wire.
+    let none = hello(device, None);
+    let env = Envelope::seal(Kind::Hello, &none, &k).unwrap();
+    let body = String::from_utf8(
+        base64::Engine::decode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, &env.body)
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(!body.contains("nics"), "{body}");
+    let back: Hello = env
+        .open_from_device(Kind::Hello, device, &k.verifying_key())
+        .unwrap();
+    assert!(back.nics.is_empty());
 }

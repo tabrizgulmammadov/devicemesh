@@ -17,6 +17,7 @@ pub mod send;
 pub mod slots;
 pub mod stun;
 pub mod update;
+pub mod wake;
 
 use devicemesh_protocol::{
     Addresses, Consent, DeviceId, Envelope, EventId, KeyRotation, OwnerId, PairRequest,

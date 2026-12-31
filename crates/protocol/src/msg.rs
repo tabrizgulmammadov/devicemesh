@@ -187,6 +187,15 @@ pub enum Op {
     /// `exit <code>`, `signal <n>` or `timeout <seconds>` the same way, or says why it did not
     /// start. Agents before 1.9.0 fail to parse it and close the connection.
     RunAction(crate::ActionName),
+    /// Send the Wake-on-LAN magic packet for `mac` by UDP broadcast, to `broadcast` and to
+    /// 255.255.255.255, ports 7 and 9. `broadcast` must be the directed broadcast address of one
+    /// of the agent's own IPv4 subnets; the agent checks this itself and sends nothing else. The
+    /// output is `woke <mac> <broadcast>`. Agents before 1.9.0 fail to parse it and close the
+    /// connection.
+    Wake {
+        mac: crate::Mac,
+        broadcast: Ipv4Addr,
+    },
 }
 
 impl Op {
@@ -293,6 +302,10 @@ pub struct Hello {
     /// The relay the agent uses now (ADR 0032). None: no relay, or an agent older than this field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relay_url: Option<crate::RelayText>,
+    /// The device's wired and wireless network cards, for Wake-on-LAN through a neighbour
+    /// ([`Op::Wake`]). Empty from an agent before 1.9.0; an older bot ignores the field.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nics: Vec<crate::Nic>,
 }
 
 impl FromDevice for Hello {

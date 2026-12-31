@@ -220,6 +220,7 @@ impl Bot {
                 self.peer_granted(dial.command_id, granted, now_ms)?
                     .unwrap_or(text)
             }
+            Op::Wake { .. } => self.wake_answer(dial, &result, now_ms)?.unwrap_or(text),
             Op::FileSendTo(to) => match &result {
                 Ok(r) => match &r.state {
                     OpState::Completed { output: Some(out) } => {
@@ -275,6 +276,7 @@ impl Bot {
                 u.checking = false;
                 u.next_check = now_ms + UPDATE_CHECK_MS;
             }
+            self.wake_checked(device, now_ms);
             // Quiet: only notes from the device's Hello or an offline alert reach the chat.
             return Ok(lines.join("\n\n"));
         }
@@ -322,16 +324,22 @@ impl Bot {
             .registry
             .accept_hello(device, a.seq, &a.agent_version);
         self.state.registry.seen(device, now_ms);
-        if let Some(info) = &a.display
-            && self
-                .state
+        let display = a.display.as_ref().is_some_and(|info| {
+            self.state
                 .registry
                 .accept_display(device, a.seq, info.clone(), now_ms)
-        {
+        });
+        // The network cards, for Wake-on-LAN while the device sleeps later.
+        let nics = self
+            .state
+            .registry
+            .accept_nics(device, a.seq, a.nics.clone());
+        if display || nics {
             // A cache like the rest of the registry, saved so "seen" survives a restart.
             self.state.save(&self.paths)?;
         }
         let mut lines = Vec::new();
+        lines.extend(self.wake_arrived(device));
         lines.extend(self.update_arrived(device, &a.agent_version));
         for r in &a.unacked {
             let ack = self.to_ack.entry(device).or_default();

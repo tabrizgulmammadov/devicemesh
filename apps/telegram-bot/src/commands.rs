@@ -195,6 +195,7 @@ impl Bot {
                 Some(text) => text,
                 None => return Ok(None),
             },
+            "/wake" => self.wake_command(update.update_id, msg.chat.id, arg.trim(), now_ms)?,
             "/screenshot" => {
                 match self.screenshot_command(update.update_id, msg.chat.id, arg.trim(), now_ms)? {
                     Some(text) => text,

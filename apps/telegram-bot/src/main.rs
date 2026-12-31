@@ -1950,6 +1950,10 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
                         t.outbox.push(chat, note, Keys::App);
                     }
                     t.bot.watch_checks(now_ms())?;
+                    // Woken devices (`/wake`): asked until they answer, for 5 minutes.
+                    for (chat, note) in t.bot.wake_checks(now_ms())? {
+                        t.outbox.push(chat, note, Keys::App);
+                    }
                     // Scheduled commands (`/schedule`): the note goes out before the reply.
                     for (chat, note) in t.bot.schedule_checks(now_ms())? {
                         t.outbox.push(chat, note, Keys::App);

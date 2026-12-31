@@ -41,6 +41,7 @@ pub mod telegram;
 mod text;
 mod updates;
 pub mod upload;
+mod wake;
 mod watch;
 
 pub use app::{AppAction, Live, WebEvent};
@@ -126,6 +127,8 @@ pub fn help(live: bool, join: bool, l: Lang) -> String {
          /status NAME, /uptime NAME, /netdiag NAME, /publicip NAME: ask the device directly\n\
          /connect NAME: open a connection and show its path and round-trip time\n\
          /restart NAME, /shutdown NAME: the bot asks first, then you tap the confirm button\n\
+         /wake NAME: another device of yours in the same network sends the Wake-on-LAN signal \
+         that turns it on\n\
          /rotatekey NAME: give a device a new key; the bot asks first\n\
          /update NAME X.Y.Z: install a signed release on a device; the bot asks first\n\
          /updatebot: update this bot to the newest release now\n\
@@ -157,7 +160,8 @@ pub fn help(live: bool, join: bool, l: Lang) -> String {
          qoşulmuş cihazı təsdiqləyir\n/devices: cihazların siyahısını göstərir\n/status AD, \
          /uptime AD, /netdiag AD, /publicip AD: məlumatı birbaşa cihazdan soruşur\n/connect AD: \
          bağlantı açır, onun yolunu və gediş-gəliş vaxtını göstərir\n/restart AD, /shutdown AD: \
-         bot əvvəlcə soruşur, sonra siz təsdiq düyməsinə basırsınız\n/rotatekey AD: cihaza yeni \
+         bot əvvəlcə soruşur, sonra siz təsdiq düyməsinə basırsınız\n/wake AD: eyni şəbəkədəki \
+         başqa cihazınız onu yandıran Wake-on-LAN siqnalını göndərir\n/rotatekey AD: cihaza yeni \
          açar verir; bot əvvəlcə soruşur\n/update AD X.Y.Z: cihaza imzalı buraxılışı quraşdırır; \
          bot əvvəlcə soruşur\n/update group QRUP X.Y.Z: qrupdakı bütün cihazları yeniləyir; bot \
          əvvəlcə soruşur\n/rename AD YENİ AD: cihazı sizin verdiyiniz adla göstərir; /rename AD \
@@ -190,6 +194,8 @@ pub fn help(live: bool, join: bool, l: Lang) -> String {
          /status ИМЯ, /uptime ИМЯ, /netdiag ИМЯ, /publicip ИМЯ: спросить устройство напрямую\n\
          /connect ИМЯ: открыть соединение и показать его путь и время отклика\n\
          /restart ИМЯ, /shutdown ИМЯ: бот сначала спрашивает, затем вы нажимаете кнопку подтверждения\n\
+         /wake ИМЯ: другое ваше устройство в той же сети отправит сигнал Wake-on-LAN, который \
+         его включит\n\
          /rotatekey ИМЯ: выдать устройству новый ключ; бот сначала спрашивает\n\
          /update ИМЯ X.Y.Z: установить на устройство подписанный выпуск; бот сначала спрашивает\n\
          /update group ГРУППА X.Y.Z: обновить все устройства группы; бот сначала спрашивает\n\
@@ -315,7 +321,7 @@ pub fn profile_description(l: Lang) -> &'static str {
 }
 
 /// Command menu, shown only in the owner's chat. Every entry is a command that `handle` knows.
-pub const COMMAND_NAMES: [&str; 28] = [
+pub const COMMAND_NAMES: [&str; 29] = [
     "menu",
     "devices",
     "status",
@@ -325,6 +331,7 @@ pub const COMMAND_NAMES: [&str; 28] = [
     "connect",
     "restart",
     "shutdown",
+    "wake",
     "rotatekey",
     "update",
     "updatebot",
@@ -348,7 +355,7 @@ pub const COMMAND_NAMES: [&str; 28] = [
 
 /// The command menu in one language: [`COMMAND_NAMES`] with their descriptions.
 pub fn commands(l: Lang) -> Vec<(&'static str, &'static str)> {
-    let desc: [&str; 28] = match l {
+    let desc: [&str; 29] = match l {
         Lang::En => [
             "Buttons for every device and action",
             "List your devices",
@@ -359,6 +366,7 @@ pub fn commands(l: Lang) -> Vec<(&'static str, &'static str)> {
             "Test the connection path: /connect NAME",
             "Restart a device (asks to confirm)",
             "Shut down a device (asks to confirm)",
+            "Turn a device on with Wake-on-LAN: /wake NAME",
             "Give a device a new key (asks to confirm)",
             "Update a device: /update NAME X.Y.Z (asks to confirm)",
             "Update this bot to the newest release",
@@ -389,6 +397,7 @@ pub fn commands(l: Lang) -> Vec<(&'static str, &'static str)> {
             "Bağlantı yolunu yoxla: /connect AD",
             "Cihazı yenidən başlat (təsdiq soruşur)",
             "Cihazı söndür (təsdiq soruşur)",
+            "Cihazı Wake-on-LAN ilə yandır: /wake AD",
             "Cihaza yeni açar ver (təsdiq soruşur)",
             "Cihazı yenilə: /update AD X.Y.Z (təsdiq soruşur)",
             "Bu botu ən yeni buraxılışa yenilə",
@@ -419,6 +428,7 @@ pub fn commands(l: Lang) -> Vec<(&'static str, &'static str)> {
             "Проверить путь соединения: /connect ИМЯ",
             "Перезагрузить устройство (с подтверждением)",
             "Выключить устройство (с подтверждением)",
+            "Включить устройство через Wake-on-LAN: /wake ИМЯ",
             "Выдать устройству новый ключ (с подтверждением)",
             "Обновить устройство: /update ИМЯ X.Y.Z (с подтверждением)",
             "Обновить этого бота до новейшего выпуска",
@@ -587,6 +597,8 @@ pub struct Bot {
     /// The ready actions of each device's last `action_list`, and when it came (in memory, for the
     /// page's buttons; a bot restart lists them again).
     action_lists: HashMap<DeviceId, (Vec<devicemesh_protocol::ActionName>, u64)>,
+    /// Wakes in progress (`/wake`), by the sleeping device. In memory.
+    wakes: HashMap<DeviceId, wake::PendingWake>,
     /// Buttons for the reply of a finished dial ([`Bot::take_result_keys`]).
     result_keys: Vec<(CommandId, Keys)>,
     /// The download address that the page's last "Download" made, for the main loop.
@@ -701,6 +713,7 @@ impl Bot {
             downloads: Vec::new(),
             file_lists: HashMap::new(),
             action_lists: HashMap::new(),
+            wakes: HashMap::new(),
             result_keys: Vec::new(),
             dl_minted: None,
             sinks: HashMap::new(),
@@ -765,6 +778,7 @@ impl Bot {
         self.dials.retain(|d| d.target.device_id != id);
         self.relay_pushed.remove(&id);
         self.action_lists.remove(&id);
+        self.forget_wake(id);
         self.switch_failed.remove(&id);
         if self.confirm.is_some_and(|(d, ..)| d == id) {
             self.confirm = None;
