@@ -573,6 +573,22 @@ impl Bot {
                     let a = self.health_alert(d.device_id);
                     j["ha"] = serde_json::json!([a.disk_min(), a.memory_max()]);
                 }
+                // Scheduled commands (`/schedule`), read-only in the Power tab: [number, every day
+                // (1) or once (0), the owner's clock time, the command].
+                let plans = self.schedules_of(d.device_id);
+                if !plans.is_empty() {
+                    j["pl"] = plans
+                        .iter()
+                        .map(|s| {
+                            serde_json::json!([
+                                s.id,
+                                u8::from(s.daily),
+                                crate::schedule::clock(s.at),
+                                s.op.word()
+                            ])
+                        })
+                        .collect();
+                }
                 // The group label (`/group`); the page lists the devices under it.
                 if let Some(g) = &d.group {
                     j["g"] = shown(g).into();
@@ -622,6 +638,10 @@ impl Bot {
             && let Some(api_url) = &self.join_url
         {
             snap["jp"] = crate::join::snapshot_commands(api_url);
+        }
+        // The time zone of the schedules, for the Power tab's list.
+        if !self.state.schedules.is_empty() {
+            snap["tz"] = crate::schedule::zone(self.time_zone()).into();
         }
         // A newer bot release for the page's "Update the bot" button (ADR 0030).
         if let Some(v) = self.bot_update_offer() {

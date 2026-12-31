@@ -28,6 +28,7 @@ pub mod relay_access;
 pub mod release;
 mod rename;
 mod results;
+pub mod schedule;
 pub mod screen;
 pub mod selfupdate;
 mod setup;
@@ -132,6 +133,10 @@ pub fn help(live: bool, join: bool, l: Lang) -> String {
          /watch NAME on: tell me when a device stops answering; /watch NAME off stops it\n\
          /alert NAME: for a watched device, tell me when its disk is almost full or its memory \
          almost all in use; /alert NAME disk 15, /alert NAME memory 85, /alert NAME off\n\
+         /schedule NAME daily 03:00 restart: send a command at a set time, once or every day \
+         (restart, shutdown, update, status, uptime); /schedule lists them, /schedule cancel ID \
+         removes one\n\
+         /timezone +04:00: your time zone for schedules, as an offset from UTC\n\
          /lang: change the language\n\
          /help: show this text",
         "DeviceMesh botu. Hər şey tətbiqdədir: {open}. Səhifə açılmasa, /menu göndərin: orada hər \
@@ -154,7 +159,10 @@ pub fn help(live: bool, join: bool, l: Lang) -> String {
          soruşur\n/watch AD on: cihaz cavab verməyəndə \
          xəbər verir; /watch AD off dayandırır\n/alert AD: izlənən cihazın diskində yer az \
          qalanda və ya yaddaşı demək olar ki, dolanda xəbər verir; /alert AD disk 15, /alert AD \
-         memory 85, /alert AD off\n/lang: dili dəyişir\n/help: bu mətni \
+         memory 85, /alert AD off\n/schedule AD daily 03:00 restart: əmri təyin olunmuş \
+         vaxtda, bir dəfə və ya hər gün göndərir (restart, shutdown, update, status, uptime); \
+         /schedule planları göstərir, /schedule cancel ID planı silir\n/timezone +04:00: planlar \
+         üçün saat qurşağınız, UTC-yə görə fərq kimi\n/lang: dili dəyişir\n/help: bu mətni \
          göstərir",
         "Бот DeviceMesh. Всё есть в приложении: {open}. Если страница не открывается, отправьте \
          /menu: там каждое действие — кнопка.\n\
@@ -181,6 +189,10 @@ pub fn help(live: bool, join: bool, l: Lang) -> String {
          /watch ИМЯ on: сообщить, когда устройство перестанет отвечать; /watch ИМЯ off отключает\n\
          /alert ИМЯ: для отслеживаемого устройства сообщить, когда диск почти заполнен или почти \
          вся память занята; /alert ИМЯ disk 15, /alert ИМЯ memory 85, /alert ИМЯ off\n\
+         /schedule ИМЯ daily 03:00 restart: отправить команду в заданное время, один раз или \
+         каждый день (restart, shutdown, update, status, uptime); /schedule показывает список, \
+         /schedule cancel ID удаляет\n\
+         /timezone +04:00: ваш часовой пояс для расписаний, как смещение от UTC\n\
          /lang: сменить язык\n\
          /help: показать этот текст",
     )
@@ -283,7 +295,7 @@ pub fn profile_description(l: Lang) -> &'static str {
 }
 
 /// Command menu, shown only in the owner's chat. Every entry is a command that `handle` knows.
-pub const COMMAND_NAMES: [&str; 24] = [
+pub const COMMAND_NAMES: [&str; 26] = [
     "menu",
     "devices",
     "status",
@@ -306,13 +318,15 @@ pub const COMMAND_NAMES: [&str; 24] = [
     "viewer",
     "watch",
     "alert",
+    "schedule",
+    "timezone",
     "lang",
     "help",
 ];
 
 /// The command menu in one language: [`COMMAND_NAMES`] with their descriptions.
 pub fn commands(l: Lang) -> Vec<(&'static str, &'static str)> {
-    let desc: [&str; 24] = match l {
+    let desc: [&str; 26] = match l {
         Lang::En => [
             "Buttons for every device and action",
             "List your devices",
@@ -336,6 +350,8 @@ pub fn commands(l: Lang) -> Vec<(&'static str, &'static str)> {
             "Your viewers: /viewer, /viewer add CODE",
             "Tell me when a device stops answering: /watch NAME on",
             "Disk and memory alerts: /alert NAME",
+            "Send a command at a set time: /schedule",
+            "Time zone for schedules: /timezone +04:00",
             "Change the language",
             "Show help",
         ],
@@ -362,6 +378,8 @@ pub fn commands(l: Lang) -> Vec<(&'static str, &'static str)> {
             "Baxış proqramlarınız: /viewer, /viewer add KOD",
             "Cihaz cavab verməyəndə xəbər: /watch AD on",
             "Disk və yaddaş xəbərdarlığı: /alert AD",
+            "Əmri təyin olunmuş vaxtda göndər: /schedule",
+            "Planlar üçün saat qurşağı: /timezone +04:00",
             "Dili dəyiş",
             "Köməyi göstər",
         ],
@@ -388,6 +406,8 @@ pub fn commands(l: Lang) -> Vec<(&'static str, &'static str)> {
             "Программы просмотра: /viewer, /viewer add КОД",
             "Сообщить, когда устройство не отвечает: /watch ИМЯ on",
             "Оповещения о диске и памяти: /alert ИМЯ",
+            "Отправить команду в заданное время: /schedule",
+            "Часовой пояс для расписаний: /timezone +04:00",
             "Сменить язык",
             "Справка",
         ],
@@ -521,6 +541,8 @@ pub struct Bot {
     desktop_ask: Option<(DeviceId, String, u64)>,
     /// The last `/update group` question. In memory.
     group_ask: Option<rename::GroupAsk>,
+    /// The last question before a restart, shutdown or update schedule. In memory.
+    schedule_ask: Option<schedule::ScheduleAsk>,
     /// The newest release the bot saw in `devicemesh-releases` ([`release::latest`]).
     pub latest_release: Option<devicemesh_release::Version>,
     /// The owner asked the bot to update itself to this version; the caller takes it
@@ -638,6 +660,7 @@ impl Bot {
             viewer_ask: None,
             desktop_ask: None,
             group_ask: None,
+            schedule_ask: None,
             latest_release: None,
             self_update: None,
             updates: HashMap::new(),
@@ -706,6 +729,7 @@ impl Bot {
         self.to_ack.remove(&id);
         self.updates.remove(&id);
         self.state.health.remove(&id);
+        self.forget_schedules(id);
         self.dials.retain(|d| d.target.device_id != id);
         self.relay_pushed.remove(&id);
         self.switch_failed.remove(&id);

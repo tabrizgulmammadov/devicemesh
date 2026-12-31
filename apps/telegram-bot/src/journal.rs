@@ -387,6 +387,8 @@ mod tests {
             lang: None,
             watched: Default::default(),
             health: Default::default(),
+            tz_minutes: 0,
+            schedules: Vec::new(),
         }
     }
 
