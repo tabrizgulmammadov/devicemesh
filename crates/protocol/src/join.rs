@@ -14,8 +14,9 @@ pub const DEFAULT_BOT_URL: Option<&str> = Some("https://devicemesh-relay.tail3f4
 
 /// How long the device's and the bot's clocks may differ for a signed call.
 pub const JOIN_SKEW_MS: u64 = 10 * 60 * 1000;
-/// An unclaimed join lives this long after its hello.
-pub const JOIN_UNCLAIMED_MS: u64 = 10 * 60 * 1000;
+/// An unclaimed join lives this long after its hello: a hello needs no account, so a short life
+/// keeps fake ones from filling the bot's store. The device shows a new QR after it.
+pub const JOIN_UNCLAIMED_MS: u64 = 2 * 60 * 1000;
 /// A claimed join (the code card is out, maybe a setup first) lives this long after its hello.
 pub const JOIN_CLAIMED_MS: u64 = 30 * 60 * 1000;
 /// A done join answers a repeated wait for this long.

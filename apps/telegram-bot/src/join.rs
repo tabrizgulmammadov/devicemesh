@@ -27,6 +27,9 @@ pub const MAX_JOIN_BODY: usize = 4096;
 pub const HELLOS_PER_MINUTE: u32 = 30;
 /// Joins kept at the same time.
 pub const MAX_OPEN_JOINS: usize = 200;
+/// Unclaimed joins kept at the same time: the rest of [`MAX_OPEN_JOINS`] stays for joins that
+/// an account opened or that a known device rejoins, so hellos alone never fill the store.
+pub const MAX_UNCLAIMED_JOINS: usize = 150;
 /// How long the API waits for the main loop to pair the device after the right code.
 pub const APPROVE_WAIT: Duration = Duration::from_secs(10);
 /// The API paths of join. The live endpoint serves them without `Origin` and `initData`.
@@ -391,7 +394,11 @@ impl JoinStore {
                 count: 0,
             };
         }
-        if self.window.count >= HELLOS_PER_MINUTE || self.joins.len() >= MAX_OPEN_JOINS {
+        let unclaimed = self.joins.values().filter(|j| j.claim.is_none()).count();
+        if self.window.count >= HELLOS_PER_MINUTE
+            || self.joins.len() >= MAX_OPEN_JOINS
+            || (claim.is_none() && unclaimed >= MAX_UNCLAIMED_JOINS)
+        {
             return Err(HelloRefused::Busy);
         }
         self.window.count += 1;
@@ -1349,16 +1356,47 @@ mod tests {
             s.hello(new_hello(T0).1, T0).unwrap();
         }
         assert_eq!(s.hello(new_hello(T0).1, T0), Err(HelloRefused::Busy));
-        // The next minutes take more, up to the number of open joins (7 minutes: none expired).
-        let mut at = T0;
-        while s.len() < MAX_OPEN_JOINS {
-            at += 60_000;
-            for _ in 0..HELLOS_PER_MINUTE.min((MAX_OPEN_JOINS - s.len()) as u32) {
-                s.hello(new_hello(at).1, at).unwrap();
-            }
+        // Without the minute window (reset here by hand), unclaimed joins stop at their own
+        // limit, below the number of open joins.
+        let hello_now = |s: &mut JoinStore, h: JoinHello| {
+            s.window.count = 0;
+            s.hello(h, T0)
+        };
+        while s.len() < MAX_UNCLAIMED_JOINS {
+            hello_now(&mut s, new_hello(T0).1).unwrap();
         }
-        assert!(at - T0 < JOIN_UNCLAIMED_MS);
-        assert_eq!(s.hello(new_hello(at).1, at), Err(HelloRefused::Busy));
+        assert_eq!(hello_now(&mut s, new_hello(T0).1), Err(HelloRefused::Busy));
+        // The last slots stay for claimed joins: a known device that rejoins gets one, and each
+        // join that an account opens makes room for one more unclaimed join.
+        let rejoin = |s: &mut JoinStore| {
+            let (key, h) = new_hello(T0);
+            s.set_known(HashMap::from([(
+                key_to_text(&key.verifying_key()),
+                KnownKey {
+                    tenant: 0,
+                    device_id: h.device_id,
+                    rejoin: true,
+                },
+            )]));
+            h
+        };
+        let h = rejoin(&mut s);
+        hello_now(&mut s, h).unwrap();
+        while s.len() < MAX_OPEN_JOINS {
+            let open = s
+                .joins
+                .iter()
+                .find(|(_, j)| j.claim.is_none())
+                .map(|(t, _)| t.clone())
+                .unwrap();
+            s.claim(&open, 111, Some(0), "T", T0).unwrap();
+            hello_now(&mut s, new_hello(T0).1).unwrap();
+        }
+        let unclaimed = s.joins.values().filter(|j| j.claim.is_none()).count();
+        assert_eq!(unclaimed, MAX_UNCLAIMED_JOINS);
+        // A full store takes no join at all.
+        let h = rejoin(&mut s);
+        assert_eq!(hello_now(&mut s, h), Err(HelloRefused::Busy));
     }
 
     #[test]

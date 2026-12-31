@@ -37,8 +37,17 @@ pub const RATE_PER_MINUTE: u32 = 60;
 pub const STRANGER_RATE_PER_MINUTE: u32 = 30;
 /// Screen requests per minute (ADR 0031): the page posts input about 30 times a second.
 pub const SCREEN_RATE_PER_MINUTE: u32 = 2400;
-/// Connections served at the same time.
-const MAX_CONNECTIONS: usize = 32;
+/// Connections served at the same time. The join paths need no Telegram account, so anyone can
+/// hold a slot until a limit below ends it. One connection costs a task, a socket and hyper's
+/// buffers, a few tens of KB, so 128 stay a few MB; disk, CPU and the main loop keep their own
+/// limits ([`crate::upload::MAX_UPLOADS`], the request windows, `CALL_TIMEOUT`). With
+/// [`HEADER_TIMEOUT`] a stranger must open about 25 new connections a second to keep it full.
+const MAX_CONNECTIONS: usize = 128;
+/// The request line and headers must arrive within this after the connection opens, or it
+/// closes; a connection that sends nothing closes too. Tailscale Funnel passes headers on whole.
+const HEADER_TIMEOUT: Duration = Duration::from_secs(5);
+/// The body of a page or join request (a few KB at most) must arrive within this.
+const BODY_TIMEOUT: Duration = Duration::from_secs(5);
 /// A request that streams no screen ends after this.
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// A screen stream ends after this; the grant behind it lasts 10 minutes.
@@ -46,7 +55,13 @@ const STREAM_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 /// A connection ends after this: one request each, and a file upload may take this long.
 const CONN_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 /// An upload that sends no byte for this long ends.
-const UPLOAD_IDLE: Duration = Duration::from_secs(60);
+const UPLOAD_IDLE: Duration = Duration::from_secs(15);
+/// After [`UPLOAD_GRACE`], an upload must have averaged at least this many bytes a second
+/// (64 kbit/s), so a client that sends a byte now and then cannot keep an upload slot for
+/// [`CONN_TIMEOUT`]. A 500 MB file needs about 140 KB/s to finish within that anyway.
+const MIN_UPLOAD_RATE: u64 = 8 * 1024;
+/// The start of an upload that [`MIN_UPLOAD_RATE`] does not judge yet (a phone link warms up).
+const UPLOAD_GRACE: Duration = Duration::from_secs(30);
 /// The path of a file upload (`POST /v1/file?dev=<Device ID>&name=<name>&lang=<en|az|ru>`).
 pub const FILE_PATH: &str = "/v1/file";
 
@@ -672,7 +687,7 @@ pub async fn serve(
             });
             let conn = hyper::server::conn::http1::Builder::new()
                 .timer(hyper_util::rt::TokioTimer::new())
-                .header_read_timeout(Duration::from_secs(10))
+                .header_read_timeout(HEADER_TIMEOUT)
                 .keep_alive(false)
                 .serve_connection(hyper_util::rt::TokioIo::new(stream), service);
             // Each request bounds its own wait (CALL_TIMEOUT); a screen stream ends after
@@ -777,7 +792,7 @@ async fn handle(
     if req.method() == Method::POST && matches!(path, join::HELLO_PATH | join::WAIT_PATH) {
         let path = path.to_owned();
         let body = Limited::new(req.into_body(), join::MAX_JOIN_BODY).collect();
-        let Ok(Ok(body)) = tokio::time::timeout(Duration::from_secs(10), body).await else {
+        let Ok(Ok(body)) = tokio::time::timeout(BODY_TIMEOUT, body).await else {
             return answer(413, error("request too large or too slow"));
         };
         let (status, body) =
@@ -798,7 +813,7 @@ async fn handle(
         return answer(404, error("not found"));
     }
     let body = Limited::new(req.into_body(), MAX_BODY).collect();
-    let Ok(Ok(body)) = tokio::time::timeout(Duration::from_secs(10), body).await else {
+    let Ok(Ok(body)) = tokio::time::timeout(BODY_TIMEOUT, body).await else {
         return answer(413, error("request too large or too slow"));
     };
     #[derive(Deserialize)]
@@ -1223,8 +1238,14 @@ async fn file_upload(
     }
 }
 
+/// Whether an upload that got `got` bytes in `elapsed` is slower than [`MIN_UPLOAD_RATE`] on
+/// average, once [`UPLOAD_GRACE`] is over.
+fn too_slow(got: u64, elapsed: Duration) -> bool {
+    elapsed > UPLOAD_GRACE && got < MIN_UPLOAD_RATE.saturating_mul(elapsed.as_secs())
+}
+
 /// Write exactly `size` bytes of `body` to `file`, with their SHA-256. A body that stops for
-/// [`UPLOAD_IDLE`], ends early or goes on past `size` is refused.
+/// [`UPLOAD_IDLE`], is [`too_slow`], ends early or goes on past `size` is refused.
 async fn store_body(
     mut body: Incoming,
     file: std::fs::File,
@@ -1234,6 +1255,7 @@ async fn store_body(
     let mut hash = sha2::Sha256::new();
     let mut got: u64 = 0;
     let mut file = Some(file);
+    let start = Instant::now();
     loop {
         let frame = match tokio::time::timeout(UPLOAD_IDLE, body.frame()).await {
             Err(_) => return Err((408, "the upload stopped".into())),
@@ -1247,6 +1269,9 @@ async fn store_body(
         got += data.len() as u64;
         if got > size {
             return Err((400, "more bytes than the size said".into()));
+        }
+        if too_slow(got, start.elapsed()) {
+            return Err((408, "the upload is too slow".into()));
         }
         hash.update(&data);
         let f = file.take().ok_or((500, "no file".to_owned()))?;
@@ -1279,6 +1304,20 @@ fn no_setup(l: Lang) -> &'static str {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_upload_below_the_minimum_rate_is_too_slow_after_the_grace() {
+        let secs = Duration::from_secs;
+        // In the grace, even nothing is fine.
+        assert!(!too_slow(0, UPLOAD_GRACE));
+        // After it, the average counts from the start.
+        assert!(too_slow(0, UPLOAD_GRACE + secs(1)));
+        assert!(too_slow(MIN_UPLOAD_RATE * 40 - 1, secs(40)));
+        assert!(!too_slow(MIN_UPLOAD_RATE * 40, secs(40)));
+        // A burst in the grace carries a slower rest for a while.
+        assert!(!too_slow(MIN_UPLOAD_RATE * 60, secs(59)));
+        assert!(too_slow(MIN_UPLOAD_RATE * 60, secs(61)));
+    }
 
     #[test]
     fn origin_is_the_scheme_and_host_of_the_page() {

@@ -6,7 +6,8 @@ mod common;
 
 use common::{OWNER, msg, temp_dir};
 use devicemesh_bot::join::{
-    Claim, Claimed, HelloRefused, JoinStore, KnownKey, NEEDS_RELAY, UPDATE_AGENT, WaitStep,
+    Claim, Claimed, HELLOS_PER_MINUTE, HelloRefused, JoinStore, KnownKey, MAX_OPEN_JOINS,
+    MAX_UNCLAIMED_JOINS, NEEDS_RELAY, UPDATE_AGENT, WaitStep,
 };
 use devicemesh_bot::registry::AuthState;
 use devicemesh_bot::*;
@@ -192,6 +193,67 @@ fn a_key_paired_with_a_code_or_still_pending_gets_no_join() {
     assert_eq!(store.hello(same.clone(), NOW), Err(HelloRefused::Known));
     let view_hello = same;
     assert!(bot.rejoin_config(&view_hello).is_err());
+}
+
+#[test]
+fn an_unclaimed_join_lives_two_minutes_and_a_claimed_one_keeps_its_time() {
+    assert_eq!(JOIN_UNCLAIMED_MS, 2 * 60 * 1000);
+    let mut store = JoinStore::new("devicemesh_test_bot");
+    let unclaimed = store
+        .hello(hello(&generate_signing_key().unwrap(), "linux"), NOW)
+        .unwrap();
+    assert_eq!(unclaimed.expires_at, NOW + JOIN_UNCLAIMED_MS);
+    let claimed = store
+        .hello(hello(&generate_signing_key().unwrap(), "linux"), NOW)
+        .unwrap();
+    // The account opens the second link a second before its end.
+    let last = NOW + JOIN_UNCLAIMED_MS - 1000;
+    assert!(matches!(
+        store.claim(&claimed.token, OWNER, Some(0), "T", last),
+        Ok(Claimed::Card { .. })
+    ));
+    let past = NOW + JOIN_UNCLAIMED_MS + 1;
+    assert_eq!(
+        store
+            .claim(&unclaimed.token, OWNER, Some(0), "T", past)
+            .unwrap(),
+        Claimed::Gone
+    );
+    assert!(!store.has(&unclaimed.token));
+    assert!(store.has(&claimed.token));
+    store.prune(NOW + JOIN_CLAIMED_MS);
+    assert!(store.has(&claimed.token));
+    store.prune(NOW + JOIN_CLAIMED_MS + 1);
+    assert!(store.is_empty());
+}
+
+#[test]
+fn fake_hellos_at_the_full_rate_leave_room_for_real_joins() {
+    let mut store = JoinStore::new("devicemesh_test_bot");
+    let at_minute = |m: u64| NOW + m * 60_000;
+    let fake = |at: u64| {
+        let key = generate_signing_key().unwrap();
+        JoinHello::sign(&key, DeviceId::new(), "FAKE", "linux", "11", "1.4.0", at).unwrap()
+    };
+    // Half an hour of hellos with fresh keys, as many as the bot takes each minute: they
+    // expire unclaimed, so the store never nears its unclaimed limit, let alone the last slots.
+    for minute in 0..30 {
+        let at = at_minute(minute);
+        for _ in 0..HELLOS_PER_MINUTE {
+            store.hello(fake(at), at).unwrap();
+        }
+        assert_eq!(store.hello(fake(at), at), Err(HelloRefused::Busy));
+        assert!(
+            store.len() <= 3 * HELLOS_PER_MINUTE as usize,
+            "{}",
+            store.len()
+        );
+    }
+    const { assert!(3 * (HELLOS_PER_MINUTE as usize) < MAX_UNCLAIMED_JOINS) };
+    const { assert!(MAX_UNCLAIMED_JOINS < MAX_OPEN_JOINS) };
+    // The next minute, a real device gets its QR.
+    let real = store.hello(fake(at_minute(30)), at_minute(30));
+    assert!(real.is_ok(), "{real:?}");
 }
 
 #[test]
