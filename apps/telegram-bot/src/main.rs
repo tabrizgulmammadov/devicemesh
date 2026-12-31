@@ -688,7 +688,7 @@ async fn self_update_step(
             let note = devicemesh_bot::ts!(
                 bot.lang(),
                 "A bot update is already running.",
-                "Botun yenilənməsi artıq gedir.",
+                "Bot artıq yenilənir.",
                 "Обновление бота уже идёт.",
             );
             outbox.push(chat, note.into(), Keys::App);
@@ -846,7 +846,7 @@ fn dial_finished(
         let text = devicemesh_bot::t!(
             l,
             "{name} did not come: {why}",
-            "{name} gəlmədi: {why}",
+            "{name} faylı gəlmədi: {why}",
             "{name} не пришёл: {why}",
         );
         outbox.push(d.chat_id, text, keys);
@@ -921,9 +921,9 @@ async fn handle_update(
                 "This Telegram account no longer controls this DeviceMesh bot: \
                  another account opened a /start link. If you did not make that link, \
                  run `rebind-owner` on the controller host.",
-                "Bu Telegram hesabı artıq bu DeviceMesh botunu idarə etmir: başqa hesab \
-                 /start linkini açdı. Həmin linki siz yaratmamısınızsa, idarəçi serverdə \
-                 `rebind-owner` işlədin.",
+                "Bu Telegram hesabı artıq bu DeviceMesh botunu idarə etmir: başqa bir hesab /start \
+                 linkini açdı. Həmin linki siz yaratmamısınızsa, idarəçi serverdə `rebind-owner` \
+                 əmrini işlədin.",
                 "Этот аккаунт Telegram больше не управляет этим ботом DeviceMesh: другой \
                  аккаунт открыл ссылку /start. Если вы её не создавали, выполните \
                  `rebind-owner` на сервере контроллера.",
@@ -1456,7 +1456,7 @@ async fn finish_setup(
             let why = devicemesh_bot::ts!(
                 c.lang,
                 "the setup could not be saved; try again",
-                "quraşdırma saxlanmadı; yenidən cəhd edin",
+                "quraşdırmanı saxlamaq alınmadı; yenidən cəhd edin",
                 "настройку не удалось сохранить; попробуйте ещё раз",
             );
             return page_error(c.answer, 500, why);

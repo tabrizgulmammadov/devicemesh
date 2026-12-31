@@ -76,8 +76,8 @@ pub fn help(live: bool, join: bool, l: Lang) -> String {
             l,
             "/pair: how to pair a new device: run devicemesh-pair on it, scan the QR code with \
              your phone camera, type the code from this chat on the computer",
-            "/pair: yeni cihazı necə qoşmaq: cihazda devicemesh-pair işlədin, QR kodu telefon \
-             kamerası ilə skan edin, bu çatdakı kodu kompüterdə yazın",
+            "/pair: yeni cihaz necə qoşulur: cihazda devicemesh-pair işlədin, QR kodu telefonun \
+             kamerası ilə skan edin, bu söhbətdəki kodu kompüterdə daxil edin",
             "/pair: как подключить новое устройство: запустите на нём devicemesh-pair, \
              отсканируйте QR-код камерой телефона, введите код из этого чата на компьютере",
         )
@@ -85,7 +85,7 @@ pub fn help(live: bool, join: bool, l: Lang) -> String {
         ts!(
             l,
             "/pair: what this bot needs before devices can pair",
-            "/pair: cihazların qoşulması üçün bu bota nə lazımdır",
+            "/pair: cihazları qoşmaq üçün bu bota nə lazımdır",
             "/pair: что нужно этому боту, чтобы подключать устройства",
         )
     };
@@ -110,25 +110,20 @@ pub fn help(live: bool, join: bool, l: Lang) -> String {
          /desktop NAME stop ends a session\n\
          /lang: change the language\n\
          /help: show this text",
-        "DeviceMesh botu. Hər şey tətbiqdədir: {open}. Səhifə açılmasa, /menu göndərin: hər \
-         əməliyyat orada düymədir.\n\
-         Mətn əmrləri də işləyir:\n\
-         /menu: hər cihaz və əməliyyat üçün düymələr, bu çatda\n\
-         {pair}\n\
-         /approve DEVICE-ID: barmaq izini yoxladıqdan sonra qoşulan cihazı təsdiqləyir\n\
-         /devices: cihazların siyahısı\n\
-         /status AD, /uptime AD, /netdiag AD, /publicip AD: birbaşa cihazdan soruşur\n\
-         /connect AD: bağlantı açır, onun yolunu və gediş-gəliş vaxtını göstərir\n\
-         /restart AD, /shutdown AD: bot əvvəl soruşur, sonra təsdiq düyməsinə basırsınız\n\
-         /rotatekey AD: cihaza yeni açar verir; bot əvvəl soruşur\n\
-         /update AD X.Y.Z: cihaza imzalı buraxılış qurur; bot əvvəl soruşur\n\
-         /updatebot: bu botu indi ən yeni buraxılışa yeniləyir\n\
-         /delete AD: cihazı botdan silir, sonra yenidən qoşula bilər (/revoke da işləyir)\n\
-         /viewer: uzaq masaüstü viewer-ləriniz; /viewer add KOD, /viewer revoke BARMAQ-İZİ\n\
-         /desktop AD: ekrana DeviceMesh Viewer-də baxmaq; /desktop AD control əvvəl soruşur, \
-         /desktop AD stop sessiyanı bitirir\n\
-         /lang: dili dəyişir\n\
-         /help: bu mətni göstərir",
+        "DeviceMesh botu. Hər şey tətbiqdədir: {open}. Səhifə açılmasa, /menu göndərin: orada hər \
+         əməliyyat üçün düymə var.\nMətn əmrləri də işləyir:\n/menu: bu söhbətdə hər cihaz və \
+         əməliyyat üçün düymələr\n{pair}\n/approve DEVICE-ID: barmaq izini müqayisə etdikdən sonra \
+         qoşulmuş cihazı təsdiqləyir\n/devices: cihazların siyahısını göstərir\n/status AD, \
+         /uptime AD, /netdiag AD, /publicip AD: məlumatı birbaşa cihazdan soruşur\n/connect AD: \
+         bağlantı açır, onun yolunu və gediş-gəliş vaxtını göstərir\n/restart AD, /shutdown AD: \
+         bot əvvəlcə soruşur, sonra siz təsdiq düyməsinə basırsınız\n/rotatekey AD: cihaza yeni \
+         açar verir; bot əvvəlcə soruşur\n/update AD X.Y.Z: cihaza imzalı buraxılışı quraşdırır; \
+         bot əvvəlcə soruşur\n/updatebot: bu botu dərhal ən yeni buraxılışa yeniləyir\n/delete AD: \
+         cihazı botdan silir ki, onu yenidən qoşmaq mümkün olsun (/revoke da işləyir)\n/viewer: \
+         uzaq masaüstü üçün baxış proqramlarınız; /viewer add KOD, /viewer revoke \
+         BARMAQ-İZİ\n/desktop AD: ekrana DeviceMesh Viewer-də baxmaq; /desktop AD control əvvəlcə \
+         soruşur, /desktop AD stop sessiyanı bitirir\n/lang: dili dəyişir\n/help: bu mətni \
+         göstərir",
         "Бот DeviceMesh. Всё есть в приложении: {open}. Если страница не открывается, отправьте \
          /menu: там каждое действие — кнопка.\n\
          Текстовые команды тоже работают:\n\
@@ -188,8 +183,8 @@ pub fn live_only(l: Lang) -> &'static str {
         l,
         "Nothing was done. Open DeviceMesh from the button next to the message field: only that \
          page can act while the live link is on.",
-        "Heç nə edilmədi. DeviceMesh-i mesaj sahəsinin yanındakı düymədən açın: canlı bağlantı \
-         açıq olanda yalnız o səhifə əməliyyat edə bilər.",
+        "Heç nə edilmədi. DeviceMesh-i mesaj sahəsinin yanındakı düymə ilə açın: canlı link açıq \
+         olduqca əməliyyatları yalnız həmin səhifə icra edə bilər.",
         "Ничего не сделано. Откройте DeviceMesh кнопкой рядом с полем сообщения: пока включена \
          живая ссылка, действовать может только эта страница.",
     )
@@ -203,10 +198,10 @@ pub fn mac_screen_note(l: Lang) -> &'static str {
          devicemesh-desktop under Screen Recording and under Accessibility. If it is not in the \
          list, press +, then Cmd+Shift+G, and open \
          /Library/Application Support/DeviceMesh/bin/devicemesh-desktop",
-        "\n\nBu Mac-in ekranı üçün: bir dəfə System Settings > Privacy & Security bölməsində \
-         Screen Recording və Accessibility altında devicemesh-desktop-u yandırın. Siyahıda \
-         yoxdursa, + düyməsinə, sonra Cmd+Shift+G basın və bunu açın: \
-         /Library/Application Support/DeviceMesh/bin/devicemesh-desktop",
+        "\n\nBu Mac-in ekranı üçün bir dəfə System Settings > Privacy & Security bölməsində Screen \
+         Recording və Accessibility altında devicemesh-desktop-u yandırın. O siyahıda yoxdursa, + \
+         düyməsinə, sonra Cmd+Shift+G basın və bu faylı açın: /Library/Application \
+         Support/DeviceMesh/bin/devicemesh-desktop",
         "\n\nДля экрана этого Mac: один раз в System Settings > Privacy & Security включите \
          devicemesh-desktop в разделах Screen Recording и Accessibility. Если его нет в списке, \
          нажмите +, затем Cmd+Shift+G и откройте \
@@ -234,11 +229,11 @@ pub fn profile_description(l: Lang) -> &'static str {
          checks, public IP, restart, shutdown, updates and the screen. Each computer runs the DeviceMesh \
          agent. Commands are signed and go straight to the computer.\n\n\
          Tap Start to set up your own DeviceMesh. Your devices stay yours.",
-        "DeviceMesh. Qoş. İdarə et. Hər yerdən.\n\n\
-         Windows, macOS və Linux kompüterlərinizi bu çatdan idarə edin: vəziyyət, işləmə müddəti, \
-         şəbəkə yoxlanışı, açıq IP, yenidən başlatma, söndürmə, yeniləmə və ekran. Hər kompüterdə \
-         DeviceMesh agenti işləyir. Əmrlər imzalanır və birbaşa kompüterə gedir.\n\n\
-         Öz DeviceMesh-inizi quraşdırmaq üçün Start-a basın. Cihazlarınız sizdə qalır.",
+        "DeviceMesh. Qoş. İdarə et. Hər yerdən.\n\nWindows, macOS və Linux kompüterlərinizi bu \
+         söhbətdən idarə edin: vəziyyət, işləmə müddəti, şəbəkə yoxlanışı, açıq IP, yenidən \
+         başlatma, söndürmə, yeniləmə və ekran. Hər kompüterdə DeviceMesh agenti işləyir. Əmrlər \
+         imzalanır və birbaşa kompüterə göndərilir.\n\nÖz DeviceMesh-inizi quraşdırmaq üçün Start \
+         düyməsinə basın. Cihazlarınız yalnız sizin nəzarətinizdə qalır.",
         "DeviceMesh. Подключай. Управляй. Откуда угодно.\n\n\
          Управляйте своими компьютерами на Windows, macOS и Linux из этого чата: состояние, время \
          работы, проверка сети, публичный IP, перезагрузка, выключение, обновления и экран. На каждом \
@@ -307,13 +302,13 @@ pub fn commands(l: Lang) -> Vec<(&'static str, &'static str)> {
             "Cihaza yeni açar ver (təsdiq soruşur)",
             "Cihazı yenilə: /update AD X.Y.Z (təsdiq soruşur)",
             "Bu botu ən yeni buraxılışa yenilə",
-            "Bir yeni cihazı qoşmaq üçün kod yarat",
+            "Yeni cihaz qoşmaq üçün kod yarat",
             "Qoşulan cihazı təsdiqlə: /approve DEVICE-ID",
             "Cihazı botdan sil: /delete AD",
             "Uzaq masaüstü: /desktop AD [view|control|stop]",
-            "Viewer-ləriniz: /viewer, /viewer add KOD",
+            "Baxış proqramlarınız: /viewer, /viewer add KOD",
             "Dili dəyiş",
-            "Kömək",
+            "Köməyi göstər",
         ],
         Lang::Ru => [
             "Кнопки для каждого устройства и действия",

@@ -64,7 +64,8 @@ impl Bot {
             return t!(
                 l,
                 "{name}: Telegram did not give its size, so the bot cannot take it. Use Send file in the app.",
-                "{name}: Telegram ölçüsünü vermədi, bot onu qəbul edə bilmir. Tətbiqdə \"Fayl göndər\"-i işlədin.",
+                "{name}: Telegram faylın ölçüsünü bildirmədi, ona görə bot onu qəbul edə bilmir. \
+                    Tətbiqdəki \"Fayl göndər\" düyməsindən istifadə edin.",
                 "{name}: Telegram не сообщил размер, бот не может принять файл. Используйте «Отправить файл» в приложении.",
             );
         };
@@ -73,7 +74,8 @@ impl Bot {
             return t!(
                 l,
                 "{name} is {shown}: the chat takes files up to 20 MB. Send it with Send file in the app, up to 500 MB.",
-                "{name} {shown}-dır: çat 20 MB-a qədər faylı qəbul edir. Onu tətbiqdə \"Fayl göndər\" ilə göndərin, 500 MB-a qədər.",
+                "{name} faylının ölçüsü {shown}, söhbət isə yalnız 20 MB-a qədər faylları qəbul \
+                    edir. Onu tətbiqdəki \"Fayl göndər\" düyməsi ilə göndərin (500 MB-a qədər).",
                 "{name}: {shown}, а чат принимает файлы до 20 МБ. Отправьте его через «Отправить файл» в приложении, до 500 МБ.",
             );
         }
@@ -89,7 +91,9 @@ impl Bot {
             return ts!(
                 l,
                 "No device takes files now. A device needs DeviceMesh 1.1.15 or newer (1.1.17 on Windows), remote desktop on, and someone signed in at the screen.",
-                "İndi heç bir cihaz fayl qəbul etmir. Cihazda DeviceMesh 1.1.15 və ya daha yeni versiya (Windows-da 1.1.17), yanılı remote desktop və ekranda daxil olmuş istifadəçi lazımdır.",
+                "Hazırda heç bir cihaz fayl qəbul etmir. Bunun üçün cihazda DeviceMesh 1.1.15 və \
+                    ya daha yeni versiya (Windows-da 1.1.17) olmalı, uzaq masaüstü açıq olmalı və \
+                    ekranda bir istifadəçi daxil olmalıdır.",
                 "Сейчас ни одно устройство не принимает файлы. Нужны DeviceMesh 1.1.15 или новее (на Windows 1.1.17), включённый удалённый рабочий стол и вошедший пользователь.",
             )
             .into();
@@ -111,7 +115,8 @@ impl Bot {
         t!(
             l,
             "Which device gets {name} ({shown})? It is saved in the Downloads folder of the person signed in there.",
-            "{name} ({shown}) hansı cihaza getsin? Orada daxil olmuş istifadəçinin Downloads qovluğunda saxlanacaq.",
+            "{name} ({shown}) hansı cihaza göndərilsin? Fayl orada daxil olmuş istifadəçinin \
+                Downloads qovluğunda saxlanacaq.",
             "На какое устройство отправить {name} ({shown})? Он сохранится в папке «Загрузки» вошедшего пользователя.",
         )
     }
@@ -204,7 +209,7 @@ impl Bot {
                 ts!(
                     l,
                     "This file is older than 30 minutes: get it from the device again.",
-                    "Bu fayl 30 dəqiqədən köhnədir: onu cihazdan yenidən götürün.",
+                    "Bu fayl 30 dəqiqədən köhnədir: onu cihazdan yenidən alın.",
                     "Этому файлу больше 30 минут: получите его с устройства ещё раз.",
                 )
             } else {
@@ -237,7 +242,7 @@ impl Bot {
         t!(
             l,
             "Getting {name} for {device}…",
-            "{name} {device} üçün götürülür…",
+            "{name} {device} cihazı üçün yüklənir…",
             "{name} загружается для {device}…",
         )
     }
@@ -277,14 +282,18 @@ impl Bot {
         let mut text = t!(
             l,
             "{device}: files in Downloads, newest first. Tap one and it comes to this chat, with a button for each of your other devices that sends it on there. In the app, Files on device can also save a file on your phone.",
-            "{device}: Downloads qovluğundakı fayllar, ən yenisi əvvəldə. Birinə toxunun, fayl bu çata gəlir; altındakı düymələr onu digər cihazlarınıza göndərir. Tətbiqdə \"Cihazdakı fayllar\" faylı telefona da saxlaya bilər.",
+            "{device}: Downloads qovluğundakı fayllar (ən yenisi yuxarıda). Fayla toxunun, o bu \
+                söhbətə gələcək; altındakı düymələrlə onu digər cihazlarınıza göndərə bilərsiniz. \
+                Tətbiqdəki \"Cihazdakı fayllar\" bölməsi faylı telefona da saxlaya bilər.",
             "{device}: файлы в «Загрузках», новые сверху. Нажмите на файл, и он придёт в этот чат; кнопки под ним отправят его на другие ваши устройства. В приложении «Файлы на устройстве» могут также сохранить файл на телефон.",
         );
         if big > 0 {
             text.push_str(&t!(
                 l,
                 "\nNot shown: {big} over 50 MB. Telegram takes up to 50 MB from a bot; in the app, use To phone instead (up to 500 MB).",
-                "\nGöstərilmir: 50 MB-dan böyük {big} fayl. Telegram botdan 50 MB-a qədər qəbul edir; onları tətbiqdə \"Telefona\" ilə yükləyin (500 MB-a qədər).",
+                "\n50 MB-dan böyük {big} fayl göstərilmir. Telegram botdan yalnız 50 MB-a qədər \
+                    fayl qəbul edir; onları tətbiqdəki \"Telefona\" düyməsi ilə yükləyin (500 MB-a \
+                    qədər).",
                 "\nНе показано: {big} больше 50 МБ. Telegram принимает от бота до 50 МБ; в приложении используйте «На телефон» (до 500 МБ).",
             ));
         }
@@ -309,7 +318,8 @@ impl Bot {
             return Ok(ts!(
                 l,
                 "Telegram takes up to 50 MB from a bot. In the app, use To phone for this file instead.",
-                "Telegram botdan 50 MB-a qədər qəbul edir. Bu faylı tətbiqdə \"Telefona\" ilə yükləyin.",
+                "Telegram botdan yalnız 50 MB-a qədər fayl qəbul edir. Bu faylı tətbiqdəki \
+                    \"Telefona\" düyməsi ilə yükləyin.",
                 "Telegram принимает от бота до 50 МБ. Для этого файла используйте «На телефон» в приложении.",
             )
             .into());
@@ -331,7 +341,7 @@ impl Bot {
         Ok(t!(
             l,
             "Getting {name} from {device}…",
-            "{name} {device} cihazından götürülür…",
+            "{name} {device} cihazından alınır…",
             "{name} загружается с {device}…",
         ))
     }

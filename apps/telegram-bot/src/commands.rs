@@ -238,7 +238,8 @@ impl Bot {
             [] => Err(t!(
                 l,
                 "No approved device matches. Send {cmd} NAME; /devices lists the names.",
-                "Uyğun təsdiqlənmiş cihaz yoxdur. {cmd} AD göndərin; adlar /devices-dədir.",
+                "Uyğun təsdiqlənmiş cihaz yoxdur. {cmd} AD göndərin; cihaz adlarını /devices əmri \
+                    göstərir.",
                 "Подходящих одобренных устройств нет. Отправьте {cmd} ИМЯ; имена — в /devices.",
             )),
             [rec] => Ok(rec.device_id),
@@ -274,7 +275,8 @@ impl Bot {
         t!(
             self.lang(),
             "{question}To confirm in the next 2 minutes, tap or send:\n{confirm}",
-            "{question}Növbəti 2 dəqiqədə təsdiqləmək üçün basın və ya göndərin:\n{confirm}",
+            "{question}Təsdiqləmək üçün 2 dəqiqə ərzində bu əmrə toxunun və ya onu \
+                göndərin:\n{confirm}",
             "{question}Чтобы подтвердить в течение 2 минут, нажмите или отправьте:\n{confirm}",
         )
     }
@@ -306,9 +308,10 @@ impl Bot {
                 "Update {name} to {version}?\nDevice ID: {id}\n\n\
                  It runs {running} now and must be online. It downloads the signed release, \
                  checks it and installs it; the agent restarts. Open apps keep running.\n",
-                "{name} {version} versiyasına yenilənsin?\nDevice ID: {id}\n\n\
-                 İndi {running} işləyir və şəbəkədə olmalıdır. İmzalı buraxılışı yükləyir, \
-                 yoxlayır və qurur; agent yenidən başlayır. Açıq proqramlar işləməyə davam edir.\n",
+                "{name} {version} versiyasına yenilənsin?\nDevice ID: {id}\n\nCihazda indi \
+                 {running} işləyir; cihaz şəbəkədə olmalıdır. O, imzalı buraxılışı yükləyəcək, \
+                 yoxlayacaq və quraşdıracaq; agent yenidən başlayacaq. Açıq proqramlar işləməyə \
+                 davam edəcək.\n",
                 "Обновить {name} до {version}?\nDevice ID: {id}\n\n\
                  Сейчас там {running}, устройство должно быть в сети. Оно скачает подписанный \
                  выпуск, проверит и установит его; агент перезапустится. Открытые программы \
@@ -320,8 +323,8 @@ impl Bot {
                 l,
                 "Give {name} a new device key?\nDevice ID: {id}\n\n\
                  The device must be online now. Its Device ID and history stay; its fingerprint changes.\n",
-                "{name} cihazına yeni açar verilsin?\nDevice ID: {id}\n\n\
-                 Cihaz indi şəbəkədə olmalıdır. Device ID və tarixçə qalır; barmaq izi dəyişir.\n",
+                "{name} cihazına yeni açar verilsin?\nDevice ID: {id}\n\nCihaz indi şəbəkədə \
+                 olmalıdır. Device ID və tarixçə saxlanılacaq, barmaq izi isə dəyişəcək.\n",
                 "Выдать {name} новый ключ устройства?\nDevice ID: {id}\n\n\
                  Устройство должно быть в сети. Device ID и история сохранятся; отпечаток изменится.\n",
             );
@@ -331,8 +334,8 @@ impl Bot {
                 l,
                 "Shut down {name}?\nDevice ID: {id}\n\nOpen apps on it close without saving. \
                  It stays off until someone turns it on.\n",
-                "{name} söndürülsün?\nDevice ID: {id}\n\nAçıq proqramlar yadda saxlanmadan \
-                 bağlanır. Kimsə yandırana qədər sönülü qalır.\n",
+                "{name} söndürülsün?\nDevice ID: {id}\n\nCihazdakı açıq proqramlar yadda \
+                 saxlanmadan bağlanacaq. Cihaz kimsə onu yandırana qədər sönülü qalacaq.\n",
                 "Выключить {name}?\nDevice ID: {id}\n\nОткрытые программы закроются без \
                  сохранения. Оно останется выключенным, пока его не включат.\n",
             );
@@ -341,8 +344,8 @@ impl Bot {
             l,
             "Restart {name}?\nDevice ID: {id}\n\nOpen apps on it close without saving. \
              I report the result after it starts again.\n",
-            "{name} yenidən başladılsın?\nDevice ID: {id}\n\nAçıq proqramlar yadda saxlanmadan \
-             bağlanır. Yenidən açılandan sonra nəticəni yazacağam.\n",
+            "{name} yenidən başladılsın?\nDevice ID: {id}\n\nCihazdakı açıq proqramlar yadda \
+             saxlanmadan bağlanacaq. Cihaz yenidən açılandan sonra nəticəni bildirəcəyəm.\n",
             "Перезагрузить {name}?\nDevice ID: {id}\n\nОткрытые программы закроются без \
              сохранения. Я сообщу результат после запуска.\n",
         )

@@ -46,22 +46,22 @@ pub(crate) fn describe_path(name: &str, path: dial::Path, rtt_ms: u64, l: Lang) 
         dial::Path::Direct(addr) => t!(
             l,
             "{name}: connected directly to {addr}. Round trip: {rtt_ms} ms.",
-            "{name}: birbaşa {addr} ünvanına qoşuldu. Gediş-gəliş: {rtt_ms} ms.",
+            "{name}: birbaşa {addr} ünvanına qoşuldu. Gediş-gəliş vaxtı: {rtt_ms} ms.",
             "{name}: подключено напрямую к {addr}. Время отклика: {rtt_ms} мс.",
         ),
         dial::Path::Relay => t!(
             l,
             "{name}: connected through the relay. Round trip: {rtt_ms} ms. \
              No direct path was found during this connection.",
-            "{name}: relay vasitəsilə qoşuldu. Gediş-gəliş: {rtt_ms} ms. \
-             Bu bağlantıda birbaşa yol tapılmadı.",
+            "{name}: relay vasitəsilə qoşuldu. Gediş-gəliş vaxtı: {rtt_ms} ms. Bu bağlantı zamanı \
+             birbaşa yol tapılmadı.",
             "{name}: подключено через relay. Время отклика: {rtt_ms} мс. \
              Прямой путь при этом соединении не найден.",
         ),
         dial::Path::Unknown => t!(
             l,
             "{name}: connected. Round trip: {rtt_ms} ms.",
-            "{name}: qoşuldu. Gediş-gəliş: {rtt_ms} ms.",
+            "{name}: qoşuldu. Gediş-gəliş vaxtı: {rtt_ms} ms.",
             "{name}: подключено. Время отклика: {rtt_ms} мс.",
         ),
     }
@@ -88,21 +88,21 @@ pub(crate) fn describe_no_answer(
                 ts!(
                     l,
                     "If the device acts on it, I report the result after it starts again.",
-                    "Cihaz bunu icra etsə, yenidən açılandan sonra nəticəni yazacağam.",
+                    "Cihaz əmri icra etsə, yenidən açıldıqdan sonra nəticəni bildirəcəyəm.",
                     "Если устройство выполнит команду, я сообщу результат после его запуска.",
                 )
             } else if matches!(op, Op::Update(_)) {
                 ts!(
                     l,
                     "If it installs, the next answer of the device shows the new version.",
-                    "Qurulsa, cihazın növbəti cavabı yeni versiyanı göstərəcək.",
+                    "Yeniləmə quraşdırılsa, cihazın növbəti cavabında yeni versiya görünəcək.",
                     "Если установка пройдёт, следующий ответ устройства покажет новую версию.",
                 )
             } else if op == Op::RotateKey {
                 ts!(
                     l,
                     "If the device changed its key, its email brings the new key.",
-                    "Cihaz açarını dəyişibsə, onun məktubu yeni açarı gətirəcək.",
+                    "Cihaz açarını dəyişibsə, yeni açar onun məktubu ilə gələcək.",
                     "Если устройство сменило ключ, его письмо принесёт новый ключ.",
                 )
             } else {
@@ -141,7 +141,7 @@ pub(crate) fn reject_text(reason: Reject, l: Lang) -> &'static str {
         Reject::BadNonce => ts!(
             l,
             "the connection changed before the command arrived. Send it again",
-            "əmr çatmamış bağlantı dəyişdi. Yenidən göndərin",
+            "əmr çatmazdan əvvəl bağlantı dəyişdi. Əmri yenidən göndərin",
             "соединение сменилось до прихода команды. Отправьте её ещё раз",
         ),
         Reject::WrongTarget => ts!(
@@ -172,7 +172,7 @@ pub(crate) fn describe(name: &str, r: &OpResult, l: Lang) -> (&'static str, Stri
                 t!(
                     l,
                     "{name}: the file is saved in the Downloads folder as {file}.",
-                    "{name}: fayl Downloads qovluğunda {file} adı ilə saxlandı.",
+                    "{name}: fayl Downloads qovluğunda {file} adı ilə saxlanıldı.",
                     "{name}: файл сохранён в папке «Загрузки» как {file}.",
                 ),
             )
@@ -235,7 +235,7 @@ pub(crate) fn describe(name: &str, r: &OpResult, l: Lang) -> (&'static str, Stri
             t!(
                 l,
                 "{name} shutdown: started. The device goes offline, as expected.",
-                "{name} söndürmə: başladı. Gözlənildiyi kimi cihaz şəbəkədən çıxır.",
+                "{name} söndürmə: başladı. Gözlənildiyi kimi, cihaz şəbəkədən çıxır.",
                 "{name} выключение: началось. Устройство уходит из сети, как и ожидалось.",
             ),
         ),
@@ -244,7 +244,7 @@ pub(crate) fn describe(name: &str, r: &OpResult, l: Lang) -> (&'static str, Stri
             t!(
                 l,
                 "{name} {op}: started. I report the result after the device starts again.",
-                "{name} {op}: başladı. Cihaz yenidən açılandan sonra nəticəni yazacağam.",
+                "{name} {op}: başladı. Cihaz yenidən açıldıqdan sonra nəticəni bildirəcəyəm.",
                 "{name} {op}: началось. Я сообщу результат после запуска устройства.",
             ),
         ),
@@ -262,7 +262,7 @@ pub(crate) fn describe(name: &str, r: &OpResult, l: Lang) -> (&'static str, Stri
             t!(
                 l,
                 "{name} {op}: done.",
-                "{name} {op}: hazırdır.",
+                "{name} {op}: icra edildi.",
                 "{name} {op}: готово."
             ),
         ),
@@ -271,7 +271,7 @@ pub(crate) fn describe(name: &str, r: &OpResult, l: Lang) -> (&'static str, Stri
             t!(
                 l,
                 "{name} {op} failed: the agent restarted, the machine did not.",
-                "{name} {op} alınmadı: agent yenidən başladı, kompüter yox.",
+                "{name} {op} alınmadı: yalnız agent yenidən başladı, kompüter isə yox.",
                 "{name} {op}: ошибка: перезапустился агент, а не компьютер.",
             ),
         ),
@@ -281,8 +281,8 @@ pub(crate) fn describe(name: &str, r: &OpResult, l: Lang) -> (&'static str, Stri
                 l,
                 "{name} {op}: result uncertain. The device started again, \
                  maybe not because of this command.",
-                "{name} {op}: nəticə bəlli deyil. Cihaz yenidən açıldı, \
-                 amma bəlkə də bu əmrə görə yox.",
+                "{name} {op}: nəticə bəlli deyil. Cihaz yenidən açıldı, amma bu, bu əmrə görə \
+                 olmaya da bilər.",
                 "{name} {op}: результат неизвестен. Устройство снова запустилось, \
                  но, возможно, не из-за этой команды.",
             ),
@@ -304,8 +304,8 @@ pub(crate) fn update_usage(l: Lang) -> &'static str {
         l,
         "Send /update NAME X.Y.Z, for example /update laptop 1.1.3. \
          The version is a release in devicemesh-releases.",
-        "/update AD X.Y.Z göndərin, məsələn /update laptop 1.1.3. \
-         Versiya devicemesh-releases-dəki buraxılışdır.",
+        "/update AD X.Y.Z göndərin, məsələn: /update laptop 1.1.3. Versiya \
+         devicemesh-releases-dəki buraxılışlardan biri olmalıdır.",
         "Отправьте /update ИМЯ X.Y.Z, например /update laptop 1.1.3. \
          Версия — это выпуск в devicemesh-releases.",
     )
@@ -365,9 +365,9 @@ pub(crate) fn op_label(op: Op, l: Lang) -> &'static str {
             Op::Unpair => "silinmə",
             Op::FilePut(_) => "fayl",
             Op::FileList => "fayllar",
-            Op::FileGet(_) => "fayl götür",
+            Op::FileGet(_) => "faylın alınması",
             Op::FileGrant(_) => "fayl icazəsi",
-            Op::FileSendTo(_) => "cihaza fayl",
+            Op::FileSendTo(_) => "cihaza fayl göndərmə",
         },
         Lang::Ru => match op {
             Op::Status => "состояние",
@@ -437,7 +437,7 @@ pub(crate) fn display_summary(info: &DisplayInfo, l: Lang) -> String {
     }
     if info.headless {
         return pick(
-            "yoxdur (ekransız: qrafik sessiya, qrafik qurğu və monitor yoxdur)",
+            "yoxdur (ekransız cihaz: qrafik sessiya, qrafik qurğu və monitor yoxdur)",
             "нет (без экрана: нет графического сеанса, видеоустройства и монитора)",
         )
         .into();
@@ -449,7 +449,7 @@ pub(crate) fn display_summary(info: &DisplayInfo, l: Lang) -> String {
         )
     } else {
         pick(
-            "uzaq masaüstü bağlı olduğu üçün sessiyalar bilinmir",
+            "uzaq masaüstü bağlı olduğu üçün sessiyalar məlum deyil",
             "сеансы неизвестны, потому что удалённый рабочий стол выключен",
         )
     };

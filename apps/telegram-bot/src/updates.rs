@@ -37,15 +37,16 @@ impl Bot {
             Some(v) => t!(
                 l,
                 "The bot runs {running}. The newest release is {v}, so there is nothing to update.",
-                "Bot {running} versiyasındadır. Ən yeni buraxılış: {v}. Yeniləməyə ehtiyac yoxdur.",
+                "Botda {running} versiyası işləyir. Ən yeni buraxılış {v} olduğu üçün yeniləməyə \
+                    ehtiyac yoxdur.",
                 "Бот работает на {running}. Новейший выпуск — {v}, обновлять нечего.",
             ),
             None => t!(
                 l,
                 "The bot runs {running}. No newer release is known yet: the bot reads \
                  devicemesh-releases at start and every 6 hours.",
-                "Bot {running} versiyasındadır. Hələ yeni buraxılış bilinmir: bot \
-                 devicemesh-releases-i açılışda və hər 6 saatdan bir oxuyur.",
+                "Botda {running} versiyası işləyir. Hələlik daha yeni buraxılış məlum deyil: bot \
+                 devicemesh-releases-i işə düşəndə və hər 6 saatdan bir yoxlayır.",
                 "Бот работает на {running}. Более новый выпуск пока не известен: бот читает \
                  devicemesh-releases при запуске и каждые 6 часов.",
             ),
@@ -82,7 +83,7 @@ impl Bot {
         Some(t!(
             self.lang(),
             "{name} now runs {running}.",
-            "{name} indi {running} versiyasındadır.",
+            "{name} cihazında indi {running} versiyası işləyir.",
             "{name} теперь работает на {running}.",
         ))
     }
@@ -129,9 +130,10 @@ impl Bot {
                         "{name} did not answer with {version} in {minutes} minutes. It last reported \
                          {running}. A new agent that does not reach me within 10 minutes is rolled \
                          back. Send /status {name} to check it, or install the package by hand.",
-                        "{name} {minutes} dəqiqə ərzində {version} ilə cavab vermədi. Son dəfə \
-                         {running} bildirib. 10 dəqiqə ərzində mənə çatmayan yeni agent geri \
-                         qaytarılır. Yoxlamaq üçün /status {name} göndərin və ya paketi əl ilə qurun.",
+                        "{name} {minutes} dəqiqə ərzində {version} versiyası ilə cavab vermədi. \
+                         Son dəfə bildirdiyi versiya: {running}. 10 dəqiqə ərzində mənimlə əlaqə \
+                         saxlamayan yeni agent köhnə versiyaya qaytarılır. Yoxlamaq üçün /status \
+                         {name} göndərin və ya paketi əl ilə quraşdırın.",
                         "{name} не ответило с {version} за {minutes} минут. Последний раз сообщило \
                          {running}. Новый агент, который не связался со мной за 10 минут, \
                          откатывается. Отправьте /status {name} для проверки или установите пакет вручную.",

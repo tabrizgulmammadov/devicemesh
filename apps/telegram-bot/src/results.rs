@@ -38,8 +38,8 @@ impl Bot {
                     l,
                     "{name} {op_text}: the bot stopped while it sent the command. \
                      I report the result if the device sends one.",
-                    "{name} {op_text}: bot əmri göndərərkən dayandı. \
-                     Cihaz nəticə göndərsə, xəbər verəcəyəm.",
+                    "{name} {op_text}: bot əmri göndərərkən dayandı. Cihaz nəticəni göndərsə, sizə \
+                     xəbər verəcəyəm.",
                     "{name} {op_text}: бот остановился во время отправки команды. \
                      Я сообщу результат, если устройство его пришлёт.",
                 )
@@ -150,7 +150,8 @@ impl Bot {
                     t!(
                         l,
                         "{name}: connected, then no answer came ({e}). Send /connect again.",
-                        "{name}: qoşuldu, sonra cavab gəlmədi ({e}). /connect-i yenidən göndərin.",
+                        "{name}: bağlantı quruldu, amma sonra cavab gəlmədi ({e}). /connect əmrini \
+                            yenidən göndərin.",
                         "{name}: подключено, но ответ не пришёл ({e}). Отправьте /connect ещё раз.",
                     ),
                 ),
@@ -165,9 +166,12 @@ impl Bot {
                         dial::Path::Direct(_) => {
                             Some(ts!(l, "Path: direct.", "Yol: birbaşa.", "Путь: напрямую."))
                         }
-                        dial::Path::Relay => {
-                            Some(ts!(l, "Path: relay.", "Yol: relay.", "Путь: через relay."))
-                        }
+                        dial::Path::Relay => Some(ts!(
+                            l,
+                            "Path: relay.",
+                            "Yol: relay vasitəsilə.",
+                            "Путь: через relay."
+                        )),
                         dial::Path::Unknown => None,
                     };
                 }
@@ -215,7 +219,8 @@ impl Bot {
                         t!(
                             l,
                             "{name} sent {file} straight to {b}; it is in Downloads there as {saved}.",
-                            "{name} {file} faylını birbaşa {b} cihazına göndərdi; orada Downloads-da {saved} adı ilə saxlandı.",
+                            "{name} {file} faylını birbaşa {b} cihazına göndərdi; fayl orada \
+                                Downloads qovluğunda {saved} adı ilə saxlandı.",
                             "{name} отправил {file} напрямую на {b}; там он в «Загрузках» как {saved}.",
                         )
                     }
@@ -224,7 +229,7 @@ impl Bot {
                         t!(
                             l,
                             "{file} did not go from {name} to {b}: {reason}",
-                            "{file} {name} cihazından {b} cihazına getmədi: {reason}",
+                            "{file} {name} cihazından {b} cihazına göndərilmədi: {reason}",
                             "{file} не дошёл с {name} на {b}: {reason}",
                         )
                     }
@@ -380,7 +385,8 @@ impl Bot {
         t!(
             self.lang(),
             "I check the version of {name} every few minutes and tell you when it runs {version}.",
-            "{name} versiyasını bir neçə dəqiqədən bir yoxlayıram və {version} işləyəndə xəbər verəcəyəm.",
+            "{name} cihazının versiyasını bir neçə dəqiqədən bir yoxlayacağam və orada {version} \
+                işləyəndə xəbər verəcəyəm.",
             "Я проверяю версию {name} каждые несколько минут и сообщу, когда там будет {version}.",
         )
     }

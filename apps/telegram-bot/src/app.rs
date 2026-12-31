@@ -203,7 +203,8 @@ impl Bot {
                 t!(
                     l,
                     "No device has this Device ID; it may be deleted already. To see the devices, {open}.",
-                    "Bu Device ID ilə cihaz yoxdur; bəlkə artıq silinib. Cihazları görmək üçün {open}.",
+                    "Bu Device ID ilə cihaz yoxdur; ola bilsin, artıq silinib. Cihazları görmək \
+                        üçün {open}.",
                     "Нет устройства с таким Device ID; возможно, оно уже удалено. Чтобы увидеть устройства, {open}.",
                 )
             }),
@@ -250,7 +251,8 @@ impl Bot {
                         t!(
                             l,
                             "The page showed an older release. For the new list, {open}.",
-                            "Səhifə köhnə buraxılışı göstərirdi. Yeni siyahı üçün {open}.",
+                            "Səhifədə köhnə versiya göstərilirdi. Yeni siyahını görmək üçün \
+                                {open}.",
                             "Страница показала старый выпуск. Для нового списка {open}.",
                         )
                     }
@@ -289,8 +291,8 @@ impl Bot {
                 l,
                 "The Mini App sent an action that this bot does not know. \
                  Open the page again or use a text command.",
-                "Mini App bu botun tanımadığı əməliyyat göndərdi. \
-                 Səhifəni yenidən açın və ya mətn əmrindən istifadə edin.",
+                "Mini App bu botun tanımadığı bir əməliyyat göndərdi. Səhifəni yenidən açın və ya \
+                 mətn əmrindən istifadə edin.",
                 "Mini App отправило действие, которое бот не знает. \
                  Откройте страницу заново или используйте текстовую команду.",
             )
@@ -319,7 +321,7 @@ impl Bot {
                 ts!(
                     self.lang(),
                     "this Telegram account is not the owner",
-                    "bu Telegram hesabı sahib deyil",
+                    "bu Telegram hesabı botun sahibi deyil",
                     "этот аккаунт Telegram не владелец",
                 )
                 .into(),
@@ -348,7 +350,7 @@ impl Bot {
                     ts!(
                         l,
                         "The pairing steps are in the chat.",
-                        "Qoşulma addımları çatdadır.",
+                        "Qoşma addımları söhbətdə göndərildi.",
                         "Шаги подключения — в чате.",
                     )
                     .into()
@@ -356,7 +358,7 @@ impl Bot {
                     ts!(
                         l,
                         "The viewer list and the bot key are in the chat.",
-                        "Viewer siyahısı və bot açarı çatdadır.",
+                        "Baxış proqramlarının siyahısı və bot açarı söhbətdə göndərildi.",
                         "Список программ просмотра и ключ бота — в чате.",
                     )
                     .into()
@@ -389,7 +391,8 @@ impl Bot {
             return Err(t!(
                 l,
                 "To get files from this device, update it to DeviceMesh {first} or newer.",
-                "Bu cihazdan fayl götürmək üçün onu DeviceMesh {first} və ya daha yeni versiyaya yeniləyin.",
+                "Bu cihazdan fayl almaq üçün onu DeviceMesh {first} və ya daha yeni versiyaya \
+                    yeniləyin.",
                 "Чтобы получать файлы с этого устройства, обновите его до DeviceMesh {first} или новее.",
             ));
         }
@@ -425,7 +428,7 @@ impl Bot {
             return Err(ts!(
                 l,
                 "Files go to Windows, macOS and Linux only.",
-                "Fayl yalnız Windows, macOS və Linux-a gedir.",
+                "Fayllar yalnız Windows, macOS və Linux cihazlarına göndərilə bilər.",
                 "Файлы можно отправлять только на Windows, macOS и Linux.",
             )
             .into());
@@ -445,7 +448,8 @@ impl Bot {
             return Err(t!(
                 l,
                 "This device needs DeviceMesh {first} or newer for files; update it first.",
-                "Fayl üçün bu cihazda DeviceMesh {first} və ya daha yeni versiya lazımdır; əvvəl onu yeniləyin.",
+                "Fayl göndərmək üçün bu cihazda DeviceMesh {first} və ya daha yeni versiya \
+                    olmalıdır; əvvəlcə onu yeniləyin.",
                 "Для файлов на устройстве нужен DeviceMesh {first} или новее; сначала обновите его.",
             ));
         }
@@ -453,7 +457,8 @@ impl Bot {
             return Err(ts!(
                 l,
                 "Files go through remote desktop, which is off on this device.",
-                "Fayl remote desktop ilə gedir, bu cihazda isə o söndürülüb.",
+                "Fayllar uzaq masaüstü vasitəsilə göndərilir, bu cihazda isə uzaq masaüstü \
+                    söndürülüb.",
                 "Файлы идут через удалённый рабочий стол, а он на устройстве выключен.",
             )
             .into());

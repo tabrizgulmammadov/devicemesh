@@ -92,7 +92,8 @@ impl Bot {
             return Err(t!(
                 l,
                 "{device} needs DeviceMesh {first} or newer for this. Update it first.",
-                "Bunun üçün {device} DeviceMesh {first} və ya daha yeni versiyada olmalıdır. Əvvəlcə onu yeniləyin.",
+                "Bunun üçün {device} cihazında DeviceMesh {first} və ya daha yeni versiya \
+                    olmalıdır. Əvvəlcə onu yeniləyin.",
                 "Для этого {device} нужен DeviceMesh {first} или новее. Сначала обновите его.",
             ));
         }
@@ -120,7 +121,7 @@ impl Bot {
                 ts!(
                     self.lang(),
                     "This list is old: open Files on device again.",
-                    "Bu siyahı köhnədir: \"Cihazdakı fayllar\"-ı yenidən açın.",
+                    "Bu siyahı köhnədir: \"Cihazdakı fayllar\" bölməsini yenidən açın.",
                     "Этот список устарел: откройте «Файлы на устройстве» ещё раз.",
                 )
                 .into()
@@ -326,7 +327,7 @@ impl Bot {
             Ok(()) if now_ms >= p.expires_at => Err(Some(t!(
                 l,
                 "{name} was not sent: {b} answered too late. Try again.",
-                "{name} göndərilmədi: {b} çox gec cavab verdi. Yenidən cəhd edin.",
+                "{name} göndərilmədi: {b} çox gec cavab verdi. Bir daha cəhd edin.",
                 "{name} не отправлен: {b} ответил слишком поздно. Попробуйте ещё раз.",
             ))),
             Ok(()) => match self.device_key(p.receiver) {
