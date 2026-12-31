@@ -236,9 +236,9 @@ const S = {
     "Отклонить {name}? Оно будет удалено из бота, и его придётся подключить заново.",
   ],
   warnDelete: [
-    "Delete {name} from the bot? If it is online, it forgets this pairing too; to pair again, run devicemesh-pair on it. If offline, run devicemesh-pair --reset on it. The chat shows the full command.",
-    "{name} botdan silinsin? Şəbəkədədirsə, bu qoşulmanı o da unudacaq: yenidən qoşmaq üçün orada devicemesh-pair işlədin. Şəbəkədə deyilsə, orada devicemesh-pair --reset işlədin. Tam əmr çatda olacaq.",
-    "Удалить {name} из бота? Если он в сети, то тоже забудет подключение; для нового подключения выполните на нём devicemesh-pair. Если не в сети: devicemesh-pair --reset. Полная команда будет в чате.",
+    "Delete {name} from the bot? To pair it again, run devicemesh-pair on it, or devicemesh-pair --reset if it was offline. The chat shows the full command.",
+    "{name} botdan silinsin? Yenidən qoşmaq üçün cihazda devicemesh-pair, cihaz şəbəkədə deyildisə devicemesh-pair --reset əmrini işlədin. Tam əmr çatda olacaq.",
+    "Удалить {name} из бота? Чтобы подключить его заново, выполните на нём devicemesh-pair (если оно было не в сети — devicemesh-pair --reset). Полная команда — в чате.",
   ],
   warnRestart: ["Restart {name} now? Open apps on it close without saving.", "{name} indi yenidən başladılsın? Açıq proqramlar yadda saxlanmadan bağlanacaq.", "Перезагрузить {name} сейчас? Открытые программы закроются без сохранения."],
   warnShutdown: [
