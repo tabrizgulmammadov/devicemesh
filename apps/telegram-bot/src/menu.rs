@@ -473,7 +473,7 @@ impl Bot {
                         true,
                     ),
                     button(
-                        ts!(l, "Remote desktop", "Uzaq masaüstü", "Удалённый стол"),
+                        ts!(l, "View screen", "Ekrana bax", "Смотреть экран"),
                         Tap::Desktop(id),
                     ),
                 ],

@@ -1010,7 +1010,7 @@ async fn download(
         return plain(404, "this download address was used or is unknown");
     };
     if ticket.expires_at <= now_ms() {
-        return plain(410, "this download address expired; press Download again");
+        return plain(410, "this download address expired; press To phone again");
     }
     if !window.allow(user, false) {
         return plain(429, "too many requests; wait a minute");

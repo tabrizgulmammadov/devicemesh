@@ -63,20 +63,20 @@ impl Bot {
         let Some(size) = doc.file_size.filter(|s| *s > 0) else {
             return t!(
                 l,
-                "{name}: Telegram did not give its size, so the bot cannot take it. Use Send file in the app.",
+                "{name}: Telegram did not give its size, so the bot cannot take it. Use Send from phone in the app.",
                 "{name}: Telegram faylın ölçüsünü bildirmədi, ona görə bot onu qəbul edə bilmir. \
-                    Tətbiqdəki \"Fayl göndər\" düyməsindən istifadə edin.",
-                "{name}: Telegram не сообщил размер, бот не может принять файл. Используйте «Отправить файл» в приложении.",
+                    Tətbiqdəki \"Telefondan göndər\" düyməsindən istifadə edin.",
+                "{name}: Telegram не сообщил размер, бот не может принять файл. Используйте «Отправить с телефона» в приложении.",
             );
         };
         if size > CHAT_FILE_MAX {
             let shown = size_text(size);
             return t!(
                 l,
-                "{name} is {shown}: the chat takes files up to 20 MB. Send it with Send file in the app, up to 500 MB.",
+                "{name} is {shown}: the chat takes files up to 20 MB. Send it with Send from phone in the app, up to 500 MB.",
                 "{name} faylının ölçüsü {shown}, söhbət isə yalnız 20 MB-a qədər faylları qəbul \
-                    edir. Onu tətbiqdəki \"Fayl göndər\" düyməsi ilə göndərin (500 MB-a qədər).",
-                "{name}: {shown}, а чат принимает файлы до 20 МБ. Отправьте его через «Отправить файл» в приложении, до 500 МБ.",
+                    edir. Onu tətbiqdəki \"Telefondan göndər\" düyməsi ilə göndərin (500 MB-a qədər).",
+                "{name}: {shown}, а чат принимает файлы до 20 МБ. Отправьте его через «Отправить с телефона» в приложении, до 500 МБ.",
             );
         }
         let ready: Vec<_> = self
