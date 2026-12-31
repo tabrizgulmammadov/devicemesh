@@ -87,11 +87,11 @@ pub fn help(live: bool, join: bool, l: Lang) -> String {
         ts!(
             l,
             "/pair: how to pair a new device: run devicemesh-pair on it, scan the QR code with \
-             your phone camera, type the code from this chat on the computer",
+             your phone camera, type the 6-digit code that Telegram shows on the computer",
             "/pair: yeni cihaz necə qoşulur: cihazda devicemesh-pair işlədin, QR kodu telefonun \
-             kamerası ilə skan edin, bu söhbətdəki kodu kompüterdə daxil edin",
+             kamerası ilə skan edin, Telegram-ın göstərdiyi 6 rəqəmli kodu kompüterdə daxil edin",
             "/pair: как подключить новое устройство: запустите на нём devicemesh-pair, \
-             отсканируйте QR-код камерой телефона, введите код из этого чата на компьютере",
+             отсканируйте QR-код камерой телефона, введите на компьютере 6-значный код, который покажет Telegram",
         )
     } else {
         ts!(
@@ -297,7 +297,7 @@ pub fn commands(l: Lang) -> Vec<(&'static str, &'static str)> {
             "Give a device a new key (asks to confirm)",
             "Update a device: /update NAME X.Y.Z (asks to confirm)",
             "Update this bot to the newest release",
-            "Create a code to pair one new device",
+            "Steps to pair a new device with a QR code",
             "Approve a paired device: /approve DEVICE-ID",
             "Delete a device from the bot: /delete NAME",
             "Remote desktop: /desktop NAME [view|control|stop]",
@@ -319,7 +319,7 @@ pub fn commands(l: Lang) -> Vec<(&'static str, &'static str)> {
             "Cihaza yeni açar ver (təsdiq soruşur)",
             "Cihazı yenilə: /update AD X.Y.Z (təsdiq soruşur)",
             "Bu botu ən yeni buraxılışa yenilə",
-            "Yeni cihaz qoşmaq üçün kod yarat",
+            "Yeni cihazı QR kodla qoşmaq üçün addımlar",
             "Qoşulan cihazı təsdiqlə: /approve DEVICE-ID",
             "Cihazı botdan sil: /delete AD",
             "Uzaq masaüstü: /desktop AD [view|control|stop]",
@@ -341,7 +341,7 @@ pub fn commands(l: Lang) -> Vec<(&'static str, &'static str)> {
             "Выдать устройству новый ключ (с подтверждением)",
             "Обновить устройство: /update ИМЯ X.Y.Z (с подтверждением)",
             "Обновить этого бота до новейшего выпуска",
-            "Создать код для подключения нового устройства",
+            "Шаги подключения нового устройства по QR-коду",
             "Одобрить подключённое устройство: /approve DEVICE-ID",
             "Удалить устройство из бота: /delete ИМЯ",
             "Удалённый рабочий стол: /desktop ИМЯ [view|control|stop]",

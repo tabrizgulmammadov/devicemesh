@@ -652,7 +652,7 @@ impl Bot {
                         t!(
                             l,
                             "Sent to {name}. The link comes as a new message.",
-                            "{name} cihazına göndərildi. Link yeni mesajda gələcək.",
+                            "{name} cihazına göndərildi. Keçid yeni mesajda gələcək.",
                             "Отправлено на {name}. Ссылка придёт новым сообщением.",
                         )
                     }
@@ -692,7 +692,7 @@ impl Bot {
                             Some(t!(
                                 l,
                                 "Asking {name}. The link comes as a new message.",
-                                "{name} cihazına sorğu göndərilir. Link yeni mesajda gələcək.",
+                                "{name} cihazına sorğu göndərilir. Keçid yeni mesajda gələcək.",
                                 "Запрос к {name}. Ссылка придёт новым сообщением.",
                             )),
                             None,
@@ -762,7 +762,7 @@ impl Bot {
                      only if it is the same.\n\n\
                      The device may ask the person there to allow it. {needs}",
                     "{name} uzaq masaüstü üçün hazırdır, rejim: {mode}. Bu keçidi DeviceMesh \
-                     Viewer-də açın (baxış proqramı: {viewer}). Link bir dəfə və 10 dəqiqə ərzində \
+                     Viewer-də açın (baxış proqramı: {viewer}). Keçid bir dəfə və 10 dəqiqə ərzində \
                      işləyir:\n\n{url}\n\nBaxış proqramı cihazın adını və rejimi göstərir və \
                      qoşulmazdan əvvəl sizdən soruşur. Bot açarı: {bot_key}. İlk dəfə baxış \
                      proqramı bot açarını göstərəcək: ona yalnız açarlar eynidirsə etibar \
