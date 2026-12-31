@@ -1,0 +1,378 @@
+//! The agent's English output in the chat's language. Every agent, old ones too, writes its
+//! results in English, so the bot rewrites the lines it knows. A line it does not know stays as
+//! the agent wrote it, so nothing is lost when a new agent adds a line.
+
+use crate::i18n::Lang;
+use crate::text::display_summary;
+use devicemesh_protocol::{DisplayInfo, Op};
+
+/// The output of a completed operation, line by line. `display` is the device's newest display
+/// report: when the agent's `Display:` line is that report, the bot's own words replace it.
+pub(crate) fn output(op: Op, out: &str, display: Option<&DisplayInfo>, l: Lang) -> String {
+    if l == Lang::En {
+        return out.to_owned();
+    }
+    out.split('\n')
+        .map(|line| line_text(op, line, display, l).unwrap_or_else(|| line.to_owned()))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The reason of a failed operation. Only reasons a person can act on are known.
+pub(crate) fn reason(reason: &str, l: Lang) -> String {
+    if l == Lang::En {
+        return reason.to_owned();
+    }
+    let known = match reason {
+        "another update is running" => Some(ts!(
+            l,
+            "",
+            "başqa yeniləmə hələ gedir",
+            "уже идёт другое обновление"
+        )),
+        "no release file is built for this device" => Some(ts!(
+            l,
+            "",
+            "bu cihaz üçün buraxılış faylı yoxdur",
+            "для этого устройства нет файла выпуска"
+        )),
+        "devicemesh-agent was not installed from a release package" => Some(ts!(
+            l,
+            "",
+            "agent buraxılış paketindən quraşdırılmayıb",
+            "агент установлен не из пакета выпуска"
+        )),
+        "another key rotation is still sending its result" => Some(ts!(
+            l,
+            "",
+            "əvvəlki açar dəyişməsinin nəticəsi hələ göndərilir",
+            "результат прошлой смены ключа ещё отправляется"
+        )),
+        "no STUN server configured and no public IPv6" => Some(ts!(
+            l,
+            "",
+            "STUN serveri təyin olunmayıb və açıq IPv6 ünvanı yoxdur",
+            "STUN-сервер не задан и публичного IPv6 нет"
+        )),
+        _ => None,
+    };
+    if let Some(text) = known {
+        return text.to_owned();
+    }
+    if let Some(rest) = reason.strip_prefix("no answer: ") {
+        return t!(l, "", "cavab gəlmədi: {rest}", "ответа нет: {rest}");
+    }
+    if let Some((version, running)) = reason
+        .strip_prefix("version ")
+        .and_then(|r| r.split_once(" is not newer than "))
+    {
+        return t!(
+            l,
+            "",
+            "{version} versiyası işləyən {running} versiyasından yeni deyil",
+            "версия {version} не новее работающей {running}",
+        );
+    }
+    reason.to_owned()
+}
+
+/// One known line in the chat's language; None for a line the bot does not know.
+fn line_text(op: Op, line: &str, display: Option<&DisplayInfo>, l: Lang) -> Option<String> {
+    let none = |v: &str| match v {
+        "none" => ts!(l, "", "yoxdur", "нет").to_owned(),
+        "unknown" => ts!(l, "", "naməlum", "неизвестно").to_owned(),
+        v => v.to_owned(),
+    };
+    if let Some(alias) = line.strip_suffix(": online")
+        && op == Op::Status
+    {
+        return Some(t!(l, "", "{alias}: onlayndır", "{alias}: в сети"));
+    }
+    if let Some(os) = line.strip_prefix("OS: ") {
+        return Some(t!(l, "", "Əməliyyat sistemi: {os}", "ОС: {os}"));
+    }
+    if let Some(v) = line.strip_prefix("Agent: ") {
+        return Some(t!(l, "", "Agent versiyası: {v}", "Версия агента: {v}"));
+    }
+    if let Some(up) = line.strip_prefix("Uptime: ") {
+        let up = duration(up, l).unwrap_or_else(|| none(up));
+        return Some(t!(l, "", "İşləmə müddəti: {up}", "Время работы: {up}"));
+    }
+    if let Some((used, total)) = line
+        .strip_prefix("Memory: ")
+        .and_then(|r| r.strip_suffix(" GB in use"))
+        .and_then(|r| r.split_once(" of "))
+    {
+        return Some(t!(
+            l,
+            "",
+            "Yaddaş: {total} GB-dan {used} GB istifadədədir",
+            "Память: занято {used} из {total} ГБ",
+        ));
+    }
+    if let Some((free, total)) = line
+        .strip_prefix("Disk: ")
+        .and_then(|r| r.strip_suffix(" GB"))
+        .and_then(|r| r.split_once(" GB free of "))
+    {
+        return Some(t!(
+            l,
+            "",
+            "Disk: {total} GB-dan {free} GB boşdur",
+            "Диск: свободно {free} из {total} ГБ",
+        ));
+    }
+    if let Some(n) = line.strip_prefix("Addresses: ") {
+        return Some(t!(l, "", "Ünvanlar: {n}", "Адресов: {n}"));
+    }
+    if let Some(summary) = line.strip_prefix("Display: ") {
+        let summary = match display {
+            Some(info) if info.summary() == summary => display_summary(info, l),
+            _ => summary.to_owned(),
+        };
+        return Some(t!(l, "", "Ekran: {summary}", "Экран: {summary}"));
+    }
+    match line {
+        "Remote desktop: on" => {
+            return Some(
+                ts!(
+                    l,
+                    "",
+                    "Uzaq masaüstü: açıq",
+                    "Удалённый рабочий стол: включён"
+                )
+                .into(),
+            );
+        }
+        "Remote desktop: off" => {
+            return Some(
+                ts!(
+                    l,
+                    "",
+                    "Uzaq masaüstü: bağlı",
+                    "Удалённый рабочий стол: выключен"
+                )
+                .into(),
+            );
+        }
+        "Relay: off" => return Some(ts!(l, "", "Relay: bağlı", "Relay: выключен").into()),
+        "relay off" => return Some(ts!(l, "", "Relay söndürüldü.", "Relay выключен.").into()),
+        "unpaired" => return Some(ts!(l, "", "Cihaz silindi.", "Устройство удалено.").into()),
+        _ => {}
+    }
+    if let Some((up, boot)) = line
+        .strip_prefix("Up ")
+        .and_then(|r| r.strip_suffix(")."))
+        .and_then(|r| r.split_once(" (boot at Unix time "))
+    {
+        let up = duration(up, l)?;
+        let boot = utc_time(boot.parse().ok()?);
+        return Some(t!(
+            l,
+            "",
+            "İşləmə müddəti: {up}. Açılış vaxtı: {boot} UTC.",
+            "Время работы: {up}. Включён: {boot} UTC.",
+        ));
+    }
+    if let Some(bound) = line.strip_prefix("Bound: ") {
+        let bound = none(bound);
+        return Some(t!(
+            l,
+            "",
+            "Dinlənilən ünvanlar: {bound}",
+            "Прослушиваемые адреса: {bound}"
+        ));
+    }
+    if let Some(direct) = line.strip_prefix("Direct addresses: ") {
+        let direct = none(direct);
+        return Some(t!(
+            l,
+            "",
+            "Birbaşa ünvanlar: {direct}",
+            "Прямые адреса: {direct}"
+        ));
+    }
+    if let Some(v4) = line.strip_prefix("IPv4: ") {
+        let v4 = match v4.strip_suffix(')').and_then(|r| r.split_once(" (from ")) {
+            Some((ip, server)) => t!(l, "", "{ip} (server: {server})", "{ip} (сервер: {server})"),
+            None => none(v4),
+        };
+        return Some(format!("IPv4: {v4}"));
+    }
+    if let Some(v6) = line.strip_prefix("IPv6: ") {
+        return Some(format!("IPv6: {}", none(v6)));
+    }
+    if let Some(v) = line.strip_prefix("already runs ") {
+        return Some(t!(
+            l,
+            "",
+            "Artıq {v} versiyası işləyir.",
+            "Уже работает версия {v}."
+        ));
+    }
+    if let Some(v) = line
+        .strip_prefix("installing ")
+        .and_then(|r| r.strip_suffix("; the agent restarts when the installer is done"))
+    {
+        return Some(t!(
+            l,
+            "",
+            "{v} versiyası quraşdırılır. Quraşdırma bitəndə agent yenidən başlayacaq.",
+            "Устанавливается версия {v}. Агент перезапустится, когда установка закончится.",
+        ));
+    }
+    None
+}
+
+/// `3 d 4 h 5 m` (the agent's duration) in the chat's language; None for another text.
+fn duration(text: &str, l: Lang) -> Option<String> {
+    let words: Vec<&str> = text.split(' ').collect();
+    if words.is_empty() || !words.len().is_multiple_of(2) {
+        return None;
+    }
+    let mut out = Vec::new();
+    for pair in words.chunks(2) {
+        let n: u64 = pair[0].parse().ok()?;
+        let unit = match pair[1] {
+            "d" => ts!(l, "d", "gün", "д"),
+            "h" => ts!(l, "h", "saat", "ч"),
+            "m" => ts!(l, "m", "dəq", "мин"),
+            _ => return None,
+        };
+        out.push(format!("{n} {unit}"));
+    }
+    Some(out.join(" "))
+}
+
+/// `2026-12-31 09:41` for seconds since 1970 (UTC). The civil date is Howard Hinnant's
+/// `civil_from_days`.
+fn utc_time(secs: u64) -> String {
+    let days = (secs / 86_400) as i64;
+    let (hour, minute) = (secs % 86_400 / 3_600, secs % 3_600 / 60);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year}-{month:02}-{day:02} {hour:02}:{minute:02}")
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    const STATUS: &str = "PC: online\nOS: Windows 11 Pro\nAgent: 1.8.0\nUptime: 2 d 3 h 4 m\n\
+        Memory: 6.1 of 16.0 GB in use\nDisk: 120.4 GB free of 500.1 GB\nAddresses: 3\n\
+        Display: no graphical session with a helper now\nRemote desktop: on";
+
+    #[test]
+    fn english_stays_as_the_agent_wrote_it() {
+        assert_eq!(output(Op::Status, STATUS, None, Lang::En), STATUS);
+        assert_eq!(
+            reason("another update is running", Lang::En),
+            "another update is running"
+        );
+    }
+
+    #[test]
+    fn status_reads_in_azerbaijani() {
+        let info = DisplayInfo {
+            remote_desktop: true,
+            ..DisplayInfo::default()
+        };
+        let az = output(Op::Status, STATUS, Some(&info), Lang::Az);
+        assert_eq!(
+            az,
+            "PC: onlayndır\nƏməliyyat sistemi: Windows 11 Pro\nAgent versiyası: 1.8.0\n\
+             İşləmə müddəti: 2 gün 3 saat 4 dəq\nYaddaş: 16.0 GB-dan 6.1 GB istifadədədir\n\
+             Disk: 500.1 GB-dan 120.4 GB boşdur\nÜnvanlar: 3\n\
+             Ekran: hazırda köməkçisi olan qrafik sessiya yoxdur\nUzaq masaüstü: açıq"
+        );
+        let ru = output(Op::Status, STATUS, None, Lang::Ru);
+        assert!(ru.contains("Время работы: 2 д 3 ч 4 мин"), "{ru}");
+        assert!(ru.contains("Память: занято 6.1 из 16.0 ГБ"), "{ru}");
+    }
+
+    #[test]
+    fn a_line_the_bot_does_not_know_stays() {
+        let out = output(Op::Status, "PC: online\nBattery: 80%", None, Lang::Az);
+        assert_eq!(out, "PC: onlayndır\nBattery: 80%");
+        assert_eq!(
+            output(Op::Uptime, "Up soon (later).", None, Lang::Az),
+            "Up soon (later)."
+        );
+    }
+
+    #[test]
+    fn uptime_netdiag_ip_and_update_read_in_azerbaijani() {
+        let up = output(
+            Op::Uptime,
+            "Up 1 h 2 m (boot at Unix time 1798709460).",
+            None,
+            Lang::Az,
+        );
+        assert_eq!(
+            up,
+            "İşləmə müddəti: 1 saat 2 dəq. Açılış vaxtı: 2026-12-31 09:31 UTC."
+        );
+        let net = output(
+            Op::NetDiag,
+            "Bound: none\nDirect addresses: 1.2.3.4:5\nRelay: off",
+            None,
+            Lang::Az,
+        );
+        assert_eq!(
+            net,
+            "Dinlənilən ünvanlar: yoxdur\nBirbaşa ünvanlar: 1.2.3.4:5\nRelay: bağlı"
+        );
+        let ip = output(
+            Op::PublicIp,
+            "IPv4: 5.6.7.8 (from stun.example:3478)\nIPv6: none",
+            None,
+            Lang::Az,
+        );
+        assert_eq!(
+            ip,
+            "IPv4: 5.6.7.8 (server: stun.example:3478)\nIPv6: yoxdur"
+        );
+        let update = "installing 1.8.1; the agent restarts when the installer is done";
+        assert_eq!(
+            output(
+                Op::Update(devicemesh_release_version()),
+                update,
+                None,
+                Lang::Az
+            ),
+            "1.8.1 versiyası quraşdırılır. Quraşdırma bitəndə agent yenidən başlayacaq."
+        );
+    }
+
+    #[test]
+    fn known_reasons_read_in_azerbaijani() {
+        assert_eq!(
+            reason("another update is running", Lang::Az),
+            "başqa yeniləmə hələ gedir"
+        );
+        assert_eq!(
+            reason("version 1.7.0 is not newer than 1.8.0", Lang::Az),
+            "1.7.0 versiyası işləyən 1.8.0 versiyasından yeni deyil"
+        );
+        assert_eq!(reason("no answer: a; b", Lang::Ru), "ответа нет: a; b");
+        assert_eq!(reason("disk full", Lang::Az), "disk full");
+    }
+
+    #[test]
+    fn utc_time_is_a_civil_date() {
+        assert_eq!(utc_time(0), "1970-01-01 00:00");
+        assert_eq!(utc_time(951_782_400), "2000-02-29 00:00");
+    }
+
+    fn devicemesh_release_version() -> devicemesh_release::Version {
+        devicemesh_release::Version::parse("1.8.1").expect("version")
+    }
+}

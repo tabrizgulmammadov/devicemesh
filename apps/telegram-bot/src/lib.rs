@@ -3,6 +3,7 @@
 // First, so its t! and ts! macros reach every module below.
 #[macro_use]
 pub mod i18n;
+mod agent_text;
 mod app;
 pub mod ask;
 pub mod backup;
@@ -687,6 +688,12 @@ impl Bot {
             .get(id)
             .and_then(|d| d.os.as_ref())
             .is_some_and(|f| f.value.to_ascii_lowercase().contains("mac"))
+    }
+
+    /// The device's newest display report.
+    fn display(&self, id: DeviceId) -> Option<&devicemesh_protocol::DisplayInfo> {
+        let seen = self.state.registry.get(id)?.display.as_ref()?;
+        Some(&seen.info)
     }
 
     pub fn name(&self, id: DeviceId) -> String {

@@ -181,7 +181,8 @@ impl Bot {
                     .then(|| ("ok", describe_path(&name, a.path, a.rtt_ms, l)));
                 let lines = self.accept_hello(device, &a, now_ms)?;
                 self.push_relay(dial, &a, now_ms)?;
-                let said = probe.unwrap_or_else(|| describe(&name, &a.result, l));
+                let said =
+                    probe.unwrap_or_else(|| describe(&name, &a.result, self.display(device), l));
                 (Ok(a.result), lines, said)
             }
         };
@@ -432,7 +433,7 @@ impl Bot {
             at: now_ms,
         })?;
         self.open_power.remove(&r.command_id);
-        let (outcome, text) = describe(&self.name(device), r, self.lang());
+        let (outcome, text) = describe(&self.name(device), r, self.display(device), self.lang());
         if let Some((chat_id, message_id)) = self.op_messages.remove(&r.command_id) {
             self.edits.push(Edit {
                 chat_id,
