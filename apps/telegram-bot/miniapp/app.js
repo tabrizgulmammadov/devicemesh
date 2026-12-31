@@ -122,7 +122,7 @@ function stateText(d) {
   return p ? p.text : d.s === "authorized" ? t("unknown") : String(d.s);
 }
 const OS = { windows: ["Windows", "i-windows"], linux: ["Linux", "i-linux"], macos: ["macOS", "i-apple"] };
-const OP_NAME = { actions: "opActions", action: "opAction", status: "opStatus", uptime: "opUptime", netdiag: "opNetdiag", publicip: "opPublicip", restart: "opRestart", shutdown: "opShutdown", rotatekey: "opRotatekey", update: "opUpdate", desktop: "opDesktop", "desktop stop": "opDesktopStop", file: "opFile", files: "opFiles", getfile: "opGetFile", filegrant: "opFileGrant", sendfile: "opSendFile", screenshot: "opScreenshot" };
+const OP_NAME = { actions: "opActions", action: "opAction", status: "opStatus", uptime: "opUptime", netdiag: "opNetdiag", publicip: "opPublicip", restart: "opRestart", shutdown: "opShutdown", rotatekey: "opRotatekey", update: "opUpdate", desktop: "opDesktop", "desktop stop": "opDesktopStop", file: "opFile", files: "opFiles", getfile: "opGetFile", filegrant: "opFileGrant", sendfile: "opSendFile", screenshot: "opScreenshot", wake: "opWake" };
 const RESULT = { ok: "resultOk", failed: "resultFailed", rejected: "resultRejected", unreachable: "resultUnreachable", uncertain: "resultUncertain", executing: "resultExecuting" };
 const opText = (op) => (OP_NAME[op] ? t(OP_NAME[op]) : String(op));
 const resultText = (r) => (RESULT[r] ? t(RESULT[r]) : String(r));
@@ -410,6 +410,7 @@ function openSheet(d) {
   // Each card opens with the help closed; it stays as the person leaves it while the card is open.
   $("sheet-fhelp").open = false;
   renderDesk(d);
+  renderWake(d);
   renderActions(d);
   const danger = $("sheet-danger");
   danger.replaceChildren();
@@ -644,6 +645,18 @@ function renderActions(d) {
   for (const n of names || []) list.append(button(n, "op", "i-pointer", () => act("runaction", d, { act: n })));
   list.append(button(t(names ? "actionsAgain" : "actionsShow"), "op", "i-refresh", () => act("actions", d)));
   box.append(list);
+}
+
+// `wk`: the bot has not heard from the device lately and knows its network card. Wake asks
+// another device in the same network to send the Wake-on-LAN signal; the bot's answer names it.
+function renderWake(d) {
+  const box = $("sheet-wake");
+  box.replaceChildren();
+  box.hidden = !(d.s === "authorized" && d.wk === 1);
+  if (box.hidden) return;
+  const list = el("div", "ops");
+  list.append(button(t("wake"), "op", "i-power", () => act("wake", d)));
+  box.append(el("p", "sub", t("wakeHint")), list);
 }
 
 // An open card gets a new list of actions as soon as the bot has it.

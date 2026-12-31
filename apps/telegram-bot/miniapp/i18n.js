@@ -179,6 +179,13 @@ const S = {
   opScreenshot: ["screenshot", "ekran şəkli", "снимок экрана"],
   screenshot: ["Screenshot", "Ekran şəkli", "Снимок экрана"],
   opActions: ["ready actions", "hazır əməliyyatlar", "готовые действия"],
+  opWake: ["Wake-on-LAN signal", "Wake-on-LAN siqnalı", "сигнал Wake-on-LAN"],
+  wake: ["Wake", "Oyat", "Разбудить"],
+  wakeHint: [
+    "This device has not answered lately. Wake asks another device in its network to send the Wake-on-LAN signal that turns it on.",
+    "Bu cihaz son vaxtlar cavab vermir. \"Oyat\" düyməsi onun şəbəkəsindəki başqa cihazdan onu yandıran Wake-on-LAN siqnalını göndərməyi xahiş edir.",
+    "Это устройство давно не отвечало. «Разбудить» просит другое устройство в его сети отправить сигнал Wake-on-LAN, который его включит.",
+  ],
   opAction: ["ready action", "hazır əməliyyat", "готовое действие"],
   actionsHead: [
     "Ready actions: programs that this device's own config.toml names. Each asks before it runs.",
