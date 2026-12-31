@@ -639,6 +639,8 @@ function noPictureWatch(tk) {
   scr.picWatch = setTimeout(() => {
     if (scr.tk !== tk || scr.ended || scr.frames) return;
     if (String(scr.os).toLowerCase() !== "macos") return;
+    // The device's card shows the long Mac note from now on (app.js renderDesk).
+    if (typeof noPicture === "object") noPicture.add(scr.dev);
     screenStatus(
       t("macNoPicture"),
       "wait",

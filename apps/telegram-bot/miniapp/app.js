@@ -122,6 +122,8 @@ let snap = null;
 let filter = "all";
 let busy = false;
 let watch = null;
+// Devices whose screen view had no picture from a Mac this session (screen.js noPictureWatch).
+const noPicture = new Set();
 
 function haptic(kind) {
   if (!at("6.1")) return;
@@ -345,30 +347,59 @@ function openSheet(d) {
   if (d.s === "authorized" && typeof d.u === "string") {
     ops.append(button(t("updateTo", { v: d.u }), "op op-update", "i-download", () => act("update", d)));
   }
+  const fileOps = $("sheet-file-ops");
+  fileOps.replaceChildren();
   // The bot sends `fs` when the device can take a file; the upload needs the live endpoint.
   if (live && d.s === "authorized" && d.fs === 1) {
-    ops.append(button(t("sendFile"), "op", "i-upload", () => pickFile(d)));
+    fileOps.append(button(t("sendFile"), "op", "i-upload", () => pickFile(d)));
   }
   // `fg`: the device lists its Downloads folder; the list and the files come in the chat.
   if (live && d.s === "authorized" && d.fg === 1) {
-    ops.append(button(t("getFile"), "op", "i-download", () => act("filelist", d)));
+    fileOps.append(button(t("getFile"), "op", "i-download", () => act("filelist", d)));
   }
   renderFiles(d);
   renderFileHelp(d);
-  $("sheet-ops-head").hidden = d.s !== "authorized";
-  // An update is not a check: the title names it when the button is there.
-  $("sheet-ops-head").textContent = t(typeof d.u === "string" ? "checksUpdate" : "checks");
+  // Each card opens with the help closed; it stays as the person leaves it while the card is open.
+  $("sheet-fhelp").open = false;
   renderDesk(d);
   const danger = $("sheet-danger");
   danger.replaceChildren();
   for (const [op, label, ic] of DANGER[d.s] || []) danger.append(button(t(label), "btn danger", ic, () => act(op, d)));
-  $("sheet-danger-head").hidden = d.s !== "authorized";
+  renderTabs(d, fileOps.childElementCount > 0);
   $("scrim").hidden = false;
   $("sheet").hidden = false;
   document.body.classList.add("locked");
   nativeButtons(false);
   if (at("6.1")) tg.BackButton.show();
   $("sheet-close").focus();
+}
+
+// An approved device's card: Files, Checks and Power, one at a time. The last tab picked stays
+// for the next card while the page is open; a card without file buttons has no Files tab. A
+// pending device shows its facts, Approve and Reject together, without tabs.
+let sheetTab = "files";
+function renderTabs(d, files) {
+  const tabbed = d.s === "authorized";
+  $("sheet-tabs").hidden = !tabbed;
+  $("tab-files").hidden = !files;
+  // The Checks tab carries a dot while an update waits there.
+  $("tab-checks").classList.toggle("dot", tabbed && typeof d.u === "string");
+  if (!tabbed) {
+    for (const p of document.querySelectorAll("#sheet .tab-panel")) p.hidden = p.dataset.panel === "files";
+    return;
+  }
+  showTab(sheetTab === "files" && !files ? "checks" : sheetTab, false);
+}
+
+// `keep`: the person picked it, so the next card opens on it too.
+function showTab(name, keep) {
+  if (keep) sheetTab = name;
+  for (const b of document.querySelectorAll("#sheet-tabs .tab")) {
+    const on = b.dataset.tab === name;
+    b.setAttribute("aria-selected", String(on));
+    b.tabIndex = on ? 0 : -1;
+  }
+  for (const p of document.querySelectorAll("#sheet .tab-panel")) p.hidden = p.dataset.panel !== name;
 }
 
 // The bot's limit for a file sent as a chat message (sendDocument), and the page's download limit.
@@ -407,9 +438,8 @@ function renderFiles(d) {
   });
 }
 
-// "How files move": shown with any file button. Open until the person closes it once; the rows
-// show only the ways this device has.
-const FHELP_KEY = "dm.fhelp.closed";
+// "How files move": shown with any file button, closed until the person opens it; the rows show
+// only the ways this device has.
 function renderFileHelp(d) {
   const box = $("sheet-fhelp");
   const send = live && d.s === "authorized" && d.fs === 1;
@@ -419,11 +449,6 @@ function renderFileHelp(d) {
   const others = (snap ? snap.d : []).some((x) => x.s === "authorized" && x.fb === 1 && String(x.id) !== String(d.id));
   const shown = { send, list: get, down: get, chat: get, peer: get && d.fb === 1 && others };
   for (const li of box.querySelectorAll("[data-flow]")) li.hidden = !shown[li.dataset.flow];
-  let closed = false;
-  try {
-    closed = localStorage.getItem(FHELP_KEY) === "1";
-  } catch (_) {}
-  box.open = !closed;
 }
 
 // An open card gets a new listing as soon as the bot has it: the rest of the card stays as it
@@ -519,7 +544,10 @@ function renderDesk(d) {
   const show = d.s === "authorized" && d.x !== "no screen";
   $("sheet-desk").hidden = !show;
   if (!show) return;
-  $("sheet-desk-mac").hidden = String(d.o || "").toLowerCase() !== "macos";
+  // The long Mac note: only after the screen view got no picture from this Mac (screen.js), or
+  // without the live page, where the screen opens in a viewer app and the page cannot tell.
+  const mac = String(d.o || "").toLowerCase() === "macos";
+  $("sheet-desk-mac").hidden = !mac || (live && !noPicture.has(String(d.id)));
   renderCommands(d);
   $("sheet-desk-live").hidden = !live;
   // Live (ADR 0031): the screen opens in this page; no viewer app and no link.
@@ -680,7 +708,7 @@ function renderCommands(d) {
   if (!known) return;
   $("sheet-cmds-lead").textContent = t(os === "windows" ? "cmdsWindows" : "cmdsUnix");
   $("sheet-cmds-list").replaceChildren(...deskCommands(os).map(([l, c]) => command(l, c)));
-  // The Mac note already stands above, in #sheet-desk-mac.
+  // The Mac note has its own place, #sheet-desk-mac.
   const note = os === "linux" ? t("linuxSignin") : "";
   $("sheet-cmds-note").textContent = note;
   $("sheet-cmds-note").hidden = !note;
@@ -869,6 +897,7 @@ function watchResult(dev, before, maxTries, op) {
         // Its card opens, or shows the list if the person opened it again while waiting.
         if ($("sheet").hidden) openSheet(d);
         if ($("sheet").dataset.dev === dev) {
+          showTab("files", true);
           refreshSheetFiles();
           $("sheet-files").scrollIntoView({ block: "start" });
         }
@@ -1394,13 +1423,22 @@ $("botupdate-go").addEventListener("click", () => {
 });
 $("scrim").addEventListener("click", () => closeGuide() || closeSheet());
 $("sheet-close").addEventListener("click", closeSheet);
-// Closing "How files move" once keeps it closed on the next device; opening it again keeps it open.
-$("sheet-fhelp").addEventListener("toggle", (e) => {
-  if (e.target.hidden) return;
-  try {
-    localStorage.setItem(FHELP_KEY, e.target.open ? "0" : "1");
-  } catch (_) {}
-});
+for (const b of document.querySelectorAll("#sheet-tabs .tab")) {
+  b.addEventListener("click", () => {
+    haptic("tap");
+    showTab(b.dataset.tab, true);
+  });
+  // Arrow keys move between the tabs that show, as in a tab list.
+  b.addEventListener("keydown", (e) => {
+    const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+    if (!step) return;
+    e.preventDefault();
+    const tabs = [...document.querySelectorAll("#sheet-tabs .tab")].filter((x) => !x.hidden);
+    const next = tabs[(tabs.indexOf(b) + step + tabs.length) % tabs.length];
+    showTab(next.dataset.tab, true);
+    next.focus();
+  });
+}
 $("launch-close").addEventListener("click", () => tg.close());
 document.addEventListener("keydown", (e) => e.key === "Escape" && $("screen").hidden && (closeGuide() || closeSheet()));
 // The relative times ("5 min ago") move on while the page is open.

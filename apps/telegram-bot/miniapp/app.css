@@ -381,7 +381,6 @@ body.loading #empty, body.loading #pending { display: none; }
 
 /* Operations. */
 .ops { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s2); }
-.ops-group:has(> .ops:empty) { display: none; }
 .op {
   display: flex; align-items: center; gap: 10px;
   min-height: 52px; padding: 10px var(--s3); border: 0; border-radius: 12px;
@@ -395,15 +394,32 @@ body.loading #empty, body.loading #pending { display: none; }
 .op.op-primary .ic { color: currentColor; }
 .op.op-update { grid-column: 1 / -1; background: var(--dm-accent-fill); color: var(--dm-link-strong); font-weight: 600; }
 .op.op-update::after { content: "New"; margin-left: auto; padding: 1px 8px; border-radius: 999px; background: var(--dm-accent-strong); color: var(--dm-on-accent); font-size: var(--fs-cap); font-weight: 700; }
-/* Remote desktop: the two large tiles. */
-.desk-ops .op { flex-direction: column; align-items: flex-start; justify-content: space-between; min-height: 84px; padding: var(--s3) 14px; font-weight: 600; }
-.desk-ops .op .ic { width: 24px; height: 24px; }
+/* Remote desktop: the card's one primary row, View screen first. */
+.desk-ops .op { justify-content: center; font-weight: 600; }
 .desk-ops .op:first-child { background: var(--dm-accent-strong); color: var(--dm-on-accent); }
 .desk-ops .op:first-child .ic { color: currentColor; }
-.desk-ops .op:nth-child(3) { grid-column: 1 / -1; flex-direction: row; align-items: center; min-height: 48px; }
+.desk-ops .op:nth-child(3) { grid-column: 1 / -1; min-height: 48px; }
+
+/* The card's sections: a segmented control, one panel at a time. */
+.tabs {
+  display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 2px;
+  margin: var(--s4) 0 var(--s3); padding: 3px; border-radius: 12px; background: var(--dm-fill);
+}
+.tab {
+  position: relative; min-width: 0; min-height: var(--tap); padding: 0 var(--s2); border: 0; border-radius: 9px;
+  background: transparent; color: var(--dm-text-2); font-size: var(--fs-meta); font-weight: 600;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  transition: background-color var(--t-fade) var(--ease-out), color var(--t-fade) var(--ease-out);
+}
+.tab[aria-selected="true"] { background: var(--dm-surface); color: var(--dm-text); box-shadow: 0 1px 3px rgb(15 23 42 / .12); }
+/* An update waits in Checks. */
+.tab.dot::after { content: ""; position: absolute; top: 9px; right: 9px; width: 7px; height: 7px; border-radius: 50%; background: var(--dm-accent-strong); }
+.tab-panel { display: grid; gap: var(--s2); }
+.tab-panel:empty { display: none; }
+.tabs[hidden] ~ .tab-panel + .tab-panel { margin-top: var(--s2); }
 
 /* The device's Downloads: one row per file, its buttons under the name. */
-.files { margin-top: var(--s5); }
+.files .group-title { margin-top: var(--s2); }
 .file-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s2); }
 .file-row, .file-empty { padding: 10px var(--s3); border-radius: 12px; background: var(--dm-fill); }
 .file-empty { color: var(--dm-hint); }
@@ -424,7 +440,7 @@ body.loading #empty, body.loading #pending { display: none; }
 .fbtn.fbtn-primary .ic { color: currentColor; }
 
 /* "How files move": one row per way, a path from where the file is to where it goes. */
-.fhelp { margin-top: var(--s4); padding: 0 var(--s3); border-radius: 12px; background: var(--dm-accent-fill); }
+.fhelp { margin-top: var(--s2); padding: 0 var(--s3); border-radius: 12px; background: var(--dm-accent-fill); }
 .fhelp > summary {
   display: flex; align-items: center; gap: var(--s2); min-height: 44px;
   font-weight: 600; color: var(--dm-link-strong); cursor: pointer; list-style: none;
@@ -470,7 +486,6 @@ body.busy .fbtn { opacity: .55; pointer-events: none; }
 
 /* Remote desktop part. */
 .desk { display: grid; gap: var(--s2); }
-.desk .group-title { margin-bottom: 0; }
 .desk-note { font-size: var(--fs-meta); line-height: 1.5; color: var(--dm-text); padding: 10px var(--s3); border-radius: 12px; background: var(--dm-warn-fill); }
 .desk-note b { color: var(--dm-text); }
 .desk-none { border-radius: 12px; padding: var(--s3) 14px; background: var(--dm-fill); font-size: 14px; line-height: 1.5; }
