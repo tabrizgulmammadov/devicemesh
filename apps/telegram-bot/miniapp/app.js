@@ -73,9 +73,12 @@ const DANGER = {
   ],
   pending: [["delete", "reject", "i-ban"]],
 };
-// Rare and lasting: behind More in the Power tab, Delete last.
+// Rare and lasting: behind More in the Power tab, Delete last. Rename and Group open a field
+// in the page (EDIT); they change only what the bot shows.
 const MORE = {
   authorized: [
+    ["rename", "opRename", "i-edit"],
+    ["group", "opGroup", "i-folder"],
     ["rotatekey", "opRotatekey", "i-key"],
     ["delete", "opDelete", "i-trash"],
   ],
@@ -243,11 +246,20 @@ function render() {
   // The last waiting device was approved or rejected: the whole list again.
   if (!waiting) filter = "all";
   renderPending(waiting);
-  // Pending devices first: they wait for the owner.
+  // With group labels (`g`): the devices under their label, A to Z, those without one last.
+  // Pending devices first in each part: they wait for the owner.
   const shown = all
     .filter((d) => filter === "all" || d.s === filter)
-    .sort((a, b) => (b.s === "pending") - (a.s === "pending"));
-  for (const d of shown) list.append(card(d));
+    .sort((a, b) => groupOrder(a, b) || (b.s === "pending") - (a.s === "pending"));
+  const grouped = shown.some((d) => groupOf(d));
+  let head = null;
+  for (const d of shown) {
+    if (grouped && groupOf(d).toLowerCase() !== head) {
+      head = groupOf(d).toLowerCase();
+      list.append(el("li", "list-group", groupOf(d) || t("noGroup")));
+    }
+    list.append(card(d));
+  }
   $("empty").hidden = all.length > 0;
   renderFresh();
   renderBotUpdate();
@@ -258,6 +270,15 @@ function render() {
     document.body.classList.remove("load-failed");
     $("load-error").hidden = true;
   }
+}
+
+// The group label the bot sent, or "".
+const groupOf = (d) => (typeof d.g === "string" ? d.g : "");
+// Labelled groups first, by label; the devices without one last.
+function groupOrder(a, b) {
+  const [x, y] = [groupOf(a).toLowerCase(), groupOf(b).toLowerCase()];
+  if (!x || !y) return (!x) - (!y);
+  return x.localeCompare(y);
 }
 
 // The banner over the list while devices wait for approval.
@@ -389,10 +410,14 @@ function openSheet(d) {
   if (MORE[d.s]) {
     const more = el("details", "more-ops");
     const list = el("div", "more-ops-list");
-    for (const [op, label, ic] of MORE[d.s]) list.append(button(t(label), red(op) ? "btn danger" : "btn neutral", ic, () => act(op, d)));
+    for (const [op, label, ic] of MORE[d.s]) {
+      const cls = red(op) ? "btn danger" : EDIT[op] ? "btn neutral calm" : "btn neutral";
+      list.append(button(t(label), cls, ic, () => (EDIT[op] ? openEdit(op, d) : act(op, d))));
+    }
     more.append(el("summary", "", t("moreOps")), list);
     danger.append(more);
   }
+  $("sheet-edit").hidden = true;
   renderTabs(d, fileOps.childElementCount > 0);
   $("scrim").hidden = false;
   $("sheet").hidden = false;
@@ -400,6 +425,37 @@ function openSheet(d) {
   nativeButtons(false);
   if (at("6.1")) tg.BackButton.show();
   $("sheet-close").focus();
+}
+
+// Rename and Group: the field's label, hint, longest text (the bot's limits) and first value.
+const EDIT = {
+  rename: { label: "renameLabel", hint: "renameHint", max: 32, value: (d) => String(d.a) },
+  group: { label: "groupLabel", hint: "groupHint", max: 16, value: (d) => groupOf(d) },
+};
+function openEdit(kind, d) {
+  haptic("tap");
+  const e = EDIT[kind];
+  const form = $("sheet-edit");
+  form.dataset.kind = kind;
+  form.dataset.dev = String(d.id);
+  $("sheet-edit-label").textContent = t(e.label, { name: d.a });
+  $("sheet-edit-hint").textContent = t(e.hint);
+  const input = $("sheet-edit-input");
+  input.maxLength = e.max;
+  input.value = e.value(d);
+  form.hidden = false;
+  input.focus();
+  input.select();
+}
+// Save sends the text as it is; empty clears the name or the group. The bot checks it again.
+function saveEdit(ev) {
+  ev.preventDefault();
+  const form = $("sheet-edit");
+  const kind = form.dataset.kind;
+  if (!EDIT[kind]) return;
+  const text = $("sheet-edit-input").value.trim().slice(0, EDIT[kind].max);
+  form.hidden = true;
+  send(kind, form.dataset.dev, undefined, kind === "rename" ? { name: text } : { label: text });
 }
 
 // An approved device's card: Files, Checks and Power, one at a time. The last tab picked stays
@@ -847,6 +903,8 @@ function action(op, dev, ver, extra) {
   if (extra && Number.isInteger(extra.n)) a.n = extra.n;
   if (extra && extra.to) a.to = extra.to;
   if (extra && typeof extra.on === "boolean") a.on = extra.on;
+  if (extra && typeof extra.name === "string") a.name = extra.name;
+  if (extra && typeof extra.label === "string") a.label = extra.label;
   return JSON.stringify(a);
 }
 
@@ -1454,6 +1512,8 @@ $("botupdate-go").addEventListener("click", () => {
 });
 $("scrim").addEventListener("click", () => closeGuide() || closeSheet());
 $("sheet-close").addEventListener("click", closeSheet);
+$("sheet-edit").addEventListener("submit", saveEdit);
+$("sheet-edit-cancel").addEventListener("click", () => ($("sheet-edit").hidden = true));
 for (const b of document.querySelectorAll("#sheet-tabs .tab")) {
   b.addEventListener("click", () => {
     haptic("tap");

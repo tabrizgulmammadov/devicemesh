@@ -291,7 +291,8 @@ fn allowed(act: Act, auth: AuthState) -> bool {
 impl Bot {
     /// The first view: one button per device, then Pair and Refresh.
     pub(crate) fn menu_home(&self, now_ms: u64) -> (String, Keys) {
-        let devices: Vec<&DeviceRecord> = self.state.registry.devices().collect();
+        // By group label, then the devices without one (`/group`).
+        let devices: Vec<&DeviceRecord> = self.in_list_order();
         let pending = devices
             .iter()
             .filter(|d| d.auth == AuthState::Pending)
@@ -325,7 +326,12 @@ impl Bot {
             .iter()
             .take(MAX_DEVICE_BUTTONS)
             .map(|d| {
-                let label = format!("{} · {}", alias(d), state_line(d, now_ms, l));
+                let group = d
+                    .group
+                    .as_deref()
+                    .map(|g| format!("[{}] ", shown(g)))
+                    .unwrap_or_default();
+                let label = format!("{group}{} · {}", alias(d), state_line(d, now_ms, l));
                 vec![button(&label, Tap::Device(d.device_id))]
             })
             .collect();
@@ -403,6 +409,23 @@ impl Bot {
             "{name}\nƏS: {os}\nAgent: {agent}\nVəziyyət: {state}\nSon görülmə: {seen}",
             "{name}\nОС: {os}\nАгент: {agent}\nСостояние: {state}\nПоследний раз: {seen}",
         ));
+        if d.name.is_some() {
+            let reported = crate::text::agent_alias(d);
+            text.push_str(&t!(
+                l,
+                "\nName on the device: {reported}",
+                "\nCihazdakı ad: {reported}",
+                "\nИмя на устройстве: {reported}",
+            ));
+        }
+        if let Some(group) = d.group.as_deref().map(shown) {
+            text.push_str(&t!(
+                l,
+                "\nGroup: {group}",
+                "\nQrup: {group}",
+                "\nГруппа: {group}",
+            ));
+        }
         if let Some(last) = self.last.get(&id) {
             let (op, outcome, at) = (
                 op_label(last.op, l),

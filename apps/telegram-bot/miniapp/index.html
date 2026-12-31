@@ -52,6 +52,7 @@
   <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H9l2 2h8.5A1.5 1.5 0 0 1 21 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/></symbol>
   <symbol id="i-move" viewBox="0 0 24 24"><path d="M12 3v18M3 12h18M12 3 9.5 5.5M12 3l2.5 2.5M12 21l-2.5-2.5M12 21l2.5-2.5M3 12l2.5-2.5M3 12l2.5 2.5M21 12l-2.5-2.5M21 12l-2.5 2.5"/></symbol>
   <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></symbol>
+  <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13.5 6.5 4 4"/></symbol>
   <symbol id="i-home" viewBox="0 0 24 24"><path d="M4 11 12 4l8 7v9H4z"/><path d="M10 20v-5h4v5"/></symbol>
   <symbol id="i-mesh" viewBox="0 0 64 64"><path d="M32 8 11 20v24l21 12 21-12V20zM32 32V8M32 32 11 20M32 32 11 44M32 32v24M32 32l21 12M32 32l21-12"/><circle cx="32" cy="8" r="3.5"/><circle cx="11" cy="20" r="3.5"/><circle cx="11" cy="44" r="3.5"/><circle cx="32" cy="56" r="3.5"/><circle cx="53" cy="44" r="3.5"/><circle cx="53" cy="20" r="3.5"/><circle cx="32" cy="32" r="5.5"/></symbol>
 </svg>
@@ -312,6 +313,17 @@
   </div>
   <div id="panel-power" class="tab-panel" role="tabpanel" aria-labelledby="tab-power" data-panel="power">
     <div id="sheet-danger" class="danger-zone"></div>
+    <!-- Rename and Group from More: a field in the page (no browser prompt). The bot checks the
+         text again. -->
+    <form id="sheet-edit" class="edit" hidden>
+      <label id="sheet-edit-label" for="sheet-edit-input"></label>
+      <input id="sheet-edit-input" type="text" autocomplete="off" autocapitalize="off" spellcheck="false">
+      <p id="sheet-edit-hint" class="sub"></p>
+      <div class="edit-ops">
+        <button id="sheet-edit-cancel" class="btn neutral" type="button" data-i18n="editCancel">Cancel</button>
+        <button id="sheet-edit-save" class="btn primary" type="submit" data-i18n="editSave">Save</button>
+      </div>
+    </form>
   </div>
   <input id="file-pick" type="file" multiple hidden>
   <p class="hint hint-send" data-i18n="hintSend">The answer comes as a message in the chat. The page closes after each action.</p>

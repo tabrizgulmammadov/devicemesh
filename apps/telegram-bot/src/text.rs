@@ -578,13 +578,51 @@ pub(crate) fn outcome_label(outcome: &str, l: Lang) -> &str {
     }
 }
 
+/// The name the bot shows for a device: the owner's own name (`/rename`), else the agent's alias.
 pub(crate) fn alias(d: &DeviceRecord) -> String {
+    match &d.name {
+        Some(name) => shown(name),
+        None => agent_alias(d),
+    }
+}
+
+/// The alias the agent reported at pairing.
+pub(crate) fn agent_alias(d: &DeviceRecord) -> String {
     d.alias.as_ref().map_or("?".into(), |f| shown(&f.value))
+}
+
+/// The longest name `/rename` takes, as [`shown`] shows at most this many characters.
+pub(crate) const MAX_NAME: usize = 32;
+/// The longest group label `/group` takes.
+pub(crate) const MAX_GROUP: usize = 16;
+
+/// A name or label the owner typed, with its spaces made single, if [`shown`] would show it
+/// unchanged and it has at most `max` characters. None: empty, too long or a character that
+/// is not plain.
+pub(crate) fn plain_label(text: &str, max: usize) -> Option<String> {
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let fits = !text.is_empty() && text.chars().count() <= max;
+    (fits && shown(&text) == text).then_some(text)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ru_plural, shown};
+    use super::{plain_label, ru_plural, shown};
+
+    #[test]
+    fn a_label_must_be_plain_and_short() {
+        assert_eq!(plain_label("  Home   PC ", 32).as_deref(), Some("Home PC"));
+        assert_eq!(plain_label("İş", 16).as_deref(), Some("İş"));
+        assert_eq!(plain_label("", 32), None);
+        assert_eq!(plain_label("a<b>", 32), None);
+        assert_eq!(plain_label("/start", 32), None);
+        assert_eq!(plain_label("\u{202e}x", 32), None);
+        assert_eq!(plain_label(&"x".repeat(17), 16), None);
+        assert_eq!(
+            plain_label(&"x".repeat(16), 16).as_deref(),
+            Some("xxxxxxxxxxxxxxxx")
+        );
+    }
 
     #[test]
     fn russian_counts_take_the_right_noun_form() {

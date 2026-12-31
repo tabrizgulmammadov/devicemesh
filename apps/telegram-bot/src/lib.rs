@@ -25,6 +25,7 @@ pub mod registry;
 mod relay;
 pub mod relay_access;
 pub mod release;
+mod rename;
 mod results;
 pub mod screen;
 pub mod selfupdate;
@@ -118,6 +119,9 @@ pub fn help(live: bool, join: bool, l: Lang) -> String {
          /rotatekey NAME: give a device a new key; the bot asks first\n\
          /update NAME X.Y.Z: install a signed release on a device; the bot asks first\n\
          /updatebot: update this bot to the newest release now\n\
+         /update group LABEL X.Y.Z: update every device in a group; the bot asks first\n\
+         /rename NAME NEW NAME: show a device under your own name; /rename NAME goes back to the name the device reported\n\
+         /group NAME LABEL: put a device in a group, such as Home; /group lists the groups\n\
          /delete NAME: delete a device from the bot, so it can pair again (also /revoke)\n\
          /viewer: list your remote desktop viewers; /viewer add CODE, /viewer revoke FINGERPRINT\n\
          /desktop NAME: view the screen in DeviceMesh Viewer; /desktop NAME control asks first, \
@@ -135,7 +139,10 @@ pub fn help(live: bool, join: bool, l: Lang) -> String {
          bağlantı açır, onun yolunu və gediş-gəliş vaxtını göstərir\n/restart AD, /shutdown AD: \
          bot əvvəlcə soruşur, sonra siz təsdiq düyməsinə basırsınız\n/rotatekey AD: cihaza yeni \
          açar verir; bot əvvəlcə soruşur\n/update AD X.Y.Z: cihaza imzalı buraxılışı quraşdırır; \
-         bot əvvəlcə soruşur\n/updatebot: bu botu dərhal ən yeni buraxılışa yeniləyir\n/delete AD: \
+         bot əvvəlcə soruşur\n/update group QRUP X.Y.Z: qrupdakı bütün cihazları yeniləyir; bot \
+         əvvəlcə soruşur\n/rename AD YENİ AD: cihazı sizin verdiyiniz adla göstərir; /rename AD \
+         cihazın bildirdiyi adı qaytarır\n/group AD QRUP: cihazı qrupa salır, məsələn Ev; /group \
+         qrupları göstərir\n/updatebot: bu botu dərhal ən yeni buraxılışa yeniləyir\n/delete AD: \
          cihazı botdan silir ki, onu yenidən qoşmaq mümkün olsun (/revoke da işləyir)\n/viewer: \
          uzaq masaüstü üçün baxış proqramlarınız; /viewer add KOD, /viewer revoke \
          BARMAQ-İZİ\n/desktop AD: ekrana DeviceMesh Viewer-də baxmaq; /desktop AD control əvvəlcə \
@@ -156,6 +163,9 @@ pub fn help(live: bool, join: bool, l: Lang) -> String {
          /restart ИМЯ, /shutdown ИМЯ: бот сначала спрашивает, затем вы нажимаете кнопку подтверждения\n\
          /rotatekey ИМЯ: выдать устройству новый ключ; бот сначала спрашивает\n\
          /update ИМЯ X.Y.Z: установить на устройство подписанный выпуск; бот сначала спрашивает\n\
+         /update group ГРУППА X.Y.Z: обновить все устройства группы; бот сначала спрашивает\n\
+         /rename ИМЯ НОВОЕ ИМЯ: показывать устройство под вашим именем; /rename ИМЯ возвращает имя, которое сообщило устройство\n\
+         /group ИМЯ ГРУППА: добавить устройство в группу, например Дом; /group показывает группы\n\
          /updatebot: обновить этого бота до новейшего выпуска сейчас\n\
          /delete ИМЯ: удалить устройство из бота, чтобы его можно было подключить заново (также /revoke)\n\
          /viewer: ваши программы просмотра; /viewer add КОД, /viewer revoke ОТПЕЧАТОК\n\
@@ -266,7 +276,7 @@ pub fn profile_description(l: Lang) -> &'static str {
 }
 
 /// Command menu, shown only in the owner's chat. Every entry is a command that `handle` knows.
-pub const COMMAND_NAMES: [&str; 21] = [
+pub const COMMAND_NAMES: [&str; 23] = [
     "menu",
     "devices",
     "status",
@@ -281,6 +291,8 @@ pub const COMMAND_NAMES: [&str; 21] = [
     "updatebot",
     "pair",
     "approve",
+    "rename",
+    "group",
     "delete",
     "desktop",
     "screenshot",
@@ -292,7 +304,7 @@ pub const COMMAND_NAMES: [&str; 21] = [
 
 /// The command menu in one language: [`COMMAND_NAMES`] with their descriptions.
 pub fn commands(l: Lang) -> Vec<(&'static str, &'static str)> {
-    let desc: [&str; 21] = match l {
+    let desc: [&str; 23] = match l {
         Lang::En => [
             "Buttons for every device and action",
             "List your devices",
@@ -308,6 +320,8 @@ pub fn commands(l: Lang) -> Vec<(&'static str, &'static str)> {
             "Update this bot to the newest release",
             "Steps to pair a new device with a QR code",
             "Approve a paired device: /approve DEVICE-ID",
+            "Your own name for a device: /rename NAME NEW NAME",
+            "Put a device in a group: /group NAME LABEL",
             "Delete a device from the bot: /delete NAME",
             "Remote desktop: /desktop NAME [view|control|stop]",
             "A picture of the screen: /screenshot NAME",
@@ -331,6 +345,8 @@ pub fn commands(l: Lang) -> Vec<(&'static str, &'static str)> {
             "Bu botu ən yeni buraxılışa yenilə",
             "Yeni cihazı QR kodla qoşmaq üçün addımlar",
             "Qoşulan cihazı təsdiqlə: /approve DEVICE-ID",
+            "Cihaza öz adınızı verin: /rename AD YENİ AD",
+            "Cihazı qrupa salın: /group AD QRUP",
             "Cihazı botdan sil: /delete AD",
             "Uzaq masaüstü: /desktop AD [view|control|stop]",
             "Ekranın şəkli: /screenshot AD",
@@ -354,6 +370,8 @@ pub fn commands(l: Lang) -> Vec<(&'static str, &'static str)> {
             "Обновить этого бота до новейшего выпуска",
             "Шаги подключения нового устройства по QR-коду",
             "Одобрить подключённое устройство: /approve DEVICE-ID",
+            "Своё имя для устройства: /rename ИМЯ НОВОЕ ИМЯ",
+            "Добавить устройство в группу: /group ИМЯ ГРУППА",
             "Удалить устройство из бота: /delete ИМЯ",
             "Удалённый рабочий стол: /desktop ИМЯ [view|control|stop]",
             "Снимок экрана: /screenshot ИМЯ",
@@ -490,6 +508,8 @@ pub struct Bot {
     viewer_ask: Option<(String, u64)>,
     /// The last `/desktop NAME control` question: device, viewer key, expiry. In memory.
     desktop_ask: Option<(DeviceId, String, u64)>,
+    /// The last `/update group` question. In memory.
+    group_ask: Option<rename::GroupAsk>,
     /// The newest release the bot saw in `devicemesh-releases` ([`release::latest`]).
     pub latest_release: Option<devicemesh_release::Version>,
     /// The owner asked the bot to update itself to this version; the caller takes it
@@ -606,6 +626,7 @@ impl Bot {
             tap_confirm: None,
             viewer_ask: None,
             desktop_ask: None,
+            group_ask: None,
             latest_release: None,
             self_update: None,
             updates: HashMap::new(),
@@ -685,6 +706,7 @@ impl Bot {
         if self.desktop_ask.as_ref().is_some_and(|(d, ..)| *d == id) {
             self.desktop_ask = None;
         }
+        self.forget_in_group_ask(id);
     }
 
     /// True if the registry holds this device (pending or approved).
