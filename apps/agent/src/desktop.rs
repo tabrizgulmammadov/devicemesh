@@ -1532,7 +1532,11 @@ mod tests {
                     .await
                     .unwrap();
             }
-            assert_eq!(v.next().await, Some(marker.clone()), "the unasked text stays");
+            assert_eq!(
+                v.next().await,
+                Some(marker.clone()),
+                "the unasked text stays"
+            );
             v.send(typed.clone()).await;
             v.send(ToAgent::ReadClipboard).await;
             match (mode, knows) {
