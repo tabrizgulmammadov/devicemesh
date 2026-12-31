@@ -511,7 +511,7 @@ async fn dial_one(
         );
     };
     // A download to the phone: the bytes go to its open response as they come.
-    if let (devicemesh_protocol::Op::FileGet(_), Some((sink, size))) = (d.op, sink) {
+    if let (Some(_), Some((sink, size))) = (d.op.file_to_get(), sink) {
         let r = dial::run_stream(
             ep,
             sk,
@@ -527,10 +527,7 @@ async fn dial_one(
         .await;
         return (switched, r, None);
     }
-    if matches!(
-        d.op,
-        devicemesh_protocol::Op::FileGet(_) | devicemesh_protocol::Op::Screenshot
-    ) {
+    if d.op.file_to_get().is_some() || d.op == devicemesh_protocol::Op::Screenshot {
         let (r, got) = dial::run_fetch(
             ep,
             sk,
@@ -730,11 +727,9 @@ fn fetched_file(
 ) -> Option<Result<(String, Vec<u8>), String>> {
     // A download to the phone went to its response, not to the chat.
     let fetched = fetched?;
-    use devicemesh_protocol::{Op, OpState};
+    use devicemesh_protocol::OpState;
     use sha2::Digest;
-    let Op::FileGet(name) = d.op else {
-        return None;
-    };
+    let (_, name) = d.op.file_to_get()?;
     let Ok(a) = result else { return None };
     let OpState::Completed { output: Some(out) } = &a.result.state else {
         return None;
@@ -892,7 +887,7 @@ fn dial_finished(
             }
         });
     } else if let Some(Err(why)) = sent {
-        let devicemesh_protocol::Op::FileGet(name) = d.op else {
+        let Some((_, name)) = d.op.file_to_get() else {
             unreachable!()
         };
         let text = devicemesh_bot::t!(

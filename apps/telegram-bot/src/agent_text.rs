@@ -142,6 +142,9 @@ pub(crate) fn reason(reason: &str, l: Lang) -> String {
     if let Some(rest) = reason.strip_prefix("no answer: ") {
         return t!(l, "", "cavab gəlmədi: {rest}", "ответа нет: {rest}");
     }
+    if let Some(text) = folder_reason(reason, l) {
+        return text;
+    }
     if let Some((version, running)) = reason
         .strip_prefix("version ")
         .and_then(|r| r.split_once(" is not newer than "))
@@ -154,6 +157,66 @@ pub(crate) fn reason(reason: &str, l: Lang) -> String {
         );
     }
     reason.to_owned()
+}
+
+/// The reasons about folders other than Downloads (agent 1.9.0); None for another reason.
+fn folder_reason(reason: &str, l: Lang) -> Option<String> {
+    use devicemesh_protocol::Folder;
+    let named = |title: &str| Folder::parse(title).map(|f| crate::folders::folder_name(l, f));
+    if reason
+        == "the desktop helper on the device is older than the agent and knows only Downloads; sign out and in, or restart the device"
+    {
+        return Some(
+            ts!(
+                l,
+                "",
+                "cihazdakı masaüstü köməkçisi agentdən köhnədir və yalnız Downloads qovluğunu \
+                 tanıyır; hesabdan çıxıb yenidən daxil olun və ya cihazı yenidən başladın",
+                "помощник рабочего стола на устройстве старее агента и знает только «Загрузки»; \
+                 выйдите из системы и войдите снова или перезагрузите устройство"
+            )
+            .to_owned(),
+        );
+    }
+    if let Some(folder) = reason
+        .strip_prefix(
+            "this device lists only Downloads: extra_folders = false in its config.toml turns ",
+        )
+        .and_then(|r| r.strip_suffix(" off"))
+        .and_then(named)
+    {
+        return Some(t!(
+            l,
+            "",
+            "bu cihaz yalnız Downloads qovluğunu göstərir: onun config.toml faylındakı \
+             extra_folders = false sətri {folder} qovluğunu bağlayır",
+            "это устройство показывает только «Загрузки»: строка extra_folders = false в его \
+             config.toml закрывает папку «{folder}»",
+        ));
+    }
+    if let Some(folder) = reason
+        .strip_prefix("this user has no ")
+        .and_then(|r| r.strip_suffix(" folder"))
+        .and_then(named)
+    {
+        return Some(t!(
+            l,
+            "",
+            "bu istifadəçinin {folder} qovluğu yoxdur",
+            "у этого пользователя нет папки «{folder}»",
+        ));
+    }
+    if let Some((name, folder)) = reason.rsplit_once(" is not in ")
+        && let Some(folder) = named(folder)
+    {
+        return Some(t!(
+            l,
+            "",
+            "{name} faylı {folder} qovluğunda yoxdur",
+            "{name} нет в папке «{folder}»",
+        ));
+    }
+    None
 }
 
 /// One known line in the chat's language; None for a line the bot does not know.
@@ -454,5 +517,35 @@ mod tests {
 
     fn devicemesh_release_version() -> devicemesh_release::Version {
         devicemesh_release::Version::parse("1.8.1").expect("version")
+    }
+
+    #[test]
+    fn the_folder_reasons_read_in_every_language() {
+        let off = "this device lists only Downloads: extra_folders = false in its config.toml turns Documents off";
+        assert_eq!(reason(off, Lang::En), off);
+        let az = reason(off, Lang::Az);
+        assert!(
+            az.contains("Sənədlər (Documents) qovluğunu bağlayır"),
+            "{az}"
+        );
+        assert!(reason(off, Lang::Ru).contains("«Документы (Documents)»"));
+        assert_eq!(
+            reason("this user has no Pictures folder", Lang::Az),
+            "bu istifadəçinin Şəkillər (Pictures) qovluğu yoxdur"
+        );
+        assert_eq!(
+            reason("a b.txt is not in Desktop", Lang::Az),
+            "a b.txt faylı Masaüstü (Desktop) qovluğunda yoxdur"
+        );
+        let old = "the desktop helper on the device is older than the agent and knows only Downloads; sign out and in, or restart the device";
+        assert!(reason(old, Lang::Ru).starts_with("помощник рабочего стола"));
+        // Anything else stays as the agent wrote it.
+        for other in [
+            "this user has no home folder",
+            "a is not in Music",
+            "x folder",
+        ] {
+            assert_eq!(reason(other, Lang::Az), other);
+        }
     }
 }

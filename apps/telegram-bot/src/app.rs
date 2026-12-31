@@ -65,8 +65,9 @@ pub enum AppAction {
     ViewerRevoke(String),
     /// The language of the chat and the page.
     Lang(Lang),
-    /// List the device's Downloads folder in the chat, with a button per file (`file_list`).
-    FileList(DeviceId),
+    /// List one page of one folder of the device in the chat, with a button per file
+    /// (`file_list`, or `file_list_in` for an agent from 1.9.0).
+    FileList(DeviceId, devicemesh_protocol::FolderPage),
     /// Entry `n` of the device's last listing to the chat (up to 50 MB).
     FileGet(DeviceId, u8),
     /// Entry `n` to this phone: a one-time download address (up to 500 MB).
@@ -86,6 +87,7 @@ pub enum AppAction {
 impl AppAction {
     /// `{"v":2,"op":"...","dev":"<Device ID>"}`, `dev` only where the action needs it,
     /// `"name"` only with `rename`, `"label"` only with `group` (both may be empty: clear),
+    /// `"folder"` and `"page"` (both optional) only with `filelist`,
     /// `"ver":"X.Y.Z"` only with `update` and `updatebot`, `"mode":"view|control"` only with
     /// `desktop`, and `"fp":"<viewer fingerprint>"` only with `desktop` and `viewerrevoke`.
     /// Version 1 pages asked only; they get no action, so a cached old page cannot act without a warning.
@@ -115,6 +117,10 @@ impl AppAction {
             name: Option<String>,
             /// Only with `group`: the group label, empty to clear it.
             label: Option<String>,
+            /// Only with `filelist` (optional): `downloads`, `desktop`, `documents` or `pictures`.
+            folder: Option<String>,
+            /// Only with `filelist` (optional): the page, from 0.
+            page: Option<u16>,
         }
         // Telegram limits sendData to 4096 bytes; do not trust that here.
         if data.len() > 4096 {
@@ -132,6 +138,7 @@ impl AppAction {
             || (w.on.is_some() != (op == "watch"))
             || (w.name.is_some() != (op == "rename"))
             || (w.label.is_some() != (op == "group"))
+            || ((w.folder.is_some() || w.page.is_some()) && op != "filelist")
         {
             return None;
         }
@@ -163,7 +170,17 @@ impl AppAction {
             ("viewers", None) => Self::Viewers,
             ("viewerrevoke", None) => Self::ViewerRevoke(fp?),
             ("lang", None) => Self::Lang(Lang::parse(w.lang.as_deref()?)?),
-            ("filelist", Some(id)) => Self::FileList(id),
+            ("filelist", Some(id)) => {
+                let folder = match w.folder.as_deref() {
+                    None => devicemesh_protocol::Folder::Downloads,
+                    // The wire name only, as the page writes it.
+                    Some(f) => devicemesh_protocol::Folder::ALL
+                        .into_iter()
+                        .find(|x| x.code() == f)?,
+                };
+                let at = devicemesh_protocol::FolderPage::new(folder, w.page.unwrap_or(0)).ok()?;
+                Self::FileList(id, at)
+            }
             ("fileget", Some(id)) => Self::FileGet(id, w.n?),
             ("download", Some(id)) => Self::Download(id, w.n?),
             ("peersend", Some(id)) => Self::PeerSend(id, w.to?, w.n?),
@@ -230,13 +247,12 @@ impl Bot {
                     "Нет устройства с таким Device ID; возможно, оно уже удалено. Чтобы увидеть устройства, {open}.",
                 )
             }),
-            Some(AppAction::FileList(id)) => match self.file_get_gate(id) {
-                Err(why) => why,
-                Ok(()) => {
-                    self.queue_dial(update_id, chat_id, Op::FileList, id, now_ms, false)?;
-                    return Ok(None);
+            Some(AppAction::FileList(id, at)) => {
+                match self.list_files(update_id, chat_id, id, at, now_ms)? {
+                    Some(why) => why,
+                    None => return Ok(None),
                 }
-            },
+            }
             Some(AppAction::FileGet(id, n)) => self.file_from(update_id, chat_id, n, id, now_ms)?,
             Some(AppAction::Download(id, n)) => match self.file_download(id, n, now_ms) {
                 // The page gets the address; the chat gets the result when the file went.
@@ -598,6 +614,14 @@ impl Bot {
                     }
                     if let Some(list) = self.page_listing(d.device_id, now_ms) {
                         j["fl"] = list;
+                    }
+                    // The listing's folder and page, and the folder picker for an agent that
+                    // lists other folders (1.9.0).
+                    if let Some(place) = self.page_listing_place(d.device_id, now_ms) {
+                        j["fw"] = place;
+                    }
+                    if self.file_get_gate(d.device_id).is_ok() && self.folders_ok(d.device_id) {
+                        j["fx"] = 1.into();
                     }
                 }
                 // A newer release for the page's update button (ADR 0024). Absent otherwise,

@@ -1110,6 +1110,7 @@ fn ticket(token: &str, size: u64, expires_at: u64) -> devicemesh_bot::bigfile::D
     devicemesh_bot::bigfile::DownloadTicket {
         token: token.into(),
         device: devicemesh_protocol::DeviceId::new(),
+        folder: devicemesh_protocol::Folder::Downloads,
         name: devicemesh_protocol::FileName::new("hesabat ə.pdf").unwrap(),
         size,
         expires_at,

@@ -453,11 +453,11 @@ async fn run_inner(
     let sent = AtomicBool::new(false);
     let limit = match op {
         Op::Update(_) => UPDATE_TIMEOUT,
-        Op::FilePut(_) | Op::FileGet(_) | Op::FileSendTo(_) => FILE_TIMEOUT,
+        Op::FilePut(_) | Op::FileGet(_) | Op::FileGetIn(_) | Op::FileSendTo(_) => FILE_TIMEOUT,
         // The agent waits up to 75 s for the picture (a question at the device), then sends it.
         Op::Screenshot => SCREENSHOT_TIMEOUT,
         // The person at the screen may be asked first.
-        Op::FileList => Duration::from_secs(90),
+        Op::FileList | Op::FileListIn(_) => Duration::from_secs(90),
         _ => TIMEOUT,
     };
     let outcome = tokio::time::timeout(limit, async {

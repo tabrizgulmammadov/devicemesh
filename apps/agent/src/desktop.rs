@@ -137,6 +137,9 @@ pub struct Desktop {
     enabled: bool,
     /// From `config.toml` `remote_desktop_consent`. Ask by default; never changed remotely.
     consent: Consent,
+    /// From `config.toml` `extra_folders`: Desktop, Documents and Pictures too, not only
+    /// Downloads. On by default; never changed remotely.
+    extra_folders: bool,
     helpers: Option<Arc<dyn Helpers>>,
     grants: Mutex<Vec<Pending>>,
     running: Mutex<Option<Uuid>>,
@@ -162,6 +165,7 @@ impl Desktop {
         Self {
             enabled,
             consent: Consent::Ask,
+            extra_folders: true,
             helpers,
             grants: Mutex::new(Vec::new()),
             running: Mutex::new(None),
@@ -215,26 +219,40 @@ impl Desktop {
         crate::file::list(helpers.as_ref(), Consent::Allow).await
     }
 
-    /// `file_get` through the signed-in user's helper, one file at a time with `file_put`.
+    /// `file_list_in`: one page of one folder, through the signed-in user's helper.
+    pub async fn list_folder(
+        &self,
+        at: devicemesh_protocol::FolderPage,
+    ) -> Result<devicemesh_protocol::FilePage, String> {
+        self.folder_allowed(at.folder)?;
+        let helpers = self.file_helpers()?;
+        crate::file::list_page(helpers.as_ref(), Consent::Allow, at).await
+    }
+
+    /// `file_get` and `file_get_in` through the signed-in user's helper, one file at a time with
+    /// `file_put`.
     pub async fn get_file<W: tokio::io::AsyncWrite + Unpin>(
         &self,
+        folder: devicemesh_protocol::Folder,
         name: devicemesh_protocol::FileName,
         out: &mut W,
     ) -> Result<(u64, [u8; 32]), String> {
         use std::sync::atomic::Ordering;
+        self.folder_allowed(folder)?;
         let helpers = self.file_helpers()?;
         if self.receiving.swap(true, Ordering::SeqCst) {
             return Err("another file is on its way".into());
         }
-        let outcome = crate::file::get(helpers.as_ref(), Consent::Allow, name, out).await;
+        let outcome = crate::file::get(helpers.as_ref(), Consent::Allow, folder, name, out).await;
         self.receiving.store(false, Ordering::SeqCst);
         outcome
     }
 
-    /// `file_send_to`: copy one file from Downloads into the stream that `start(size)` opens to
-    /// the other device. Nobody is asked; the helper shows a notice.
+    /// `file_send_to`: copy one file from Downloads (or another folder) into the stream that
+    /// `start(size)` opens to the other device. Nobody is asked; the helper shows a notice.
     pub async fn send_file<W, S, F>(
         &self,
+        folder: devicemesh_protocol::Folder,
         name: devicemesh_protocol::FileName,
         start: S,
     ) -> Result<(u64, [u8; 32], W), String>
@@ -244,11 +262,13 @@ impl Desktop {
         F: Future<Output = Result<W, String>>,
     {
         use std::sync::atomic::Ordering;
+        self.folder_allowed(folder)?;
         let helpers = self.file_helpers()?;
         if self.receiving.swap(true, Ordering::SeqCst) {
             return Err("another file is on its way".into());
         }
-        let outcome = crate::file::get_with(helpers.as_ref(), Consent::Allow, name, start).await;
+        let outcome =
+            crate::file::get_with(helpers.as_ref(), Consent::Allow, folder, name, start).await;
         self.receiving.store(false, Ordering::SeqCst);
         outcome
     }
@@ -330,6 +350,23 @@ impl Desktop {
     pub fn with_consent(mut self, consent: Consent) -> Self {
         self.consent = consent;
         self
+    }
+
+    pub fn with_extra_folders(mut self, on: bool) -> Self {
+        self.extra_folders = on;
+        self
+    }
+
+    /// Downloads always; the other folders only with `extra_folders` on.
+    fn folder_allowed(&self, folder: devicemesh_protocol::Folder) -> Result<(), String> {
+        if folder.is_downloads() || self.extra_folders {
+            Ok(())
+        } else {
+            Err(format!(
+                "this device lists only Downloads: extra_folders = false in its config.toml turns {} off",
+                folder.title()
+            ))
+        }
     }
 
     pub fn enabled(&self) -> bool {
@@ -1228,6 +1265,36 @@ mod tests {
     async fn screen(h: &mut DuplexStream, width: u16) {
         let body = ToViewer::Screen { width, height: 600 }.encode().unwrap();
         write_body(h, &body, Limit::PIPE).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn extra_folders_off_keeps_the_owner_to_downloads() {
+        use devicemesh_protocol::{FileName, Folder, FolderPage};
+        let off = Desktop::new(true, None).with_extra_folders(false);
+        let name = FileName::new("a.txt").unwrap();
+        for f in [Folder::Desktop, Folder::Documents, Folder::Pictures] {
+            let at = FolderPage::new(f, 0).unwrap();
+            let why = off.list_folder(at).await.unwrap_err();
+            assert!(why.contains("extra_folders = false"), "{why}");
+            let why = off.get_file(f, name, &mut Vec::new()).await.unwrap_err();
+            assert!(why.contains(f.title()), "{why}");
+            let start = |_| async { Ok::<Vec<u8>, String>(Vec::new()) };
+            let why = off.send_file(f, name, start).await.unwrap_err();
+            assert!(why.contains("extra_folders"), "{why}");
+        }
+        // Downloads stays: this fails later, for want of a helper, not for the folder.
+        let at = FolderPage::new(Folder::Downloads, 1).unwrap();
+        let why = off.list_folder(at).await.unwrap_err();
+        assert!(!why.contains("extra_folders"), "{why}");
+        // On by default.
+        let on = Desktop::new(true, None);
+        let at = FolderPage::new(Folder::Pictures, 0).unwrap();
+        assert!(
+            !on.list_folder(at)
+                .await
+                .unwrap_err()
+                .contains("extra_folders")
+        );
     }
 
     #[test]

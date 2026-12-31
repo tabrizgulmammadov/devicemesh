@@ -95,11 +95,11 @@ fn save_one_file(pipe: &str) -> ExitCode {
                     .connect()
                     .await
                     .map_err(|e| format!("connect: {e}"))?;
-                let dir = crate::file::downloads();
-                if let Some(dir) = &dir {
+                let places = crate::file::Places::user();
+                if let Some(dir) = places.get(devicemesh_protocol::Folder::Downloads) {
                     crate::file::clean(dir);
                 }
-                crate::file::receive(io, dir, &ui).await
+                crate::file::receive(io, places, &ui).await
             })
         });
     let worker = match worker {

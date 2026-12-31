@@ -247,46 +247,74 @@ impl Bot {
         )
     }
 
-    /// The text and buttons for a device's Downloads listing (`file_list`), kept for the presses.
+    /// The text and buttons for a device's listing (`file_list` or `file_list_in`), kept for the
+    /// presses: folder buttons above it (an agent from 1.9.0), a button per file, and Back and
+    /// Next below it.
     pub(crate) fn file_menu(
         &mut self,
         id: DeviceId,
-        files: Vec<devicemesh_protocol::FileEntry>,
-        now_ms: u64,
+        listing: crate::folders::FileListing,
     ) -> (String, Keys) {
         let l = self.lang();
         let device = self.name(id);
-        if files.is_empty() {
-            return (
-                t!(
-                    l,
-                    "{device}: the Downloads folder has no files.",
-                    "{device}: Downloads qovluğunda fayl yoxdur.",
-                    "{device}: в папке «Загрузки» нет файлов.",
-                ),
-                Keys::App,
+        let place = crate::folders::folder_name(l, listing.folder);
+        let pages = listing.pages();
+        let page_line = (pages > 1).then(|| {
+            let (p, n) = (listing.page + 1, pages);
+            t!(
+                l,
+                " Page {p} of {n}.",
+                " Səhifə: {p}/{n}.",
+                " Страница {p} из {n}.",
+            )
+        });
+        if listing.files.is_empty() {
+            let mut text = t!(
+                l,
+                "{device}: the {place} folder has no files.",
+                "{device}: {place} qovluğunda fayl yoxdur.",
+                "{device}: в папке «{place}» нет файлов.",
             );
+            if listing.page > 0 {
+                text = t!(
+                    l,
+                    "{device}: this page of the {place} folder has no files.",
+                    "{device}: {place} qovluğunun bu səhifəsində fayl yoxdur.",
+                    "{device}: на этой странице папки «{place}» нет файлов.",
+                );
+            }
+            let keys = if self.folders_ok(id) || listing.page > 0 {
+                self.listing_keys(id, &listing, Vec::new())
+            } else {
+                Keys::App
+            };
+            self.file_lists.insert(id, listing);
+            return (text, keys);
         }
-        let rows: Vec<Vec<(String, String)>> = files
+        let (folder, page) = (listing.folder, listing.page);
+        let rows: Vec<Vec<(String, String)>> = listing
+            .files
             .iter()
             .enumerate()
             .filter(|(_, f)| f.size <= crate::bigfile::TELEGRAM_SEND_MAX)
             .filter_map(|(i, f)| {
                 let n = u8::try_from(i).ok()?;
                 let label = format!("{} · {}", f.name, size_text(f.size));
-                Some(vec![(label, Tap::FileFrom(n, id).data())])
+                Some(vec![(label, Tap::FileFrom(n, folder, page, id).data())])
             })
             .collect();
-        let big = files.len() - rows.len();
-        self.file_lists.insert(id, (files, now_ms));
+        let big = listing.files.len() - rows.len();
         let mut text = t!(
             l,
-            "{device}: files in Downloads, newest first. Tap one and it comes to this chat, with a button for each of your other devices that sends it on there. In the app, Files on device can also save a file on your phone.",
-            "{device}: Downloads qovluğundakı fayllar (ən yenisi yuxarıda). Fayla toxunun, o bu \
+            "{device}: files in {place}, newest first. Tap one and it comes to this chat, with a button for each of your other devices that sends it on there. In the app, Files on device can also save a file on your phone.",
+            "{device}: {place} qovluğundakı fayllar (ən yenisi yuxarıda). Fayla toxunun, o bu \
                 söhbətə gələcək; altındakı düymələrlə onu digər cihazlarınıza göndərə bilərsiniz. \
                 Tətbiqdəki \"Cihazdakı fayllar\" bölməsi faylı telefona da saxlaya bilər.",
-            "{device}: файлы в «Загрузках», новые сверху. Нажмите на файл, и он придёт в этот чат; кнопки под ним отправят его на другие ваши устройства. В приложении «Файлы на устройстве» могут также сохранить файл на телефон.",
+            "{device}: файлы в папке «{place}», новые сверху. Нажмите на файл, и он придёт в этот чат; кнопки под ним отправят его на другие ваши устройства. В приложении «Файлы на устройстве» могут также сохранить файл на телефон.",
         );
+        if let Some(line) = page_line {
+            text.push_str(&line);
+        }
         if big > 0 {
             text.push_str(&t!(
                 l,
@@ -297,7 +325,36 @@ impl Bot {
                 "\nНе показано: {big} больше 50 МБ. Telegram принимает от бота до 50 МБ; в приложении используйте «На телефон» (до 500 МБ).",
             ));
         }
-        (text, Keys::Inline(rows))
+        let keys = self.listing_keys(id, &listing, rows);
+        self.file_lists.insert(id, listing);
+        (text, keys)
+    }
+
+    /// A file button of a listing in the chat: only while that listing is the device's last one.
+    pub(crate) fn file_from_tap(
+        &mut self,
+        update_id: i64,
+        chat_id: i64,
+        n: u8,
+        (folder, page): (devicemesh_protocol::Folder, u16),
+        id: DeviceId,
+        now_ms: u64,
+    ) -> Result<String, crate::BotError> {
+        let same = self
+            .file_lists
+            .get(&id)
+            .is_some_and(|f| f.folder == folder && f.page == page);
+        if !same {
+            let device = self.name(id);
+            return Ok(t!(
+                self.lang(),
+                "This list is old: send /files {device} again, or tap a folder button of the newest list.",
+                "Bu siyahı köhnədir: /files {device} əmrini yenidən göndərin və ya ən yeni \
+                    siyahının qovluq düyməsinə toxunun.",
+                "Этот список устарел: отправьте /files {device} ещё раз или нажмите кнопку папки в новом списке.",
+            ));
+        }
+        self.file_from(update_id, chat_id, n, id, now_ms)
     }
 
     /// The owner pressed a file of a listing: get it from the device. Returns the note.
@@ -310,7 +367,7 @@ impl Bot {
         now_ms: u64,
     ) -> Result<String, crate::BotError> {
         let l = self.lang();
-        let entry = match self.listed(id, n, now_ms) {
+        let (folder, entry) = match self.listed(id, n, now_ms) {
             Ok(e) => e,
             Err(why) => return Ok(why),
         };
@@ -332,7 +389,7 @@ impl Bot {
         self.queue_dial(
             update_id,
             chat_id,
-            devicemesh_protocol::Op::FileGet(name),
+            crate::folders::get_op(folder, name),
             id,
             now_ms,
             false,
@@ -600,7 +657,14 @@ pub(crate) mod tests {
             entry("film.mp4", MAX_GET_BYTES + 1),
             entry("b.pdf", 2048),
         ];
-        let (text, keys) = bot.file_menu(id, files, NOW);
+        let listing = crate::folders::FileListing {
+            folder: devicemesh_protocol::Folder::Downloads,
+            page: 0,
+            total: None,
+            files,
+            at_ms: NOW,
+        };
+        let (text, keys) = bot.file_menu(id, listing);
         assert!(text.contains("Not shown: 1 over 50 MB"), "{text}");
         assert_eq!(
             keys,
@@ -609,7 +673,10 @@ pub(crate) mod tests {
                 vec![("b.pdf · 2 KB".into(), format!("h:2:{id}"))],
             ])
         );
-        assert_eq!(Tap::parse(&format!("h:2:{id}")), Some(Tap::FileFrom(2, id)));
+        assert_eq!(
+            Tap::parse(&format!("h:2:{id}")),
+            Some(Tap::FileFrom(2, Folder::Downloads, 0, id))
+        );
 
         bot.handle(&press(20, &format!("h:2:{id}")), NOW + 5)
             .unwrap();

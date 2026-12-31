@@ -150,10 +150,14 @@ impl FileGrant {
     }
 }
 
-/// Where the sender delivers one file from its Downloads folder.
+/// Where the sender delivers one file from its Downloads folder (or another [`crate::Folder`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileSendTo {
     pub name: FileName,
+    /// The folder the file is in. Not on the wire for Downloads, so agents before 1.9.0, which
+    /// would skip it, only ever get a Downloads file.
+    #[serde(default, skip_serializing_if = "crate::Folder::is_downloads")]
+    pub folder: crate::Folder,
     pub to: crate::DeviceId,
     pub key: PeerKey,
     pub addrs: PeerAddrs,
@@ -261,6 +265,7 @@ mod tests {
             .collect();
         let send = FileSendTo {
             name: FileName::new("a.pdf").unwrap(),
+            folder: crate::Folder::Downloads,
             to: crate::DeviceId::new(),
             key: PeerKey([3; 32]),
             addrs: PeerAddrs::new(&addrs),
@@ -280,6 +285,16 @@ mod tests {
                 "{text}"
             );
         }
+        // Downloads has no folder on the wire, as before 1.9.0; another folder has one.
+        let text = serde_json::to_string(&send).unwrap();
+        assert!(!text.contains("folder"), "{text}");
+        let desk = FileSendTo {
+            folder: crate::Folder::Desktop,
+            ..send
+        };
+        let text = serde_json::to_string(&desk).unwrap();
+        assert!(text.contains(r#""folder":"desktop""#), "{text}");
+        assert_eq!(serde_json::from_str::<FileSendTo>(&text).unwrap(), desk);
         let many = format!("[{}]", ["\"1.2.3.4:5\""; MAX_PEER_ADDRS + 1].join(","));
         assert!(serde_json::from_str::<PeerAddrs>(&many).is_err());
     }

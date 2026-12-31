@@ -14,6 +14,7 @@ mod controller_key;
 pub mod desktop;
 pub mod dial;
 pub mod events;
+mod folders;
 pub mod join;
 mod journal;
 pub mod live;
@@ -65,6 +66,11 @@ pub const START_TOKEN_TTL_MS: u64 = 10 * 60 * 1000;
 /// QR (1.1.11), files (1.1.15, Windows 1.1.17), listings (1.1.17) and big files (1.1.18). An older
 /// agent is told to update first. Newer features still check their own version.
 pub const MIN_AGENT: &str = "1.4.0";
+
+/// The first agent with the 1.9.0 features: `screenshot`, and `file_list_in` and `file_get_in`
+/// (folders other than Downloads, pages of a listing). An older one fails to parse those ops and
+/// closes the connection, so the bot does not send them there.
+pub const FEATURES_1_9_AGENT: &str = "1.9.0";
 
 /// Devices that one setup on someone else's bot may pair (the owner's own setup has no limit),
 /// so a guest cannot fill the host or the relay's allow list.
@@ -129,6 +135,8 @@ pub fn help(live: bool, join: bool, l: Lang) -> String {
          /desktop NAME stop ends a session\n\
          /screenshot NAME: one picture of the device's screen, here in the chat; it asks the \
          person at the device first, like a view session\n\
+         /files NAME [FOLDER] [PAGE]: the files in Downloads, Desktop, Documents or Pictures, \
+         newest first, 40 a page; tap one and it comes here\n\
          /watch NAME on: tell me when a device stops answering; /watch NAME off stops it\n\
          /alert NAME: for a watched device, tell me when its disk is almost full or its memory \
          almost all in use; /alert NAME disk 15, /alert NAME memory 85, /alert NAME off\n\
@@ -151,7 +159,10 @@ pub fn help(live: bool, join: bool, l: Lang) -> String {
          BARMAQ-İZİ\n/desktop AD: ekrana DeviceMesh Viewer-də baxmaq; /desktop AD control əvvəlcə \
          soruşur, /desktop AD stop sessiyanı bitirir\n/screenshot AD: cihazın ekranının bir \
          şəklini bu söhbətə göndərir; baxış sessiyası kimi, əvvəlcə cihazın yanındakı şəxsdən \
-         soruşur\n/watch AD on: cihaz cavab verməyəndə \
+         soruşur\n/files AD [QOVLUQ] [SƏHİFƏ]: Downloads, Desktop (Masaüstü), Documents \
+         (Sənədlər) və ya Pictures (Şəkillər) qovluğundakı faylları göstərir; ən yenisi yuxarıda, \
+         hər səhifədə 40 fayl. Fayla toxunsanız, o bura gələcək\n/watch AD on: cihaz cavab \
+         verməyəndə \
          xəbər verir; /watch AD off dayandırır\n/alert AD: izlənən cihazın diskində yer az \
          qalanda və ya yaddaşı demək olar ki, dolanda xəbər verir; /alert AD disk 15, /alert AD \
          memory 85, /alert AD off\n/lang: dili dəyişir\n/help: bu mətni \
@@ -178,6 +189,8 @@ pub fn help(live: bool, join: bool, l: Lang) -> String {
          спрашивает, /desktop ИМЯ stop завершает сеанс\n\
          /screenshot ИМЯ: один снимок экрана устройства, сюда в чат; как и сеанс просмотра, \
          сначала спрашивает человека у устройства\n\
+         /files ИМЯ [ПАПКА] [СТРАНИЦА]: файлы в Downloads, Desktop, Documents или Pictures, \
+         новые сверху, по 40 на странице; нажмите на файл, и он придёт сюда\n\
          /watch ИМЯ on: сообщить, когда устройство перестанет отвечать; /watch ИМЯ off отключает\n\
          /alert ИМЯ: для отслеживаемого устройства сообщить, когда диск почти заполнен или почти \
          вся память занята; /alert ИМЯ disk 15, /alert ИМЯ memory 85, /alert ИМЯ off\n\
@@ -283,7 +296,7 @@ pub fn profile_description(l: Lang) -> &'static str {
 }
 
 /// Command menu, shown only in the owner's chat. Every entry is a command that `handle` knows.
-pub const COMMAND_NAMES: [&str; 24] = [
+pub const COMMAND_NAMES: [&str; 25] = [
     "menu",
     "devices",
     "status",
@@ -303,6 +316,7 @@ pub const COMMAND_NAMES: [&str; 24] = [
     "delete",
     "desktop",
     "screenshot",
+    "files",
     "viewer",
     "watch",
     "alert",
@@ -312,7 +326,7 @@ pub const COMMAND_NAMES: [&str; 24] = [
 
 /// The command menu in one language: [`COMMAND_NAMES`] with their descriptions.
 pub fn commands(l: Lang) -> Vec<(&'static str, &'static str)> {
-    let desc: [&str; 24] = match l {
+    let desc: [&str; 25] = match l {
         Lang::En => [
             "Buttons for every device and action",
             "List your devices",
@@ -333,6 +347,7 @@ pub fn commands(l: Lang) -> Vec<(&'static str, &'static str)> {
             "Delete a device from the bot: /delete NAME",
             "Remote desktop: /desktop NAME [view|control|stop]",
             "A picture of the screen: /screenshot NAME",
+            "Files on a device: /files NAME [FOLDER] [PAGE]",
             "Your viewers: /viewer, /viewer add CODE",
             "Tell me when a device stops answering: /watch NAME on",
             "Disk and memory alerts: /alert NAME",
@@ -359,6 +374,7 @@ pub fn commands(l: Lang) -> Vec<(&'static str, &'static str)> {
             "Cihazı botdan sil: /delete AD",
             "Uzaq masaüstü: /desktop AD [view|control|stop]",
             "Ekranın şəkli: /screenshot AD",
+            "Cihazdakı fayllar: /files AD [QOVLUQ] [SƏHİFƏ]",
             "Baxış proqramlarınız: /viewer, /viewer add KOD",
             "Cihaz cavab verməyəndə xəbər: /watch AD on",
             "Disk və yaddaş xəbərdarlığı: /alert AD",
@@ -385,6 +401,7 @@ pub fn commands(l: Lang) -> Vec<(&'static str, &'static str)> {
             "Удалить устройство из бота: /delete ИМЯ",
             "Удалённый рабочий стол: /desktop ИМЯ [view|control|stop]",
             "Снимок экрана: /screenshot ИМЯ",
+            "Файлы на устройстве: /files ИМЯ [ПАПКА] [СТРАНИЦА]",
             "Программы просмотра: /viewer, /viewer add КОД",
             "Сообщить, когда устройство не отвечает: /watch ИМЯ on",
             "Оповещения о диске и памяти: /alert ИМЯ",
@@ -532,8 +549,8 @@ pub struct Bot {
     chat_files: Vec<chatfile::ChatFile>,
     /// Picked documents for the caller to download ([`Bot::take_downloads`]).
     downloads: Vec<chatfile::ChatDownload>,
-    /// The last Downloads listing of each device, for its buttons. In memory.
-    file_lists: HashMap<DeviceId, (Vec<devicemesh_protocol::FileEntry>, u64)>,
+    /// The last listing of each device (one page of one folder), for its buttons. In memory.
+    file_lists: HashMap<DeviceId, folders::FileListing>,
     /// Buttons for the reply of a finished dial ([`Bot::take_result_keys`]).
     result_keys: Vec<(CommandId, Keys)>,
     /// The download address that the page's last "Download" made, for the main loop.

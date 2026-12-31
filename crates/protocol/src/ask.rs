@@ -265,6 +265,7 @@ mod tests {
         let go = AskReply::Go {
             to: FileSendTo {
                 name,
+                folder: crate::Folder::Downloads,
                 to,
                 key: crate::PeerKey([7; 32]),
                 addrs: crate::PeerAddrs::new(&["1.2.3.4:5".parse().unwrap()]),

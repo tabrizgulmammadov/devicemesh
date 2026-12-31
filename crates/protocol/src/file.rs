@@ -190,8 +190,143 @@ impl<'de> Deserialize<'de> for Sha256Text {
 /// A file that the bot gets from a device (`file_get`): the same as [`MAX_FILE_BYTES`]. The bot
 /// sends at most 50 MB of it to the chat (a Telegram limit); the Mini App downloads the rest.
 pub const MAX_GET_BYTES: u64 = MAX_FILE_BYTES;
-/// Files in one Downloads listing (`file_list`), the newest first.
+/// Files in one listing (`file_list`, or one page of `file_list_in`), the newest first.
 pub const MAX_LISTING: usize = 40;
+
+/// A folder of the signed-in user that the bot may list and copy files from. A fixed set: the bot
+/// names one of these, never a path, and the device's desktop helper finds the real folder (the
+/// Windows known folder, `~/Documents` on macOS, the XDG user folder on Linux). Files that the
+/// owner sends always go to Downloads.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Folder {
+    #[default]
+    Downloads,
+    Desktop,
+    Documents,
+    Pictures,
+}
+
+impl Folder {
+    pub const ALL: [Folder; 4] = [
+        Folder::Downloads,
+        Folder::Desktop,
+        Folder::Documents,
+        Folder::Pictures,
+    ];
+
+    pub fn is_downloads(&self) -> bool {
+        *self == Folder::Downloads
+    }
+
+    /// The English name, as the folder is called on the device: `Documents`.
+    pub fn title(self) -> &'static str {
+        match self {
+            Folder::Downloads => "Downloads",
+            Folder::Desktop => "Desktop",
+            Folder::Documents => "Documents",
+            Folder::Pictures => "Pictures",
+        }
+    }
+
+    /// The wire name: `documents`.
+    pub fn code(self) -> &'static str {
+        match self {
+            Folder::Downloads => "downloads",
+            Folder::Desktop => "desktop",
+            Folder::Documents => "documents",
+            Folder::Pictures => "pictures",
+        }
+    }
+
+    /// The wire name or the English name, in any case. Anything else is None.
+    pub fn parse(text: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|f| f.code().eq_ignore_ascii_case(text))
+    }
+
+    /// One byte on the helper pipe.
+    pub(crate) fn byte(self) -> u8 {
+        match self {
+            Folder::Downloads => 0,
+            Folder::Desktop => 1,
+            Folder::Documents => 2,
+            Folder::Pictures => 3,
+        }
+    }
+
+    pub(crate) fn from_byte(b: u8) -> Option<Self> {
+        Self::ALL.into_iter().find(|f| f.byte() == b)
+    }
+}
+
+/// The last page of a listing that the bot asks for: [`MAX_LISTING`] files a page, the newest
+/// first, so 100 pages reach the 4000 newest files of a folder.
+pub const MAX_PAGE: u16 = 99;
+
+/// What `file_list_in` lists: one page of one folder. Page 0 holds the newest files.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct FolderPage {
+    pub folder: Folder,
+    pub page: u16,
+}
+
+impl FolderPage {
+    pub fn new(folder: Folder, page: u16) -> Result<Self, Error> {
+        if page > MAX_PAGE {
+            return Err(Error::Malformed(format!("listing page over {MAX_PAGE}")));
+        }
+        Ok(Self { folder, page })
+    }
+}
+
+impl<'de> Deserialize<'de> for FolderPage {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            #[serde(default)]
+            folder: Folder,
+            #[serde(default)]
+            page: u16,
+        }
+        let w = Wire::deserialize(d)?;
+        FolderPage::new(w.folder, w.page).map_err(serde::de::Error::custom)
+    }
+}
+
+/// What `file_get_in` sends: one file of one folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FolderFile {
+    #[serde(default)]
+    pub folder: Folder,
+    pub name: FileName,
+}
+
+/// The output of `file_list_in`, as JSON: one page of a folder and how many files it has.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FilePage {
+    pub folder: Folder,
+    pub page: u16,
+    /// Plain files in the folder that a listing can show, on every page.
+    pub total: u32,
+    pub files: Vec<FileEntry>,
+}
+
+impl FilePage {
+    /// Pages of [`MAX_LISTING`] files, at least one, at most [`MAX_PAGE`] + 1.
+    pub fn pages(&self) -> u16 {
+        let n = (self.total as usize).div_ceil(MAX_LISTING).max(1);
+        u16::try_from(n).unwrap_or(u16::MAX).min(MAX_PAGE + 1)
+    }
+
+    /// A later page has files.
+    pub fn has_next(&self) -> bool {
+        self.page + 1 < self.pages()
+    }
+}
 
 /// One file in a Downloads listing: a name that [`FileName::new`] takes, its size and when it
 /// last changed (Unix seconds).
@@ -336,6 +471,56 @@ mod tests {
             assert!(FileName::new(s.as_str()).is_ok(), "{input:?} -> {s:?}");
             assert!(s.as_str().len() <= MAX_FILE_NAME);
         }
+    }
+
+    #[test]
+    fn folders_have_fixed_names_and_pages_a_limit() {
+        for f in Folder::ALL {
+            assert_eq!(Folder::parse(f.code()), Some(f));
+            assert_eq!(Folder::parse(f.title()), Some(f));
+            assert_eq!(Folder::from_byte(f.byte()), Some(f));
+            let json = serde_json::to_string(&f).unwrap();
+            assert_eq!(json, format!("\"{}\"", f.code()));
+        }
+        for bad in ["", "..", "Music", "/home", "C:\\", "documents/x", "Docs"] {
+            assert_eq!(Folder::parse(bad), None, "{bad}");
+        }
+        assert!(serde_json::from_str::<Folder>(r#""music""#).is_err());
+        let at: FolderPage = serde_json::from_str(r#"{"folder":"pictures","page":2}"#).unwrap();
+        assert_eq!(at, FolderPage::new(Folder::Pictures, 2).unwrap());
+        assert_eq!(
+            serde_json::from_str::<FolderPage>("{}").unwrap(),
+            FolderPage::default()
+        );
+        for bad in [
+            r#"{"folder":"pictures","page":100}"#,
+            r#"{"folder":"../etc"}"#,
+            r#"{"folder":"desktop","path":"/"}"#,
+        ] {
+            assert!(serde_json::from_str::<FolderPage>(bad).is_err(), "{bad}");
+        }
+        assert!(
+            serde_json::from_str::<FolderFile>(r#"{"folder":"desktop","name":"../a"}"#).is_err()
+        );
+        let page = FilePage {
+            folder: Folder::Documents,
+            page: 1,
+            total: 81,
+            files: Vec::new(),
+        };
+        assert_eq!((page.pages(), page.has_next()), (3, true));
+        let last = FilePage {
+            page: 2,
+            ..page.clone()
+        };
+        assert!(!last.has_next());
+        let empty = FilePage::default();
+        assert_eq!((empty.pages(), empty.has_next()), (1, false));
+        let huge = FilePage {
+            total: u32::MAX,
+            ..FilePage::default()
+        };
+        assert_eq!(huge.pages(), MAX_PAGE + 1);
     }
 
     #[test]

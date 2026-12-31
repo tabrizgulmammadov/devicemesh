@@ -744,3 +744,59 @@ fn a_screenshot_command_and_its_result_round_trip() {
     assert_eq!(json["op"], "screenshot");
     assert_eq!(serde_json::from_value::<OpResult>(json).unwrap(), r);
 }
+
+/// `file_list_in` and `file_get_in` carry a folder from the fixed set and a page; an agent before
+/// 1.9.0 cannot read them, and a peer copy from Downloads looks as before.
+#[test]
+fn folder_ops_round_trip_and_older_agents_cannot_read_them() {
+    use devicemesh_protocol::{FileName, FilePage, Folder, FolderFile, FolderPage};
+    let list = Op::FileListIn(FolderPage::new(Folder::Documents, 2).unwrap());
+    let json = serde_json::to_string(&list).unwrap();
+    assert_eq!(json, r#"{"file_list_in":{"folder":"documents","page":2}}"#);
+    assert_eq!(serde_json::from_str::<Op>(&json).unwrap(), list);
+    let get = Op::FileGetIn(FolderFile {
+        folder: Folder::Desktop,
+        name: FileName::new("a.pdf").unwrap(),
+    });
+    let json2 = serde_json::to_string(&get).unwrap();
+    assert_eq!(
+        json2,
+        r#"{"file_get_in":{"folder":"desktop","name":"a.pdf"}}"#
+    );
+    assert_eq!(serde_json::from_str::<Op>(&json2).unwrap(), get);
+    let a = FileName::new("a.pdf").unwrap();
+    assert_eq!(get.file_to_get(), Some((Folder::Desktop, a)));
+    assert_eq!(Op::FileGet(a).file_to_get(), Some((Folder::Downloads, a)));
+    assert_eq!(list.file_to_get(), None);
+    for bad in [
+        r#"{"file_list_in":{"folder":"music","page":0}}"#,
+        r#"{"file_list_in":{"folder":"desktop","page":100}}"#,
+        r#"{"file_get_in":{"folder":"desktop","name":"../../x"}}"#,
+        r#"{"file_get_in":{"folder":"desktop","name":"a","path":"/etc"}}"#,
+    ] {
+        assert!(serde_json::from_str::<Op>(bad).is_err(), "{bad}");
+    }
+    #[derive(Debug, serde::Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    #[allow(dead_code)]
+    enum OlderOp {
+        FileList,
+        FileGet(String),
+    }
+    assert!(serde_json::from_str::<OlderOp>(&json).is_err());
+    assert!(serde_json::from_str::<OlderOp>(&json2).is_err());
+    assert!(serde_json::from_str::<OlderOp>(r#""file_list""#).is_ok());
+    // The output of a listing.
+    let page = FilePage {
+        folder: Folder::Pictures,
+        page: 0,
+        total: 1,
+        files: vec![devicemesh_protocol::FileEntry {
+            name: "IMG_1.jpeg".into(),
+            size: 3,
+            modified: 4,
+        }],
+    };
+    let out = serde_json::to_string(&page).unwrap();
+    assert_eq!(serde_json::from_str::<FilePage>(&out).unwrap(), page);
+}
