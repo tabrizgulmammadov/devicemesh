@@ -350,7 +350,8 @@ pub fn run(
         .map_err(|e| usage(format!("--alias {:?}: {e}", options.alias)))?;
     let mut new_identity_tried = false;
     let mut shown_before = false;
-    // Each QR lives 10 minutes; after 3 unused ones nobody is at the phone.
+    // Each unscanned QR lives 2 minutes (JOIN_UNCLAIMED_MS); after 10 unused ones nobody is at
+    // the phone.
     let mut expired = 0u8;
     loop {
         let answer = call(console, |now| {
@@ -388,9 +389,9 @@ pub fn run(
         }
         if shown_before {
             expired += 1;
-            if expired >= 3 {
+            if expired >= 10 {
                 return Err(fail(
-                    "Nobody scanned the QR code for 30 minutes. Run devicemesh-pair again when \
+                    "Nobody scanned the QR code for 20 minutes. Run devicemesh-pair again when \
                      your phone is at hand.",
                 ));
             }
