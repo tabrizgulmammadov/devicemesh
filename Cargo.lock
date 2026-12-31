@@ -1137,7 +1137,7 @@ dependencies = [
 
 [[package]]
 name = "devicemesh-agent"
-version = "1.8.1"
+version = "1.9.0"
 dependencies = [
  "devicemesh-framing",
  "devicemesh-protocol",
@@ -1162,7 +1162,7 @@ dependencies = [
 
 [[package]]
 name = "devicemesh-bot"
-version = "1.8.1"
+version = "1.9.0"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -1197,7 +1197,7 @@ dependencies = [
 
 [[package]]
 name = "devicemesh-desktop"
-version = "1.8.1"
+version = "1.9.0"
 dependencies = [
  "ashpd",
  "devicemesh-framing",
@@ -1223,7 +1223,7 @@ dependencies = [
 
 [[package]]
 name = "devicemesh-framing"
-version = "1.8.1"
+version = "1.9.0"
 dependencies = [
  "devicemesh-protocol",
  "tokio",
@@ -1231,7 +1231,7 @@ dependencies = [
 
 [[package]]
 name = "devicemesh-macurl"
-version = "1.8.1"
+version = "1.9.0"
 dependencies = [
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
@@ -1239,11 +1239,11 @@ dependencies = [
 
 [[package]]
 name = "devicemesh-macvideo"
-version = "1.8.1"
+version = "1.9.0"
 
 [[package]]
 name = "devicemesh-protocol"
-version = "1.8.1"
+version = "1.9.0"
 dependencies = [
  "base64 0.23.1",
  "devicemesh-release",
@@ -1260,7 +1260,7 @@ dependencies = [
 
 [[package]]
 name = "devicemesh-release"
-version = "1.8.1"
+version = "1.9.0"
 dependencies = [
  "minisign-verify",
  "serde",
@@ -1268,7 +1268,7 @@ dependencies = [
 
 [[package]]
 name = "devicemesh-store"
-version = "1.8.1"
+version = "1.9.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1276,7 +1276,7 @@ dependencies = [
 
 [[package]]
 name = "devicemesh-view"
-version = "1.8.1"
+version = "1.9.0"
 dependencies = [
  "devicemesh-agent",
  "devicemesh-bot",
@@ -1296,7 +1296,7 @@ dependencies = [
 
 [[package]]
 name = "devicemesh-viewer-session"
-version = "1.8.1"
+version = "1.9.0"
 dependencies = [
  "devicemesh-framing",
  "devicemesh-protocol",
@@ -1307,7 +1307,7 @@ dependencies = [
 
 [[package]]
 name = "devicemesh-winsession"
-version = "1.8.1"
+version = "1.9.0"
 dependencies = [
  "devicemesh-protocol",
  "tokio",
@@ -1316,7 +1316,7 @@ dependencies = [
 
 [[package]]
 name = "devicemesh-winvideo"
-version = "1.8.1"
+version = "1.9.0"
 dependencies = [
  "windows 0.62.2",
 ]
