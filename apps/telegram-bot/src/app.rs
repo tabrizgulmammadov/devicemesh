@@ -79,6 +79,8 @@ pub enum AppAction {
     Rename(DeviceId, String),
     /// The group label of a device (`/group`); empty: no group.
     Group(DeviceId, String),
+    /// One picture of the device's screen to the chat (`/screenshot`).
+    Screenshot(DeviceId),
 }
 
 impl AppAction {
@@ -168,6 +170,7 @@ impl AppAction {
             ("watch", Some(id)) => Self::Watch(id, w.on?),
             ("rename", Some(id)) => Self::Rename(id, w.name?),
             ("group", Some(id)) => Self::Group(id, w.label?),
+            ("screenshot", Some(id)) => Self::Screenshot(id),
             _ => return None,
         })
     }
@@ -243,6 +246,10 @@ impl Bot {
             Some(AppAction::PeerSend(from, to, n)) => {
                 self.peer_send(update_id, chat_id, from, to, n, now_ms)?
             }
+            Some(AppAction::Screenshot(id)) => match self.screenshot(update_id, chat_id, id, now_ms)? {
+                Some(why) => why,
+                None => return Ok(None),
+            },
             Some(AppAction::Watch(id, on)) => {
                 self.watch_command(&format!("{id} {}", if on { "on" } else { "off" }))?
             }
@@ -570,6 +577,13 @@ impl Bot {
                 }
                 if self.file_get_gate(d.device_id).is_ok() {
                     j["fg"] = 1.into();
+                }
+                // The page shows Screenshot where remote desktop is on; for an older agent the
+                // bot answers that the device needs an update first.
+                if d.auth == AuthState::Authorized
+                    && d.display.as_ref().is_some_and(|s| s.info.remote_desktop && !s.info.headless)
+                {
+                    j["sc"] = 1.into();
                 }
                 // Over 50 MB and to other devices (live mode only: the page needs the endpoint).
                 if self.live_page.is_some() {

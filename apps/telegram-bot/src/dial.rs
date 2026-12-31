@@ -19,6 +19,8 @@ pub const TIMEOUT: Duration = Duration::from_secs(30);
 /// An update answers after the device downloaded and checked the release: the agent allows
 /// 15 minutes for the download (ADR 0024). iroh keeps the connection alive meanwhile.
 pub const UPDATE_TIMEOUT: Duration = Duration::from_secs(16 * 60);
+/// A screenshot: the agent's own limit and time to send the picture.
+pub const SCREENSHOT_TIMEOUT: Duration = Duration::from_secs(150);
 /// A `file_put` may take this long: longer than the agent's own 30 minutes.
 pub const FILE_TIMEOUT: Duration = Duration::from_secs(35 * 60);
 
@@ -452,6 +454,8 @@ async fn run_inner(
     let limit = match op {
         Op::Update(_) => UPDATE_TIMEOUT,
         Op::FilePut(_) | Op::FileGet(_) | Op::FileSendTo(_) => FILE_TIMEOUT,
+        // The agent waits up to 75 s for the picture (a question at the device), then sends it.
+        Op::Screenshot => SCREENSHOT_TIMEOUT,
         // The person at the screen may be asked first.
         Op::FileList => Duration::from_secs(90),
         _ => TIMEOUT,

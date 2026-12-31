@@ -527,7 +527,10 @@ async fn dial_one(
         .await;
         return (switched, r, None);
     }
-    if matches!(d.op, devicemesh_protocol::Op::FileGet(_)) {
+    if matches!(
+        d.op,
+        devicemesh_protocol::Op::FileGet(_) | devicemesh_protocol::Op::Screenshot
+    ) {
         let (r, got) = dial::run_fetch(
             ep,
             sk,
@@ -774,6 +777,13 @@ type SentFiles = tokio::sync::mpsc::UnboundedSender<(
     devicemesh_bot::telegram::Document,
 )>;
 
+/// What came on a dial's stream from the device: a file for the chat ([`fetched_file`]) or the
+/// picture of a screenshot ([`devicemesh_bot::shot::received`]).
+struct Fetched {
+    sent: Option<Result<(String, Vec<u8>), String>>,
+    shot: Option<Result<Vec<u8>, String>>,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn dial_finished(
     t: &mut Tenant,
@@ -781,10 +791,11 @@ fn dial_finished(
     d: &devicemesh_bot::Dial,
     switched: Option<Result<(), dial::DialError>>,
     result: Result<dial::Answer, dial::DialError>,
-    sent: Option<Result<(String, Vec<u8>), String>>,
+    got: Fetched,
     tg: &Arc<Telegram>,
     sent_files: &SentFiles,
 ) -> Result<(), BotError> {
+    let Fetched { sent, shot } = got;
     let (paths, bot, outbox, web, controllers) = (
         &t.paths,
         &mut t.bot,
@@ -808,6 +819,47 @@ fn dial_finished(
     let l = bot.lang();
     // Empty: a version check that found nothing new (ADR 0024).
     if text.is_empty() {
+    } else if let Some(shot) = shot {
+        // The picture with the result as its caption, on a task of its own: the tiles are
+        // put together, scaled and turned into a JPEG off the loop.
+        let (tg, chat) = (tg.clone(), d.chat_id);
+        let name = bot.name(d.target.device_id);
+        tokio::spawn(async move {
+            let photo = match shot {
+                Ok(bytes) => {
+                    tokio::task::spawn_blocking(move || devicemesh_bot::shot::photo(&bytes))
+                        .await
+                        .unwrap_or_else(|e| Err(e.to_string()))
+                }
+                Err(why) => Err(why),
+            };
+            let note = match photo {
+                Ok(p) => match tg.send_photo(chat, "screenshot.jpg", p.jpeg, &text).await {
+                    Ok(_) => return,
+                    Err(e) => {
+                        devicemesh_store::log_line!("screenshot not sent to the chat: {e}");
+                        devicemesh_bot::t!(
+                            l,
+                            "The screenshot of {name} came, but Telegram did not take it: {e}",
+                            "{name} cihazının ekran şəkli gəldi, amma Telegram onu qəbul etmədi: {e}",
+                            "Снимок экрана {name} пришёл, но Telegram его не принял: {e}",
+                        )
+                    }
+                },
+                Err(why) => {
+                    devicemesh_store::log_line!("screenshot of {name}: {why}");
+                    devicemesh_bot::t!(
+                        l,
+                        "The screenshot of {name} did not come: {why}",
+                        "{name} cihazının ekran şəkli gəlmədi: {why}",
+                        "Снимок экрана {name} не пришёл: {why}",
+                    )
+                }
+            };
+            if let Err(e) = tg.send_message(chat, &note, None).await {
+                devicemesh_store::log_line!("{e}");
+            }
+        });
     } else if let Some(Ok((name, bytes))) = sent {
         // The file itself, with the result as its caption, on a task of its own: an upload of up
         // to 50 MB must not hold the loop.
@@ -1965,8 +2017,16 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
             }
             Some((i, d, switched, result, fetched)) = done_rx.recv() => {
                 if let Some(t) = tenants.get_mut(i).filter(|t| !t.gone) {
-                    let sent = fetched_file(&d, &result, fetched);
-                    dial_finished(t, i, &d, switched, result, sent, &chat_files.tg, &sent_tx)?;
+                    let (sent, shot) = if d.op == devicemesh_protocol::Op::Screenshot {
+                        let shot = result.as_ref().ok().and_then(|a| {
+                            devicemesh_bot::shot::received(&a.result, fetched.flatten())
+                        });
+                        (None, shot)
+                    } else {
+                        (fetched_file(&d, &result, fetched), None)
+                    };
+                    let got = Fetched { sent, shot };
+                    dial_finished(t, i, &d, switched, result, got, &chat_files.tg, &sent_tx)?;
                     answer_asks(t);
                     // A file grant for a device's own send must go out now, not at the next tick.
                     start_dials(t, i, &done_tx);

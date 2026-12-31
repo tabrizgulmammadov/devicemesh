@@ -167,6 +167,12 @@ pub enum Op {
     /// Send this file from the Downloads folder straight to another device of the owner, which
     /// holds a [`crate::FileGrant`] for this device. An older agent fails to parse it.
     FileSendTo(crate::FileSendTo),
+    /// Take one picture of the screen through the desktop helper, with the same consent as a
+    /// view-only remote desktop session: the primary monitor of the console session, else of the
+    /// first session. The helper's `Screen` and `Frame` bodies of that one picture come on a QUIC
+    /// stream from the agent, and the output is `shot <width> <height> <size> <sha256 hex>`.
+    /// Agents before 1.9.0 fail to parse it and close the connection.
+    Screenshot,
 }
 
 impl Op {

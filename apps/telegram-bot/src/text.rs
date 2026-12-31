@@ -199,6 +199,20 @@ pub(crate) fn describe(
                 ),
             )
         }
+        OpState::Completed { output: Some(out) } if r.op == Op::Screenshot => {
+            let size = crate::shot::screen_size(out)
+                .map(|(w, h)| format!(", {w} × {h}"))
+                .unwrap_or_default();
+            (
+                "ok",
+                t!(
+                    l,
+                    "{name}: the screen{size}.",
+                    "{name}: ekranın şəkli{size}.",
+                    "{name}: снимок экрана{size}.",
+                ),
+            )
+        }
         OpState::Completed { output: Some(out) } => {
             let out = crate::agent_text::output(r.op, &shown_text(out), display, l);
             ("ok", format!("{name} {op}:\n{out}"))
@@ -349,6 +363,7 @@ pub(crate) fn op_name(op: Op) -> &'static str {
         Op::FileGet(_) => "getfile",
         Op::FileGrant(_) => "filegrant",
         Op::FileSendTo(_) => "sendfile",
+        Op::Screenshot => "screenshot",
     }
 }
 
@@ -374,6 +389,7 @@ pub(crate) fn op_label(op: Op, l: Lang) -> &'static str {
             Op::FileGet(_) => "faylın alınması",
             Op::FileGrant(_) => "fayl icazəsi",
             Op::FileSendTo(_) => "cihaza fayl göndərmə",
+            Op::Screenshot => "ekran şəkli",
         },
         Lang::Ru => match op {
             Op::Status => "состояние",
@@ -393,6 +409,7 @@ pub(crate) fn op_label(op: Op, l: Lang) -> &'static str {
             Op::FileGet(_) => "получить файл",
             Op::FileGrant(_) => "разрешение на файл",
             Op::FileSendTo(_) => "файл на устройство",
+            Op::Screenshot => "снимок экрана",
         },
     }
 }

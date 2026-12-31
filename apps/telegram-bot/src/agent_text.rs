@@ -54,6 +54,86 @@ pub(crate) fn reason(reason: &str, l: Lang) -> String {
             "STUN serveri təyin olunmayıb və açıq IPv6 ünvanı yoxdur",
             "STUN-сервер не задан и публичного IPv6 нет"
         )),
+        "remote desktop is off on this device" => Some(ts!(
+            l,
+            "",
+            "bu cihazda uzaq masaüstü söndürülüb",
+            "на этом устройстве выключен удалённый рабочий стол"
+        )),
+        "no graphical session: nobody is signed in on a screen, or the desktop helper does not run" => {
+            Some(ts!(
+                l,
+                "",
+                "qrafik sessiya yoxdur: ya ekranda heç kim hesaba daxil olmayıb, ya da masaüstü \
+                 köməkçisi işləmir",
+                "графического сеанса нет: на экране никто не вошёл в систему, или помощник рабочего \
+                 стола не запущен"
+            ))
+        }
+        "only the sign-in screen is there, and this device asks before it shares the screen" => {
+            Some(ts!(
+                l,
+                "",
+                "ekranda yalnız giriş pəncərəsi var, bu cihaz isə ekranı paylaşmazdan əvvəl icazə \
+                 soruşur",
+                "на экране только окно входа, а это устройство спрашивает разрешение, прежде чем \
+                 показать экран"
+            ))
+        }
+        "a desktop session already runs" => Some(ts!(
+            l,
+            "",
+            "uzaq masaüstü sessiyası artıq gedir",
+            "сеанс удалённого рабочего стола уже идёт"
+        )),
+        "the desktop helper stopped before the picture was taken" => Some(ts!(
+            l,
+            "",
+            "masaüstü köməkçisi şəkil çəkilməmiş dayandı",
+            "помощник рабочего стола остановился до снимка"
+        )),
+        "no picture came from the desktop helper in 75 seconds" => Some(ts!(
+            l,
+            "",
+            "masaüstü köməkçisi 75 saniyə ərzində şəkil göndərmədi",
+            "помощник рабочего стола не прислал снимок за 75 секунд"
+        )),
+        "the picture of the screen is too large" => Some(ts!(
+            l,
+            "",
+            "ekranın şəkli çox böyükdür",
+            "снимок экрана слишком большой"
+        )),
+        "the person at the device said no" => Some(ts!(
+            l,
+            "",
+            "cihazın yanındakı şəxs icazə vermədi",
+            "человек у устройства отказал"
+        )),
+        "nobody answered the question at the device in 30 seconds" => Some(ts!(
+            l,
+            "",
+            "cihazdakı suala 30 saniyə ərzində heç kim cavab vermədi",
+            "на вопрос на устройстве никто не ответил за 30 секунд"
+        )),
+        "the person at the device stopped it" => Some(ts!(
+            l,
+            "",
+            "cihazın yanındakı şəxs onu dayandırdı",
+            "человек у устройства остановил его"
+        )),
+        "it was stopped from Telegram" => Some(ts!(
+            l,
+            "",
+            "Telegram-dan dayandırıldı",
+            "его остановили из Telegram"
+        )),
+        "this desktop has no screen sharing portal" => Some(ts!(
+            l,
+            "",
+            "bu masaüstündə ekranı paylaşmaq üçün portal yoxdur",
+            "у этого рабочего стола нет портала для показа экрана"
+        )),
         _ => None,
     };
     if let Some(text) = known {
