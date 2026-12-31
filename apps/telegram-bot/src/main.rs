@@ -922,7 +922,7 @@ async fn handle_update(
                  another account opened a /start link. If you did not make that link, \
                  run `rebind-owner` on the controller host.",
                 "Bu Telegram hesabı artıq bu DeviceMesh botunu idarə etmir: başqa bir hesab /start \
-                 linkini açdı. Həmin linki siz yaratmamısınızsa, idarəçi serverdə `rebind-owner` \
+                 keçidini açdı. Həmin keçidi siz yaratmamısınızsa, idarəçi serverdə `rebind-owner` \
                  əmrini işlədin.",
                 "Этот аккаунт Telegram больше не управляет этим ботом DeviceMesh: другой \
                  аккаунт открыл ссылку /start. Если вы её не создавали, выполните \

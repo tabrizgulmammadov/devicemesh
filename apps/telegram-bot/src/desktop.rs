@@ -212,7 +212,7 @@ impl Bot {
             self.lang(),
             "Bot key: {key}. The first time DeviceMesh Viewer opens a link from this bot, it shows \
              a bot key: trust it only if it is the same.",
-            "Bot açarı: {key}. DeviceMesh Viewer bu botdan gələn linki ilk dəfə açanda bot açarını \
+            "Bot açarı: {key}. DeviceMesh Viewer bu botdan gələn keçidi ilk dəfə açanda bot açarını \
              göstərir: ona yalnız açarlar eynidirsə etibar edin.",
             "Ключ бота: {key}. Когда DeviceMesh Viewer впервые открывает ссылку от этого бота, \
              он показывает ключ бота: доверяйте ему, только если он совпадает.",
@@ -311,7 +311,7 @@ impl Bot {
             "Removed viewer {print}. New grants never name it. A link sent in the last \
              10 minutes can still open one session: send /desktop NAME stop to end it.",
             "{print} baxış proqramı silindi. Yeni icazələr artıq ona verilməyəcək. Son 10 dəqiqədə \
-             göndərilən link hələ bir sessiya aça bilər: onu bitirmək üçün /desktop AD stop \
+             göndərilən keçid hələ bir sessiya aça bilər: onu bitirmək üçün /desktop AD stop \
              göndərin.",
             "Программа просмотра {print} удалена. Новые разрешения её не называют. Ссылка за \
              последние 10 минут ещё может открыть один сеанс: отправьте /desktop ИМЯ stop.",
@@ -495,7 +495,7 @@ impl Bot {
                 ts!(
                     self.lang(),
                     "The screen needs the live link (api_url in the bot config).",
-                    "Ekran üçün canlı link lazımdır (botun konfiqurasiyasında api_url).",
+                    "Ekran üçün canlı keçid lazımdır (botun konfiqurasiyasında api_url).",
                     "Для экрана нужна живая ссылка (api_url в config бота).",
                 )
                 .into(),
@@ -719,7 +719,7 @@ impl Bot {
                         "{name} is ready for remote desktop, but the bot could not sign the \
                          viewer link: its controller key is not loaded. Restart the bot, then \
                          send /desktop again.",
-                        "{name} uzaq masaüstü üçün hazırdır, amma bot baxış proqramı üçün linki \
+                        "{name} uzaq masaüstü üçün hazırdır, amma bot baxış proqramı üçün keçidi \
                          imzalaya bilmədi: idarəçi açarı yüklənməyib. Botu yenidən başladın, sonra \
                          /desktop əmrini yenidən göndərin.",
                         "{name} готово к удалённому рабочему столу, но бот не смог подписать \
@@ -761,7 +761,7 @@ impl Bot {
                      Bot key: {bot_key}. The first time, the viewer shows a bot key: trust it \
                      only if it is the same.\n\n\
                      The device may ask the person there to allow it. {needs}",
-                    "{name} uzaq masaüstü üçün hazırdır, rejim: {mode}. Bu linki DeviceMesh \
+                    "{name} uzaq masaüstü üçün hazırdır, rejim: {mode}. Bu keçidi DeviceMesh \
                      Viewer-də açın (baxış proqramı: {viewer}). Link bir dəfə və 10 dəqiqə ərzində \
                      işləyir:\n\n{url}\n\nBaxış proqramı cihazın adını və rejimi göstərir və \
                      qoşulmazdan əvvəl sizdən soruşur. Bot açarı: {bot_key}. İlk dəfə baxış \
