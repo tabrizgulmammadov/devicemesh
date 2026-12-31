@@ -266,6 +266,27 @@ fn rgba(i: u16, j: u16) -> [u8; 4] {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_text_request_to_a_helper_that_does_not_know_it_gets_the_agents_answer() {
+    let d = start(screen_and_frame()).await;
+    let viewer = generate_signing_key().unwrap();
+    let link = grant(&d, &viewer, DesktopMode::Control).await;
+    let s = open(&viewer, &link);
+    assert!(s.wait_until(WAIT, |v| v.frame == Some(1)).await);
+    assert!(s.view(|v| v.text.is_none()));
+    assert!(s.send(ToAgent::Type {
+        text: "Mətni yapışdır".into()
+    }));
+    assert!(s.wait_until(WAIT, |v| v.text.is_some()).await);
+    assert_eq!(s.view(|v| v.text.clone()), Some((1, TextReply::OldHelper)));
+    assert!(s.send(ToAgent::ReadClipboard));
+    assert!(
+        s.wait_until(WAIT, |v| v.text.as_ref().is_some_and(|t| t.0 == 2))
+            .await
+    );
+    s.disconnect();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_control_session_draws_the_tiles_and_a_click_reaches_the_helper() {
     let mut d = start(screen_and_frame()).await;
     let viewer = generate_signing_key().unwrap();
@@ -297,7 +318,7 @@ async fn a_control_session_draws_the_tiles_and_a_click_reaches_the_helper() {
         down: true,
     };
     for msg in [moved, click, key] {
-        assert!(s.send(msg));
+        assert!(s.send(msg.clone()));
         let body = tokio::time::timeout(WAIT, d.helper_got.recv())
             .await
             .unwrap()

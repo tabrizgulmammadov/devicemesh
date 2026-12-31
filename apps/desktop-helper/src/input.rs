@@ -1,7 +1,7 @@
 //! Input from the viewer, in the `ToAgent` encoding, to the OS (ADR 0026, Decision 7).
 
 use crate::keys::{Key, from_hid};
-use devicemesh_protocol::{Button, DesktopMode, Monitor, ToAgent};
+use devicemesh_protocol::{Button, DesktopMode, Monitor, TextReply, ToAgent, clean_text};
 
 /// What applies input to the session. Each stream makes its own on its own thread, so an
 /// implementation need not be `Send`.
@@ -18,6 +18,106 @@ pub trait InputSink {
     fn allowed(&mut self) -> bool {
         true
     }
+    /// Type a text as characters, whatever the keyboard layout is: [`text_steps`] made the steps.
+    fn type_text(&mut self, _steps: &[TextStep]) -> Result<(), TextFail> {
+        Err(TextFail::Unsupported)
+    }
+    /// The text on the clipboard of this session, read once; `None` when it holds no text.
+    fn clipboard(&mut self) -> Result<Option<String>, TextFail> {
+        Err(TextFail::Unsupported)
+    }
+}
+
+/// One step of typing a text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TextStep {
+    /// Characters without a line end or a tab, typed as they are.
+    Chars(String),
+    /// A line end: the Enter key.
+    Enter,
+    Tab,
+}
+
+/// Why a text request did not work.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TextFail {
+    /// This desktop has no way to do it.
+    Unsupported,
+    /// The OS refused or failed, and why (for the log).
+    Failed(String),
+}
+
+/// The steps that type `text`: at most [`devicemesh_protocol::MAX_TEXT_CHARS`] characters,
+/// line ends as Enter, tabs as Tab, other control characters dropped (`clean_text`).
+pub fn text_steps(text: &str) -> Vec<TextStep> {
+    let (text, _) = clean_text(text);
+    let mut steps = Vec::new();
+    let mut run = String::new();
+    for c in text.chars() {
+        let key = match c {
+            '\n' => TextStep::Enter,
+            '\t' => TextStep::Tab,
+            c => {
+                run.push(c);
+                continue;
+            }
+        };
+        if !run.is_empty() {
+            steps.push(TextStep::Chars(std::mem::take(&mut run)));
+        }
+        steps.push(key);
+    }
+    if !run.is_empty() {
+        steps.push(TextStep::Chars(run));
+    }
+    steps
+}
+
+/// `text` in pieces of at most `chars` characters, never inside a character.
+pub fn text_chunks(text: &str, chars: usize) -> impl Iterator<Item = &str> {
+    let mut rest = text;
+    std::iter::from_fn(move || {
+        if rest.is_empty() {
+            return None;
+        }
+        let end = rest
+            .char_indices()
+            .nth(chars)
+            .map_or(rest.len(), |(i, _)| i);
+        let (head, tail) = rest.split_at(end);
+        rest = tail;
+        Some(head)
+    })
+}
+
+/// The answer to a text request (`Type`, `ReadClipboard`), `None` for any other message and in
+/// view mode, where the agent drops them already. Typing and reading happen here, once.
+pub fn text_reply(sink: &mut dyn InputSink, mode: DesktopMode, msg: &ToAgent) -> Option<TextReply> {
+    if !mode.allows_input() {
+        return None;
+    }
+    let failed = |e: TextFail| match e {
+        TextFail::Unsupported => TextReply::Unsupported,
+        TextFail::Failed(why) => {
+            crate::log(&format!("text: {why}"));
+            TextReply::Failed
+        }
+    };
+    Some(match msg {
+        ToAgent::Type { text } => match sink.type_text(&text_steps(text)) {
+            Ok(()) => TextReply::Typed,
+            Err(e) => failed(e),
+        },
+        ToAgent::ReadClipboard => match sink.clipboard() {
+            Ok(Some(text)) => match clean_text(&text) {
+                (t, _) if t.trim().is_empty() => TextReply::Empty,
+                (text, cut) => TextReply::Clipboard { text, cut },
+            },
+            Ok(None) => TextReply::Empty,
+            Err(e) => failed(e),
+        },
+        _ => return None,
+    })
 }
 
 /// The monitor being streamed and the size of its frames, to map viewer positions.
@@ -70,7 +170,12 @@ pub fn apply(
             Some(key) => sink.key(key, down),
             None => Ok(()),
         },
-        ToAgent::Hello { .. } | ToAgent::Select { .. } | ToAgent::Video { .. } => Ok(()),
+        // Text requests answer the viewer: [`text_reply`].
+        ToAgent::Hello { .. }
+        | ToAgent::Select { .. }
+        | ToAgent::Video { .. }
+        | ToAgent::Type { .. }
+        | ToAgent::ReadClipboard => Ok(()),
     }
 }
 
@@ -86,11 +191,16 @@ pub(crate) mod testing {
         Button(Button, bool),
         Wheel(i32, i32),
         Key(Key, bool),
+        Text(Vec<TextStep>),
+        Clipboard,
     }
 
-    /// Records every call; clones share the record.
+    /// What the fake's [`InputSink::clipboard`] answers; unset, the fake has no clipboard.
+    pub type Clip = Arc<Mutex<Option<Result<Option<String>, TextFail>>>>;
+
+    /// Records every call; clones share the record and the clipboard.
     #[derive(Clone, Default)]
-    pub struct FakeSink(pub Arc<Mutex<Vec<Call>>>);
+    pub struct FakeSink(pub Arc<Mutex<Vec<Call>>>, pub Clip);
 
     impl FakeSink {
         pub fn calls(&self) -> Vec<Call> {
@@ -115,6 +225,18 @@ pub(crate) mod testing {
         }
         fn key(&mut self, key: Key, down: bool) -> Result<(), String> {
             self.push(Call::Key(key, down))
+        }
+        fn type_text(&mut self, steps: &[TextStep]) -> Result<(), TextFail> {
+            self.push(Call::Text(steps.to_vec()))
+                .map_err(TextFail::Failed)
+        }
+        fn clipboard(&mut self) -> Result<Option<String>, TextFail> {
+            self.push(Call::Clipboard).map_err(TextFail::Failed)?;
+            self.1
+                .lock()
+                .map_err(|e| TextFail::Failed(e.to_string()))?
+                .clone()
+                .unwrap_or(Err(TextFail::Unsupported))
         }
     }
 }
@@ -223,5 +345,117 @@ mod tests {
             apply(&mut sink, DesktopMode::View, &s, &m).unwrap();
         }
         assert!(sink.calls().is_empty());
+    }
+
+    #[test]
+    fn long_texts_are_cut_in_whole_characters() {
+        let text = "əşğüöçı".repeat(30);
+        let chunks: Vec<&str> = text_chunks(&text, 100).collect();
+        assert_eq!(chunks.len(), 3);
+        assert_eq!(chunks.concat(), text);
+        assert!(chunks.iter().all(|c| c.chars().count() <= 100));
+        assert_eq!(chunks[0].chars().count(), 100);
+        assert_eq!(text_chunks("ab", 5).collect::<Vec<_>>(), vec!["ab"]);
+        assert_eq!(text_chunks("", 5).count(), 0);
+    }
+
+    #[test]
+    fn a_text_becomes_runs_of_characters_with_enter_and_tab_between() {
+        use TextStep::{Chars, Enter, Tab};
+        let c = |s: &str| Chars(s.into());
+        assert_eq!(
+            text_steps("Salam, Əli!\r\nŞəhər: Gəncə\tüzüm, ögey, çay, ılıq\n\nПривет"),
+            vec![
+                c("Salam, Əli!"),
+                Enter,
+                c("Şəhər: Gəncə"),
+                Tab,
+                c("üzüm, ögey, çay, ılıq"),
+                Enter,
+                Enter,
+                c("Привет"),
+            ]
+        );
+        assert_eq!(text_steps("\nə\r"), vec![Enter, c("ə"), Enter]);
+        // Control characters go; nothing to type gives no steps.
+        assert_eq!(text_steps("a\u{0}\u{7}b\u{1b}"), vec![c("ab")]);
+        assert!(text_steps("\u{0}").is_empty());
+        // At most the protocol's limit.
+        let long = "ğ".repeat(devicemesh_protocol::MAX_TEXT_CHARS + 10);
+        let steps = text_steps(&long);
+        let [Chars(run)] = steps.as_slice() else {
+            panic!("one run");
+        };
+        assert_eq!(run.chars().count(), devicemesh_protocol::MAX_TEXT_CHARS);
+    }
+
+    #[test]
+    fn text_requests_are_typed_or_read_once_in_control_mode_only() {
+        let mut sink = FakeSink::default();
+        let typed = ToAgent::Type {
+            text: "ə\nş".into(),
+        };
+        assert_eq!(text_reply(&mut sink, DesktopMode::View, &typed), None);
+        assert_eq!(
+            text_reply(&mut sink, DesktopMode::View, &ToAgent::ReadClipboard),
+            None
+        );
+        assert!(sink.calls().is_empty());
+        assert_eq!(
+            text_reply(&mut sink, DesktopMode::Control, &typed),
+            Some(TextReply::Typed)
+        );
+        // No clipboard on this fake: not supported here.
+        assert_eq!(
+            text_reply(&mut sink, DesktopMode::Control, &ToAgent::ReadClipboard),
+            Some(TextReply::Unsupported)
+        );
+        let read = |sink: &mut FakeSink, clip: Result<Option<String>, TextFail>| {
+            *sink.1.lock().unwrap() = Some(clip);
+            text_reply(sink, DesktopMode::Control, &ToAgent::ReadClipboard)
+        };
+        assert_eq!(
+            read(&mut sink, Ok(Some("Mətn\r\nЁж".into()))),
+            Some(TextReply::Clipboard {
+                text: "Mətn\nЁж".into(),
+                cut: false
+            })
+        );
+        assert_eq!(read(&mut sink, Ok(None)), Some(TextReply::Empty));
+        assert_eq!(
+            read(&mut sink, Ok(Some(" \n".into()))),
+            Some(TextReply::Empty)
+        );
+        assert_eq!(
+            read(&mut sink, Err(TextFail::Failed("no".into()))),
+            Some(TextReply::Failed)
+        );
+        let long = "ç".repeat(devicemesh_protocol::MAX_TEXT_CHARS + 1);
+        let Some(TextReply::Clipboard { text, cut }) = read(&mut sink, Ok(Some(long))) else {
+            panic!("the clipboard's text");
+        };
+        assert!(cut);
+        assert_eq!(text.chars().count(), devicemesh_protocol::MAX_TEXT_CHARS);
+        // Other messages are not text requests; text requests are not `apply`'s.
+        assert_eq!(
+            text_reply(
+                &mut sink,
+                DesktopMode::Control,
+                &ToAgent::MouseMove { x: 1, y: 1 }
+            ),
+            None
+        );
+        let calls = sink.calls();
+        let s = shown(0, 0, (100, 100), (100, 100));
+        apply(&mut sink, DesktopMode::Control, &s, &typed).unwrap();
+        assert_eq!(sink.calls(), calls);
+        assert_eq!(
+            calls[0],
+            Call::Text(vec![
+                TextStep::Chars("ə".into()),
+                TextStep::Enter,
+                TextStep::Chars("ş".into())
+            ])
+        );
     }
 }

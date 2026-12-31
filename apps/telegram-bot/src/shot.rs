@@ -480,6 +480,19 @@ mod tests {
     }
 
     #[test]
+    fn the_screen_offers_paste_and_copy_only_for_an_agent_that_reads_them() {
+        let (mut bot, id) = old_agent();
+        let snap = bot.app_snapshot(NOW);
+        assert_eq!(snap["d"][0]["sc"], 1);
+        assert!(
+            snap["d"][0].get("tx").is_none(),
+            "an older agent ends on them"
+        );
+        new_agent(&mut bot, id);
+        assert_eq!(bot.app_snapshot(NOW)["d"][0]["tx"], 1);
+    }
+
+    #[test]
     fn no_command_without_remote_desktop_or_a_screen_or_a_name() {
         let (mut bot, id) = old_agent();
         new_agent(&mut bot, id);

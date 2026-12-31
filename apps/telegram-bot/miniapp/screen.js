@@ -11,6 +11,12 @@ const M_PATCH = 3;
 const M_TARGETS = 4;
 // One H.264 frame from the device (ADR 0034): width, height (u16), key (u8), Annex B.
 const M_VIDEO = 5;
+// The device's answer to Paste text or Copy from device, as JSON (screen.rs text_json).
+const M_TEXT = 6;
+// Paste text sends at most this many characters (the protocol's MAX_TEXT_CHARS).
+const MAX_TEXT = 4000;
+// A text request that has no answer after this long says so.
+const TEXT_WAIT_MS = 30000;
 // Decoded frames waiting before deltas are dropped until the next key frame.
 const MAX_DECODE_QUEUE = 8;
 // A video decoder that shows no frame this long after its first key frame is given up for JPEG.
@@ -157,6 +163,11 @@ const scr = {
   drag: null,
   // Control mode: the hand button is on, so the mouse or one finger moves the zoomed picture.
   hand: false,
+  // The device's agent types text and reads its clipboard (snapshot `tx`, agent 1.9.0).
+  textOk: false,
+  // The open text panel: "paste" or "copy", and the timer of an answer the page waits for.
+  textKind: null,
+  textWait: 0,
 };
 
 // The console's background (app.css .screen --c-bg), for Telegram's header and bottom bar.
@@ -208,6 +219,7 @@ async function openScreen(d, mode) {
     scr.os = String(d.o || "");
     scr.mode = mode;
     scr.noVideo = false;
+    scr.textOk = d.tx === 1;
     showScreen();
     stream();
     haptic("success");
@@ -229,6 +241,10 @@ function showScreen() {
   $("screen").hidden = false;
   $("screen-retry").hidden = true;
   $("screen-keys").hidden = true;
+  // Paste text and Copy from device: in the keys row, which shows in control mode only.
+  $("screen-paste").hidden = !scr.textOk;
+  $("screen-copy").hidden = !scr.textOk;
+  closeText();
   document.body.classList.add("locked", "screen-open");
   nativeButtons(false);
   if (at("6.1")) tg.BackButton.show();
@@ -278,6 +294,7 @@ function stopScreen() {
   clearTimeout(scr.widenTimer);
   scr.queue = [];
   scr.typingFit = null;
+  closeText();
   hideScreen();
   if (tk) {
     fetch(API + "/v1", {
@@ -543,6 +560,8 @@ function message(ctx, m) {
     } catch (_) {
       // A broken list leaves the picker as it was.
     }
+  } else if (kind === M_TEXT) {
+    textAnswer(m.slice(1));
   } else if (kind === M_VIDEO && m.length > 6) {
     videoFrame(ctx, view.getUint16(1), view.getUint16(3), m[5] === 1, m.slice(6));
   } else if (kind === M_PATCH && m.length > 9) {
@@ -1160,10 +1179,170 @@ function onWheel(ev) {
   }
 }
 
+// --- Paste text and Copy from device (control mode, agent 1.9.0) ---
+// Only on a press: Paste text types the field's text on the device as characters, whatever its
+// keyboard layout; Copy from device reads the device's clipboard text once. Nothing is synced by
+// itself, and the device's clipboard is never set. The answer comes on the stream (M_TEXT).
+
+function textChars(s) {
+  return [...s].length;
+}
+
+function textNote(text, kind) {
+  const n = $("screen-text-note");
+  n.textContent = text;
+  n.className = "screen-text-note " + (kind || "");
+}
+
+function textCounter() {
+  const f = $("screen-text-field");
+  // Characters, not UTF-16 units: the device counts them so.
+  if (textChars(f.value) > MAX_TEXT) f.value = [...f.value].slice(0, MAX_TEXT).join("");
+  $("screen-text-count").textContent = scr.textKind === "paste" ? t("textCount", { n: textChars(f.value), max: MAX_TEXT }) : "";
+}
+
+function openText(kind) {
+  if (!scr.control || !scr.textOk || scr.ended || !scr.tk) return;
+  scr.textKind = kind;
+  clearTimeout(scr.textWait);
+  scr.textWait = 0;
+  const f = $("screen-text-field");
+  f.value = "";
+  f.readOnly = kind === "copy";
+  $("screen-text-title").textContent = t(kind === "paste" ? "pasteText" : "copyFromDevice");
+  $("screen-text-send").hidden = kind !== "paste";
+  $("screen-text-send").disabled = false;
+  $("screen-text-copy").hidden = true;
+  $("screen-text").hidden = false;
+  textCounter();
+  if (kind === "paste") {
+    textNote(t("pasteNote", { n: MAX_TEXT }));
+    f.focus();
+  } else {
+    askClipboard();
+  }
+}
+
+function closeText() {
+  clearTimeout(scr.textWait);
+  scr.textWait = 0;
+  scr.textKind = null;
+  $("screen-text").hidden = true;
+  $("screen-text-field").value = "";
+}
+
+// One text request to the bot; false with the reason in the panel when it was refused.
+async function textPost(fields) {
+  const tk = scr.tk;
+  if (!tk || scr.ended) return false;
+  try {
+    const r = await fetch(API + "/v1", {
+      method: "POST",
+      headers: { "Content-Type": "text/plain" },
+      body: JSON.stringify({ init_data: tg.initData, key: PAGE_KEY, action: JSON.stringify({ v: 2, tk, ...fields }) }),
+      cache: "no-store",
+      credentials: "omit",
+    });
+    if (r.ok) return true;
+    let why = t("botAnswered", { status: r.status });
+    try {
+      const j = await r.json();
+      if (j && typeof j.error === "string") why = j.error;
+    } catch (_) {
+      // Keep the status line.
+    }
+    textNote(t("notDone", { why }), "bad");
+  } catch (_) {
+    textNote(t("botConnEnded"), "bad");
+  }
+  return false;
+}
+
+function waitAnswer() {
+  clearTimeout(scr.textWait);
+  scr.textWait = setTimeout(() => {
+    scr.textWait = 0;
+    $("screen-text-send").disabled = false;
+    textNote(t("textNoAnswer"), "bad");
+  }, TEXT_WAIT_MS);
+}
+
+async function sendText() {
+  const text = $("screen-text-field").value.replace(/\r\n?/g, "\n");
+  if (!text.trim()) {
+    textNote(t("pasteEmpty"), "bad");
+    return;
+  }
+  const send = $("screen-text-send");
+  send.disabled = true;
+  textNote(t("pasteTyping"), "wait");
+  if (await textPost({ op: "screentype", s: [...text].slice(0, MAX_TEXT).join("") })) waitAnswer();
+  else send.disabled = false;
+}
+
+async function askClipboard() {
+  textNote(t("copyAsking"), "wait");
+  if (await textPost({ op: "screenclip" })) waitAnswer();
+}
+
+// The device's answer: {"r":"typed"}, {"r":"clip","t":"...","c":false}, or why not.
+function textAnswer(body) {
+  let j;
+  try {
+    j = JSON.parse(new TextDecoder().decode(body));
+  } catch (_) {
+    return;
+  }
+  if (!j || typeof j.r !== "string" || !scr.textKind) return;
+  clearTimeout(scr.textWait);
+  scr.textWait = 0;
+  $("screen-text-send").disabled = false;
+  const copying = scr.textKind === "copy";
+  if (j.r === "typed" && !copying) {
+    haptic("success");
+    toast(t("pasteDone"), "ok");
+    closeText();
+  } else if (j.r === "clip" && copying) {
+    $("screen-text-field").value = typeof j.t === "string" ? j.t : "";
+    $("screen-text-copy").hidden = false;
+    textNote(j.c === true ? t("copyCut", { n: MAX_TEXT }) : t("copyReady"));
+  } else if (j.r === "empty") {
+    textNote(t("copyEmpty"), "bad");
+  } else if (j.r === "unsupported") {
+    textNote(t(copying ? "copyUnsupported" : "pasteUnsupported"), "bad");
+  } else if (j.r === "old") {
+    textNote(t("textOldHelper"), "bad");
+  } else {
+    haptic("error");
+    textNote(t("textFailed"), "bad");
+  }
+}
+
+// Copy on the press itself (a user gesture); where the page may not write the clipboard, the
+// text is selected for the phone's own Copy.
+function copyDeviceText() {
+  const f = $("screen-text-field");
+  const select = () => {
+    f.focus();
+    f.select();
+    textNote(t("copySelected"));
+  };
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === "function" && window.isSecureContext) {
+    navigator.clipboard.writeText(f.value).then(() => {
+      haptic("success");
+      textNote(t("copied"), "ok");
+    }, select);
+  } else {
+    select();
+  }
+}
+
 // A hardware keyboard: physical keys by position. The page keeps them from Telegram.
 function onKey(ev, down) {
   if ($("screen").hidden || !scr.control) return;
   if (ev.target === $("screen-type") || ev.target === $("screen-monitor")) return;
+  // Keys in the text panel stay in its field.
+  if (ev.target && typeof ev.target.closest === "function" && ev.target.closest("#screen-text")) return;
   const code = HID[ev.code];
   if (code === undefined) return;
   ev.preventDefault();
@@ -1292,6 +1471,18 @@ function keyLabels() {
   type.addEventListener("focus", () => typing(true));
   type.addEventListener("blur", () => typing(false));
   $("screen-lock").addEventListener("click", lockScreen);
+  $("screen-paste").addEventListener("click", () => openText("paste"));
+  $("screen-copy").addEventListener("click", () => openText("copy"));
+  $("screen-text-close").addEventListener("click", closeText);
+  $("screen-text-send").addEventListener("click", sendText);
+  $("screen-text-copy").addEventListener("click", copyDeviceText);
+  $("screen-text-field").addEventListener("input", textCounter);
+  $("screen-text").addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      closeText();
+    }
+  });
   for (const b of document.querySelectorAll("#screen-keys [data-mod]")) {
     b.addEventListener("click", () => b.setAttribute("aria-pressed", String(b.getAttribute("aria-pressed") !== "true")));
   }
@@ -1304,4 +1495,8 @@ function keyLabels() {
 function relangScreen() {
   if ($("screen").hidden) return;
   $("screen-mode").textContent = t(scr.mode === "control" ? "modeControl" : "modeView");
+  if (scr.textKind) {
+    $("screen-text-title").textContent = t(scr.textKind === "paste" ? "pasteText" : "copyFromDevice");
+    textCounter();
+  }
 }

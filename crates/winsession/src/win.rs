@@ -902,6 +902,71 @@ pub fn lock_workstation() -> io::Result<()> {
     Ok(())
 }
 
+/// The text on the clipboard of the calling thread's window station, read once: `None` when the
+/// clipboard holds no text. At most `max_units` UTF-16 code units are read; a surrogate pair cut
+/// in half at the end becomes U+FFFD.
+///
+/// # Errors
+///
+/// Fails when another program keeps the clipboard open for more than about 200 ms, or Windows
+/// gives no data for the text format it lists.
+pub fn clipboard_text(max_units: usize) -> io::Result<Option<String>> {
+    use windows_sys::Win32::System::DataExchange::{
+        CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
+    };
+    use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+    /// `CF_UNICODETEXT` (Win32_System_Ole, not built for this one constant).
+    const UNICODE_TEXT: u32 = 13;
+
+    /// Closes the clipboard that this thread opened.
+    struct Opened;
+    impl Drop for Opened {
+        fn drop(&mut self) {
+            // SAFETY: no arguments; this thread opened the clipboard, so it may close it.
+            unsafe { CloseClipboard() };
+        }
+    }
+
+    let mut opened = None;
+    for _ in 0..10 {
+        // SAFETY: a null owner is allowed: the clipboard is opened for this task, only to read.
+        if unsafe { OpenClipboard(null_mut()) } != 0 {
+            opened = Some(Opened);
+            break;
+        }
+        // Another program writes to it: a moment later it is free again.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let Some(_opened) = opened else {
+        return Err(io::Error::last_os_error());
+    };
+    // SAFETY: a format number only; the clipboard is open.
+    if unsafe { IsClipboardFormatAvailable(UNICODE_TEXT) } == 0 {
+        return Ok(None);
+    }
+    // SAFETY: the clipboard is open; the handle belongs to the clipboard and stays valid until it
+    // closes, after the copy below.
+    let handle = unsafe { GetClipboardData(UNICODE_TEXT) };
+    if handle.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: a clipboard text handle is global memory; locking it gives its start.
+    let start = unsafe { GlobalLock(handle) }.cast::<u16>();
+    if start.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the handle is locked; GlobalSize reads only its size.
+    let units = unsafe { GlobalSize(handle) } / 2;
+    // SAFETY: `start` points to `units` u16 values of the locked block, which stays locked and
+    // unchanged (the clipboard is open) until GlobalUnlock below, after the copy.
+    let all = unsafe { std::slice::from_raw_parts(start, units) };
+    let end = all.iter().position(|&u| u == 0).unwrap_or(units);
+    let text = String::from_utf16_lossy(&all[..end.min(max_units)]);
+    // SAFETY: unlocks the lock taken above; `all` is not used after it.
+    unsafe { GlobalUnlock(handle) };
+    Ok(Some(text))
+}
+
 /// Moves the pointer to `x`, `y` on the virtual screen, in pixels: any monitor, also one left
 /// of or above the primary one. `SendInput` with `MOUSEEVENTF_VIRTUALDESK`, so the move reaches
 /// every monitor (a plain absolute move covers only the primary one).

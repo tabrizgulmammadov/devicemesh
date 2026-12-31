@@ -27,9 +27,8 @@ pub enum Live {
 /// A grant to the Mini App screen that finished (ADR 0031).
 #[derive(Debug)]
 pub enum WebEvent {
-    /// The link, whether the device's agent knows `ToAgent::Video` (ADR 0034), and whether it
-    /// reads a video quality ([`crate::screen::QUALITY_AGENT_VERSION`]).
-    Granted(Box<ViewerLink>, bool, bool),
+    /// The link, and what the device's agent reads.
+    Granted(Box<ViewerLink>, crate::screen::Knows),
     Failed(DeviceId, String),
 }
 
@@ -643,6 +642,11 @@ impl Bot {
                     && d.display.as_ref().is_some_and(|s| s.info.remote_desktop && !s.info.headless)
                 {
                     j["sc"] = 1.into();
+                    // The screen's Paste text and Copy from device (control mode): the agent
+                    // reads them from 1.9.0; an older one would end the session on them.
+                    if self.agent_at_least(d.device_id, crate::FEATURES_1_9_AGENT) {
+                        j["tx"] = 1.into();
+                    }
                 }
                 // The ready actions of the device's last listing, as the Power tab's buttons.
                 if d.auth == AuthState::Authorized

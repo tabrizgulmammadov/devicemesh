@@ -34,7 +34,7 @@ use crate::capture::{Capturer, Frame, Opening, Refused};
 use crate::control::{Backend, Made};
 use crate::desktop::Desktop;
 use crate::evdev::{button_code, key_code};
-use crate::input::InputSink;
+use crate::input::{InputSink, TextFail, TextStep};
 use crate::keys::Key;
 use crate::log;
 use crate::restore_token::{Loaded, TokenStore};
@@ -551,6 +551,19 @@ impl InputSink for WaylandInput {
             }
         }
     }
+
+    /// Through the portal's keysyms; EIS has key codes only.
+    fn type_text(&mut self, steps: &[TextStep]) -> Result<(), TextFail> {
+        let setting = std::env::var(eis::INPUT_ENV).ok();
+        if eis::choose(setting.as_deref(), eis::EIS_VERSION).0 == eis::InputPath::Eis {
+            return Err(TextFail::Unsupported);
+        }
+        let steps = steps.to_vec();
+        self.send(|_| Some(Command::Text(steps)))
+            .map_err(TextFail::Failed)
+    }
+
+    // The clipboard: the portal has no way to read it, so the default answers "not supported".
 }
 
 #[cfg(test)]

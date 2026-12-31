@@ -490,6 +490,10 @@ mod server {
             self.hub.video(session)
         }
 
+        fn text(&self, session: u32) -> bool {
+            self.hub.text(session)
+        }
+
         fn displays(&self) -> Vec<DisplaySession> {
             self.hub.displays()
         }
@@ -573,6 +577,10 @@ mod server {
 
         fn video(&self, session: u32) -> bool {
             self.0.get().is_some_and(|s| s.video(session))
+        }
+
+        fn text(&self, session: u32) -> bool {
+            self.0.get().is_some_and(|s| s.text(session))
         }
 
         fn open(&self, session: u32) -> HelperFuture {

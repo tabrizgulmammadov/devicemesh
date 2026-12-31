@@ -911,14 +911,18 @@ async fn the_mini_app_screen_gets_the_picture_from_the_agent_without_a_chat_mess
         web.viewer_key()
     );
     let mut knows_video = false;
+    let mut knows_text = false;
     for event in t.bot.take_web_events() {
         match event {
-            WebEvent::Granted(link, video, quality) => {
+            WebEvent::Granted(link, knows) => {
                 let this = devicemesh_release::Version::parse(env!("CARGO_PKG_VERSION")).unwrap();
                 let first = devicemesh_release::Version::parse(MIN_AGENT).unwrap();
-                assert_eq!(video, this >= first, "the test agent is this version");
-                knows_video = video;
-                web.granted(&link, video, quality)
+                assert_eq!(knows.video, this >= first, "the test agent is this version");
+                let text = devicemesh_release::Version::parse(FEATURES_1_9_AGENT).unwrap();
+                assert_eq!(knows.text, this >= text, "the test agent is this version");
+                knows_video = knows.video;
+                knows_text = knows.text;
+                web.granted(&link, knows)
             }
             WebEvent::Failed(_, why) => panic!("{why}"),
         }
@@ -1014,6 +1018,30 @@ async fn the_mini_app_screen_gets_the_picture_from_the_agent_without_a_chat_mess
         .await;
         assert_eq!(notice, screen::INPUT_BLOCKED_TEXT);
     }
+    // A text for the device: this test helper does not know it, so the agent answers for it
+    // and the page gets that answer on the stream.
+    use devicemesh_bot::screen::TextRequest;
+    assert!(
+        web.text(&"00".repeat(32), TextRequest::ReadClipboard)
+            .is_err(),
+        "only with the token"
+    );
+    let typed = web.text(&token, TextRequest::Type("Mətni yapışdır: ə ş ğ".into()));
+    if knows_text {
+        assert_eq!(typed, Ok(()));
+        let mut answer = None;
+        read_stream(&mut rx, |kind, body| {
+            if kind == 6 {
+                answer = Some(serde_json::from_slice::<serde_json::Value>(body).unwrap());
+            }
+            answer.is_some()
+        })
+        .await;
+        assert_eq!(answer.unwrap(), serde_json::json!({ "r": "old" }));
+    } else {
+        // An agent before 1.9.0 would end the session on the new message: the bot refuses.
+        assert!(typed.unwrap_err().contains("/update"));
+    }
     assert_eq!(web.input(&token, &[Event::Pick(s, m)]), Ok(()));
     assert!(web.input(&token, &[Event::Pick(999, 999)]).is_err());
     assert!(web.stop(&token));
@@ -1042,14 +1070,14 @@ async fn the_mini_app_screen_gets_h264_from_a_device_that_encodes() {
     let mut knows_quality = false;
     for event in t.bot.take_web_events() {
         match event {
-            WebEvent::Granted(link, video, quality) => {
-                knows = video;
-                knows_quality = quality;
+            WebEvent::Granted(link, k) => {
+                knows = k.video;
+                knows_quality = k.quality;
                 let this = devicemesh_release::Version::parse(env!("CARGO_PKG_VERSION")).unwrap();
                 let first =
                     devicemesh_release::Version::parse(screen::QUALITY_AGENT_VERSION).unwrap();
-                assert_eq!(quality, this >= first, "the test agent is this version");
-                web.granted(&link, video, quality)
+                assert_eq!(k.quality, this >= first, "the test agent is this version");
+                web.granted(&link, k)
             }
             WebEvent::Failed(_, why) => panic!("{why}"),
         }

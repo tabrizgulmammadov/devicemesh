@@ -29,8 +29,10 @@ type HmacSha256 = hmac::Hmac<sha2::Sha256>;
 pub const MAX_INIT_DATA: usize = 4096;
 /// The page asks again after this; an `initData` copied from a log works no longer than this.
 pub const MAX_AGE_SECS: u64 = 3600;
-/// Request body limit: `initData` plus one action.
-pub const MAX_BODY: usize = 8192;
+/// Request body limit: `initData` plus one action. The largest action is a text for the screen
+/// (`screentype`): [`devicemesh_protocol::MAX_TEXT_CHARS`] characters, at most 4 bytes each
+/// in the page's JSON.
+pub const MAX_BODY: usize = 24 * 1024;
 /// Requests per minute for each account. The page sends a few per action.
 pub const RATE_PER_MINUTE: u32 = 60;
 /// Requests per minute from all accounts without a setup together: they can only look and set up.
@@ -499,6 +501,10 @@ enum ScreenCall {
     Width(String, u16),
     /// `{"v":2,"op":"screenquality","tk":"...","q":2}`: the page picked another video quality.
     Quality(String, Quality),
+    /// `{"v":2,"op":"screentype","tk":"...","s":"text"}`: type the text on the device;
+    /// `{"v":2,"op":"screenclip","tk":"..."}`: send the device's clipboard text once. Control
+    /// mode only; the answer comes on the stream.
+    Text(String, screen::TextRequest),
 }
 
 impl ScreenCall {
@@ -514,12 +520,19 @@ impl ScreenCall {
             vc: Option<u8>,
             q: Option<u8>,
             e: Option<serde_json::Value>,
+            s: Option<String>,
         }
         let head: serde_json::Value = serde_json::from_str(action).ok()?;
         let op = head.get("op")?.as_str()?;
         if !matches!(
             op,
-            "screenstream" | "screeninput" | "screenstop" | "screenwidth" | "screenquality"
+            "screenstream"
+                | "screeninput"
+                | "screenstop"
+                | "screenwidth"
+                | "screenquality"
+                | "screentype"
+                | "screenclip"
         ) {
             return None;
         }
@@ -542,7 +555,23 @@ impl ScreenCall {
             Some(2) if takes_q => Quality::Sharp,
             Some(_) => return Some(Err(())),
         };
+        if w.s.is_some() && w.op != "screentype" {
+            return Some(Err(()));
+        }
         Some(match (w.op.as_str(), w.w, w.e) {
+            ("screentype", None, None) if w.q.is_none() => match w.s {
+                // At most the limit, and something to type once cleaned.
+                Some(s) => match devicemesh_protocol::clean_text(&s) {
+                    (clean, false) if !clean.is_empty() => {
+                        Ok(Self::Text(w.tk, screen::TextRequest::Type(clean)))
+                    }
+                    _ => Err(()),
+                },
+                None => Err(()),
+            },
+            ("screenclip", None, None) if w.q.is_none() => {
+                Ok(Self::Text(w.tk, screen::TextRequest::ReadClipboard))
+            }
             ("screenstream", Some(width), None) => Ok(Self::Stream(w.tk, width, video, quality)),
             ("screeninput", None, Some(e)) => screen::parse_events(&e)
                 .map(|e| Self::Input(w.tk, e))
@@ -928,6 +957,12 @@ async fn handle(
                 answer(200, serde_json::json!({ "ok": true }).to_string())
             } else {
                 answer(409, error("this screen session ended"))
+            };
+        }
+        (Some(Ok(ScreenCall::Text(token, request))), Some(screen)) => {
+            return match screen.text(&token, request) {
+                Ok(()) => answer(200, serde_json::json!({ "ok": true }).to_string()),
+                Err(why) => answer(409, error(&why)),
             };
         }
         (Some(Ok(ScreenCall::Stop(token))), Some(screen)) => {
@@ -1458,6 +1493,55 @@ mod tests {
         ] {
             assert_eq!(ScreenCall::parse(&bad), Some(Err(())), "{bad}");
         }
+        // Text for the device: typed as cleaned, at most the protocol's limit; the clipboard once.
+        let typed = |s: &str| {
+            ScreenCall::parse(
+                &serde_json::json!({ "v": 2, "op": "screentype", "tk": tk, "s": s }).to_string(),
+            )
+        };
+        assert_eq!(
+            typed("Mətni yapışdır\r\nşəkər, ğ, ı, ö, ü, ç; Привет"),
+            Some(Ok(ScreenCall::Text(
+                tk.clone(),
+                screen::TextRequest::Type("Mətni yapışdır\nşəkər, ğ, ı, ö, ü, ç; Привет".into())
+            )))
+        );
+        let most = "ə".repeat(devicemesh_protocol::MAX_TEXT_CHARS);
+        assert_eq!(
+            typed(&most),
+            Some(Ok(ScreenCall::Text(
+                tk.clone(),
+                screen::TextRequest::Type(most.clone())
+            )))
+        );
+        assert_eq!(typed(&format!("{most}a")), Some(Err(())));
+        assert_eq!(typed(""), Some(Err(())));
+        assert_eq!(typed("\u{0}\u{7}"), Some(Err(())));
+        assert_eq!(
+            ScreenCall::parse(&format!(r#"{{"v":2,"op":"screenclip","tk":"{tk}"}}"#)),
+            Some(Ok(ScreenCall::Text(
+                tk.clone(),
+                screen::TextRequest::ReadClipboard
+            )))
+        );
+        for bad in [
+            format!(r#"{{"v":2,"op":"screentype","tk":"{tk}"}}"#),
+            format!(r#"{{"v":2,"op":"screentype","tk":"{tk}","s":"a","w":100}}"#),
+            format!(r#"{{"v":2,"op":"screentype","tk":"{tk}","s":"a","q":1}}"#),
+            format!(r#"{{"v":2,"op":"screenclip","tk":"{tk}","s":"a"}}"#),
+            format!(r#"{{"v":2,"op":"screeninput","tk":"{tk}","e":[],"s":"a"}}"#),
+            r#"{"v":2,"op":"screentype","tk":"abc","s":"a"}"#.to_string(),
+        ] {
+            assert_eq!(ScreenCall::parse(&bad), Some(Err(())), "{bad}");
+        }
+        // The largest text still fits in one request, with the page's escaping and initData.
+        let action = serde_json::json!({ "v": 2, "op": "screentype", "tk": tk,
+            "s": "\"".repeat(devicemesh_protocol::MAX_TEXT_CHARS) })
+        .to_string();
+        let body = serde_json::json!({ "init_data": "x".repeat(MAX_INIT_DATA), "key": "k",
+            "action": action })
+        .to_string();
+        assert!(body.len() <= MAX_BODY, "{}", body.len());
         // ADR 0034: `vc` 1 asks for video, only on the stream.
         assert_eq!(
             ScreenCall::parse(&format!(

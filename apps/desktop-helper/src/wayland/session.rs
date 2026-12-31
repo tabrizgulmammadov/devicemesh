@@ -103,6 +103,8 @@ impl Commands {
                     self.waiting.push_back(command);
                 }
             }
+            // One command for a whole text, which the person asked for: it waits.
+            Command::Text(_) => self.waiting.push_back(command),
             Command::Key { .. } | Command::Button { .. } | Command::Wheel { .. } => {
                 let what = "portal: the input queue is full; a press or a wheel step was dropped";
                 if let Some(line) = self.dropped.note(Instant::now(), what) {
@@ -222,7 +224,7 @@ impl Down {
         let (set, code, down) = match *command {
             Command::Key { code, down } => (&mut self.keys, code, down),
             Command::Button { code, down } => (&mut self.buttons, code, down),
-            Command::Pointer { .. } | Command::Wheel { .. } => return,
+            Command::Pointer { .. } | Command::Wheel { .. } | Command::Text(_) => return,
         };
         if down {
             set.insert(code);

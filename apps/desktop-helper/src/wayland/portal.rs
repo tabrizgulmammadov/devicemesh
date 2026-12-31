@@ -63,6 +63,9 @@ pub enum Command {
     Wheel { axis: Scroll, steps: i32 },
     /// `NotifyKeyboardKeycode` with an evdev key code.
     Key { code: u32, down: bool },
+    /// A text to type: characters with `NotifyKeyboardKeysym` (Unicode keysyms, so the
+    /// compositor finds the key whatever the layout), Enter and Tab with their key codes.
+    Text(Vec<crate::input::TextStep>),
 }
 
 /// The portal calls of one stream. One value serves one portal session.
@@ -78,6 +81,28 @@ pub(crate) trait PortalCalls {
     /// the device stopped sharing, or the portal went away, or the EIS server of the session
     /// ended its connection); never when that cannot be known.
     async fn closed(&self);
+}
+
+/// What the portal gets for a text, key by key: a keysym, or (`true`) an evdev key code for
+/// Enter and Tab.
+pub fn text_keys(steps: &[crate::input::TextStep]) -> Vec<(i32, bool)> {
+    use crate::input::TextStep;
+    use crate::keys::Key;
+    let code = |key| crate::evdev::key_code(key).and_then(|c| i32::try_from(c).ok());
+    let mut keys = Vec::new();
+    for step in steps {
+        match step {
+            TextStep::Chars(chars) => keys.extend(
+                chars
+                    .chars()
+                    .filter_map(|c| i32::try_from(crate::x11::char_keysym(c)).ok())
+                    .map(|sym| (sym, false)),
+            ),
+            TextStep::Enter => keys.extend(code(Key::Enter).map(|c| (c, true))),
+            TextStep::Tab => keys.extend(code(Key::Tab).map(|c| (c, true))),
+        }
+    }
+    keys
 }
 
 /// The session of a running stream.
@@ -370,6 +395,26 @@ impl PortalCalls for Ashpd {
                 rd.notify_keyboard_keycode(session, code, state(down), Default::default())
                     .await
             }
+            Command::Text(steps) => {
+                for (sym, keycode) in text_keys(&steps) {
+                    for down in [true, false] {
+                        let sent = if keycode {
+                            rd.notify_keyboard_keycode(
+                                session,
+                                sym,
+                                state(down),
+                                Default::default(),
+                            )
+                            .await
+                        } else {
+                            rd.notify_keyboard_keysym(session, sym, state(down), Default::default())
+                                .await
+                        };
+                        sent.map_err(|e| format!("portal text: {e}"))?;
+                    }
+                }
+                Ok(())
+            }
         };
         result.map_err(|e| format!("portal input: {e}"))
     }
@@ -430,5 +475,29 @@ async fn until_closed<T: SessionPortal>(session: &Session<T>) {
             ));
             std::future::pending().await
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use crate::input::text_steps;
+
+    #[test]
+    fn a_text_goes_to_the_portal_as_keysyms_with_enter_and_tab_as_key_codes() {
+        assert_eq!(
+            text_keys(&text_steps("aə\nş\tЖ")),
+            vec![
+                (0x61, false),
+                (0x0100_0259, false),
+                // KEY_ENTER and KEY_TAB of linux/input-event-codes.h.
+                (28, true),
+                (0x0100_015F, false),
+                (15, true),
+                (0x0100_0416, false),
+            ]
+        );
+        assert!(text_keys(&[]).is_empty());
     }
 }

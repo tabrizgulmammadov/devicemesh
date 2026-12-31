@@ -79,6 +79,11 @@ pub enum FromHelper {
         total: u32,
         files: Vec<crate::FileEntry>,
     },
+    /// On the control connection: this helper types text and reads the clipboard
+    /// ([`crate::ToAgent::Type`], [`crate::ToAgent::ReadClipboard`]) and answers with
+    /// [`crate::ToViewer::Text`]. An older agent skips it; to a helper that never sent it the
+    /// agent passes neither request, as an older helper ends the stream on them.
+    Text,
 }
 
 /// Agent to helper.
@@ -128,6 +133,7 @@ const T_READY: u8 = 0x37;
 const T_LISTING: u8 = 0x38;
 const T_SENDING: u8 = 0x39;
 const T_PAGE: u8 = 0x3A;
+const T_TEXT: u8 = 0x3B;
 const T_OPEN: u8 = 0x40;
 const T_START: u8 = 0x41;
 const T_MONITOR: u8 = 0x42;
@@ -236,6 +242,7 @@ impl FromHelper {
                 out.push(u8::from(*video));
             }
             FromHelper::Files => out.push(T_FILES),
+            FromHelper::Text => out.push(T_TEXT),
             FromHelper::Ready => out.push(T_READY),
             FromHelper::Saved { name } => {
                 out.push(T_SAVED);
@@ -274,6 +281,7 @@ impl FromHelper {
             T_STREAM => FromHelper::Stream { nonce: r.u64()? },
             T_FEATURES => FromHelper::Features { video: r.bool()? },
             T_FILES => FromHelper::Files,
+            T_TEXT => FromHelper::Text,
             T_READY => FromHelper::Ready,
             T_SAVED => FromHelper::Saved { name: r.name()? },
             T_NOT_SAVED => FromHelper::NotSaved { reason: r.name()? },
@@ -465,6 +473,12 @@ mod tests {
         // An older `Features` still decodes the same.
         let f = FromHelper::Features { video: true };
         assert_eq!(FromHelper::decode(&f.encode().unwrap()).unwrap(), f);
+        // Text: one byte that an older agent skips as an unknown tag.
+        assert_eq!(FromHelper::Text.encode().unwrap(), vec![T_TEXT]);
+        assert_eq!(
+            FromHelper::decode(&FromHelper::Text.encode().unwrap()).unwrap(),
+            FromHelper::Text
+        );
     }
 
     #[test]

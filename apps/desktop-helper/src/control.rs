@@ -267,6 +267,9 @@ pub async fn control(
     if cfg!(not(windows)) {
         send(&mut w, &FromHelper::Files).await?;
     }
+    // Typing text and reading the clipboard in control mode; where the desktop cannot, the
+    // stream answers that it is not supported here.
+    send(&mut w, &FromHelper::Text).await?;
     let mut sent: Option<Vec<Monitor>> = None;
     let mut poll = tokio::time::interval(MONITOR_POLL);
     poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -603,6 +606,11 @@ mod tests {
                     FromHelper::decode(&next(&mut bodies).await).unwrap(),
                     FromHelper::Files
                 );
+                // Every helper types text and reads the clipboard, or says it cannot.
+                assert_eq!(
+                    FromHelper::decode(&next(&mut bodies).await).unwrap(),
+                    FromHelper::Text
+                );
                 let FromHelper::Monitors(monitors) =
                     FromHelper::decode(&next(&mut bodies).await).unwrap()
                 else {
@@ -695,8 +703,8 @@ mod tests {
                 let (control, _) = listener.accept().await.unwrap();
                 let (r, mut w) = tokio::io::split(control);
                 let mut bodies = Bodies::new(r, Limit::PIPE);
-                for _ in 0..3 {
-                    // Hello, Files, Monitors.
+                for _ in 0..4 {
+                    // Hello, Files, Text, Monitors.
                     next(&mut bodies).await;
                 }
                 write_body(

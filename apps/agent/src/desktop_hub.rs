@@ -52,6 +52,8 @@ struct Entry<P> {
     video: bool,
     /// The helper said it saves files (`FromHelper::Files`).
     files: bool,
+    /// The helper said it types text and reads the clipboard (`FromHelper::Text`).
+    text: bool,
     control: Arc<tokio::sync::Mutex<Writer>>,
 }
 
@@ -170,6 +172,21 @@ impl<P: Peer> Hub<P> {
         self.table
             .lock()
             .is_ok_and(|t| t.entries.iter().any(|e| e.session == session && e.files))
+    }
+
+    /// `true` when the helper of `session` said it types text and reads the clipboard.
+    pub fn text(&self, session: u32) -> bool {
+        self.table
+            .lock()
+            .is_ok_and(|t| t.entries.iter().any(|e| e.session == session && e.text))
+    }
+
+    fn set_text(&self, session: u32) {
+        if let Ok(mut table) = self.table.lock()
+            && let Some(e) = table.entries.iter_mut().find(|e| e.session == session)
+        {
+            e.text = true;
+        }
     }
 
     fn set_files(&self, session: u32) {
@@ -301,6 +318,7 @@ impl<P: Peer> Hub<P> {
             monitors: Vec::new(),
             video: false,
             files: false,
+            text: false,
             control: Arc::new(tokio::sync::Mutex::new(control)),
         });
         Ok(session)
@@ -375,6 +393,7 @@ impl<P: Peer> Hub<P> {
                 FromHelper::Monitors(_)
                 | FromHelper::Features { .. }
                 | FromHelper::Files
+                | FromHelper::Text
                 | FromHelper::Ready
                 | FromHelper::Saved { .. }
                 | FromHelper::NotSaved { .. }
@@ -467,6 +486,7 @@ impl<P: Peer> Hub<P> {
                     Ok(FromHelper::Monitors(monitors)) => self.set_monitors(session, monitors),
                     Ok(FromHelper::Features { video }) => self.set_video(session, video),
                     Ok(FromHelper::Files) => self.set_files(session),
+                    Ok(FromHelper::Text) => self.set_text(session),
                     Ok(_) => break Err(format!("session {os_session}: unexpected message")),
                     // A newer helper may say more (ADR 0034): skip what this agent does not know.
                     Err(_) => {}
@@ -653,6 +673,19 @@ mod tests {
         let session = session.expect("the helper is in the table");
         assert!(hub.video(session));
         assert!(!hub.video(session + 1));
+        // Text comes later on the same connection; until then the agent answers for the helper.
+        assert!(!hub.text(session));
+        write_body(&mut ours, &FromHelper::Text.encode().unwrap(), Limit::PIPE)
+            .await
+            .unwrap();
+        for _ in 0..500 {
+            if hub.text(session) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(hub.text(session));
+        assert!(!hub.text(session + 1));
     }
 
     #[tokio::test]

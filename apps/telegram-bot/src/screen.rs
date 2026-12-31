@@ -15,8 +15,8 @@ use std::time::Duration;
 
 use crate::i18n::Lang;
 use devicemesh_protocol::{
-    Button, DesktopMode, DeviceId, EndReason, Quality, SigningKey, ToAgent, ViewerLink,
-    generate_signing_key, key_to_text,
+    Button, DesktopMode, DeviceId, EndReason, Quality, SigningKey, TextReply, ToAgent, ViewerLink,
+    clean_text, generate_signing_key, key_to_text,
 };
 use devicemesh_viewer_session::{
     Area, Ended, Limits, Session, Status, VideoFrame, View, monitor_label, target_label,
@@ -46,6 +46,8 @@ const M_TARGETS: u8 = 4;
 /// One H.264 frame from the device (ADR 0034): width and height (`u16`), key (`u8`), then the
 /// frame in Annex B.
 const M_VIDEO: u8 = 5;
+/// The device's answer to a text request, as JSON (see [`text_json`]).
+const M_TEXT: u8 = 6;
 /// Longest monitor label sent to the page, in characters.
 const MAX_LABEL: usize = 80;
 
@@ -98,6 +100,28 @@ struct Inner {
     width: u16,
     /// The device is a Mac: an end for a capture reason gets [`MAC_PERMISSION_HINT`].
     mac: bool,
+    /// The device's agent types text and reads its clipboard ([`crate::FEATURES_1_9_AGENT`]).
+    knows_text: bool,
+}
+
+/// What the device's agent reads, from its version, when the grant finished.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Knows {
+    /// `ToAgent::Video` (ADR 0034): [`crate::MIN_AGENT`] or later.
+    pub video: bool,
+    /// A video quality other than Balanced: [`QUALITY_AGENT_VERSION`] or later.
+    pub quality: bool,
+    /// `ToAgent::Type` and `ToAgent::ReadClipboard`: [`crate::FEATURES_1_9_AGENT`] or later.
+    pub text: bool,
+}
+
+/// A text request from the page, in control mode only.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TextRequest {
+    /// Type this text on the device: at most [`devicemesh_protocol::MAX_TEXT_CHARS`] characters.
+    Type(String),
+    /// Send the device's clipboard text once.
+    ReadClipboard,
 }
 
 /// The first agent version that reads a video quality other than Balanced: an older one ends
@@ -166,9 +190,13 @@ impl WebScreen {
     }
 
     /// The device took the grant: dial it. Ignored when the page asked for another device since.
-    /// `knows_video`: the device's agent is [`crate::MIN_AGENT`] or later; `knows_quality`:
-    /// [`QUALITY_AGENT_VERSION`] or later.
-    pub fn granted(&self, link: &ViewerLink, knows_video: bool, knows_quality: bool) {
+    /// `knows`: what the device's agent reads.
+    pub fn granted(&self, link: &ViewerLink, knows: Knows) {
+        let Knows {
+            video: knows_video,
+            quality: knows_quality,
+            text: knows_text,
+        } = knows;
         let mut inner = self.inner();
         if inner.device != Some(link.device_id) || inner.session.is_some() {
             return;
@@ -182,6 +210,7 @@ impl WebScreen {
             move || bump(&tx),
         ));
         inner.knows_quality = knows_quality;
+        inner.knows_text = knows_text;
         if knows_video {
             // Width 0 keeps tiles; either way this viewer reads `Video` and `InputBlocked`.
             session.ask_video(inner.video_width, inner.sent_quality());
@@ -282,6 +311,69 @@ impl WebScreen {
         Ok(())
     }
 
+    /// A text request from the page: typed on the device or its clipboard read, once, in control
+    /// mode only. The answer comes on the stream ([`M_TEXT`]). `Err`: why not, for the page.
+    pub fn text(&self, token: &str, request: TextRequest) -> Result<(), String> {
+        let (session, knows, l) = {
+            let inner = self.inner();
+            (inner.session.clone(), inner.knows_text, inner.lang)
+        };
+        if !self.token_ok(token) {
+            return Err(ts!(
+                l,
+                "this screen session ended; open it again",
+                "bu ekran sessiyası bitib; ekranı yenidən açın",
+                "этот сеанс экрана завершён; откройте его снова",
+            )
+            .into());
+        }
+        let Some(s) = session else {
+            return Err(ts!(
+                l,
+                "the screen is not connected yet",
+                "ekran hələ qoşulmayıb",
+                "экран ещё не подключён",
+            )
+            .into());
+        };
+        if s.mode() != DesktopMode::Control {
+            return Err(ts!(
+                l,
+                "this session is view only; open the screen in control mode",
+                "bu sessiya yalnız baxış üçündür; ekranı idarəetmə rejimində açın",
+                "этот сеанс только для просмотра; откройте экран в режиме управления",
+            )
+            .into());
+        }
+        if !knows {
+            let first = crate::FEATURES_1_9_AGENT;
+            return Err(crate::t!(
+                l,
+                "the device's agent is older than {first}; send /update to the device first",
+                "cihazın agenti {first} versiyasından köhnədir; əvvəlcə cihaza /update göndərin",
+                "агент устройства старее {first}; сначала отправьте устройству /update",
+            ));
+        }
+        let msg = match request {
+            TextRequest::Type(text) => match clean_text(&text) {
+                (text, false) if !text.is_empty() => ToAgent::Type { text },
+                _ => return Err("bad text".into()),
+            },
+            TextRequest::ReadClipboard => ToAgent::ReadClipboard,
+        };
+        if s.send(msg) {
+            Ok(())
+        } else {
+            Err(ts!(
+                l,
+                "the screen session ended",
+                "ekran sessiyası bitdi",
+                "сеанс экрана завершён",
+            )
+            .into())
+        }
+    }
+
     /// The picture stream for the page, `width` pixels wide at most. None: wrong token.
     /// Each message is a `u32` big-endian length and a body that starts with its kind.
     /// `video`: H.264 from the device where it can (ADR 0034); the page falls back by asking
@@ -311,13 +403,13 @@ impl WebScreen {
             {
                 s.ask_video(inner.video_width, inner.sent_quality());
             }
-            inner
-                .session
-                .as_ref()
-                .map_or(0, |s| s.view(|v| v.video.last()))
+            inner.session.as_ref().map_or((0, 0), |s| {
+                s.view(|v| (v.video.last(), v.text.as_ref().map_or(0, |t| t.0)))
+            })
         };
+        let (video_from, text_from) = video_from;
         self.rt.spawn(async move {
-            me.feed(&token, width, video.then_some(video_from), tx)
+            me.feed(&token, width, video.then_some(video_from), text_from, tx)
                 .await;
         });
         Some(rx)
@@ -373,15 +465,18 @@ impl WebScreen {
     }
 
     /// `video`: send H.264 frames after this number (ADR 0034); `None`: JPEG patches only.
+    /// `text_from`: the answers to text requests up to this number went to an earlier stream.
     async fn feed(
         self: Arc<Self>,
         token: &str,
         width: u16,
         video: Option<u64>,
+        text_from: u64,
         tx: mpsc::Sender<Bytes>,
     ) {
         let mut changed = self.changed.subscribe();
         let mut feed = Feed::new(tx, width, video);
+        feed.text_seq = text_from;
         let min_gap = Duration::from_millis(1000 / MAX_FPS);
         loop {
             if !self.token_ok(token) {
@@ -442,6 +537,8 @@ struct Look {
     screen_blocked: bool,
     /// `None` when there is no new frame or no video asked.
     video: Option<NewVideo>,
+    /// The device's answer to a text request that the page has not had yet.
+    text: Option<TextReply>,
 }
 
 /// Video frames the page has not had yet.
@@ -474,6 +571,8 @@ struct Feed {
     /// The number of the last tile frame: tiles after video mean the device went back to tiles
     /// (its encoder failed), so the page gets JPEG patches of a new picture again.
     tiles_seen: Option<u32>,
+    /// The number of the last answer to a text request sent to the page.
+    text_seq: u64,
 }
 
 impl Feed {
@@ -493,6 +592,7 @@ impl Feed {
             video_size: None,
             asked_key: false,
             tiles_seen: None,
+            text_seq: 0,
         }
     }
 
@@ -541,6 +641,10 @@ impl Feed {
                 if look.screen_blocked && !self.told_screen_blocked {
                     self.told_screen_blocked = true;
                     self.send(status(S_NOTICE, screen_blocked_text(l))).await?;
+                }
+                if let Some(reply) = &look.text {
+                    self.send(frame_of(M_TEXT, text_json(reply).as_bytes()))
+                        .await?;
                 }
                 let targets_changed = look.targets != self.last_targets;
                 if targets_changed {
@@ -602,12 +706,20 @@ impl Feed {
             } else {
                 None
             };
+            let text = match &v.text {
+                Some((n, reply)) if *n > self.text_seq => {
+                    self.text_seq = *n;
+                    Some(reply.clone())
+                }
+                _ => None,
+            };
             Look {
                 targets: targets_json(v),
                 patches,
                 blocked: v.input_blocked,
                 screen_blocked: v.screen_blocked,
                 video,
+                text,
             }
         })
     }
@@ -797,6 +909,23 @@ pub enum Event {
     Key(u16, bool),
     /// Show this monitor of this session (ADR 0027 `Select`).
     Pick(u32, u32),
+}
+
+/// `{"r":"typed"}`, `{"r":"clip","t":"text","c":false}` (`c`: the clipboard held more), or `r`
+/// one of `empty`, `unsupported`, `old` (the device's helper is older), `failed`: the device's
+/// answer to a text request. The page words each one itself.
+pub fn text_json(reply: &TextReply) -> String {
+    let j = match reply {
+        TextReply::Typed => serde_json::json!({ "r": "typed" }),
+        TextReply::Clipboard { text, cut } => {
+            serde_json::json!({ "r": "clip", "t": text, "c": cut })
+        }
+        TextReply::Empty => serde_json::json!({ "r": "empty" }),
+        TextReply::Unsupported => serde_json::json!({ "r": "unsupported" }),
+        TextReply::OldHelper => serde_json::json!({ "r": "old" }),
+        TextReply::Failed => serde_json::json!({ "r": "failed" }),
+    };
+    j.to_string()
 }
 
 /// `[{"s":session,"m":monitor,"l":"label","w":width,"h":height,"p":primary,"g":session|null,
@@ -1299,6 +1428,27 @@ mod tests {
             serde_json::json!({"m": 1}),
         ] {
             assert_eq!(parse_events(&bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn text_answers_go_to_the_page_as_small_json() {
+        let j = |r: &TextReply| serde_json::from_str::<serde_json::Value>(&text_json(r)).unwrap();
+        assert_eq!(j(&TextReply::Typed), serde_json::json!({ "r": "typed" }));
+        assert_eq!(
+            j(&TextReply::Clipboard {
+                text: "Cihazdan kopyala: ə ş\nЖ".into(),
+                cut: true
+            }),
+            serde_json::json!({ "r": "clip", "t": "Cihazdan kopyala: ə ş\nЖ", "c": true })
+        );
+        for (r, word) in [
+            (TextReply::Empty, "empty"),
+            (TextReply::Unsupported, "unsupported"),
+            (TextReply::OldHelper, "old"),
+            (TextReply::Failed, "failed"),
+        ] {
+            assert_eq!(j(&r), serde_json::json!({ "r": word }));
         }
     }
 }
