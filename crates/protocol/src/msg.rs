@@ -173,11 +173,25 @@ pub enum Op {
     /// stream from the agent, and the output is `shot <width> <height> <size> <sha256 hex>`.
     /// Agents before 1.9.0 fail to parse it and close the connection.
     Screenshot,
+    /// List one page of one of the user's folders ([`crate::Folder`]): [`crate::FilePage`] as
+    /// JSON in the output. Agents before 1.9.0 fail to parse it and close the connection.
+    FileListIn(crate::FolderPage),
+    /// Send this file from that folder, like [`Op::FileGet`]. Agents before 1.9.0 fail to parse it.
+    FileGetIn(crate::FolderFile),
 }
 
 impl Op {
     pub fn is_power(self) -> bool {
         matches!(self, Op::Restart | Op::Shutdown)
+    }
+
+    /// The folder and name of the file that a `file_get` or `file_get_in` gets.
+    pub fn file_to_get(self) -> Option<(crate::Folder, crate::FileName)> {
+        match self {
+            Op::FileGet(name) => Some((crate::Folder::Downloads, name)),
+            Op::FileGetIn(f) => Some((f.folder, f.name)),
+            _ => None,
+        }
     }
 }
 

@@ -726,6 +726,11 @@ impl<'a> Reader<'a> {
         Ok(monitors)
     }
 
+    /// No byte is left.
+    pub(crate) fn at_end(&self) -> bool {
+        self.rest.is_empty()
+    }
+
     /// All bytes that are left.
     pub(crate) fn rest(&mut self) -> &'a [u8] {
         std::mem::take(&mut self.rest)

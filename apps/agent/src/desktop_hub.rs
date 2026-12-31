@@ -379,7 +379,8 @@ impl<P: Peer> Hub<P> {
                 | FromHelper::Saved { .. }
                 | FromHelper::NotSaved { .. }
                 | FromHelper::Listing(_)
-                | FromHelper::Sending { .. },
+                | FromHelper::Sending { .. }
+                | FromHelper::Page { .. },
             ) => Err(format!("{peer} sent a control message before Hello")),
             Err(e) => Err(format!("bad first message from {peer}: {e}")),
         }

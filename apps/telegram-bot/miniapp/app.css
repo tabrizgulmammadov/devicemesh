@@ -438,6 +438,14 @@ body.loading #empty, body.loading #pending { display: none; }
 .fbtn:active { transform: scale(.97); }
 .fbtn.fbtn-primary { background: var(--dm-accent-strong); color: var(--dm-on-accent); }
 .fbtn.fbtn-primary .ic { color: currentColor; }
+/* The folder picker above the list, and Back and Next under it. */
+.folders { display: flex; flex-wrap: wrap; gap: var(--s2); margin-top: var(--s2); }
+.fchip[aria-pressed="true"] { background: var(--dm-accent-strong); color: var(--dm-on-accent); }
+.fchip[aria-pressed="true"] .ic { color: currentColor; }
+.file-pages { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); margin-top: var(--s2); }
+.file-pages .sub { margin: 0; }
+.file-pages .back .ic { transform: rotate(180deg); }
+.file-pages .fbtn:disabled { opacity: .4; }
 
 /* "How files move": one row per way, a path from where the file is to where it goes. */
 .fhelp { margin-top: var(--s2); padding: 0 var(--s3); border-radius: 12px; background: var(--dm-accent-fill); }

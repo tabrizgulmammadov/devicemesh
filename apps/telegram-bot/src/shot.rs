@@ -12,7 +12,7 @@ use devicemesh_viewer_session::{Limits, Screen};
 
 /// The first agent that takes [`Op::Screenshot`]. An older one fails to parse it and closes the
 /// connection, so the bot does not send it there.
-pub const SCREENSHOT_AGENT_VERSION: &str = "1.9.0";
+pub const SCREENSHOT_AGENT_VERSION: &str = crate::FEATURES_1_9_AGENT;
 /// The photo is at most this wide; a smaller screen keeps its size.
 pub const MAX_WIDTH: u16 = 1920;
 /// The photo is at most this large. Telegram takes 10 MB; a phone loads 5 MB quickly enough.

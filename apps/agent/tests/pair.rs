@@ -192,6 +192,30 @@ fn pairing_keeps_the_remote_desktop_lines_written_before_it() {
     assert_eq!(config.remote_desktop_consent, Consent::Ask);
 }
 
+/// `extra_folders`: on without the line, off with `extra_folders = false`, also when that line
+/// was written before pairing.
+#[test]
+fn extra_folders_are_on_unless_config_toml_turns_them_off() {
+    let paths = Paths::new(temp_dir());
+    let text = code().encode();
+    pair(&paths, input(&text)).unwrap();
+    let paired = std::fs::read_to_string(paths.config()).unwrap();
+    assert!(!paired.contains("extra_folders"), "{paired}");
+    assert!(load(&paths).unwrap().1.extra_folders);
+    std::fs::write(paths.config(), format!("extra_folders = false\n{paired}")).unwrap();
+    assert!(!load(&paths).unwrap().1.extra_folders);
+    std::fs::write(paths.config(), format!("extra_folders = \"no\"\n{paired}")).unwrap();
+    assert!(load(&paths).is_err());
+
+    let paths = Paths::new(temp_dir());
+    std::fs::create_dir_all(&paths.dir).unwrap();
+    std::fs::write(paths.config(), "extra_folders = false\n").unwrap();
+    pair(&paths, input(&text)).unwrap();
+    assert!(!load(&paths).unwrap().1.extra_folders);
+    let written = std::fs::read_to_string(paths.config()).unwrap();
+    assert!(written.contains("extra_folders = false"), "{written}");
+}
+
 /// ADR 0032: a dm2- code writes its relay to `config.toml`; `write_relay` changes it once.
 #[test]
 fn a_dm2_code_writes_the_relay_and_write_relay_changes_it() {

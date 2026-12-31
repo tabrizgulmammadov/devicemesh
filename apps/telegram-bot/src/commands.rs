@@ -185,6 +185,12 @@ impl Bot {
             "/timezone" => self.timezone_command(arg, now_ms)?,
             "/rename" => self.rename_command(arg)?,
             "/group" => self.group_command(arg)?,
+            "/files" => {
+                match self.files_command(update.update_id, msg.chat.id, arg.trim(), now_ms)? {
+                    Some(text) => text,
+                    None => return Ok(None),
+                }
+            }
             "/screenshot" => {
                 match self.screenshot_command(update.update_id, msg.chat.id, arg.trim(), now_ms)? {
                     Some(text) => text,

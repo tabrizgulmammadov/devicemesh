@@ -9,7 +9,7 @@ use crate::{
 };
 use devicemesh_protocol::{
     Ack, Addresses, Command, CommandId, ControllerKeyChange, DeviceId, Envelope, Event, EventData,
-    EventId, Hello, KeyRotation, Kind, MAX_ENVELOPE_BYTES, Op, OpResult, OpState, OwnerId,
+    EventId, Folder, Hello, KeyRotation, Kind, MAX_ENVELOPE_BYTES, Op, OpResult, OpState, OwnerId,
     RECOVERED_AGENT_CRASH, RECOVERED_NETWORK_OUTAGE, SECURITY_STATE_RESET, SigningKey,
     VerifyingKey, bytes_to_text, check_command, fingerprint, generate_signing_key, key_from_text,
     key_to_text, next_seq, random_bytes, secret_key_from_text,
@@ -238,7 +238,8 @@ impl Agent {
                 config.remote_desktop,
                 crate::desktop_pipe::start(config.remote_desktop, send_sink),
             )
-            .with_consent(config.remote_desktop_consent),
+            .with_consent(config.remote_desktop_consent)
+            .with_extra_folders(config.extra_folders),
             sends: Mutex::new(Some(sends)),
             bot_addr: Mutex::new(None),
             inner: Mutex::new(Inner {
@@ -745,7 +746,7 @@ impl Agent {
     ) -> Result<String, String> {
         let relay = self.relay().map_err(|e| e.to_string())?;
         let start = |size: u64| peer_connect(endpoint, relay, to, size);
-        let (_, sha, out) = self.desktop.send_file(to.name, start).await?;
+        let (_, sha, out) = self.desktop.send_file(to.folder, to.name, start).await?;
         peer_finish(out, sha).await
     }
 
@@ -1094,25 +1095,14 @@ impl Agent {
                 },
                 Err(reason) => OpState::Failed { reason },
             },
-            Op::FileGet(name) => match conn.open_uni().await {
-                Err(e) => OpState::Failed {
-                    reason: format!("the file's stream: {e}"),
+            Op::FileListIn(at) => match self.desktop.list_folder(at).await {
+                Ok(page) => OpState::Completed {
+                    output: Some(serde_json::to_string(&page).unwrap_or_default()),
                 },
-                Ok(mut out) => match self.desktop.get_file(name, &mut out).await {
-                    Ok((size, sha)) => {
-                        let _ = out.finish();
-                        let hex: String = sha.iter().map(|b| format!("{b:02x}")).collect();
-                        OpState::Completed {
-                            output: Some(format!("sent {size} {hex}")),
-                        }
-                    }
-                    Err(reason) => {
-                        // The bot drops what it got.
-                        let _ = out.reset(0u32.into());
-                        OpState::Failed { reason }
-                    }
-                },
+                Err(reason) => OpState::Failed { reason },
             },
+            Op::FileGet(name) => self.get_file(conn, Folder::Downloads, name).await,
+            Op::FileGetIn(at) => self.get_file(conn, at.folder, at.name).await,
             Op::Screenshot => match conn.open_uni().await {
                 Err(e) => OpState::Failed {
                     reason: format!("the picture's stream: {e}"),
@@ -1138,6 +1128,37 @@ impl Agent {
             },
         };
         (state, after)
+    }
+
+    /// `file_get` and `file_get_in`: the bytes on a new stream, the output `sent <size> <sha256 hex>`.
+    async fn get_file(
+        &self,
+        conn: &Connection,
+        folder: Folder,
+        name: devicemesh_protocol::FileName,
+    ) -> OpState {
+        let mut out = match conn.open_uni().await {
+            Ok(out) => out,
+            Err(e) => {
+                return OpState::Failed {
+                    reason: format!("the file's stream: {e}"),
+                };
+            }
+        };
+        match self.desktop.get_file(folder, name, &mut out).await {
+            Ok((size, sha)) => {
+                let _ = out.finish();
+                let hex: String = sha.iter().map(|b| format!("{b:02x}")).collect();
+                OpState::Completed {
+                    output: Some(format!("sent {size} {hex}")),
+                }
+            }
+            Err(reason) => {
+                // The bot drops what it got.
+                let _ = out.reset(0u32.into());
+                OpState::Failed { reason }
+            }
+        }
     }
 
     /// Journal the final result of a command and keep it, so a repeat of the same command ID

@@ -9,8 +9,8 @@
 use crate::desktop::{HelperIo, Helpers};
 use devicemesh_framing::{Limit, read_body, write_body};
 use devicemesh_protocol::{
-    Consent, FILE_CHUNK, FileEntry, FileName, FileOffer, FromHelper, MAX_GET_BYTES, SessionKind,
-    Target, ToHelper, decode_file_data, encode_file_data,
+    Consent, FILE_CHUNK, FileEntry, FileName, FileOffer, FilePage, Folder, FolderPage, FromHelper,
+    MAX_GET_BYTES, SessionKind, Target, ToHelper, decode_file_data, encode_file_data,
 };
 use sha2::{Digest, Sha256};
 use std::future::Future;
@@ -65,7 +65,7 @@ async fn open(helpers: &dyn Helpers) -> Result<Box<dyn HelperIo>, String> {
 pub async fn list(helpers: &dyn Helpers, consent: Consent) -> Result<Vec<FileEntry>, String> {
     let mut io = open(helpers).await?;
     send(&mut io, &ToHelper::Consent(consent).encode()).await?;
-    send(&mut io, &ToHelper::List.encode()).await?;
+    send(&mut io, &ToHelper::List { at: None }.encode()).await?;
     match answer(&mut io, READY_WAIT).await? {
         FromHelper::Listing(files) => Ok(files),
         FromHelper::NotSaved { reason } => Err(reason),
@@ -73,15 +73,49 @@ pub async fn list(helpers: &dyn Helpers, consent: Consent) -> Result<Vec<FileEnt
     }
 }
 
-/// `file_get`: copy one file from the signed-in user's Downloads folder into `out`, at most
-/// [`MAX_GET_BYTES`]. Ok: its size and SHA-256.
+/// A helper from before 1.9.0 does not know folders and pages; it answers with this.
+const OLD_HELPER: &str = "expected a file, got";
+
+/// What the agent says when the helper is older than the agent.
+fn older_helper(reason: String) -> String {
+    if reason.starts_with(OLD_HELPER) {
+        "the desktop helper on the device is older than the agent and knows only Downloads; sign out and in, or restart the device".into()
+    } else {
+        reason
+    }
+}
+
+/// `file_list_in`: one page of one of the signed-in user's folders.
+pub async fn list_page(
+    helpers: &dyn Helpers,
+    consent: Consent,
+    at: FolderPage,
+) -> Result<FilePage, String> {
+    let mut io = open(helpers).await?;
+    send(&mut io, &ToHelper::Consent(consent).encode()).await?;
+    send(&mut io, &ToHelper::List { at: Some(at) }.encode()).await?;
+    match answer(&mut io, READY_WAIT).await? {
+        FromHelper::Page { total, files } => Ok(FilePage {
+            folder: at.folder,
+            page: at.page,
+            total,
+            files,
+        }),
+        FromHelper::NotSaved { reason } => Err(older_helper(reason)),
+        other => Err(format!("the desktop helper answered {other:?}")),
+    }
+}
+
+/// `file_get`: copy one file from the signed-in user's Downloads folder (or another folder) into
+/// `out`, at most [`MAX_GET_BYTES`]. Ok: its size and SHA-256.
 pub async fn get<W: AsyncWrite + Unpin>(
     helpers: &dyn Helpers,
     consent: Consent,
+    folder: Folder,
     name: FileName,
     out: &mut W,
 ) -> Result<(u64, [u8; 32]), String> {
-    let (size, sha, _) = get_with(helpers, consent, name, |_| async { Ok(out) }).await?;
+    let (size, sha, _) = get_with(helpers, consent, folder, name, |_| async { Ok(out) }).await?;
     Ok((size, sha))
 }
 
@@ -90,6 +124,7 @@ pub async fn get<W: AsyncWrite + Unpin>(
 pub async fn get_with<W, S, F>(
     helpers: &dyn Helpers,
     consent: Consent,
+    folder: Folder,
     name: FileName,
     start: S,
 ) -> Result<(u64, [u8; 32], W), String>
@@ -99,14 +134,18 @@ where
     F: Future<Output = Result<W, String>>,
 {
     let mut io = open(helpers).await?;
-    tokio::time::timeout(FILE_DEADLINE, copy_out(&mut io, consent, name, start))
-        .await
-        .unwrap_or_else(|_| Err("the file took longer than 30 minutes".into()))
+    tokio::time::timeout(
+        FILE_DEADLINE,
+        copy_out(&mut io, consent, folder, name, start),
+    )
+    .await
+    .unwrap_or_else(|_| Err("the file took longer than 30 minutes".into()))
 }
 
 async fn copy_out<W, S, F>(
     io: &mut Box<dyn HelperIo>,
     consent: Consent,
+    folder: Folder,
     name: FileName,
     start: S,
 ) -> Result<(u64, [u8; 32], W), String>
@@ -116,11 +155,11 @@ where
     F: Future<Output = Result<W, String>>,
 {
     send(io, &ToHelper::Consent(consent).encode()).await?;
-    send(io, &ToHelper::Get { name }.encode()).await?;
+    send(io, &ToHelper::Get { name, folder }.encode()).await?;
     let size = match answer(io, READY_WAIT).await? {
         FromHelper::Sending { size } if size <= MAX_GET_BYTES => size,
         FromHelper::Sending { .. } => return Err("the file is larger than 500 MB".into()),
-        FromHelper::NotSaved { reason } => return Err(reason),
+        FromHelper::NotSaved { reason } => return Err(older_helper(reason)),
         other => return Err(format!("the desktop helper answered {other:?}")),
     };
     let mut out = start(size).await?;
@@ -559,5 +598,113 @@ mod tests {
         let (r, _, _, end) = run_peer(bytes.clone(), bytes.len() as u64).await;
         assert!(r.unwrap_err().contains("checksum"));
         assert_eq!(end, Some(false));
+    }
+
+    /// A helper that answers one `List` or `Get`: as a 1.9.0 helper (`new`), or as an older
+    /// one, which knows neither folders nor pages.
+    async fn folder_helper(side: tokio::io::DuplexStream, new: bool) -> Vec<ToHelper> {
+        let (read, mut write) = tokio::io::split(side);
+        let mut bodies = Bodies::new(read, Limit::PIPE);
+        let mut got = Vec::new();
+        while let Ok(Some(body)) = bodies.next().await {
+            let Ok(msg) = ToHelper::decode(&body) else {
+                break;
+            };
+            got.push(msg);
+            let mut replies = Vec::new();
+            match msg {
+                ToHelper::Consent(_) => continue,
+                _ if !new => replies.push(FromHelper::NotSaved {
+                    reason: "expected a file, got Err(Malformed(\"desktop: trailing bytes\"))"
+                        .into(),
+                }),
+                ToHelper::List { at: Some(at) } => replies.push(FromHelper::Page {
+                    total: 41,
+                    files: vec![FileEntry {
+                        name: format!("{:?}-{}.txt", at.folder, at.page),
+                        size: 2,
+                        modified: 3,
+                    }],
+                }),
+                ToHelper::Get { .. } => replies.push(FromHelper::Sending { size: 2 }),
+                _ => {}
+            }
+            for r in replies {
+                write_body(&mut write, &r.encode().unwrap(), Limit::PIPE)
+                    .await
+                    .unwrap();
+            }
+            if matches!(msg, ToHelper::Get { .. }) && new {
+                write_body(&mut write, &encode_file_data(b"hi").unwrap(), Limit::PIPE)
+                    .await
+                    .unwrap();
+            }
+            break;
+        }
+        got
+    }
+
+    fn fake(ours: tokio::io::DuplexStream) -> FakeHelpers {
+        FakeHelpers {
+            files: true,
+            stream: Mutex::new(Some(ours)),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_page_of_a_folder_and_a_file_from_it_name_the_folder() {
+        let (ours, theirs) = tokio::io::duplex(1 << 16);
+        let h = tokio::spawn(folder_helper(theirs, true));
+        let at = FolderPage::new(Folder::Pictures, 1).unwrap();
+        let page = list_page(&fake(ours), Consent::Allow, at).await.unwrap();
+        assert_eq!(page.folder, Folder::Pictures);
+        assert_eq!((page.page, page.total), (1, 41));
+        assert_eq!(page.files[0].name, "Pictures-1.txt");
+        assert_eq!(h.await.unwrap()[1], ToHelper::List { at: Some(at) });
+
+        let (ours, theirs) = tokio::io::duplex(1 << 16);
+        let h = tokio::spawn(folder_helper(theirs, true));
+        let name = FileName::new("a.txt").unwrap();
+        let mut out = Vec::new();
+        let (size, sha) = get(&fake(ours), Consent::Allow, Folder::Desktop, name, &mut out)
+            .await
+            .unwrap();
+        assert_eq!((size, out.as_slice()), (2, b"hi".as_slice()));
+        assert_eq!(sha, <[u8; 32]>::from(Sha256::digest(b"hi")));
+        assert_eq!(
+            h.await.unwrap()[1],
+            ToHelper::Get {
+                name,
+                folder: Folder::Desktop
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn an_older_helper_is_named_as_such() {
+        let (ours, theirs) = tokio::io::duplex(1 << 16);
+        let h = tokio::spawn(folder_helper(theirs, false));
+        let at = FolderPage::new(Folder::Documents, 0).unwrap();
+        let why = list_page(&fake(ours), Consent::Allow, at)
+            .await
+            .unwrap_err();
+        assert!(why.contains("older than the agent"), "{why}");
+        h.await.unwrap();
+        let (ours, theirs) = tokio::io::duplex(1 << 16);
+        let h = tokio::spawn(folder_helper(theirs, false));
+        let name = FileName::new("a.txt").unwrap();
+        let why = get(
+            &fake(ours),
+            Consent::Allow,
+            Folder::Documents,
+            name,
+            &mut Vec::new(),
+        )
+        .await
+        .unwrap_err();
+        assert!(why.contains("sign out and in"), "{why}");
+        h.await.unwrap();
+        // Any other reason comes back as it is.
+        assert_eq!(older_helper("no space".into()), "no space");
     }
 }

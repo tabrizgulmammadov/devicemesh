@@ -255,9 +255,12 @@
   </div>
   <div id="panel-files" class="tab-panel" role="tabpanel" aria-labelledby="tab-files" data-panel="files">
     <div id="sheet-file-ops" class="ops"></div>
+    <!-- The folders an agent from 1.9.0 lists: one tap lists that folder here and in the chat. -->
+    <div id="sheet-folders" class="folders" role="group" aria-label="Folders" data-i18n-aria="foldersLabel" hidden></div>
     <div id="sheet-files" class="files" hidden>
-      <h3 class="group-title" data-i18n="filesHead">Downloads on this device</h3>
+      <h3 id="sheet-files-head" class="group-title">Downloads on this device</h3>
       <ul id="sheet-files-list" class="file-list"></ul>
+      <div id="sheet-files-pages" class="file-pages" hidden></div>
     </div>
     <!-- Where each file button sends the file: a small path from one place to the other. -->
     <details id="sheet-fhelp" class="fhelp" hidden>

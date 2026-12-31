@@ -351,12 +351,12 @@ fn open_stream(
 #[cfg(test)]
 static TEST_DOWNLOADS: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 
-fn downloads() -> Option<std::path::PathBuf> {
+fn places() -> crate::file::Places {
     #[cfg(test)]
     if let Some(dir) = TEST_DOWNLOADS.get() {
-        return Some(dir.clone());
+        return crate::file::Places::downloads_only(Some(dir.clone()));
     }
-    crate::file::downloads()
+    crate::file::Places::user()
 }
 
 /// Receive a file on its own thread, so writing it never holds up the control connection.
@@ -383,7 +383,7 @@ fn open_file(endpoint: Endpoint, nonce: u64, ui: Ui, guard: StreamGuard) {
                 write_body(&mut io, &body, Limit::FIRST)
                     .await
                     .map_err(|e| format!("file stream: {e}"))?;
-                crate::file::receive(io, downloads(), &ui).await
+                crate::file::receive(io, places(), &ui).await
             });
             match done {
                 Ok(name) => log(&format!("file saved as {name}")),

@@ -6,15 +6,18 @@
 //! replacing any other file (`name (1).ext`, …) and answers `Saved`. Anything else deletes the
 //! hidden file.
 //!
-//! The same stream also lists the folder (`List` → `Listing`) and sends one of its files back
-//! (`Get` → `Sending` and data bodies), for `file_list` and `file_get`. With `Ask` the person
-//! is asked first; with `Allow` a note tells them that the owner took a copy.
+//! The same stream also lists a folder (`List` → `Listing`, or `Page` for one page of a folder)
+//! and sends one of its files back (`Get` → `Sending` and data bodies), for `file_list`,
+//! `file_list_in`, `file_get` and `file_get_in`. The folder is one of a fixed set
+//! ([`devicemesh_protocol::Folder`]): Downloads, Desktop, Documents, Pictures; [`Places`] finds
+//! each for this user. With `Ask` the person is asked first; with `Allow` a note tells them that
+//! the owner took a copy.
 
 use crate::consent::{ASK_WAIT, Answer, Ui};
 use devicemesh_framing::{Bodies, Limit, write_body};
 use devicemesh_protocol::{
-    Consent, FILE_CHUNK, FileEntry, FileName, FromHelper, MAX_GET_BYTES, MAX_LISTING, ToHelper,
-    decode_file_data, encode_file_data,
+    Consent, FILE_CHUNK, FileEntry, FileName, Folder, FolderPage, FromHelper, MAX_GET_BYTES,
+    MAX_LISTING, ToHelper, decode_file_data, encode_file_data,
 };
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -26,43 +29,77 @@ const PART_SUFFIX: &str = ".part";
 /// Names tried with a number: `name (1).ext` to `name (99).ext`.
 const MAX_NUMBER: u32 = 99;
 
-/// The user's Downloads folder: on Windows the known folder of the user this process runs as
-/// (the file helper runs as the user), on Linux `XDG_DOWNLOAD_DIR` from `user-dirs.dirs`, else
-/// `$HOME/Downloads`. `None` without `HOME`.
+/// A listing reads at most this many entries of a folder, so a huge folder cannot hold up the
+/// helper or fill its memory.
+pub const MAX_SCAN: usize = 50_000;
+
+/// The user's Downloads folder ([`folder`]).
 pub fn downloads() -> Option<PathBuf> {
+    folder(Folder::Downloads)
+}
+
+/// One of the user's folders: on Windows the known folder of the user this process runs as (the
+/// file helper runs as the user), also when the user moved it; on Linux the `XDG_*_DIR` line of
+/// `user-dirs.dirs`, else `$HOME/Downloads` and so on; on macOS `$HOME/Downloads` and so on.
+/// `None` without `HOME`.
+pub fn folder(which: Folder) -> Option<PathBuf> {
     #[cfg(windows)]
     {
-        devicemesh_winsession::downloads_folder().ok()
+        use devicemesh_winsession::{KnownFolder, known_folder};
+        let known = match which {
+            Folder::Downloads => KnownFolder::Downloads,
+            Folder::Desktop => KnownFolder::Desktop,
+            Folder::Documents => KnownFolder::Documents,
+            Folder::Pictures => KnownFolder::Pictures,
+        };
+        known_folder(known).ok()
     }
     #[cfg(not(windows))]
-    unix_downloads()
+    unix_folder(which)
+}
+
+/// The `user-dirs.dirs` key and the folder name under `$HOME` of each folder.
+#[cfg_attr(windows, allow(dead_code))]
+fn unix_names(which: Folder) -> (&'static str, &'static str) {
+    match which {
+        Folder::Downloads => ("XDG_DOWNLOAD_DIR", "Downloads"),
+        Folder::Desktop => ("XDG_DESKTOP_DIR", "Desktop"),
+        Folder::Documents => ("XDG_DOCUMENTS_DIR", "Documents"),
+        Folder::Pictures => ("XDG_PICTURES_DIR", "Pictures"),
+    }
 }
 
 #[cfg(not(windows))]
-fn unix_downloads() -> Option<PathBuf> {
+fn unix_folder(which: Folder) -> Option<PathBuf> {
     let home = PathBuf::from(std::env::var_os("HOME")?);
+    let (key, name) = unix_names(which);
     if cfg!(target_os = "linux") {
         let config = std::env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)
             .filter(|p| p.is_absolute())
             .unwrap_or_else(|| home.join(".config"));
         if let Ok(text) = std::fs::read_to_string(config.join("user-dirs.dirs"))
-            && let Some(dir) = xdg_download_dir(&text, &home)
+            && let Some(dir) = xdg_user_dir(&text, key, &home)
         {
             return Some(dir);
         }
     }
-    Some(home.join("Downloads"))
+    Some(home.join(name))
 }
 
-/// The `XDG_DOWNLOAD_DIR` line of a `user-dirs.dirs` file: `"$HOME/…"` or an absolute path,
-/// without `..`. The home folder itself means the folder is turned off: `None`.
+/// The `XDG_DOWNLOAD_DIR` line of a `user-dirs.dirs` file ([`xdg_user_dir`]).
 pub fn xdg_download_dir(text: &str, home: &Path) -> Option<PathBuf> {
+    xdg_user_dir(text, "XDG_DOWNLOAD_DIR", home)
+}
+
+/// The `key` line of a `user-dirs.dirs` file: `"$HOME/…"` or an absolute path, without `..`.
+/// The home folder itself means the folder is turned off: `None`.
+pub fn xdg_user_dir(text: &str, key: &str, home: &Path) -> Option<PathBuf> {
     let line = text
         .lines()
         .map(str::trim)
-        .find(|l| l.starts_with("XDG_DOWNLOAD_DIR="))?;
-    let value = line.strip_prefix("XDG_DOWNLOAD_DIR=")?.trim();
+        .find(|l| l.strip_prefix(key).is_some_and(|r| r.starts_with('=')))?;
+    let value = line.strip_prefix(key)?.strip_prefix('=')?.trim();
     let value = value.strip_prefix('"')?.strip_suffix('"')?;
     let path = if let Some(rest) = value.strip_prefix("$HOME") {
         let rest = rest.trim_start_matches('/');
@@ -83,6 +120,53 @@ pub fn xdg_download_dir(text: &str, home: &Path) -> Option<PathBuf> {
         return None;
     }
     Some(path)
+}
+
+/// The user's folders for one file stream. Only these four: the agent names one by
+/// [`Folder`], never by a path.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Places {
+    dirs: [Option<PathBuf>; 4],
+}
+
+impl Places {
+    /// The folders of the user this process runs as.
+    pub fn user() -> Self {
+        Self {
+            dirs: Folder::ALL.map(folder),
+        }
+    }
+
+    /// Only a Downloads folder (`None`: not even that).
+    pub fn downloads_only(dir: Option<PathBuf>) -> Self {
+        Self::default().with(Folder::Downloads, dir)
+    }
+
+    /// The same with `which` at `dir`.
+    pub fn with(mut self, which: Folder, dir: Option<PathBuf>) -> Self {
+        self.dirs[Self::index(which)] = dir;
+        self
+    }
+
+    pub fn get(&self, which: Folder) -> Option<&Path> {
+        self.dirs[Self::index(which)].as_deref()
+    }
+
+    fn index(which: Folder) -> usize {
+        Folder::ALL
+            .iter()
+            .position(|f| *f == which)
+            .unwrap_or_default()
+    }
+}
+
+/// Why a folder of this user cannot be used.
+fn no_folder(which: Folder) -> String {
+    if which.is_downloads() {
+        "this user has no home folder".into()
+    } else {
+        format!("this user has no {} folder", which.title())
+    }
 }
 
 /// `name`, or `stem (n).ext` for `n` > 0. The extension is the text after the last dot.
@@ -213,12 +297,12 @@ pub fn notice(saved: &str) -> String {
 /// Serve one file stream, after `FromHelper::Stream`. Errors are what the agent was told.
 pub async fn receive<S: AsyncRead + AsyncWrite + Unpin>(
     io: S,
-    dir: Option<PathBuf>,
+    places: Places,
     ui: &Ui,
 ) -> Result<String, String> {
     let (r, mut w) = tokio::io::split(io);
     let mut bodies = Bodies::new(r, Limit::PIPE);
-    let outcome = serve(&mut bodies, &mut w, dir, ui).await;
+    let outcome = serve(&mut bodies, &mut w, places, ui).await;
     if let Err(reason) = &outcome {
         let msg = FromHelper::NotSaved {
             reason: reason.clone(),
@@ -241,7 +325,7 @@ async fn next<R: AsyncRead + Unpin>(bodies: &mut Bodies<R>) -> Result<Vec<u8>, S
 async fn serve<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
     bodies: &mut Bodies<R>,
     w: &mut W,
-    dir: Option<PathBuf>,
+    places: Places,
     ui: &Ui,
 ) -> Result<String, String> {
     let consent = match ToHelper::decode(&next(bodies).await?) {
@@ -250,14 +334,20 @@ async fn serve<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
     };
     let (name, size) = match ToHelper::decode(&next(bodies).await?) {
         Ok(ToHelper::File { name, size }) => (name, size),
-        Ok(ToHelper::List) => return list(w, dir, ui, consent).await,
-        Ok(ToHelper::Get { name }) => return get(w, dir, ui, consent, name).await,
+        Ok(ToHelper::List { at }) => return list(w, &places, ui, consent, at).await,
+        Ok(ToHelper::Get { name, folder }) => {
+            return get(w, &places, ui, consent, folder, name).await;
+        }
         other => return Err(format!("expected a file, got {other:?}")),
     };
     if consent == Consent::Ask {
         ask(ui, question(&name, size)).await?;
     }
-    let dir = dir.ok_or("this user has no home folder")?;
+    // Files from the owner always go to Downloads.
+    let dir = places
+        .get(Folder::Downloads)
+        .ok_or_else(|| no_folder(Folder::Downloads))?
+        .to_path_buf();
     // A fresh account may have no Downloads folder yet: make it, but never its parents.
     if !dir.exists() {
         std::fs::create_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -321,10 +411,16 @@ async fn reply<W: AsyncWrite + Unpin>(w: &mut W, msg: &FromHelper) -> Result<(),
 }
 
 /// The newest plain files of `dir` whose names a `Get` can carry: no links, folders or hidden
-/// transfer files.
+/// transfer files. At most [`MAX_LISTING`].
 pub fn listing(dir: &Path) -> std::io::Result<Vec<FileEntry>> {
+    Ok(listing_page(dir, 0)?.0)
+}
+
+/// Page `page` (from 0) of the plain files of `dir`, newest first, [`MAX_LISTING`] a page, and
+/// how many such files the folder has. Only the first [`MAX_SCAN`] entries are read.
+pub fn listing_page(dir: &Path, page: u16) -> std::io::Result<(Vec<FileEntry>, u32)> {
     let mut files = Vec::new();
-    for e in std::fs::read_dir(dir)?.flatten() {
+    for e in std::fs::read_dir(dir)?.take(MAX_SCAN).flatten() {
         let Ok(meta) = std::fs::symlink_metadata(e.path()) else {
             continue;
         };
@@ -348,40 +444,54 @@ pub fn listing(dir: &Path) -> std::io::Result<Vec<FileEntry>> {
             .cmp(&a.modified)
             .then_with(|| a.name.cmp(&b.name))
     });
-    files.truncate(MAX_LISTING);
-    Ok(files)
+    let total = u32::try_from(files.len()).unwrap_or(u32::MAX);
+    let start = usize::from(page) * MAX_LISTING;
+    let files = files.into_iter().skip(start).take(MAX_LISTING).collect();
+    Ok((files, total))
 }
 
 async fn list<W: AsyncWrite + Unpin>(
     w: &mut W,
-    dir: Option<PathBuf>,
+    places: &Places,
     ui: &Ui,
     consent: Consent,
+    at: Option<FolderPage>,
 ) -> Result<String, String> {
+    let which = at.map(|a| a.folder).unwrap_or_default();
     if consent == Consent::Ask {
         ask(
             ui,
-            "The owner wants to see the names of the files in your Downloads folder.".into(),
+            format!(
+                "The owner wants to see the names of the files in your {} folder.",
+                which.title()
+            ),
         )
         .await?;
     }
-    let dir = dir.ok_or("this user has no home folder")?;
-    let files = if dir.exists() {
-        listing(&dir).map_err(|e| format!("{}: {e}", dir.display()))?
+    let dir = places.get(which).ok_or_else(|| no_folder(which))?;
+    let page = at.map(|a| a.page).unwrap_or_default();
+    let (files, total) = if dir.exists() {
+        listing_page(dir, page).map_err(|e| format!("{}: {e}", dir.display()))?
     } else {
-        Vec::new()
+        (Vec::new(), 0)
     };
     let n = files.len();
-    reply(w, &FromHelper::Listing(files)).await?;
+    let msg = match at {
+        // The older form: only the newest files, as an older agent expects.
+        None => FromHelper::Listing(files),
+        Some(_) => FromHelper::Page { total, files },
+    };
+    reply(w, &msg).await?;
     Ok(format!("listed {n} files"))
 }
 
 /// Open `name` in `dir` for reading: a plain file, never through a link.
-fn open_plain(dir: &Path, name: FileName) -> Result<(std::fs::File, u64), String> {
+fn open_plain(dir: &Path, which: Folder, name: FileName) -> Result<(std::fs::File, u64), String> {
     let path = dir.join(name.as_str());
     let shown = name.as_str();
+    let folder = which.title();
     let meta =
-        std::fs::symlink_metadata(&path).map_err(|_| format!("{shown} is not in Downloads"))?;
+        std::fs::symlink_metadata(&path).map_err(|_| format!("{shown} is not in {folder}"))?;
     if !meta.is_file() {
         return Err(format!("{shown} is not a plain file"));
     }
@@ -397,13 +507,15 @@ fn open_plain(dir: &Path, name: FileName) -> Result<(std::fs::File, u64), String
 
 async fn get<W: AsyncWrite + Unpin>(
     w: &mut W,
-    dir: Option<PathBuf>,
+    places: &Places,
     ui: &Ui,
     consent: Consent,
+    which: Folder,
     name: FileName,
 ) -> Result<String, String> {
-    let dir = dir.ok_or("this user has no home folder")?;
-    let (mut file, size) = open_plain(&dir, name)?;
+    let dir = places.get(which).ok_or_else(|| no_folder(which))?;
+    let (mut file, size) = open_plain(dir, which, name)?;
+    let folder = which.title();
     let shown = name.as_str();
     if size > MAX_GET_BYTES {
         return Err(format!(
@@ -415,7 +527,7 @@ async fn get<W: AsyncWrite + Unpin>(
         ask(
             ui,
             format!(
-                "The owner wants a copy of {shown} ({}) from your Downloads folder.",
+                "The owner wants a copy of {shown} ({}) from your {folder} folder.",
                 size_text(size)
             ),
         )
@@ -439,7 +551,7 @@ async fn get<W: AsyncWrite + Unpin>(
     }
     if consent == Consent::Allow {
         ui.dialog.notify(format!(
-            "The owner took a copy of {shown} from your Downloads folder."
+            "The owner took a copy of {shown} from your {folder} folder."
         ));
     }
     Ok(format!("sent {shown}"))
@@ -538,7 +650,7 @@ mod tests {
         let (ours, theirs) = tokio::io::duplex(1 << 20);
         let name = name.to_owned();
         let a = tokio::spawn(async move { agent(theirs, consent, &name, size, data, end).await });
-        let r = receive(ours, Some(d.to_path_buf()), &ui).await;
+        let r = receive(ours, Places::downloads_only(Some(d.to_path_buf())), &ui).await;
         let got = a.await.unwrap();
         (r, got, dialog.texts(), dialog.notes())
     }
@@ -722,6 +834,185 @@ mod tests {
     }
 
     #[test]
+    fn the_other_user_dirs_are_read_the_same_way() {
+        let home = Path::new("/home/ann");
+        let text = "XDG_DESKTOP_DIR=\"$HOME/Рабочий стол\"\nXDG_DOCUMENTS_DIR=\"/data/docs\"\n\
+            XDG_PICTURES_DIR=\"$HOME\"\nXDG_DOWNLOAD_DIR=\"$HOME/dl\"\n";
+        let get = |f| xdg_user_dir(text, unix_names(f).0, home);
+        assert_eq!(get(Folder::Desktop), Some(home.join("Рабочий стол")));
+        assert_eq!(get(Folder::Documents), Some(PathBuf::from("/data/docs")));
+        // The home folder itself: turned off, so the folder falls back to $HOME/Pictures.
+        assert_eq!(get(Folder::Pictures), None);
+        assert_eq!(get(Folder::Downloads), Some(home.join("dl")));
+        // A key is matched whole: XDG_DESKTOP_DIR is not XDG_DESKTOP_DIRS.
+        assert_eq!(
+            xdg_user_dir("XDG_DESKTOP_DIRS=\"/x\"", "XDG_DESKTOP_DIR", home),
+            None
+        );
+        assert_eq!(unix_names(Folder::Documents).1, "Documents");
+        assert_eq!(unix_names(Folder::Pictures).1, "Pictures");
+        assert_eq!(unix_names(Folder::Desktop).1, "Desktop");
+    }
+
+    #[test]
+    fn places_hold_only_the_four_folders() {
+        let p = Places::downloads_only(Some(PathBuf::from("/d")))
+            .with(Folder::Pictures, Some(PathBuf::from("/p")));
+        assert_eq!(p.get(Folder::Downloads), Some(Path::new("/d")));
+        assert_eq!(p.get(Folder::Pictures), Some(Path::new("/p")));
+        assert_eq!(p.get(Folder::Desktop), None);
+        assert_eq!(p.get(Folder::Documents), None);
+        #[cfg(unix)]
+        if std::env::var_os("HOME").is_some() {
+            let user = Places::user();
+            for f in Folder::ALL {
+                assert!(user.get(f).is_some_and(Path::is_absolute), "{f:?}");
+            }
+        }
+    }
+
+    /// Files `name0` (oldest) to `name{n-1}` (newest), one second apart.
+    fn aged_files(d: &Path, n: u32) {
+        let start =
+            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        for i in 0..n {
+            let p = d.join(format!("f{i:03}.txt"));
+            std::fs::write(&p, b"x").unwrap();
+            let f = std::fs::File::options().write(true).open(&p).unwrap();
+            f.set_modified(start + std::time::Duration::from_secs(u64::from(i)))
+                .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn pages_of_a_folder_hold_forty_files_newest_first() {
+        let d = dir();
+        aged_files(&d, 85);
+        let (files, total) = listing_page(&d, 0).unwrap();
+        assert_eq!((files.len(), total), (MAX_LISTING, 85));
+        assert_eq!(files[0].name, "f084.txt");
+        let (files, _) = listing_page(&d, 1).unwrap();
+        assert_eq!(files[0].name, "f044.txt");
+        let (files, _) = listing_page(&d, 2).unwrap();
+        assert_eq!(files.len(), 5);
+        assert_eq!(files[4].name, "f000.txt");
+        assert!(listing_page(&d, 3).unwrap().0.is_empty());
+        assert_eq!(listing(&d).unwrap().len(), MAX_LISTING);
+
+        let places = Places::default().with(Folder::Documents, Some(d.clone()));
+        let at = FolderPage::new(Folder::Documents, 2).unwrap();
+        let msg = ToHelper::List { at: Some(at) };
+        let (r, msgs, _, texts, _) =
+            ask_places(Consent::Ask, Script::Answer(Answer::Allow), places, msg).await;
+        assert_eq!(r, Ok("listed 5 files".into()));
+        let FromHelper::Page { total, files } = &msgs[0] else {
+            panic!("{msgs:?}");
+        };
+        assert_eq!((*total, files.len()), (85, 5));
+        assert_eq!(
+            texts,
+            vec![
+                "The owner wants to see the names of the files in your Documents folder."
+                    .to_owned()
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn each_folder_is_its_own_and_a_missing_one_says_so() {
+        let (downloads, pictures) = (dir(), dir());
+        std::fs::write(downloads.join("d.txt"), b"down").unwrap();
+        std::fs::write(pictures.join("p.jpg"), b"pic").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(downloads.join("d.txt"), pictures.join("link.jpg")).unwrap();
+        let places = Places::downloads_only(Some(downloads.clone()))
+            .with(Folder::Pictures, Some(pictures.clone()));
+        let allow = || Script::Answer(Answer::Allow);
+        let get = |folder, name: &str| ToHelper::Get {
+            name: FileName::new(name).unwrap(),
+            folder,
+        };
+
+        let (r, _, got, _, notes) = ask_places(
+            Consent::Allow,
+            allow(),
+            places.clone(),
+            get(Folder::Pictures, "p.jpg"),
+        )
+        .await;
+        assert_eq!(r, Ok("sent p.jpg".into()));
+        assert_eq!(got, b"pic");
+        assert_eq!(
+            notes,
+            vec!["The owner took a copy of p.jpg from your Pictures folder.".to_owned()]
+        );
+        // A name of another folder is not found here: the folder is never left.
+        let (r, _, got, _, _) = ask_places(
+            Consent::Allow,
+            allow(),
+            places.clone(),
+            get(Folder::Pictures, "d.txt"),
+        )
+        .await;
+        assert_eq!(r, Err("d.txt is not in Pictures".into()));
+        assert!(got.is_empty());
+        let (r, _, got, _, _) = ask_places(
+            Consent::Allow,
+            allow(),
+            places.clone(),
+            get(Folder::Downloads, "p.jpg"),
+        )
+        .await;
+        assert_eq!(r, Err("p.jpg is not in Downloads".into()));
+        assert!(got.is_empty());
+        #[cfg(unix)]
+        {
+            let (r, ..) = ask_places(
+                Consent::Allow,
+                allow(),
+                places.clone(),
+                get(Folder::Pictures, "link.jpg"),
+            )
+            .await;
+            assert!(r.unwrap_err().contains("not a plain file"));
+        }
+        // No Desktop folder found for this user.
+        let (r, msgs, ..) = ask_places(
+            Consent::Allow,
+            allow(),
+            places.clone(),
+            get(Folder::Desktop, "p.jpg"),
+        )
+        .await;
+        assert_eq!(r, Err("this user has no Desktop folder".into()));
+        assert!(matches!(msgs[0], FromHelper::NotSaved { .. }));
+        let at = FolderPage::new(Folder::Desktop, 0).unwrap();
+        let (r, ..) = ask_places(
+            Consent::Allow,
+            allow(),
+            places.clone(),
+            ToHelper::List { at: Some(at) },
+        )
+        .await;
+        assert_eq!(r, Err("this user has no Desktop folder".into()));
+        // Pictures lists its own files, without the link.
+        let at = FolderPage::new(Folder::Pictures, 0).unwrap();
+        let (r, msgs, ..) = ask_places(
+            Consent::Allow,
+            allow(),
+            places,
+            ToHelper::List { at: Some(at) },
+        )
+        .await;
+        assert_eq!(r, Ok("listed 1 files".into()));
+        let FromHelper::Page { total, files } = &msgs[0] else {
+            panic!("{msgs:?}");
+        };
+        assert_eq!(*total, 1);
+        assert_eq!((files[0].name.as_str(), files[0].size), ("p.jpg", 3));
+    }
+
+    #[test]
     fn clean_deletes_only_old_hidden_parts() {
         let d = dir();
         std::fs::write(d.join(".devicemesh-0011.part"), b"x").unwrap();
@@ -737,6 +1028,22 @@ mod tests {
         consent: Consent,
         script: Script,
         d: &Path,
+        msg: ToHelper,
+    ) -> (
+        Result<String, String>,
+        Vec<FromHelper>,
+        Vec<u8>,
+        Vec<String>,
+        Vec<String>,
+    ) {
+        let places = Places::downloads_only(Some(d.to_path_buf()));
+        ask_places(consent, script, places, msg).await
+    }
+
+    async fn ask_places(
+        consent: Consent,
+        script: Script,
+        places: Places,
         msg: ToHelper,
     ) -> (
         Result<String, String>,
@@ -762,7 +1069,7 @@ mod tests {
             }
             (msgs, data)
         });
-        let r = receive(ours, Some(d.to_path_buf()), &ui).await;
+        let r = receive(ours, places, &ui).await;
         let (msgs, data) = agent.await.unwrap();
         (r, msgs, data, dialog.texts(), dialog.notes())
     }
@@ -783,7 +1090,7 @@ mod tests {
             Consent::Allow,
             Script::Answer(Answer::Allow),
             &d,
-            ToHelper::List,
+            ToHelper::List { at: None },
         )
         .await;
         assert_eq!(r, Ok("listed 2 files".into()));
@@ -801,6 +1108,7 @@ mod tests {
 
         let get = ToHelper::Get {
             name: FileName::new("new.bin").unwrap(),
+            folder: Folder::Downloads,
         };
         let (r, msgs, got, _, notes) =
             ask_helper(Consent::Allow, Script::Answer(Answer::Allow), &d, get).await;
@@ -813,6 +1121,7 @@ mod tests {
         {
             let link = ToHelper::Get {
                 name: FileName::new("link.txt").unwrap(),
+                folder: Folder::Downloads,
             };
             let (r, msgs, got, _, _) =
                 ask_helper(Consent::Allow, Script::Answer(Answer::Allow), &d, link).await;
@@ -830,7 +1139,7 @@ mod tests {
             Consent::Ask,
             Script::Answer(Answer::Deny),
             &d,
-            ToHelper::List,
+            ToHelper::List { at: None },
         )
         .await;
         assert!(r.unwrap_err().contains("said no"));
@@ -838,6 +1147,7 @@ mod tests {
         assert_eq!(texts.len(), 1);
         let get = ToHelper::Get {
             name: FileName::new("a.txt").unwrap(),
+            folder: Folder::Downloads,
         };
         let (r, _, got, texts, notes) =
             ask_helper(Consent::Ask, Script::Answer(Answer::Deny), &d, get).await;

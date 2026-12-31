@@ -52,7 +52,10 @@ use windows_sys::Win32::System::Threading::{
     OpenProcessToken, PROCESS_INFORMATION, ResumeThread, STARTUPINFOW, TerminateProcess,
     WaitForSingleObject,
 };
-use windows_sys::Win32::UI::Shell::{FOLDERID_Downloads, SHGetKnownFolderPath};
+use windows_sys::Win32::UI::Shell::{
+    FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Pictures,
+    SHGetKnownFolderPath,
+};
 
 use crate::rules;
 
@@ -315,6 +318,15 @@ pub fn pipe_server_session(client: &NamedPipeClient) -> io::Result<u32> {
     Ok(session)
 }
 
+/// A known folder of a user ([`known_folder`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KnownFolder {
+    Downloads,
+    Desktop,
+    Documents,
+    Pictures,
+}
+
 /// The Downloads folder of the user this process runs as (`FOLDERID_Downloads`),
 /// also when the user moved it.
 ///
@@ -322,11 +334,27 @@ pub fn pipe_server_session(client: &NamedPipeClient) -> io::Result<u32> {
 ///
 /// Fails when the user has no such folder.
 pub fn downloads_folder() -> io::Result<std::path::PathBuf> {
+    known_folder(KnownFolder::Downloads)
+}
+
+/// The known folder of the user this process runs as (`FOLDERID_Desktop`, …), also when the user
+/// moved it (to OneDrive, say).
+///
+/// # Errors
+///
+/// Fails when the user has no such folder.
+pub fn known_folder(which: KnownFolder) -> io::Result<std::path::PathBuf> {
+    let id = match which {
+        KnownFolder::Downloads => &FOLDERID_Downloads,
+        KnownFolder::Desktop => &FOLDERID_Desktop,
+        KnownFolder::Documents => &FOLDERID_Documents,
+        KnownFolder::Pictures => &FOLDERID_Pictures,
+    };
     let mut path: *mut u16 = null_mut();
     // SAFETY: the GUID is a static; flags 0 and a null token mean this process's
     // user. `path` is a valid out pointer; Windows sets it even on failure, to a
     // string that CoTaskMemFree frees (or null).
-    let hr = unsafe { SHGetKnownFolderPath(&FOLDERID_Downloads, 0, null_mut(), &mut path) };
+    let hr = unsafe { SHGetKnownFolderPath(id, 0, null_mut(), &mut path) };
     let text = if hr >= 0 && !path.is_null() {
         let mut len = 0;
         // SAFETY: on success the string is NUL-terminated, so every read up to the NUL is inside it.
@@ -1426,9 +1454,18 @@ mod tests {
     }
 
     #[test]
-    fn the_downloads_folder_is_absolute_when_there_is_one() {
+    fn the_known_folders_are_absolute_when_there_are_some() {
         if let Ok(path) = downloads_folder() {
             assert!(path.is_absolute(), "{}", path.display());
+        }
+        for which in [
+            KnownFolder::Desktop,
+            KnownFolder::Documents,
+            KnownFolder::Pictures,
+        ] {
+            if let Ok(path) = known_folder(which) {
+                assert!(path.is_absolute(), "{which:?}: {}", path.display());
+            }
         }
     }
 }

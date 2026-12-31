@@ -10,7 +10,9 @@ use crate::text::{
     ago, alias, display_summary, op_label, outcome_label, remote_desktop_line, screen_marker, shown,
 };
 use crate::{Bot, BotError, CONFIRM_TTL_MS, Keys};
-use devicemesh_protocol::{DeviceId, Op, VerifyingKey, fingerprint, key_from_text, key_to_text};
+use devicemesh_protocol::{
+    DeviceId, Folder, Op, VerifyingKey, fingerprint, key_from_text, key_to_text,
+};
 use devicemesh_release::Version;
 
 /// Most device buttons on the first view; `/devices` lists all.
@@ -54,8 +56,11 @@ pub enum Tap {
     Lang(Lang),
     /// A document from the chat (by its message) goes to this device.
     FileTo(i64, DeviceId),
-    /// Get this file (by its place in the device's last listing) from the device's Downloads.
-    FileFrom(u8, DeviceId),
+    /// Get this file (by its place in the device's last listing) from the device: the listing's
+    /// folder and page, so a button of an older listing gets nothing.
+    FileFrom(u8, Folder, u16, DeviceId),
+    /// List this page (from 0) of this folder of the device.
+    Folder(Folder, u16, DeviceId),
     /// A file the bot sent to the chat (by its message) goes on to this device.
     FileOn(i64, DeviceId),
     /// One picture of the device's screen to the chat ([`Op::Screenshot`]).
@@ -112,7 +117,10 @@ impl Tap {
             Self::BotUpdate(v) => format!("b:{v}"),
             Self::Lang(l) => format!("l:{}", l.code()),
             Self::FileTo(tag, id) => format!("g:{tag}:{id}"),
-            Self::FileFrom(n, id) => format!("h:{n}:{id}"),
+            // Downloads, page 1: the form of buttons before folders.
+            Self::FileFrom(n, Folder::Downloads, 0, id) => format!("h:{n}:{id}"),
+            Self::FileFrom(n, f, page, id) => format!("h:{n}.{}.{page}:{id}", f.code()),
+            Self::Folder(f, page, id) => format!("fo:{}.{page}:{id}", f.code()),
             Self::FileOn(tag, id) => format!("j:{tag}:{id}"),
             Self::Screenshot(id) => format!("sc:{id}"),
         }
@@ -145,9 +153,21 @@ impl Tap {
             ("l", Some(l), None) => Self::Lang(Lang::parse(l)?),
             ("d", Some(id), None) => Self::Device(device(id)?),
             ("sc", Some(id), None) => Self::Screenshot(device(id)?),
-            ("h", Some(n), Some(id)) => {
-                let n: u8 = n.parse().ok()?;
-                Self::FileFrom(n, device(id)?)
+            ("h", Some(at), Some(id)) => {
+                let mut parts = at.split('.');
+                let n: u8 = parts.next()?.parse().ok()?;
+                let (folder, page) = match (parts.next(), parts.next(), parts.next()) {
+                    (None, None, None) => (Folder::Downloads, 0),
+                    (Some(f), Some(p), None) => (Folder::parse(f)?, p.parse().ok()?),
+                    _ => return None,
+                };
+                let tap = Self::FileFrom(n, folder, page, device(id)?);
+                (tap.data() == data).then_some(tap)?
+            }
+            ("fo", Some(at), Some(id)) => {
+                let (f, p) = at.split_once('.')?;
+                let tap = Self::Folder(Folder::parse(f)?, p.parse().ok()?, device(id)?);
+                (tap.data() == data).then_some(tap)?
             }
             ("g", Some(tag), Some(id)) => {
                 let t: i64 = tag.parse().ok()?;
@@ -707,8 +727,12 @@ impl Bot {
         let l = self.lang();
         Ok(match tap {
             Tap::Home => Press::page(self.menu_home(now_ms)),
-            Tap::FileFrom(n, id) => Press {
-                notice: Some(self.file_from(update_id, chat, n, id, now_ms)?),
+            Tap::FileFrom(n, folder, page, id) => Press {
+                notice: Some(self.file_from_tap(update_id, chat, n, (folder, page), id, now_ms)?),
+                ..Press::default()
+            },
+            Tap::Folder(folder, page, id) => Press {
+                notice: Some(self.folder_tap(update_id, chat, folder, page, id, now_ms)?),
                 ..Press::default()
             },
             // The file keeps its caption and buttons: it can go to another device too.
