@@ -84,6 +84,19 @@ impl Bot {
         controller: &VerifyingKey,
         now_ms: u64,
     ) -> Result<Result<(), String>, BotError> {
+        if self.guest
+            && self.state.registry.devices().count() >= crate::GUEST_MAX_DEVICES
+            && !self
+                .state
+                .registry
+                .devices()
+                .any(|d| d.device_id == req.device_id)
+        {
+            return Ok(Err(format!(
+                "a setup on someone else's bot takes at most {} devices",
+                crate::GUEST_MAX_DEVICES
+            )));
+        }
         if let Err(e) = self.state.registry.add_pending(req) {
             return Ok(Err(e));
         }

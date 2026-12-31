@@ -59,6 +59,13 @@ pub const START_TOKEN_TTL_MS: u64 = 10 * 60 * 1000;
 /// The first agent version that knows `set_relay` (ADR 0032).
 pub const RELAY_AGENT_VERSION: &str = "0.1.8";
 
+/// Devices that one setup on someone else's bot may pair (the owner's own setup has no limit),
+/// so a guest cannot fill the host or the relay's allow list.
+pub const GUEST_MAX_DEVICES: usize = 20;
+
+/// Viewer keys that one setup on someone else's bot may add, for the same reason.
+pub const GUEST_MAX_VIEWERS: usize = 5;
+
 /// How long a restart or shutdown question waits for the owner's confirm tap.
 pub const CONFIRM_TTL_MS: u64 = 2 * 60 * 1000;
 

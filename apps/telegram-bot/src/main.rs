@@ -1004,6 +1004,36 @@ struct Strangers {
     /// A join link that each account opened before it had a setup: the token. The code card
     /// goes out once its setup is made.
     joins: std::collections::HashMap<i64, String>,
+    /// New setups of the last day: who and when, so setup and `/leave` in a loop cannot use up
+    /// the host (unlimited guests since 1.7.0).
+    setups: std::collections::VecDeque<(i64, u64)>,
+}
+
+/// New setups one account may make in a day.
+const SETUPS_PER_ACCOUNT_PER_DAY: usize = 3;
+/// New setups all accounts together may make in an hour.
+const SETUPS_PER_HOUR: usize = 30;
+const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+const HOUR_MS: u64 = 60 * 60 * 1000;
+
+impl Strangers {
+    /// True: `user` may make a new setup now.
+    fn setup_allowed(&mut self, user: i64, now: u64) -> bool {
+        while self
+            .setups
+            .front()
+            .is_some_and(|(_, at)| now.saturating_sub(*at) >= DAY_MS)
+        {
+            self.setups.pop_front();
+        }
+        let mine = self.setups.iter().filter(|(u, _)| *u == user).count();
+        let hour = self
+            .setups
+            .iter()
+            .filter(|(_, at)| now.saturating_sub(*at) < HOUR_MS)
+            .count();
+        mine < SETUPS_PER_ACCOUNT_PER_DAY && hour < SETUPS_PER_HOUR
+    }
 }
 
 /// One answer to the same account at most this often.
@@ -1436,6 +1466,15 @@ async fn finish_setup(
         refuse_stranger_join(host.config, tenants, (s, joins), c.user);
         return page_error(c.answer, 409, why);
     }
+    if !s.setup_allowed(c.user, now_ms()) {
+        let why = devicemesh_bot::ts!(
+            c.lang,
+            "too many new setups right now; try again tomorrow",
+            "hazırda çox yeni quraşdırma edilib; sabah yenidən cəhd edin",
+            "сейчас слишком много новых настроек; попробуйте завтра",
+        );
+        return page_error(c.answer, 429, why);
+    }
     let made = tenant_init(
         paths,
         TenantInput {
@@ -1473,7 +1512,19 @@ async fn finish_setup(
     t.outbox
         .push(c.user, signup::ready(c.lang).into(), Keys::App);
     let snapshot = t.bot.app_snapshot(now_ms());
-    tenants.push(t);
+    s.setups.push_back((c.user, now_ms()));
+    // A setup deleted with /leave keeps its slot (indexes stay stable) until a new one takes it,
+    // so setup and /leave in a loop cannot grow the list.
+    let i = match tenants.iter().skip(1).position(|t| t.gone) {
+        Some(p) => {
+            tenants[p + 1] = t;
+            p + 1
+        }
+        None => {
+            tenants.push(t);
+            tenants.len() - 1
+        }
+    };
     page_answer(
         c.answer,
         200,
@@ -1481,7 +1532,6 @@ async fn finish_setup(
     );
     // This account opened a join link before it had a setup: its code card follows "ready".
     if let Some(token) = s.joins.remove(&c.user) {
-        let i = tenants.len() - 1;
         let t = &mut tenants[i];
         if let Err(e) = send_all(tg, host.config, &mut t.bot, &mut t.outbox).await {
             devicemesh_store::log_line!("{e}; the setup note waits");
@@ -2316,6 +2366,28 @@ mod tests {
             }
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn setups_are_limited_per_account_a_day_and_in_all_an_hour() {
+        let mut s = Strangers::default();
+        let t0 = 1_000_000;
+        for _ in 0..SETUPS_PER_ACCOUNT_PER_DAY {
+            assert!(s.setup_allowed(7, t0));
+            s.setups.push_back((7, t0));
+        }
+        assert!(
+            !s.setup_allowed(7, t0 + HOUR_MS * 23),
+            "the same account, the same day"
+        );
+        assert!(s.setup_allowed(7, t0 + DAY_MS), "a day later");
+        assert!(s.setup_allowed(8, t0), "another account");
+        let mut s = Strangers::default();
+        for u in 0..SETUPS_PER_HOUR as i64 {
+            s.setups.push_back((u, t0));
+        }
+        assert!(!s.setup_allowed(999, t0 + 1), "all accounts in one hour");
+        assert!(s.setup_allowed(999, t0 + HOUR_MS), "the next hour");
     }
 
     #[test]

@@ -40,6 +40,7 @@ flowchart LR
 - The bot signs each command with its controller key. A device refuses anything else.
 - Commands go to the device over QUIC (iroh). When there is no direct path, they go through an iroh relay that you run on the bot host.
 - Devices send their events (boot, recovery, IP change) to the bot through that relay. The relay is a device's only way to reach the bot, so pairing needs it. Since 1.5.0 there is no mail.
+- Offline alerts: `/watch NAME on`, or **Tell me when it goes offline** in the device's Checks tab, has the bot ask that device every 10 minutes and tell you once when it misses two checks in a row, and once when it answers again. Off by default, so a laptop that sleeps sends no notes.
 - The chat and the Mini App speak English, Azerbaijani and Russian. They start in the language of your Telegram app; `/lang` in the chat or the AZ/RU/EN choice in the Mini App changes both.
 
 ## Other people on your bot
@@ -49,7 +50,7 @@ In live mode, anyone who opens your bot can set up their own DeviceMesh on it. T
 - their own controller key and device list, in `tenants/<Telegram user ID>/` in the bot's data folder;
 - their devices trust only their key, so they never take a command from your setup or another person's.
 
-They pair devices by QR code, the same way you do, through your relay. `/leave` deletes their setup and its keys. Your host keeps the keys, so the people who use your bot must trust you. There is no limit on how many; `guests = false` in `config.toml` turns setups for others off. Backups carry their setups too.
+They pair devices by QR code, the same way you do, through your relay. `/leave` deletes their setup and its keys. Your host keeps the keys, so the people who use your bot must trust you. There is no limit on how many accounts; each other setup takes at most 20 devices and 5 viewers, one account makes at most 3 setups a day and all accounts 30 an hour. `guests = false` in `config.toml` turns setups for others off. Backups carry their setups too.
 
 ## Limits
 
