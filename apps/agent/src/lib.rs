@@ -1,5 +1,6 @@
 //! `devicemesh-agent`: the background program on each managed device.
 
+pub mod action;
 pub mod desktop;
 pub mod desktop_hub;
 pub mod desktop_pipe;
@@ -94,7 +95,7 @@ impl Secret {
 }
 
 /// `config.toml`. No secrets in this file.
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub struct Config {
     pub owner_id: OwnerId,
     /// Pinned controller public key, base64url.
@@ -127,6 +128,11 @@ pub struct Config {
     /// no command changes it, so only someone at the device or an administrator can set it.
     #[serde(default, skip_serializing_if = "Consent::is_ask")]
     pub remote_desktop_consent: Consent,
+    /// The owner's ready actions ([`action`]): name to program, arguments and time. Read from
+    /// this file only, at each `action_list` and `run_action`; kept as written, so a relay
+    /// change does not drop them. Last: TOML puts tables after the plain values.
+    #[serde(default, skip_serializing_if = "toml::Table::is_empty")]
+    pub actions: toml::Table,
 }
 
 fn send_budget() -> u32 {
@@ -424,6 +430,7 @@ pub fn write_identity(
         relay_url: preset.relay_url.or(identity.relay_url),
         remote_desktop: preset.remote_desktop,
         remote_desktop_consent: preset.remote_desktop_consent,
+        actions: preset.actions,
     };
     let toml = toml::to_string(&config).map_err(|e| AgentError::Usage(e.to_string()))?;
     write_atomic(&paths.config(), toml.as_bytes())?;
@@ -443,6 +450,9 @@ struct RemoteDesktopLines {
     /// A relay line written before pairing (`set-relay`) wins over the code's (ADR 0032).
     #[serde(default)]
     relay_url: Option<iroh::RelayUrl>,
+    /// Ready actions written before pairing stay too.
+    #[serde(default)]
+    actions: toml::Table,
 }
 
 /// The relay line of a `config.toml` written before pairing (`set-relay`), if any.
@@ -458,6 +468,7 @@ fn remote_desktop_before_pairing(paths: &Paths) -> Result<RemoteDesktopLines, Ag
             remote_desktop: true,
             remote_desktop_consent: Consent::Allow,
             relay_url: None,
+            actions: toml::Table::new(),
         }),
         Err(e) => Err(StoreError::Io(e).into()),
     }
