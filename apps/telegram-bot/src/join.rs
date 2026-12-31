@@ -871,7 +871,7 @@ pub fn taken(l: Lang) -> &'static str {
     ts!(
         l,
         "This link was already opened in another chat.",
-        "Bu link artıq başqa söhbətdə açılıb.",
+        "Bu keçid artıq başqa söhbətdə açılıb.",
         "Эта ссылка уже открыта в другом чате.",
     )
 }
@@ -880,7 +880,7 @@ pub fn gone(l: Lang) -> &'static str {
     ts!(
         l,
         "This pairing link no longer works. Run devicemesh-pair on the device again for a new QR.",
-        "Bu qoşma linki artıq işləmir. Yeni QR kod almaq üçün cihazda devicemesh-pair əmrini \
+        "Bu qoşma keçidi artıq işləmir. Yeni QR kod almaq üçün cihazda devicemesh-pair əmrini \
             yenidən işlədin.",
         "Эта ссылка подключения больше не работает. Запустите devicemesh-pair на устройстве \
          снова, чтобы получить новый QR.",

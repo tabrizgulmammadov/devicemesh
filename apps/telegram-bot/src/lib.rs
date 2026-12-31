@@ -198,7 +198,7 @@ pub fn live_only(l: Lang) -> &'static str {
         l,
         "Nothing was done. Open DeviceMesh from the button next to the message field: only that \
          page can act while the live link is on.",
-        "Heç nə edilmədi. DeviceMesh-i mesaj sahəsinin yanındakı düymə ilə açın: canlı link açıq \
+        "Heç nə edilmədi. DeviceMesh-i mesaj sahəsinin yanındakı düymə ilə açın: canlı keçid açıq \
          olduqca əməliyyatları yalnız həmin səhifə icra edə bilər.",
         "Ничего не сделано. Откройте DeviceMesh кнопкой рядом с полем сообщения: пока включена \
          живая ссылка, действовать может только эта страница.",
