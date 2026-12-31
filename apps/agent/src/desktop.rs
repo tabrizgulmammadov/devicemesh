@@ -12,11 +12,15 @@
 //! Consent (ADR 0026, Decision 6): the helper asks the person at the device unless the device's
 //! own setting is `allow`. With `ask` the agent never opens a stream to the sign-in screen, where
 //! nobody can answer (ADR 0027, Decision 8): the viewer gets `End(SignInNotAllowed)`.
+//!
+//! A `screenshot` command ([`Desktop::screenshot`]) opens the same kind of stream in view mode,
+//! with the same consent and the same default target, keeps the first whole picture and closes
+//! the stream. It counts as the one running session while it waits.
 
 use devicemesh_framing::{Bodies, Limit, read_body, write_body};
 use devicemesh_protocol::{
-    Consent, DesktopGrant, DisplayKind, DisplaySession, EndReason, MAX_TARGETS, Quality,
-    SessionKind, Target, ToAgent, ToHelper, ToViewer, Uuid, ViewerKey,
+    Consent, DesktopGrant, DesktopMode, DisplayKind, DisplaySession, EndReason, MAX_TARGETS,
+    Quality, SessionKind, TILE_SIZE, Target, ToAgent, ToHelper, ToViewer, Uuid, ViewerKey,
 };
 use std::future::Future;
 use std::ops::ControlFlow;
@@ -388,6 +392,72 @@ impl Desktop {
             .map(|()| p.grant)
     }
 
+    /// `screenshot`: one picture of the default target (the console's primary monitor), taken
+    /// like a view-only session: the device's consent setting goes to the helper, which asks the
+    /// person at the device with `ask` and shows its indicator while it captures. The helper's
+    /// `Screen` body and the `Frame` bodies that cover the whole monitor go to `out`, framed as
+    /// on the desktop connection. Ok: (width, height, bytes written, their SHA-256).
+    pub async fn screenshot<W: AsyncWrite + Unpin>(
+        &self,
+        out: &mut W,
+    ) -> Result<(u16, u16, u64, [u8; 32]), String> {
+        let helpers = match (&self.helpers, self.enabled) {
+            (Some(h), true) => h.clone(),
+            _ => return Err(SHOT_OFF.into()),
+        };
+        let targets = list(helpers.as_ref());
+        let Some((session, monitor)) = default_target(&startable(&targets, self.consent)) else {
+            if default_target(&targets).is_some() {
+                return Err(SHOT_SIGN_IN.into());
+            }
+            return Err(SHOT_NO_SESSION.into());
+        };
+        let session_id = Uuid::new_v4();
+        {
+            let mut running = self.running.lock().map_err(|_| "lock poisoned")?;
+            if running.is_some() {
+                return Err(SHOT_BUSY.into());
+            }
+            *running = Some(session_id);
+        }
+        let mut stop = self.stop.subscribe();
+        stop.mark_unchanged();
+        let taken = tokio::select! {
+            r = tokio::time::timeout(SHOT_WAIT, async {
+                let stream = Stream::start_as(
+                    helpers.as_ref(),
+                    session_id,
+                    DesktopMode::View,
+                    self.consent,
+                    session,
+                    monitor,
+                )
+                .await
+                .ok_or(SHOT_HELPER_GONE)?;
+                one_picture(stream).await
+            }) => r.unwrap_or_else(|_| Err(SHOT_TIMEOUT.into())),
+            _ = stop.changed() => Err(end_reason_text(EndReason::StoppedByOwner).into()),
+        };
+        // The stream is closed here, so the helper's indicator goes away.
+        if let Ok(mut running) = self.running.lock() {
+            *running = None;
+        }
+        let picture = taken?;
+        use sha2::Digest;
+        let mut sha = sha2::Sha256::new();
+        let mut size = 0u64;
+        for body in &picture.bodies {
+            write_body(out, body, Limit::DESKTOP)
+                .await
+                .map_err(|e| format!("the picture's stream: {e}"))?;
+            let len = u32::try_from(body.len()).unwrap_or(u32::MAX).to_be_bytes();
+            sha.update(len);
+            sha.update(body);
+            size += 4 + body.len() as u64;
+        }
+        Ok((picture.width, picture.height, size, sha.finalize().into()))
+    }
+
     /// Run one viewer connection on its first bidirectional stream.
     pub async fn session<S, R>(
         &self,
@@ -687,6 +757,26 @@ impl Stream {
         session: u32,
         monitor: u32,
     ) -> Option<Self> {
+        Self::start_as(
+            helpers,
+            grant.session_id,
+            grant.mode,
+            consent,
+            session,
+            monitor,
+        )
+        .await
+    }
+
+    /// [`Stream::start`] for a stream without a viewer's grant (a screenshot).
+    async fn start_as(
+        helpers: &dyn Helpers,
+        session_id: Uuid,
+        mode: DesktopMode,
+        consent: Consent,
+        session: u32,
+        monitor: u32,
+    ) -> Option<Self> {
         let io = helpers.open(session).await?;
         let (from_helper, mut to_helper) = tokio::io::split(io);
         write_body(
@@ -697,8 +787,8 @@ impl Stream {
         .await
         .ok()?;
         let start = ToHelper::Start {
-            session_id: grant.session_id,
-            mode: grant.mode,
+            session_id,
+            mode,
             monitor,
         };
         write_body(&mut to_helper, &start.encode(), Limit::PIPE)
@@ -709,6 +799,102 @@ impl Stream {
             from_helper: Bodies::new(from_helper, Limit::PIPE),
             to_helper,
         })
+    }
+}
+
+/// A screenshot takes at most this long: the consent dialog waits 30 seconds, and a Wayland
+/// desktop may ask the person at the device to pick the screen first.
+pub const SHOT_WAIT: Duration = Duration::from_secs(75);
+/// The helper's bodies of one picture, at most: a 4K monitor of noisy pixels still fits, and
+/// with their lengths they stay under what the bot takes from a stream (50 MB).
+pub const MAX_SHOT_BYTES: usize = 40 * 1024 * 1024;
+
+// The reasons of a failed screenshot, in English; the bot shows them in the chat's language.
+pub const SHOT_OFF: &str = "remote desktop is off on this device";
+pub const SHOT_NO_SESSION: &str =
+    "no graphical session: nobody is signed in on a screen, or the desktop helper does not run";
+pub const SHOT_SIGN_IN: &str =
+    "only the sign-in screen is there, and this device asks before it shares the screen";
+pub const SHOT_BUSY: &str = "a desktop session already runs";
+pub const SHOT_HELPER_GONE: &str = "the desktop helper stopped before the picture was taken";
+pub const SHOT_TIMEOUT: &str = "no picture came from the desktop helper in 75 seconds";
+pub const SHOT_TOO_LARGE: &str = "the picture of the screen is too large";
+
+/// The picture of one monitor: the bodies to send and its size.
+struct Picture {
+    width: u16,
+    height: u16,
+    bodies: Vec<Vec<u8>>,
+}
+
+/// Read the helper's bodies until a `Screen` and the tiles that cover all of it have come. A
+/// new `Screen` (the monitor changed size) starts over.
+async fn one_picture(mut stream: Stream) -> Result<Picture, String> {
+    let mut picture: Option<(Picture, Vec<bool>, usize)> = None;
+    let mut bytes = 0usize;
+    loop {
+        let body = match stream.from_helper.next().await {
+            Ok(Some(body)) => body,
+            Ok(None) | Err(_) => return Err(SHOT_HELPER_GONE.into()),
+        };
+        bytes += body.len();
+        if bytes > MAX_SHOT_BYTES {
+            return Err(SHOT_TOO_LARGE.into());
+        }
+        match ToViewer::decode(&body) {
+            Ok(ToViewer::Screen { width, height }) => {
+                let cells = |side: u16| usize::from(side.div_ceil(TILE_SIZE));
+                let (cols, rows) = (cells(width), cells(height));
+                if cols == 0 || rows == 0 {
+                    return Err(SHOT_HELPER_GONE.into());
+                }
+                bytes = body.len();
+                let p = Picture {
+                    width,
+                    height,
+                    bodies: vec![body],
+                };
+                picture = Some((p, vec![false; cols * rows], cols));
+            }
+            Ok(ToViewer::Frame { tiles, .. }) => {
+                let Some((p, covered, cols)) = picture.as_mut() else {
+                    continue;
+                };
+                for t in &tiles {
+                    let (x, y) = (usize::from(t.x / TILE_SIZE), usize::from(t.y / TILE_SIZE));
+                    if x < *cols
+                        && let Some(c) = covered.get_mut(y * *cols + x)
+                    {
+                        *c = true;
+                    }
+                }
+                p.bodies.push(body);
+                if covered.iter().all(|c| *c) {
+                    let Some((p, _, _)) = picture.take() else {
+                        unreachable!()
+                    };
+                    return Ok(p);
+                }
+            }
+            Ok(ToViewer::End(reason)) => return Err(end_reason_text(reason).into()),
+            // Video comes only after a request, which a screenshot never sends; the rest says
+            // nothing about the picture.
+            Ok(_) => {}
+            Err(_) => return Err(SHOT_HELPER_GONE.into()),
+        }
+    }
+}
+
+/// Why the helper ended a screenshot, in English.
+fn end_reason_text(reason: EndReason) -> &'static str {
+    match reason {
+        EndReason::DeniedAtDevice => "the person at the device said no",
+        EndReason::NotAnswered => "nobody answered the question at the device in 30 seconds",
+        EndReason::StoppedAtDevice => "the person at the device stopped it",
+        EndReason::StoppedByOwner => "it was stopped from Telegram",
+        EndReason::SignInNotAllowed => SHOT_SIGN_IN,
+        EndReason::NoPortal => "this desktop has no screen sharing portal",
+        EndReason::Denied | EndReason::Idle | EndReason::HelperGone => SHOT_HELPER_GONE,
     }
 }
 
@@ -1755,5 +1941,187 @@ mod tests {
         // Off: no grant is stored.
         let off = Desktop::new(false, None);
         assert!(off.file_grant(grant, 1_000).is_err());
+    }
+
+    /// The helper's side of a screenshot: one body.
+    async fn helper_says(h: &mut DuplexStream, msg: &ToViewer) {
+        write_body(h, &msg.encode().unwrap(), Limit::PIPE)
+            .await
+            .unwrap();
+    }
+
+    fn tiles(at: &[(u16, u16)]) -> ToViewer {
+        use devicemesh_protocol::Tile;
+        ToViewer::Frame {
+            number: 1,
+            tiles: at
+                .iter()
+                .map(|&(x, y)| Tile {
+                    x,
+                    y,
+                    w: 64,
+                    h: 64,
+                    zstd: vec![1, 2, 3],
+                })
+                .collect(),
+        }
+    }
+
+    /// The bodies the agent wrote for the bot, decoded.
+    async fn written(mut bytes: &[u8]) -> Vec<ToViewer> {
+        let mut out = Vec::new();
+        while let Some(b) = read_body(&mut bytes, Limit::DESKTOP).await.unwrap() {
+            out.push(ToViewer::decode(&b).unwrap());
+        }
+        out
+    }
+
+    #[tokio::test]
+    async fn a_screenshot_takes_the_console_primary_monitor_once_its_tiles_cover_it() {
+        let (desktop, mut rx) = with_helper();
+        let desktop = Arc::new(desktop);
+        let d = desktop.clone();
+        let task = tokio::spawn(async move {
+            let mut out = Vec::new();
+            let r = d.screenshot(&mut out).await;
+            (r, out)
+        });
+        let (session, consent, start, mut h) = next_stream_consent(&mut rx).await;
+        assert_eq!((session, consent), (CONSOLE, Consent::Ask));
+        let ToHelper::Start { mode, monitor, .. } = start else {
+            panic!("no Start");
+        };
+        assert_eq!((mode, monitor), (DesktopMode::View, CONSOLE_PRIMARY));
+        // 130 × 70: three columns and two rows of tiles, in two frames.
+        helper_says(
+            &mut h,
+            &ToViewer::Screen {
+                width: 130,
+                height: 70,
+            },
+        )
+        .await;
+        helper_says(&mut h, &tiles(&[(0, 0), (64, 0), (128, 0), (0, 64)])).await;
+        helper_says(&mut h, &tiles(&[(64, 64), (128, 64)])).await;
+        let (r, out) = task.await.unwrap();
+        let (w, hh, size, sha) = r.unwrap();
+        assert_eq!((w, hh, size), (130, 70, out.len() as u64));
+        use sha2::Digest;
+        assert_eq!(<[u8; 32]>::from(sha2::Sha256::digest(&out)), sha);
+        let got = written(&out).await;
+        assert_eq!(got.len(), 3);
+        assert_eq!(
+            got[0],
+            ToViewer::Screen {
+                width: 130,
+                height: 70
+            }
+        );
+        // The stream to the helper is closed, and the next screenshot or session may run.
+        let mut rest = Vec::new();
+        assert_eq!(h.read_to_end(&mut rest).await.unwrap(), 0);
+        assert!(desktop.running.lock().unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_new_screen_size_starts_the_picture_again() {
+        let (desktop, mut rx) = with_helper();
+        let task = tokio::spawn(async move {
+            let mut out = Vec::new();
+            let r = desktop.screenshot(&mut out).await;
+            (r, out)
+        });
+        let mut h = helper_start(&mut rx).await;
+        helper_says(
+            &mut h,
+            &ToViewer::Screen {
+                width: 128,
+                height: 64,
+            },
+        )
+        .await;
+        helper_says(&mut h, &tiles(&[(0, 0)])).await;
+        helper_says(
+            &mut h,
+            &ToViewer::Screen {
+                width: 64,
+                height: 64,
+            },
+        )
+        .await;
+        helper_says(&mut h, &tiles(&[(0, 0)])).await;
+        let (r, out) = task.await.unwrap();
+        assert_eq!(r.unwrap().0, 64);
+        assert_eq!(
+            written(&out).await,
+            vec![
+                ToViewer::Screen {
+                    width: 64,
+                    height: 64
+                },
+                tiles(&[(0, 0)])
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_screenshot_needs_remote_desktop_and_a_session_with_a_screen() {
+        let mut out = Vec::new();
+        let off = Desktop::new(false, None);
+        assert_eq!(off.screenshot(&mut out).await, Err(SHOT_OFF.into()));
+        let (d, _fake, mut rx) = with_targets(Vec::new(), Consent::Ask);
+        assert_eq!(d.screenshot(&mut out).await, Err(SHOT_NO_SESSION.into()));
+        // With `ask`, the sign-in screen is never captured: nobody there could answer.
+        let (d, _fake, mut signin_rx) = with_targets(vec![sign_in()], Consent::Ask);
+        assert_eq!(d.screenshot(&mut out).await, Err(SHOT_SIGN_IN.into()));
+        assert!(rx.try_recv().is_err() && signin_rx.try_recv().is_err());
+        assert!(out.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_screenshot_waits_for_a_running_session_to_end() {
+        let (desktop, _rx) = with_helper();
+        *desktop.running.lock().unwrap() = Some(Uuid::from_u128(9));
+        let mut out = Vec::new();
+        assert_eq!(desktop.screenshot(&mut out).await, Err(SHOT_BUSY.into()));
+        assert_eq!(*desktop.running.lock().unwrap(), Some(Uuid::from_u128(9)));
+    }
+
+    #[tokio::test]
+    async fn a_no_at_the_device_or_a_helper_that_goes_away_fails_with_its_reason() {
+        let (desktop, mut rx) = with_helper();
+        let desktop = Arc::new(desktop);
+        let d = desktop.clone();
+        let task = tokio::spawn(async move { d.screenshot(&mut Vec::new()).await });
+        let mut h = helper_start(&mut rx).await;
+        helper_says(&mut h, &ToViewer::End(EndReason::DeniedAtDevice)).await;
+        assert_eq!(
+            task.await.unwrap(),
+            Err("the person at the device said no".into())
+        );
+        let d = desktop.clone();
+        let task = tokio::spawn(async move { d.screenshot(&mut Vec::new()).await });
+        let mut h = helper_start(&mut rx).await;
+        helper_says(
+            &mut h,
+            &ToViewer::Screen {
+                width: 128,
+                height: 64,
+            },
+        )
+        .await;
+        helper_says(&mut h, &tiles(&[(0, 0)])).await;
+        drop(h);
+        assert_eq!(task.await.unwrap(), Err(SHOT_HELPER_GONE.into()));
+        assert!(desktop.running.lock().unwrap().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_screenshot_without_a_picture_ends_after_its_time_limit() {
+        let (desktop, mut rx) = with_helper();
+        let task = tokio::spawn(async move { desktop.screenshot(&mut Vec::new()).await });
+        // The helper keeps the stream open and sends nothing (a dialog nobody answers).
+        let _h = helper_start(&mut rx).await;
+        assert_eq!(task.await.unwrap(), Err(SHOT_TIMEOUT.into()));
     }
 }
