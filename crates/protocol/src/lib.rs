@@ -19,6 +19,7 @@ mod relay;
 mod rotate;
 mod rules;
 mod viewer_link;
+mod wake;
 
 pub use action::{
     ACTION_DEFAULT_TIMEOUT_SECS, ACTION_MAX_TIMEOUT_SECS, ActionListing, ActionName,
@@ -68,6 +69,10 @@ pub use uuid::Uuid;
 pub use viewer_link::{
     LinkRefusal, MAX_LINK_ADDRS, MAX_LINK_LEN, MAX_LINK_NAME, SignedViewerLink, VIEWER_SCHEME,
     ViewerLink,
+};
+pub use wake::{
+    MAGIC_PACKET_LEN, MAX_NIC_SUBNETS, MAX_NICS, Mac, Nic, Subnet, WAKE_LIMIT, WAKE_PORTS,
+    WAKE_WINDOW_SECS, magic_packet,
 };
 
 /// iroh ALPN of the bot-to-agent connection. A new wire format gets a new value.
