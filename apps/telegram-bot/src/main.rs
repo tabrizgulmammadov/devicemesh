@@ -1950,6 +1950,10 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
                         t.outbox.push(chat, note, Keys::App);
                     }
                     t.bot.watch_checks(now_ms())?;
+                    // Scheduled commands (`/schedule`): the note goes out before the reply.
+                    for (chat, note) in t.bot.schedule_checks(now_ms())? {
+                        t.outbox.push(chat, note, Keys::App);
+                    }
                     start_dials(t, i, &done_tx);
                 }
                 flush(&tg, &config, &mut tenants).await?;

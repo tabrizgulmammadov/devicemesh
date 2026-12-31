@@ -181,6 +181,8 @@ impl Bot {
             "/viewer" => self.viewer_command(arg.trim(), now_ms)?,
             "/watch" => self.watch_command(arg.trim())?,
             "/alert" => self.alert_command(arg.trim())?,
+            "/schedule" => self.schedule_command(arg, now_ms)?,
+            "/timezone" => self.timezone_command(arg, now_ms)?,
             "/rename" => self.rename_command(arg)?,
             "/group" => self.group_command(arg)?,
             "/files" => {
