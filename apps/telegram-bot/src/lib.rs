@@ -34,11 +34,13 @@ pub mod telegram;
 mod text;
 mod updates;
 pub mod upload;
+mod watch;
 
 pub use app::{AppAction, Live, WebEvent};
 pub(crate) use journal::Record;
 pub use setup::*;
 pub use state::{STATE_SCHEMA_VERSION, State};
+pub use watch::{WATCH_EVERY_MS, WATCH_MISSES};
 
 use devicemesh_protocol::{
     CommandId, DeviceId, Op, OwnerId, SigningKey, VerifyingKey, key_from_text,
@@ -118,6 +120,7 @@ pub fn help(live: bool, join: bool, l: Lang) -> String {
          /viewer: list your remote desktop viewers; /viewer add CODE, /viewer revoke FINGERPRINT\n\
          /desktop NAME: view the screen in DeviceMesh Viewer; /desktop NAME control asks first, \
          /desktop NAME stop ends a session\n\
+         /watch NAME on: tell me when a device stops answering; /watch NAME off stops it\n\
          /lang: change the language\n\
          /help: show this text",
         "DeviceMesh botu. Hər şey tətbiqdədir: {open}. Səhifə açılmasa, /menu göndərin: orada hər \
@@ -132,7 +135,8 @@ pub fn help(live: bool, join: bool, l: Lang) -> String {
          cihazı botdan silir ki, onu yenidən qoşmaq mümkün olsun (/revoke da işləyir)\n/viewer: \
          uzaq masaüstü üçün baxış proqramlarınız; /viewer add KOD, /viewer revoke \
          BARMAQ-İZİ\n/desktop AD: ekrana DeviceMesh Viewer-də baxmaq; /desktop AD control əvvəlcə \
-         soruşur, /desktop AD stop sessiyanı bitirir\n/lang: dili dəyişir\n/help: bu mətni \
+         soruşur, /desktop AD stop sessiyanı bitirir\n/watch AD on: cihaz cavab verməyəndə \
+         xəbər verir; /watch AD off dayandırır\n/lang: dili dəyişir\n/help: bu mətni \
          göstərir",
         "Бот DeviceMesh. Всё есть в приложении: {open}. Если страница не открывается, отправьте \
          /menu: там каждое действие — кнопка.\n\
@@ -151,6 +155,7 @@ pub fn help(live: bool, join: bool, l: Lang) -> String {
          /viewer: ваши программы просмотра; /viewer add КОД, /viewer revoke ОТПЕЧАТОК\n\
          /desktop ИМЯ: смотреть экран в DeviceMesh Viewer; /desktop ИМЯ control сначала \
          спрашивает, /desktop ИМЯ stop завершает сеанс\n\
+         /watch ИМЯ on: сообщить, когда устройство перестанет отвечать; /watch ИМЯ off отключает\n\
          /lang: сменить язык\n\
          /help: показать этот текст",
     )
@@ -253,7 +258,7 @@ pub fn profile_description(l: Lang) -> &'static str {
 }
 
 /// Command menu, shown only in the owner's chat. Every entry is a command that `handle` knows.
-pub const COMMAND_NAMES: [&str; 19] = [
+pub const COMMAND_NAMES: [&str; 20] = [
     "menu",
     "devices",
     "status",
@@ -271,13 +276,14 @@ pub const COMMAND_NAMES: [&str; 19] = [
     "delete",
     "desktop",
     "viewer",
+    "watch",
     "lang",
     "help",
 ];
 
 /// The command menu in one language: [`COMMAND_NAMES`] with their descriptions.
 pub fn commands(l: Lang) -> Vec<(&'static str, &'static str)> {
-    let desc: [&str; 19] = match l {
+    let desc: [&str; 20] = match l {
         Lang::En => [
             "Buttons for every device and action",
             "List your devices",
@@ -296,6 +302,7 @@ pub fn commands(l: Lang) -> Vec<(&'static str, &'static str)> {
             "Delete a device from the bot: /delete NAME",
             "Remote desktop: /desktop NAME [view|control|stop]",
             "Your viewers: /viewer, /viewer add CODE",
+            "Tell me when a device stops answering: /watch NAME on",
             "Change the language",
             "Show help",
         ],
@@ -317,6 +324,7 @@ pub fn commands(l: Lang) -> Vec<(&'static str, &'static str)> {
             "Cihazı botdan sil: /delete AD",
             "Uzaq masaüstü: /desktop AD [view|control|stop]",
             "Baxış proqramlarınız: /viewer, /viewer add KOD",
+            "Cihaz cavab verməyəndə xəbər: /watch AD on",
             "Dili dəyiş",
             "Köməyi göstər",
         ],
@@ -338,6 +346,7 @@ pub fn commands(l: Lang) -> Vec<(&'static str, &'static str)> {
             "Удалить устройство из бота: /delete ИМЯ",
             "Удалённый рабочий стол: /desktop ИМЯ [view|control|stop]",
             "Программы просмотра: /viewer, /viewer add КОД",
+            "Сообщить, когда устройство не отвечает: /watch ИМЯ on",
             "Сменить язык",
             "Справка",
         ],
@@ -362,6 +371,8 @@ pub struct Dial {
     pub probe: bool,
     /// A quiet `uptime` that only reads the agent version after an update (ADR 0024).
     pub version_check: bool,
+    /// A quiet `uptime` for an offline alert (`/watch`): only its answer or its absence counts.
+    pub watch_check: bool,
     /// The controller key the device pins: the caller dials with this key.
     pub controller: VerifyingKey,
     /// Some: a controller key change is open and the device still pins `controller`. The caller
@@ -457,6 +468,8 @@ pub struct Bot {
     /// Updates the bot sent whose new version no `Hello` showed yet (ADR 0024). In memory:
     /// a bot restart forgets them, and the next answer of the device still shows its version.
     updates: HashMap<DeviceId, PendingUpdate>,
+    /// Offline alerts: the checks of each watched device (`/watch`). In memory.
+    watch: HashMap<DeviceId, watch::Watch>,
     /// The last restart or shutdown question and its expiry. In memory: a bot restart asks again.
     confirm: Option<(DeviceId, Op, u64)>,
     /// The last question from a menu button and its expiry (ADR 0025). In memory too.
@@ -584,6 +597,7 @@ impl Bot {
             latest_release: None,
             self_update: None,
             updates: HashMap::new(),
+            watch: HashMap::new(),
             taps: Vec::new(),
             chat_files: Vec::new(),
             downloads: Vec::new(),

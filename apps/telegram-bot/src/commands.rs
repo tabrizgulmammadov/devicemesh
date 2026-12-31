@@ -172,6 +172,7 @@ impl Bot {
                 None => return Ok(None),
             },
             "/viewer" => self.viewer_command(arg.trim(), now_ms)?,
+            "/watch" => self.watch_command(arg.trim())?,
             "/desktop" => {
                 match self.desktop_command(update.update_id, msg.chat.id, arg.trim(), now_ms)? {
                     Some(text) => text,
@@ -417,6 +418,7 @@ impl Bot {
             ack: self.to_ack.remove(&id).unwrap_or_default(),
             probe,
             version_check: false,
+            watch_check: false,
             controller: pinned,
             switch_to,
             menu: None,
