@@ -178,8 +178,8 @@ impl Bot {
             l,
             "To delete, send the full Device ID. A computer that is online also forgets this \
              pairing, so it pairs again with a plain devicemesh-pair:",
-            "Silmək üçün tam Device ID göndərin. Şəbəkədə olan kompüter bu qoşulmanı da unudur \
-             və sadə devicemesh-pair ilə yenidən qoşulur:",
+            "Silmək üçün tam Device ID göndərin. Kompüter şəbəkədədirsə, o da bu qoşulmanı \
+             unudacaq və onu adi devicemesh-pair əmri ilə yenidən qoşmaq olacaq:",
             "Чтобы удалить, отправьте полный Device ID. Компьютер в сети тоже забудет это \
              подключение, и его можно будет снова подключить обычным devicemesh-pair:",
         ));
@@ -223,7 +223,7 @@ impl Bot {
                     "Deleting {name}. First the computer is asked to forget this pairing; the \
                      result comes in a moment (up to 30 seconds).",
                     "{name} silinir. Əvvəlcə kompüterdən bu qoşulmanı unutması istənilir; nəticə \
-                     bir azdan gələcək (30 saniyəyədək).",
+                     bir azdan bəlli olacaq (30 saniyəyədək).",
                     "Удаляю {name}. Сначала компьютер просят забыть это подключение; результат \
                      придёт через несколько секунд (до 30 секунд).",
                 )))
@@ -294,8 +294,8 @@ impl Bot {
                  with another Telegram account, run on it: {unix}\n\
                  Windows, in PowerShell as administrator: {windows}",
                 "{name} silindi. Kompüter də bu qoşulmanı unutdu. Onu yenidən qoşmaq üçün (burada \
-                 və ya başqa Telegram hesabı ilə) kompüterdə bunu işlədin: {unix}\n\
-                 Windows-da PowerShell-i administrator kimi açın və bunu işlədin: {windows}",
+                 və ya başqa Telegram hesabı ilə) kompüterdə bu əmri işlədin: {unix}\nWindows-da \
+                 PowerShell-i administrator kimi açıb bu əmri işlədin: {windows}",
                 "{name} удалено. Компьютер тоже забыл это подключение. Чтобы снова подключить его, \
                  здесь или с другим аккаунтом Telegram, выполните на нём: {unix}\n\
                  Windows, в PowerShell от имени администратора: {windows}",
@@ -306,8 +306,8 @@ impl Bot {
                 l,
                 " The computer did not confirm that it forgot this pairing (it may be offline or \
                  run an older agent), so it still holds it.",
-                " Kompüter bu qoşulmanı unutduğunu təsdiqləmədi (şəbəkədə olmaya və ya köhnə \
-                 agent işlədə bilər), ona görə qoşulma onda hələ qalır.",
+                " Kompüter bu qoşulmanı unutduğunu təsdiqləmədi (ola bilsin, şəbəkədə deyil və ya \
+                 köhnə agentlə işləyir), ona görə qoşulma onda hələ saxlanılır.",
                 " Компьютер не подтвердил, что забыл это подключение (возможно, он не в сети или \
                  там старый агент), поэтому оно у него ещё осталось.",
             )
@@ -320,9 +320,10 @@ impl Bot {
             "Deleted {name} from the bot. It can no longer be controlled from here.{held} To pair \
              this computer again, here or with another Telegram account, run on it: {unix}\n\
              Windows, in PowerShell as administrator: {windows}",
-            "{name} botdan silindi. Artıq buradan idarə edilə bilməz.{held} Bu kompüteri yenidən \
-             qoşmaq üçün (burada və ya başqa Telegram hesabı ilə) kompüterdə bunu işlədin: {unix}\n\
-             Windows-da PowerShell-i administrator kimi açın və bunu işlədin: {windows}",
+            "{name} botdan silindi. Onu artıq buradan idarə etmək olmaz.{held} Bu kompüteri \
+             yenidən qoşmaq üçün (burada və ya başqa Telegram hesabı ilə) kompüterdə bu əmri \
+             işlədin: {unix}\nWindows-da PowerShell-i administrator kimi açıb bu əmri işlədin: \
+             {windows}",
             "{name} удалено из бота. Управлять им отсюда больше нельзя.{held} Чтобы снова подключить \
              этот компьютер, здесь или с другим аккаунтом Telegram, выполните на нём: {unix}\n\
              Windows, в PowerShell от имени администратора: {windows}",
@@ -367,8 +368,8 @@ pub fn pairing_gap_text(gap: PairingGap, l: Lang) -> &'static str {
             l,
             "This bot has no relay, so devices cannot pair or report. Set relay_url in \
              config.toml and restart.",
-            "Bu botda relay yoxdur, ona görə cihazlar nə qoşula, nə də xəbər verə bilər. \
-             config.toml-da relay_url yazın və botu yenidən başladın.",
+            "Bu botda relay yoxdur, ona görə cihazlar nə qoşula, nə də məlumat göndərə bilər. \
+             config.toml faylında relay_url dəyərini yazın və botu yenidən başladın.",
             "У этого бота нет ретранслятора, поэтому устройства не могут ни подключиться, ни \
              сообщать о себе. Укажите relay_url в config.toml и перезапустите бота.",
         ),
@@ -376,8 +377,8 @@ pub fn pairing_gap_text(gap: PairingGap, l: Lang) -> &'static str {
             l,
             "This bot has no live page, so new devices cannot pair. Set api_url and api_listen \
              in config.toml and restart.",
-            "Bu botun canlı səhifəsi yoxdur, ona görə yeni cihazlar qoşula bilməz. \
-             config.toml-da api_url və api_listen yazın və botu yenidən başladın.",
+            "Bu botun canlı səhifəsi yoxdur, ona görə yeni cihazlar qoşula bilməz. config.toml \
+             faylında api_url və api_listen dəyərlərini yazın və botu yenidən başladın.",
             "У этого бота нет живой страницы, поэтому новые устройства не могут подключиться. \
              Укажите api_url и api_listen в config.toml и перезапустите бота.",
         ),
@@ -389,7 +390,7 @@ pub fn cannot_pair_here(l: Lang) -> &'static str {
     ts!(
         l,
         "This bot cannot pair devices right now. Ask the person who runs it.",
-        "Bu bot hazırda cihaz qoşa bilmir. Onu işlədən şəxsdən soruşun.",
+        "Bu bot hazırda cihaz qoşa bilmir. Botu işlədən şəxsə müraciət edin.",
         "Этот бот сейчас не может подключать устройства. Спросите того, кто его запускает.",
     )
 }
@@ -409,16 +410,14 @@ fn pair_text(api_url: &str, l: Lang) -> String {
          If macOS does not open the .pkg (\"Not Opened\"): press Done, then in System Settings > \
          Privacy & Security press Open Anyway.\n\
          An older agent cannot pair: install the latest release first.",
-        "Yeni cihazı qoşun (agent 1.4.0 və ya daha yenisi):\n\
-         1. Cihazda: Windows: DeviceMesh quraşdırmasını işlədin; son səhifəsində \"Pair this \
-         device now\" işarəli qalsın və Finish-ə basın (sonra: {windows}). macOS, Linux: \
-         Terminal-da {unix} işlədin\n\
-         2. Kompüterdə QR kod görünəcək. Onu telefon kamerası ilə skan edin: Telegram açılacaq \
-         və 6 rəqəmli kod göstərəcək.\n\
-         3. Həmin kodu kompüterdə yazın. Cihaz dərhal qoşulacaq.\n\
-         macOS .pkg-ni açmasa (\"Not Opened\"): Done-a basın, sonra System Settings > Privacy & \
-         Security-də Open Anyway-ə basın.\n\
-         Köhnə agent qoşula bilməz: əvvəlcə son buraxılışı quraşdırın.",
+        "Yeni cihazı qoşun (agent 1.4.0 və ya daha yeni versiya):\n1. Cihazda: Windows-da \
+         DeviceMesh quraşdırma proqramını işlədin; son səhifədə \"Pair this device now\" seçimini \
+         işarəli saxlayın və Finish düyməsinə basın (sonradan: {windows}). macOS və Linux-da \
+         Terminal-da bu əmri işlədin: {unix}\n2. Kompüterdə QR kod görünəcək. Onu telefonun \
+         kamerası ilə skan edin: Telegram açılacaq və 6 rəqəmli kod göstərəcək.\n3. Həmin kodu \
+         kompüterdə daxil edin. Cihaz dərhal qoşulacaq.\nmacOS .pkg faylını açmasa (\"Not \
+         Opened\"): Done düyməsinə, sonra System Settings > Privacy & Security bölməsində Open \
+         Anyway düyməsinə basın.\nKöhnə agent qoşula bilməz: əvvəlcə son buraxılışı quraşdırın.",
         "Подключите новое устройство (агент 1.4.0 или новее):\n\
          1. На устройстве: Windows: запустите установку DeviceMesh; на её последней странице \
          оставьте отмеченным \"Pair this device now\" и нажмите Finish (позже: {windows}). \

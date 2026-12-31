@@ -13,11 +13,10 @@ pub fn welcome(l: Lang) -> &'static str {
          status, network checks, restart, updates and the screen.\n\n\
          To start, tap Set up. The person who runs the server of this bot can see what the bot \
          sees. To delete your setup later, send /leave. To change the language, send /lang.",
-        "DeviceMesh ilə öz Windows, macOS və Linux kompüterlərinizi bu çatdan idarə edirsiniz: \
-         vəziyyət, şəbəkə yoxlanışı, yenidən başlatma, yeniləmə və ekran.\n\n\
-         Başlamaq üçün Quraşdır düyməsinə basın. Bu botun serverini işlədən şəxs botun \
-         gördüyünü görə bilər. Quraşdırmanı sonra silmək üçün /leave, dili dəyişmək üçün /lang \
-         göndərin.",
+        "DeviceMesh ilə öz Windows, macOS və Linux kompüterlərinizi bu söhbətdən idarə edə \
+         bilərsiniz: vəziyyət, şəbəkə yoxlanışı, yenidən başlatma, yeniləmə və ekran.\n\nBaşlamaq \
+         üçün \"Quraşdır\" düyməsinə basın. Bu botun serverini işlədən şəxs botun gördüyü hər şeyi \
+         görə bilər. Quraşdırmanı sonradan silmək üçün /leave, dili dəyişmək üçün /lang göndərin.",
         "DeviceMesh позволяет управлять своими компьютерами на Windows, macOS и Linux из этого \
          чата: состояние, проверка сети, перезагрузка, обновления и экран.\n\n\
          Чтобы начать, нажмите Настроить. Тот, кто управляет сервером этого бота, видит то же, \
@@ -52,9 +51,8 @@ pub fn ready(l: Lang) -> &'static str {
         "Your DeviceMesh is ready.\n\n\
          To add a computer, open DeviceMesh and tap Pair a device. To delete this setup from \
          the bot, send /leave.",
-        "DeviceMesh-iniz hazırdır.\n\n\
-         Kompüter əlavə etmək üçün DeviceMesh-i açın və Cihaz qoş düyməsinə basın. Bu \
-         quraşdırmanı botdan silmək üçün /leave göndərin.",
+        "DeviceMesh-iniz hazırdır.\n\nKompüter əlavə etmək üçün DeviceMesh-i açın və \"Cihaz qoş\" \
+         düyməsinə basın. Bu quraşdırmanı botdan silmək üçün /leave göndərin.",
         "Ваш DeviceMesh готов.\n\n\
          Чтобы добавить компьютер, откройте DeviceMesh и нажмите Подключить устройство. Чтобы \
          удалить эту настройку из бота, отправьте /leave.",
@@ -77,8 +75,9 @@ pub fn leave_ask(l: Lang) -> &'static str {
         l,
         "This deletes your DeviceMesh setup on this bot: your devices and their keys. Your devices stop taking commands until you pair them again. Tap /leave yes \
          to go on.",
-        "Bu, botdakı DeviceMesh quraşdırmanızı silir: cihazlarınız və onların açarları. Yenidən qoşana qədər cihazlarınız əmr qəbul etməyəcək. Davam etmək üçün \
-         /leave yes basın.",
+        "Bu əmr botdakı DeviceMesh quraşdırmanızı, yəni cihazlarınızı və onların açarlarını silir. \
+         Cihazları yenidən qoşana qədər onlar əmr qəbul etməyəcək. Davam etmək üçün /leave yes \
+         əmrinə toxunun.",
         "Это удалит вашу настройку DeviceMesh в этом боте: ваши устройства и их ключи. Устройства перестанут принимать команды, пока вы не подключите их снова. \
          Нажмите /leave yes, чтобы продолжить.",
     )

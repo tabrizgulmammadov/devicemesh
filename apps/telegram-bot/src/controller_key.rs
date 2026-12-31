@@ -30,8 +30,9 @@ impl Bot {
                 l,
                 "Security note: {name} reports a new key, but this bot did not ask for one. \
                  Nothing changed. If you did not start a key rotation, delete the device and pair it again.",
-                "Təhlükəsizlik qeydi: {name} yeni açar bildirir, amma bot bunu istəməyib. \
-                 Heç nə dəyişmədi. Açar dəyişməsini siz başlatmamısınızsa, cihazı silib yenidən qoşun.",
+                "Təhlükəsizlik qeydi: {name} yeni açarı olduğunu bildirir, amma bot yeni açar \
+                 istəməyib. Heç nə dəyişmədi. Açarın dəyişdirilməsini siz başlatmamısınızsa, \
+                 cihazı silin və yenidən qoşun.",
                 "Замечание о безопасности: {name} сообщает о новом ключе, но бот его не запрашивал. \
                  Ничего не изменилось. Если вы не начинали смену ключа, удалите устройство и подключите заново.",
             )));
@@ -45,7 +46,8 @@ impl Bot {
                 return Ok(Some(t!(
                     l,
                     "Security note: {name} sent a new key that does not verify ({e}). Nothing changed.",
-                    "Təhlükəsizlik qeydi: {name} yoxlamadan keçməyən yeni açar göndərdi ({e}). Heç nə dəyişmədi.",
+                    "Təhlükəsizlik qeydi: {name} yoxlamadan keçməyən yeni bir açar göndərdi ({e}). \
+                        Heç nə dəyişmədi.",
                     "Замечание о безопасности: {name} прислало новый ключ, который не проходит проверку ({e}). Ничего не изменилось.",
                 )));
             }
@@ -67,8 +69,8 @@ impl Bot {
             l,
             "{name} has a new key. Fingerprint: {print}\n\
              The Device ID and the history stay. To check, run `devicemesh-agent id` on the device.",
-            "{name} cihazının yeni açarı var. Barmaq izi: {print}\n\
-             Device ID və tarixçə qalır. Yoxlamaq üçün cihazda `devicemesh-agent id` işlədin.",
+            "{name} cihazının yeni açarı var. Barmaq izi: {print}\nDevice ID və tarixçə \
+             saxlanılıb. Yoxlamaq üçün cihazda `devicemesh-agent id` əmrini işlədin.",
             "У {name} новый ключ. Отпечаток: {print}\n\
              Device ID и история сохранены. Для проверки выполните на устройстве `devicemesh-agent id`.",
         )))
@@ -135,7 +137,7 @@ impl Bot {
                     self.lang(),
                     "{name} did not take the new controller key ({e}). The command used the old \
                      key. I try again at the next command.",
-                    "{name} yeni idarəçi açarını qəbul etmədi ({e}). Əmr köhnə açarla getdi. \
+                    "{name} yeni idarəçi açarını qəbul etmədi ({e}). Əmr köhnə açarla göndərildi. \
                      Növbəti əmrdə yenidən cəhd edəcəyəm.",
                     "{name} не принял новый ключ контроллера ({e}). Команда ушла со старым \
                      ключом. Я попробую снова при следующей команде.",

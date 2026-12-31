@@ -212,7 +212,7 @@ fn state_line(d: &DeviceRecord, now_ms: u64, l: Lang) -> String {
             t!(
                 l,
                 "seen {seen}{screen}",
-                "görüldü {seen}{screen}",
+                "son görülmə: {seen}{screen}",
                 "был {seen}{screen}"
             )
         }
@@ -271,7 +271,7 @@ fn not_now(l: Lang) -> &'static str {
     ts!(
         l,
         "This step does not fit the device now.",
-        "Bu addım indi cihaza uyğun deyil.",
+        "Bu addım cihazın hazırkı vəziyyətinə uyğun deyil.",
         "Этот шаг сейчас не подходит устройству.",
     )
 }
@@ -297,14 +297,14 @@ impl Bot {
             0 => ts!(
                 l,
                 "No devices yet. Tap Pair a device.",
-                "Hələ cihaz yoxdur. Cihaz qoş düyməsinə basın.",
+                "Hələ cihaz yoxdur. \"Cihaz qoş\" düyməsinə basın.",
                 "Устройств пока нет. Нажмите Подключить устройство.",
             )
             .to_string(),
             n => t!(
                 l,
                 "DeviceMesh: {n} devices, {pending} waiting for approval. Tap a device.",
-                "DeviceMesh: {n} cihaz, {pending} təsdiq gözləyir. Cihaza basın.",
+                "DeviceMesh: {n} cihaz, onlardan {pending} təsdiq gözləyir. Cihazı seçin.",
                 "DeviceMesh: устройств {n}, ждут одобрения {pending}. Нажмите на устройство.",
             ),
         };
@@ -312,7 +312,8 @@ impl Bot {
             text.push_str(&t!(
                 l,
                 "\nThe first {MAX_DEVICE_BUTTONS} are shown; /devices lists all.",
-                "\nİlk {MAX_DEVICE_BUTTONS} göstərilir; hamısı üçün /devices.",
+                "\nYalnız ilk {MAX_DEVICE_BUTTONS} cihaz göstərilir; hamısını görmək üçün /devices \
+                    göndərin.",
                 "\nПоказаны первые {MAX_DEVICE_BUTTONS}; все — в /devices.",
             ));
         }
@@ -333,7 +334,7 @@ impl Bot {
             text.push_str(&t!(
                 l,
                 "\nThe bot runs {running}; release {v} is out.",
-                "\nBot {running} versiyasındadır; {v} buraxılışı çıxıb.",
+                "\nBotda {running} versiyası işləyir; yeni {v} buraxılışı çıxıb.",
                 "\nБот работает на {running}; вышел выпуск {v}.",
             ));
             rows.push(vec![button(
@@ -422,14 +423,14 @@ impl Bot {
                     t!(
                         l,
                         "\nDisplay: {summary}, seen {at}\n{desk}",
-                        "\nEkran: {summary}, görüldü {at}\n{desk}",
+                        "\nEkran: {summary}; son yoxlama: {at}\n{desk}",
                         "\nЭкран: {summary}, данные {at}\n{desk}",
                     )
                 }
                 None => ts!(
                     l,
                     "\nDisplay: not reported yet. Tap Refresh.",
-                    "\nEkran: hələ bildirilməyib. Yenilə düyməsinə basın.",
+                    "\nEkran: məlumat hələ gəlməyib. \"Yenilə\" düyməsinə basın.",
                     "\nЭкран: пока не сообщён. Нажмите Обновить.",
                 )
                 .into(),
@@ -591,8 +592,8 @@ impl Bot {
                     l,
                     "Reject {name}?\nDevice ID: {id}\n\nIt is deleted from the bot. To use it, \
                      pair it again.",
-                    "{name} rədd edilsin?\nDevice ID: {id}\n\nO, botdan silinəcək. İstifadə \
-                     üçün onu yenidən qoşun.",
+                    "{name} rədd edilsin?\nDevice ID: {id}\n\nCihaz botdan silinəcək. Ondan \
+                     istifadə etmək üçün onu yenidən qoşmalısınız.",
                     "Отклонить {name}?\nDevice ID: {id}\n\nОно будет удалено из бота. Чтобы \
                      пользоваться им, подключите его заново.",
                 ),
@@ -605,10 +606,10 @@ impl Bot {
                      reach it, and its events are rejected. If it is online, the computer also \
                      forgets this pairing. To use it again, here or with another Telegram account, \
                      pair it again.",
-                    "{name} silinsin?\nDevice ID: {id}\n\nO, botdan silinəcək: ona əmr getməyəcək, \
-                     hadisələri rədd ediləcək. Kompüter şəbəkədədirsə, bu qoşulmanı o da unudacaq. \
-                     Yenidən istifadə üçün (burada və ya başqa Telegram hesabı ilə) onu yenidən \
-                     qoşun.",
+                    "{name} silinsin?\nDevice ID: {id}\n\nCihaz botdan silinəcək: ona əmrlər \
+                     çatmayacaq, onun hadisələri isə rədd ediləcək. Kompüter şəbəkədədirsə, o da \
+                     bu qoşulmanı unudacaq. Ondan yenidən istifadə etmək üçün (burada və ya başqa \
+                     Telegram hesabı ilə) onu yenidən qoşun.",
                     "Удалить {name}?\nDevice ID: {id}\n\nОно будет удалено из бота: команды до него \
                      не дойдут, а его события будут отклоняться. Если компьютер в сети, он тоже \
                      забудет это подключение. Чтобы снова пользоваться им, здесь или с другим \
@@ -619,7 +620,10 @@ impl Bot {
         };
         let rows = vec![
             vec![button(yes, Tap::Yes(act, id))],
-            vec![button(ts!(l, "Cancel", "Ləğv", "Отмена"), Tap::Device(id))],
+            vec![button(
+                ts!(l, "Cancel", "Ləğv et", "Отмена"),
+                Tap::Device(id),
+            )],
         ];
         (text, Keys::Inline(rows))
     }
@@ -703,7 +707,8 @@ impl Bot {
                     t!(
                         l,
                         "Updating the bot to {v}. It restarts and tells you here.",
-                        "Bot {v} versiyasına yenilənir. Yenidən başlayıb burada xəbər verəcək.",
+                        "Bot {v} versiyasına yenilənir. O, yenidən başlayacaq və burada xəbər \
+                            verəcək.",
                         "Бот обновляется до {v}. Он перезапустится и сообщит здесь.",
                     )
                 } else {
@@ -718,7 +723,7 @@ impl Bot {
                     ts!(
                         l,
                         "The pairing steps are in a new message.",
-                        "Qoşulma addımları yeni mesajdadır.",
+                        "Qoşma addımları yeni mesajda göndərildi.",
                         "Шаги подключения — в новом сообщении.",
                     )
                     .into(),
@@ -746,7 +751,7 @@ impl Bot {
                     Press::default().with_notice(t!(
                         l,
                         "Asking {name}. The answer comes as a new message.",
-                        "{name} soruşulur. Cavab yeni mesajla gələcək.",
+                        "{name} cihazına sorğu göndərilir. Cavab yeni mesajda gələcək.",
                         "Запрос к {name}. Ответ придёт новым сообщением.",
                     ))
                 } else {
@@ -798,12 +803,17 @@ impl Bot {
         }
         let name = self.name(id);
         let l = self.lang();
-        let head = t!(l, "Asking {name}…", "{name} soruşulur…", "Запрос к {name}…");
+        let head = t!(
+            l,
+            "Asking {name}…",
+            "{name} cihazına sorğu göndərilir…",
+            "Запрос к {name}…"
+        );
         let page = self.menu_device(id, Some(head), now_ms);
         Ok(Press::page(page).with_notice(t!(
             l,
             "Asking {name}. This page updates when it answers.",
-            "{name} soruşulur. Cavab verəndə bu səhifə yenilənəcək.",
+            "{name} cihazına sorğu göndərilir. Cihaz cavab verəndə bu səhifə yenilənəcək.",
             "Запрос к {name}. Страница обновится, когда придёт ответ.",
         )))
     }
@@ -831,7 +841,7 @@ impl Bot {
                     t!(
                         l,
                         "Sent to {name}. The result comes as a new message.",
-                        "{name} cihazına göndərildi. Nəticə yeni mesajla gələcək.",
+                        "{name} cihazına göndərildi. Nəticə yeni mesajda gələcək.",
                         "Отправлено на {name}. Результат придёт новым сообщением.",
                     )
                 }
@@ -855,7 +865,8 @@ impl Bot {
             _ => ts!(
                 l,
                 "This question expired or was replaced. Tap the step again.",
-                "Bu sualın vaxtı bitib və ya yenisi verilib. Addıma yenidən basın.",
+                "Bu sualın vaxtı bitib və ya onu yeni sual əvəz edib. Həmin addımın düyməsinə \
+                    yenidən basın.",
                 "Этот вопрос истёк или заменён. Нажмите шаг ещё раз.",
             )
             .into(),
@@ -868,7 +879,7 @@ impl Bot {
         t!(
             self.lang(),
             "Language: {name}. Pick the language of this chat and of the DeviceMesh app.",
-            "Dil: {name}. Bu çatın və DeviceMesh tətbiqinin dilini seçin.",
+            "Dil: {name}. Bu söhbətin və DeviceMesh tətbiqinin dilini seçin.",
             "Язык: {name}. Выберите язык этого чата и приложения DeviceMesh.",
         )
     }

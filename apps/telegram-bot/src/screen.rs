@@ -527,7 +527,7 @@ impl Feed {
                 let asking = ts!(
                     l,
                     "Asking the device.",
-                    "Cihaz soruşulur.",
+                    "Cihaza sorğu göndərilir.",
                     "Запрос к устройству."
                 );
                 ((S_CONNECTING, asking.into()), None, false)
@@ -694,9 +694,10 @@ fn input_blocked_text(l: Lang) -> &'static str {
     ts!(
         l,
         INPUT_BLOCKED_TEXT,
-        "Cihaz klik və düymələri qəbul etmir: onun sistemi devicemesh-desktop-a idarəyə icazə \
-         vermir. Mac-də System Settings > Privacy & Security > Accessibility bölməsində \
-         devicemesh-desktop-u yandırın; ekranı yenidən açmadan bir saniyəyə işləyir.",
+        "Cihaz klikləri və düymə basışlarını qəbul etmir: onun sistemi devicemesh-desktop-a cihazı \
+         idarə etməyə icazə vermir. Mac-də System Settings > Privacy & Security > Accessibility \
+         bölməsində devicemesh-desktop-u yandırın; ekranı yenidən açmağa ehtiyac yoxdur, bir \
+         saniyəyə işləyəcək.",
         "Устройство не принимает клики и клавиши: система не даёт devicemesh-desktop управлять \
          им. На Mac включите devicemesh-desktop в System Settings > Privacy & Security > \
          Accessibility; это заработает через секунду, без повторного открытия экрана.",
@@ -707,10 +708,11 @@ fn screen_blocked_text(l: Lang) -> &'static str {
     ts!(
         l,
         SCREEN_BLOCKED_TEXT,
-        "Mac yalnız masaüstü şəklini və DeviceMesh-in öz pəncərəsini göstərir: devicemesh-desktop \
-         üçün Screen Recording bağlıdır. Mac-də onu System Settings > Privacy & Security > Screen \
-         Recording bölməsində yandırın (yoxdursa, + ilə /Library/Application Support/DeviceMesh/bin/devicemesh-desktop \
-         əlavə edin), sonra ekranı yenidən açın.",
+        "Mac yalnız masaüstünün fon şəklini və DeviceMesh-in öz pəncərəsini göstərir: \
+         devicemesh-desktop üçün Screen Recording bağlıdır. Mac-də onu System Settings > Privacy & \
+         Security > Screen Recording bölməsində yandırın (siyahıda yoxdursa, + ilə \
+         /Library/Application Support/DeviceMesh/bin/devicemesh-desktop faylını əlavə edin), sonra \
+         ekranı yenidən açın.",
         "Mac показывает только картинку рабочего стола и окно DeviceMesh: для devicemesh-desktop \
          выключен Screen Recording. На Mac включите его в System Settings > Privacy & Security > \
          Screen Recording (если его нет, добавьте через + /Library/Application Support/DeviceMesh/bin/devicemesh-desktop), \
@@ -722,11 +724,12 @@ fn screen_blocked_text(l: Lang) -> &'static str {
 fn ended_message(e: &Ended, l: Lang) -> String {
     let (az, ru) = match e {
         Ended::Device(EndReason::Denied) => (
-            "Cihaz sessiyanı rədd etdi. Link bir dəfə və 10 dəqiqə işləyir, eyni anda yalnız bir sessiya olur.",
+            "Cihaz sessiyanı rədd etdi. Link yalnız bir dəfə və 10 dəqiqə ərzində işləyir; eyni \
+                anda yalnız bir sessiya ola bilər.",
             "Устройство отклонило сеанс. Ссылка работает один раз и 10 минут, одновременно идёт только один сеанс.",
         ),
         Ended::Device(EndReason::Idle) => (
-            "Sessiya 30 dəqiqə hərəkətsizlikdən sonra bitdi.",
+            "Sessiya 30 dəqiqə heç bir hərəkət olmadığı üçün bitdi.",
             "Сеанс завершён после 30 минут без ввода.",
         ),
         Ended::Device(EndReason::StoppedByOwner) => (
@@ -738,7 +741,8 @@ fn ended_message(e: &Ended, l: Lang) -> String {
             "Человек у устройства остановил сеанс.",
         ),
         Ended::Device(EndReason::HelperGone) => (
-            "Cihazda daxil olmuş istifadəçi üçün uzaq masaüstü işləmir və ya ekranı oxuya bilmədi.",
+            "Cihazda daxil olmuş istifadəçi üçün uzaq masaüstü işləmir və ya o, ekranı oxuya \
+                bilmədi.",
             "Удалённый рабочий стол не запущен для пользователя на устройстве или не смог прочитать экран.",
         ),
         Ended::Device(EndReason::DeniedAtDevice) => (
@@ -746,25 +750,25 @@ fn ended_message(e: &Ended, l: Lang) -> String {
             "Человек у устройства нажал Deny.",
         ),
         Ended::Device(EndReason::NotAnswered) => (
-            "Cihazda 30 saniyə ərzində heç kim cavab vermədi, sessiya rədd edildi.",
+            "Cihazda 30 saniyə ərzində heç kim cavab vermədi, ona görə sessiya rədd edildi.",
             "На устройстве никто не ответил за 30 секунд, поэтому сеанс отклонён.",
         ),
         Ended::Device(EndReason::SignInNotAllowed) => (
-            "Giriş ekranı, kilid ekranı və UAC sorğuları yalnız cihaz sessiyalara soruşmadan icazə verəndə \
-             paylaşılır (cihazda remote_desktop_consent = \"allow\").",
+            "Giriş ekranı, kilid ekranı və UAC sorğuları yalnız cihaz sessiyalara soruşmadan icazə \
+             verirsə göstərilə bilər (cihazda remote_desktop_consent = \"allow\").",
             "Экран входа, экран блокировки и запросы UAC можно показать, только если устройство разрешает \
              сеансы без вопроса (remote_desktop_consent = \"allow\" на устройстве).",
         ),
         Ended::Device(EndReason::NoPortal) => (
-            "Cihazdakı Wayland masaüstü bu rejim üçün ekran paylaşma portalı təqdim etmir və ya o başlamadı. \
-             İdarə üçün RemoteDesktop portalı lazımdır (GNOME, KDE Plasma); sway və digər wlroots \
-             masaüstüləri yalnız baxışa icazə verir.",
+            "Cihazdakı Wayland masaüstü bu rejim üçün ekran paylaşma portalı təqdim etmir və ya \
+             portal başlamadı. İdarəetmə üçün RemoteDesktop portalı lazımdır (GNOME, KDE Plasma); \
+             sway və digər wlroots masaüstüləri yalnız baxışa icazə verir.",
             "Рабочий стол Wayland на устройстве не даёт портал показа экрана для этого режима, или он не \
              запустился. Для управления нужен портал RemoteDesktop (GNOME, KDE Plasma); sway и другие \
              рабочие столы wlroots позволяют только просмотр.",
         ),
         Ended::Closed => (
-            "Cihazla bağlantı bağlandı.",
+            "Cihazla bağlantı kəsildi.",
             "Соединение с устройством закрылось.",
         ),
         Ended::Disconnected => ("Bağlantını siz kəsdiniz.", "Вы отключились."),

@@ -38,8 +38,8 @@ fn viewer_usage(l: Lang) -> &'static str {
         l,
         "Send /viewer to list your viewers, /viewer add CODE with the code that DeviceMesh \
          Viewer shows, or /viewer revoke FINGERPRINT to remove one.",
-        "Viewer-lərin siyahısı üçün /viewer, DeviceMesh Viewer-in göstərdiyi kodla \
-         /viewer add KOD, birini silmək üçün /viewer revoke BARMAQ-İZİ göndərin.",
+        "Baxış proqramlarının siyahısı üçün /viewer, DeviceMesh Viewer-in göstərdiyi kodu əlavə \
+         etmək üçün /viewer add KOD, birini silmək üçün /viewer revoke BARMAQ-İZİ göndərin.",
         "Отправьте /viewer для списка программ просмотра, /viewer add КОД с кодом, который \
          показывает DeviceMesh Viewer, или /viewer revoke ОТПЕЧАТОК, чтобы удалить одну.",
     )
@@ -50,8 +50,8 @@ fn desktop_usage(l: Lang) -> &'static str {
         l,
         "Send /desktop NAME to view the screen of a device, /desktop NAME control to also use \
          its mouse and keyboard, or /desktop NAME stop to end a session.",
-        "Cihazın ekranına baxmaq üçün /desktop AD, siçan və klaviaturasını da işlətmək üçün \
-         /desktop AD control, sessiyanı bitirmək üçün /desktop AD stop göndərin.",
+        "Cihazın ekranına baxmaq üçün /desktop AD, onun siçan və klaviaturasından da istifadə \
+         etmək üçün /desktop AD control, sessiyanı bitirmək üçün /desktop AD stop göndərin.",
         "Отправьте /desktop ИМЯ, чтобы смотреть экран устройства, /desktop ИМЯ control, чтобы \
          также управлять мышью и клавиатурой, или /desktop ИМЯ stop, чтобы завершить сеанс.",
     )
@@ -62,8 +62,8 @@ fn no_viewer(l: Lang) -> &'static str {
         l,
         "No viewer is added yet. Open DeviceMesh Viewer on the computer you want to use, then \
          send /viewer add CODE with the code it shows.",
-        "Hələ viewer əlavə edilməyib. İstifadə etmək istədiyiniz kompüterdə DeviceMesh Viewer-i \
-         açın, sonra onun göstərdiyi kodla /viewer add KOD göndərin.",
+        "Hələ heç bir baxış proqramı əlavə edilməyib. İstifadə etmək istədiyiniz kompüterdə \
+         DeviceMesh Viewer-i açın, sonra onun göstərdiyi kodla /viewer add KOD göndərin.",
         "Программа просмотра ещё не добавлена. Откройте DeviceMesh Viewer на компьютере, \
          которым хотите пользоваться, и отправьте /viewer add КОД с показанным кодом.",
     )
@@ -75,8 +75,8 @@ fn needs_at_device(l: Lang) -> &'static str {
         l,
         "On macOS the screen needs Screen Recording and Accessibility; on Wayland the prompt at \
          the device must be accepted.",
-        "macOS-da ekran üçün Screen Recording və Accessibility icazəsi lazımdır; Wayland-də \
-         cihazdakı sorğu qəbul edilməlidir.",
+        "macOS-da ekran üçün Screen Recording və Accessibility icazələri lazımdır; Wayland-də isə \
+         cihazda çıxan sorğu qəbul edilməlidir.",
         "На macOS для экрана нужны разрешения Screen Recording и Accessibility; на Wayland \
          запрос на устройстве нужно принять.",
     )
@@ -95,7 +95,7 @@ fn no_such_viewer(l: Lang) -> &'static str {
     ts!(
         l,
         "No viewer has this fingerprint. Send /viewer to list them.",
-        "Bu barmaq izi ilə viewer yoxdur. Siyahı üçün /viewer göndərin.",
+        "Bu barmaq izi ilə baxış proqramı yoxdur. Siyahını görmək üçün /viewer göndərin.",
         "Нет программы просмотра с таким отпечатком. Отправьте /viewer для списка.",
     )
 }
@@ -181,7 +181,7 @@ impl Bot {
         let mut text = t!(
             l,
             "Viewers: {n}",
-            "Viewer-lər: {n}",
+            "Baxış proqramları: {n}",
             "Программы просмотра: {n}"
         );
         for v in &self.state.viewers {
@@ -189,7 +189,7 @@ impl Bot {
             text.push_str(&t!(
                 l,
                 "\n{print}   added {at}",
-                "\n{print}   əlavə edilib {at}",
+                "\n{print}   əlavə edilib: {at}",
                 "\n{print}   добавлена {at}",
             ));
         }
@@ -212,8 +212,8 @@ impl Bot {
             self.lang(),
             "Bot key: {key}. The first time DeviceMesh Viewer opens a link from this bot, it shows \
              a bot key: trust it only if it is the same.",
-            "Bot açarı: {key}. DeviceMesh Viewer bu botdan ilk linki açanda bot açarını göstərir: \
-             yalnız eynidirsə ona etibar edin.",
+            "Bot açarı: {key}. DeviceMesh Viewer bu botdan gələn linki ilk dəfə açanda bot açarını \
+             göstərir: ona yalnız açarlar eynidirsə etibar edin.",
             "Ключ бота: {key}. Когда DeviceMesh Viewer впервые открывает ссылку от этого бота, \
              он показывает ключ бота: доверяйте ему, только если он совпадает.",
         )
@@ -227,8 +227,9 @@ impl Bot {
                 l,
                 "This is not a viewer code. DeviceMesh Viewer shows a code of 43 letters, \
                  digits, - and _. Copy all of it, then send /viewer add CODE.",
-                "Bu viewer kodu deyil. DeviceMesh Viewer 43 hərf, rəqəm, - və _ işarəsindən \
-                 ibarət kod göstərir. Hamısını kopyalayın, sonra /viewer add KOD göndərin.",
+                "Bu, baxış proqramının kodu deyil. DeviceMesh Viewer hərf, rəqəm, - və _ \
+                 işarələrindən ibarət 43 simvollu kod göstərir. Onu tam kopyalayın, sonra /viewer \
+                 add KOD göndərin.",
                 "Это не код программы просмотра. DeviceMesh Viewer показывает код из 43 букв, \
                  цифр, - и _. Скопируйте его целиком и отправьте /viewer add КОД.",
             )
@@ -242,17 +243,11 @@ impl Bot {
         self.viewer_ask = Some((text, now_ms + CONFIRM_TTL_MS));
         self.keys = Keys::Inline(vec![
             vec![(
-                ts!(
-                    l,
-                    "Yes, add viewer",
-                    "Bəli, viewer-i əlavə et",
-                    "Да, добавить"
-                )
-                .into(),
+                ts!(l, "Yes, add viewer", "Bəli, əlavə et", "Да, добавить").into(),
                 Tap::ViewerYes(key).data(),
             )],
             vec![(
-                ts!(l, "Cancel", "Ləğv", "Отмена").into(),
+                ts!(l, "Cancel", "Ləğv et", "Отмена").into(),
                 Tap::ViewerNo.data(),
             )],
         ]);
@@ -262,10 +257,10 @@ impl Bot {
              Compare it with the fingerprint that DeviceMesh Viewer shows. Add it only if they \
              are the same. A viewer opens a session only after you send /desktop. \
              This question works for 2 minutes.",
-            "Bu viewer əlavə edilsin?\nBarmaq izi: {print}\n\n\
-             Onu DeviceMesh Viewer-in göstərdiyi barmaq izi ilə müqayisə edin. Yalnız eynidirsə \
-             əlavə edin. Viewer sessiyanı yalnız siz /desktop göndərəndən sonra açır. \
-             Bu sual 2 dəqiqə qüvvədədir.",
+            "Bu baxış proqramı əlavə edilsin?\nBarmaq izi: {print}\n\nOnu DeviceMesh Viewer-in \
+             göstərdiyi barmaq izi ilə müqayisə edin. Yalnız eynidirsə əlavə edin. Baxış proqramı \
+             sessiyanı yalnız siz /desktop göndərdikdən sonra aça bilər. Bu sual 2 dəqiqə \
+             qüvvədədir.",
             "Добавить эту программу просмотра?\nОтпечаток: {print}\n\n\
              Сравните его с отпечатком, который показывает DeviceMesh Viewer. Добавляйте, только \
              если они совпадают. Сеанс открывается только после того, как вы отправите /desktop. \
@@ -303,8 +298,9 @@ impl Bot {
             self.lang(),
             "Removed viewer {print}. New grants never name it. A link sent in the last \
              10 minutes can still open one session: send /desktop NAME stop to end it.",
-            "{print} viewer-i silindi. Yeni icazələr onu daxil etmir. Son 10 dəqiqədə göndərilən \
-             link hələ bir sessiya aça bilər: bitirmək üçün /desktop AD stop göndərin.",
+            "{print} baxış proqramı silindi. Yeni icazələr artıq ona verilməyəcək. Son 10 dəqiqədə \
+             göndərilən link hələ bir sessiya aça bilər: onu bitirmək üçün /desktop AD stop \
+             göndərin.",
             "Программа просмотра {print} удалена. Новые разрешения её не называют. Ссылка за \
              последние 10 минут ещё может открыть один сеанс: отправьте /desktop ИМЯ stop.",
         ))
@@ -367,7 +363,7 @@ impl Bot {
                 let text = t!(
                     self.lang(),
                     "Which viewer should open the session? Send one of:\n{list}",
-                    "Sessiyanı hansı viewer açsın? Bunlardan birini göndərin:\n{list}",
+                    "Sessiyanı hansı baxış proqramı açsın? Bunlardan birini göndərin:\n{list}",
                     "Какая программа просмотра откроет сеанс? Отправьте одно из:\n{list}",
                 );
                 self.keys = Keys::Commands(lines);
@@ -403,7 +399,8 @@ impl Bot {
                         ts!(
                             l,
                             "This viewer key is damaged. Add the viewer again.",
-                            "Bu viewer açarı zədələnib. Viewer-i yenidən əlavə edin.",
+                            "Bu baxış proqramının açarı zədələnib. Baxış proqramını yenidən əlavə \
+                                edin.",
                             "Ключ программы просмотра повреждён. Добавьте её заново.",
                         )
                         .into(),
@@ -415,14 +412,14 @@ impl Bot {
                         ts!(
                             l,
                             "Yes, allow control",
-                            "Bəli, idarəyə icazə ver",
+                            "Bəli, idarəetməyə icazə ver",
                             "Да, разрешить управление"
                         )
                         .into(),
                         Tap::DesktopYes(id, tag).data(),
                     )],
                     vec![(
-                        ts!(l, "Cancel", "Ləğv", "Отмена").into(),
+                        ts!(l, "Cancel", "Ləğv et", "Отмена").into(),
                         Tap::DesktopNo.data(),
                     )],
                 ]);
@@ -432,9 +429,10 @@ impl Bot {
                     "Open a control session on {name}?\nDevice ID: {id}\nViewer: {print}\n\n\
                      The viewer can use the mouse and keyboard of this device. The person at \
                      the device may be asked to allow it. This question works for 2 minutes.",
-                    "{name} üzərində idarə sessiyası açılsın?\nDevice ID: {id}\nViewer: {print}\n\n\
-                     Viewer bu cihazın siçanını və klaviaturasını işlədə bilər. Cihazın yanındakı \
-                     şəxsdən icazə soruşula bilər. Bu sual 2 dəqiqə qüvvədədir.",
+                    "{name} cihazında idarəetmə sessiyası açılsın?\nDevice ID: {id}\nBaxış \
+                     proqramı: {print}\n\nBaxış proqramı bu cihazın siçanından və klaviaturasından \
+                     istifadə edə biləcək. Cihazın yanındakı şəxsdən icazə istənilə bilər. Bu sual \
+                     2 dəqiqə qüvvədədir.",
                     "Открыть сеанс управления на {name}?\nDevice ID: {id}\nПрограмма: {print}\n\n\
                      Она сможет управлять мышью и клавиатурой этого устройства. У человека у \
                      устройства могут спросить разрешение. Этот вопрос действует 2 минуты.",
@@ -485,7 +483,7 @@ impl Bot {
                 ts!(
                     self.lang(),
                     "The screen needs the live link (api_url in the bot config).",
-                    "Ekran üçün canlı link lazımdır (bot config-də api_url).",
+                    "Ekran üçün canlı link lazımdır (botun konfiqurasiyasında api_url).",
                     "Для экрана нужна живая ссылка (api_url в config бота).",
                 )
                 .into(),
@@ -557,7 +555,8 @@ impl Bot {
             t!(
                 l,
                 "This question expired or was replaced. Send {again} again.",
-                "Bu sualın vaxtı bitib və ya yenisi verilib. {again} yenidən göndərin.",
+                "Bu sualın vaxtı bitib və ya onu yeni sual əvəz edib. {again} əmrini yenidən \
+                    göndərin.",
                 "Этот вопрос истёк или заменён. Отправьте {again} ещё раз.",
             )
         };
@@ -582,7 +581,8 @@ impl Bot {
                     t!(
                         l,
                         "Viewer added. Fingerprint: {print}\nSend /desktop NAME to open a session.",
-                        "Viewer əlavə edildi. Barmaq izi: {print}\nSessiya açmaq üçün /desktop AD göndərin.",
+                        "Baxış proqramı əlavə edildi. Barmaq izi: {print}\nSessiya açmaq üçün \
+                            /desktop AD göndərin.",
                         "Программа просмотра добавлена. Отпечаток: {print}\nОтправьте /desktop ИМЯ, чтобы открыть сеанс.",
                     )
                 };
@@ -597,7 +597,7 @@ impl Bot {
                         ts!(
                             l,
                             "Cancelled. No viewer was added.",
-                            "Ləğv edildi. Viewer əlavə edilmədi.",
+                            "Ləğv edildi. Baxış proqramı əlavə edilmədi.",
                             "Отменено. Программа просмотра не добавлена.",
                         )
                         .into(),
@@ -613,7 +613,7 @@ impl Bot {
                         ts!(
                             l,
                             "Cancelled. No session was asked for.",
-                            "Ləğv edildi. Sessiya istənilmədi.",
+                            "Ləğv edildi. Sessiya sorğusu göndərilmədi.",
                             "Отменено. Сеанс не запрошен.",
                         )
                         .into(),
@@ -640,7 +640,7 @@ impl Bot {
                         t!(
                             l,
                             "Sent to {name}. The link comes as a new message.",
-                            "{name} cihazına göndərildi. Link yeni mesajla gələcək.",
+                            "{name} cihazına göndərildi. Link yeni mesajda gələcək.",
                             "Отправлено на {name}. Ссылка придёт новым сообщением.",
                         )
                     }
@@ -680,7 +680,7 @@ impl Bot {
                             Some(t!(
                                 l,
                                 "Asking {name}. The link comes as a new message.",
-                                "{name} soruşulur. Link yeni mesajla gələcək.",
+                                "{name} cihazına sorğu göndərilir. Link yeni mesajda gələcək.",
                                 "Запрос к {name}. Ссылка придёт новым сообщением.",
                             )),
                             None,
@@ -707,9 +707,9 @@ impl Bot {
                         "{name} is ready for remote desktop, but the bot could not sign the \
                          viewer link: its controller key is not loaded. Restart the bot, then \
                          send /desktop again.",
-                        "{name} uzaq masaüstü üçün hazırdır, amma bot viewer linkini imzalaya \
-                         bilmədi: idarəçi açarı yüklənməyib. Botu yenidən başladın, sonra \
-                         /desktop-u yenidən göndərin.",
+                        "{name} uzaq masaüstü üçün hazırdır, amma bot baxış proqramı üçün linki \
+                         imzalaya bilmədi: idarəçi açarı yüklənməyib. Botu yenidən başladın, sonra \
+                         /desktop əmrini yenidən göndərin.",
                         "{name} готово к удалённому рабочему столу, но бот не смог подписать \
                          ссылку: ключ контроллера не загружен. Перезапустите бота и снова \
                          отправьте /desktop.",
@@ -735,7 +735,7 @@ impl Bot {
                         ts!(
                             l,
                             "view and control",
-                            "baxış və idarə",
+                            "baxış və idarəetmə",
                             "просмотр и управление"
                         )
                     }
@@ -749,12 +749,12 @@ impl Bot {
                      Bot key: {bot_key}. The first time, the viewer shows a bot key: trust it \
                      only if it is the same.\n\n\
                      The device may ask the person there to allow it. {needs}",
-                    "{name} uzaq masaüstü üçün hazırdır, {mode}. Bu linki DeviceMesh Viewer-də açın \
-                     (viewer: {viewer}). Bir dəfə, 10 dəqiqə ərzində işləyir:\n\n{url}\n\n\
-                     Viewer cihazı və rejimi göstərir və qoşulmazdan əvvəl soruşur. \
-                     Bot açarı: {bot_key}. İlk dəfə viewer bot açarını göstərir: yalnız eynidirsə \
-                     ona etibar edin.\n\n\
-                     Cihaz yanındakı şəxsdən icazə soruşa bilər. {needs}",
+                    "{name} uzaq masaüstü üçün hazırdır, rejim: {mode}. Bu linki DeviceMesh \
+                     Viewer-də açın (baxış proqramı: {viewer}). Link bir dəfə və 10 dəqiqə ərzində \
+                     işləyir:\n\n{url}\n\nBaxış proqramı cihazın adını və rejimi göstərir və \
+                     qoşulmazdan əvvəl sizdən soruşur. Bot açarı: {bot_key}. İlk dəfə baxış \
+                     proqramı bot açarını göstərəcək: ona yalnız açarlar eynidirsə etibar \
+                     edin.\n\nCihaz yanındakı şəxsdən icazə istəyə bilər. {needs}",
                     "{name} готово к удалённому рабочему столу: {mode}. Откройте эту ссылку в \
                      DeviceMesh Viewer {viewer}. Она работает один раз, в течение 10 минут:\n\n{url}\n\n\
                      Программа показывает устройство и режим и спрашивает перед подключением. \
@@ -777,7 +777,7 @@ impl Bot {
                 Some(t!(
                     l,
                     "Stopped the remote desktop session on {name}.",
-                    "{name} üzərində uzaq masaüstü sessiyası dayandırıldı.",
+                    "{name} cihazında uzaq masaüstü sessiyası dayandırıldı.",
                     "Сеанс удалённого рабочего стола на {name} завершён.",
                 ))
             }
@@ -785,7 +785,7 @@ impl Bot {
                 Some(t!(
                     l,
                     "{name} has no remote desktop session.",
-                    "{name} üzərində uzaq masaüstü sessiyası yoxdur.",
+                    "{name} cihazında uzaq masaüstü sessiyası yoxdur.",
                     "На {name} нет сеанса удалённого рабочего стола.",
                 ))
             }
@@ -797,7 +797,8 @@ impl Bot {
             ) => Some(t!(
                 l,
                 "{name} did not take the remote desktop command. Update its agent, then try again.",
-                "{name} uzaq masaüstü əmrini qəbul etmədi. Onun agentini yeniləyin, sonra yenidən yoxlayın.",
+                "{name} uzaq masaüstü əmrini qəbul etmədi. Cihazın agentini yeniləyin, sonra \
+                    yenidən cəhd edin.",
                 "{name} не приняло команду удалённого рабочего стола. Обновите его агент и попробуйте снова.",
             )),
             _ => None,
@@ -840,7 +841,7 @@ impl Bot {
                 ts!(
                     l,
                     "The device did not take the screen command. Update its agent first.",
-                    "Cihaz ekran əmrini qəbul etmədi. Əvvəlcə onun agentini yeniləyin.",
+                    "Cihaz ekran əmrini qəbul etmədi. Əvvəlcə cihazın agentini yeniləyin.",
                     "Устройство не приняло команду экрана. Сначала обновите его агент.",
                 )
                 .into(),
@@ -877,7 +878,7 @@ fn already_added(print: &str, l: Lang) -> String {
     t!(
         l,
         "This viewer is already added. Fingerprint: {print}",
-        "Bu viewer artıq əlavə edilib. Barmaq izi: {print}",
+        "Bu baxış proqramı artıq əlavə edilib. Barmaq izi: {print}",
         "Эта программа просмотра уже добавлена. Отпечаток: {print}",
     )
 }

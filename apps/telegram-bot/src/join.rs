@@ -858,8 +858,8 @@ pub fn card(alias: &str, os: &str, code: &str, l: Lang) -> String {
         l,
         "Pair this device?\n{alias} ({os})\nCode: {code}\n\nType this code on the computer that \
          is showing the QR right now. Never send it to anyone.",
-        "Bu cihaz qoşulsun?\n{alias} ({os})\nKod: {code}\n\nBu kodu yalnız indi QR göstərən \
-         kompüterdə yazın. Onu heç kimə göndərməyin.",
+        "Bu cihaz qoşulsun?\n{alias} ({os})\nKod: {code}\n\nBu kodu yalnız hazırda QR kodu \
+         göstərən kompüterdə daxil edin. Onu heç kimə göndərməyin.",
         "Подключить это устройство?\n{alias} ({os})\nКод: {code}\n\nВведите этот код на \
          компьютере, который сейчас показывает QR. Никому его не отправляйте.",
     )
@@ -869,7 +869,7 @@ pub fn taken(l: Lang) -> &'static str {
     ts!(
         l,
         "This link was already opened in another chat.",
-        "Bu link artıq başqa çatda açılıb.",
+        "Bu link artıq başqa söhbətdə açılıb.",
         "Эта ссылка уже открыта в другом чате.",
     )
 }
@@ -878,7 +878,8 @@ pub fn gone(l: Lang) -> &'static str {
     ts!(
         l,
         "This pairing link no longer works. Run devicemesh-pair on the device again for a new QR.",
-        "Bu qoşulma linki artıq işləmir. Yeni QR üçün cihazda devicemesh-pair-i yenidən işlədin.",
+        "Bu qoşma linki artıq işləmir. Yeni QR kod almaq üçün cihazda devicemesh-pair əmrini \
+            yenidən işlədin.",
         "Эта ссылка подключения больше не работает. Запустите devicemesh-pair на устройстве \
          снова, чтобы получить новый QR.",
     )
@@ -907,9 +908,9 @@ pub fn not_joinable(why: &str, guest: bool, l: Lang) -> &'static str {
         l,
         "This bot no longer uses mail, so this device needs agent 1.4.0 or newer to pair. \
          Install the newest DeviceMesh on it, then scan the QR code again.",
-        "Bu bot artıq poçtdan istifadə etmir, ona görə bu cihazın qoşulması üçün agent 1.4.0 \
-         və ya daha yenisi lazımdır. Cihaza ən yeni DeviceMesh-i qurun, sonra QR kodu yenidən \
-         oxudun.",
+        "Bu bot artıq poçtdan istifadə etmir, ona görə bu cihazı qoşmaq üçün agent 1.4.0 və ya \
+         daha yeni versiya lazımdır. Cihaza DeviceMesh-in ən yeni versiyasını quraşdırın, sonra QR \
+         kodu yenidən skan edin.",
         "Этот бот больше не использует почту, поэтому устройству нужен агент 1.4.0 или новее. \
          Установите на него новейший DeviceMesh и снова отсканируйте QR-код.",
     )
@@ -921,8 +922,8 @@ pub fn set_up_first(l: Lang) -> &'static str {
         l,
         "To pair this device, first set up your own DeviceMesh. The code for the device comes \
          here right after.",
-        "Bu cihazı qoşmaq üçün əvvəlcə öz DeviceMesh-inizi quraşdırın. Cihaz üçün kod dərhal \
-         sonra bura gələcək.",
+        "Bu cihazı qoşmaq üçün əvvəlcə öz DeviceMesh-inizi quraşdırın. Bundan dərhal sonra cihaz \
+         üçün kod bura gələcək.",
         "Чтобы подключить это устройство, сначала настройте свой DeviceMesh. Код для \
          устройства придёт сюда сразу после этого.",
     )

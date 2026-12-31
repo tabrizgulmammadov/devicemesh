@@ -825,7 +825,7 @@ async fn handle(
             error(ts!(
                 l,
                 "open DeviceMesh from the menu button of the bot chat",
-                "DeviceMesh-i bot çatının menyu düyməsindən açın",
+                "DeviceMesh-i bot söhbətindəki menyu düyməsi ilə açın",
                 "откройте DeviceMesh кнопкой меню в чате бота",
             )),
         );
@@ -865,7 +865,7 @@ async fn handle(
             error(ts!(
                 l,
                 "too many requests; wait a minute",
-                "çox sorğu var; bir dəqiqə gözləyin",
+                "sorğular həddən çoxdur; bir dəqiqə gözləyin",
                 "слишком много запросов; подождите минуту",
             )),
         );
@@ -884,7 +884,7 @@ async fn handle(
                     error(ts!(
                         l,
                         "this screen session ended; open it again",
-                        "bu ekran sessiyası bitib; yenidən açın",
+                        "bu ekran sessiyası bitib; ekranı yenidən açın",
                         "этот сеанс экрана завершён; откройте его снова",
                     )),
                 );
@@ -952,7 +952,7 @@ async fn handle(
             error(ts!(
                 l,
                 "the bot took too long; try again",
-                "bot çox gecikdi; yenidən cəhd edin",
+                "bot çox gec cavab verdi; yenidən cəhd edin",
                 "бот отвечал слишком долго; попробуйте ещё раз",
             )),
         ),
@@ -1109,7 +1109,7 @@ async fn file_upload(
             error(ts!(
                 l,
                 "open DeviceMesh from the menu button of the bot chat",
-                "DeviceMesh-i bot çatının menyu düyməsindən açın",
+                "DeviceMesh-i bot söhbətindəki menyu düyməsi ilə açın",
                 "откройте DeviceMesh кнопкой меню в чате бота",
             )),
         );
@@ -1131,7 +1131,7 @@ async fn file_upload(
             error(ts!(
                 l,
                 "too many requests; wait a minute",
-                "çox sorğu var; bir dəqiqə gözləyin",
+                "sorğular həddən çoxdur; bir dəqiqə gözləyin",
                 "слишком много запросов; подождите минуту",
             )),
         );
@@ -1216,7 +1216,7 @@ async fn file_upload(
             error(ts!(
                 l,
                 "the bot is still working; the result comes in the chat",
-                "bot hələ işləyir; nəticə çata gələcək",
+                "bot hələ işləyir; nəticə söhbətə gələcək",
                 "бот ещё работает; результат придёт в чат",
             )),
         ),
