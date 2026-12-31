@@ -117,7 +117,7 @@ function stateText(d) {
   return p ? p.text : d.s === "authorized" ? t("unknown") : String(d.s);
 }
 const OS = { windows: ["Windows", "i-windows"], linux: ["Linux", "i-linux"], macos: ["macOS", "i-apple"] };
-const OP_NAME = { status: "opStatus", uptime: "opUptime", netdiag: "opNetdiag", publicip: "opPublicip", restart: "opRestart", shutdown: "opShutdown", rotatekey: "opRotatekey", update: "opUpdate", desktop: "opDesktop", "desktop stop": "opDesktopStop", file: "opFile", files: "opFiles", getfile: "opGetFile", filegrant: "opFileGrant", sendfile: "opSendFile" };
+const OP_NAME = { status: "opStatus", uptime: "opUptime", netdiag: "opNetdiag", publicip: "opPublicip", restart: "opRestart", shutdown: "opShutdown", rotatekey: "opRotatekey", update: "opUpdate", desktop: "opDesktop", "desktop stop": "opDesktopStop", file: "opFile", files: "opFiles", getfile: "opGetFile", filegrant: "opFileGrant", sendfile: "opSendFile", screenshot: "opScreenshot" };
 const RESULT = { ok: "resultOk", failed: "resultFailed", rejected: "resultRejected", unreachable: "resultUnreachable", uncertain: "resultUncertain", executing: "resultExecuting" };
 const opText = (op) => (OP_NAME[op] ? t(OP_NAME[op]) : String(op));
 const resultText = (r) => (RESULT[r] ? t(RESULT[r]) : String(r));
@@ -353,6 +353,11 @@ function openSheet(d) {
   if (live && d.s === "authorized") {
     const on = d.wt === 1;
     ops.append(button(t(on ? "watchOff" : "watchOn"), "op", "i-alert", () => act("watch", d, { on: !on })));
+  }
+  // `sc`: remote desktop is on, so the device can send one picture of its screen to the chat. It
+  // asks the person at the device like a view session; an older agent gets an update note.
+  if (d.s === "authorized" && d.sc === 1) {
+    ops.append(button(t("screenshot"), "op", "i-camera", () => act("screenshot", d)));
   }
   // The bot sends `u` only when a newer release is known (ADR 0024).
   if (d.s === "authorized" && typeof d.u === "string") {
@@ -1075,6 +1080,8 @@ async function sendLive(op, dev, ver, extra) {
       toast(t("filesInChat"), "ok");
       // The bot waits up to 90 s for the device: watch a little longer, for the listing only.
       watchResult(dev, before, 40, "files");
+    } else if (op === "screenshot" && !j.text) {
+      toast(t("shotInChat"), "ok");
     } else if (DIALS.has(op) && !j.text) {
       const d = snap && snap.d.find((x) => String(x.id) === dev);
       toast(t("sentTo", { name: d ? d.a : t("theDevice") }));

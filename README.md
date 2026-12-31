@@ -105,6 +105,7 @@ Setup asks how remote desktop works: on with no question at the screen (the defa
 - **Picture quality:** the picker under the screen in the Mini App: **Fast** (1280 pixels across, video at most 4 Mbit/s), **Balanced** (1600 pixels, 8 Mbit/s, the default) or **Sharp** (the device's own pixels up to 2560, 16 Mbit/s). The phone keeps the choice. The bit rate needs agent 1.6.0 or newer; an older agent gets only the width.
 - **Linux H.264:** `devicemesh-pair` offers to download Cisco's OpenH264 binary and checks its pinned SHA-256. Change it later with `sudo devicemesh-openh264 on` or `off`. Without it, the screen uses JPEG pictures.
 - **Wayland:** the Wayland helper shares the screen through the desktop portal: view and control on GNOME and KDE Plasma, view only on wlroots desktops. It was tested in CI only, not by hand.
+- **Screenshot:** `/screenshot NAME`, **Screenshot** on the device's page in the chat, or **Screenshot** in the device's Checks tab in the Mini App sends one picture of the screen to the chat as a photo, without opening the live screen. It is taken like a view session: remote desktop must be on, someone must be signed in at the screen, and with `--consent ask` the person at the screen gets Allow or Deny first. It shows the primary monitor of the console session. The photo is at most 1920 pixels across and 5 MB; the device has 75 seconds to take it. It needs agent 1.9.0 or newer: for an older one the bot says to update the device first.
 
 ### Send a file
 

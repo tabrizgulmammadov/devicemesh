@@ -1035,6 +1035,11 @@ impl Scaler {
         Patches { resized, rects }
     }
 
+    /// The scaled picture: its width, height and `width × height × 3` RGB bytes.
+    pub fn rgb(&self) -> (u16, u16, &[u8]) {
+        (self.dw, self.dh, &self.now)
+    }
+
     /// Area average over the source pixels under each target pixel (box filter): text stays
     /// readable when a large screen shrinks to a phone.
     fn scale(&mut self, rgba: &[u8], xs: std::ops::Range<usize>, ys: std::ops::Range<usize>) {

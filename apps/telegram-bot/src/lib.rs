@@ -29,6 +29,7 @@ mod results;
 pub mod screen;
 pub mod selfupdate;
 mod setup;
+pub mod shot;
 pub mod signup;
 mod state;
 pub mod telegram;
@@ -121,6 +122,8 @@ pub fn help(live: bool, join: bool, l: Lang) -> String {
          /viewer: list your remote desktop viewers; /viewer add CODE, /viewer revoke FINGERPRINT\n\
          /desktop NAME: view the screen in DeviceMesh Viewer; /desktop NAME control asks first, \
          /desktop NAME stop ends a session\n\
+         /screenshot NAME: one picture of the device's screen, here in the chat; it asks the \
+         person at the device first, like a view session\n\
          /watch NAME on: tell me when a device stops answering; /watch NAME off stops it\n\
          /lang: change the language\n\
          /help: show this text",
@@ -136,7 +139,9 @@ pub fn help(live: bool, join: bool, l: Lang) -> String {
          cihazı botdan silir ki, onu yenidən qoşmaq mümkün olsun (/revoke da işləyir)\n/viewer: \
          uzaq masaüstü üçün baxış proqramlarınız; /viewer add KOD, /viewer revoke \
          BARMAQ-İZİ\n/desktop AD: ekrana DeviceMesh Viewer-də baxmaq; /desktop AD control əvvəlcə \
-         soruşur, /desktop AD stop sessiyanı bitirir\n/watch AD on: cihaz cavab verməyəndə \
+         soruşur, /desktop AD stop sessiyanı bitirir\n/screenshot AD: cihazın ekranının bir \
+         şəklini bu söhbətə göndərir; baxış sessiyası kimi, əvvəlcə cihazın yanındakı şəxsdən \
+         soruşur\n/watch AD on: cihaz cavab verməyəndə \
          xəbər verir; /watch AD off dayandırır\n/lang: dili dəyişir\n/help: bu mətni \
          göstərir",
         "Бот DeviceMesh. Всё есть в приложении: {open}. Если страница не открывается, отправьте \
@@ -156,6 +161,8 @@ pub fn help(live: bool, join: bool, l: Lang) -> String {
          /viewer: ваши программы просмотра; /viewer add КОД, /viewer revoke ОТПЕЧАТОК\n\
          /desktop ИМЯ: смотреть экран в DeviceMesh Viewer; /desktop ИМЯ control сначала \
          спрашивает, /desktop ИМЯ stop завершает сеанс\n\
+         /screenshot ИМЯ: один снимок экрана устройства, сюда в чат; как и сеанс просмотра, \
+         сначала спрашивает человека у устройства\n\
          /watch ИМЯ on: сообщить, когда устройство перестанет отвечать; /watch ИМЯ off отключает\n\
          /lang: сменить язык\n\
          /help: показать этот текст",
@@ -259,7 +266,7 @@ pub fn profile_description(l: Lang) -> &'static str {
 }
 
 /// Command menu, shown only in the owner's chat. Every entry is a command that `handle` knows.
-pub const COMMAND_NAMES: [&str; 20] = [
+pub const COMMAND_NAMES: [&str; 21] = [
     "menu",
     "devices",
     "status",
@@ -276,6 +283,7 @@ pub const COMMAND_NAMES: [&str; 20] = [
     "approve",
     "delete",
     "desktop",
+    "screenshot",
     "viewer",
     "watch",
     "lang",
@@ -284,7 +292,7 @@ pub const COMMAND_NAMES: [&str; 20] = [
 
 /// The command menu in one language: [`COMMAND_NAMES`] with their descriptions.
 pub fn commands(l: Lang) -> Vec<(&'static str, &'static str)> {
-    let desc: [&str; 20] = match l {
+    let desc: [&str; 21] = match l {
         Lang::En => [
             "Buttons for every device and action",
             "List your devices",
@@ -302,6 +310,7 @@ pub fn commands(l: Lang) -> Vec<(&'static str, &'static str)> {
             "Approve a paired device: /approve DEVICE-ID",
             "Delete a device from the bot: /delete NAME",
             "Remote desktop: /desktop NAME [view|control|stop]",
+            "A picture of the screen: /screenshot NAME",
             "Your viewers: /viewer, /viewer add CODE",
             "Tell me when a device stops answering: /watch NAME on",
             "Change the language",
@@ -324,6 +333,7 @@ pub fn commands(l: Lang) -> Vec<(&'static str, &'static str)> {
             "Qoşulan cihazı təsdiqlə: /approve DEVICE-ID",
             "Cihazı botdan sil: /delete AD",
             "Uzaq masaüstü: /desktop AD [view|control|stop]",
+            "Ekranın şəkli: /screenshot AD",
             "Baxış proqramlarınız: /viewer, /viewer add KOD",
             "Cihaz cavab verməyəndə xəbər: /watch AD on",
             "Dili dəyiş",
@@ -346,6 +356,7 @@ pub fn commands(l: Lang) -> Vec<(&'static str, &'static str)> {
             "Одобрить подключённое устройство: /approve DEVICE-ID",
             "Удалить устройство из бота: /delete ИМЯ",
             "Удалённый рабочий стол: /desktop ИМЯ [view|control|stop]",
+            "Снимок экрана: /screenshot ИМЯ",
             "Программы просмотра: /viewer, /viewer add КОД",
             "Сообщить, когда устройство не отвечает: /watch ИМЯ on",
             "Сменить язык",

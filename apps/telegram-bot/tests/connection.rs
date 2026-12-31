@@ -1895,3 +1895,110 @@ async fn queued_events_reach_the_bot_straight() {
         Some(devicemesh_protocol::EventData::Boot { .. })
     ));
 }
+
+/// `screenshot` end to end over QUIC: the agent opens its helper in view mode with the device's
+/// consent setting, takes the first whole picture and sends it; the bot checks it and makes a
+/// JPEG photo.
+#[tokio::test]
+async fn a_screenshot_comes_from_the_helper_as_a_photo() {
+    use devicemesh_framing::{Bodies, Limit, write_body};
+    let (controller, owner_id, paths) = paired_in(temp_dir("conn-shot"));
+    let (secret, config) = load(&paths).unwrap();
+    let mut agent = Agent::open(&paths, &secret, &config).unwrap();
+    let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = asked.clone();
+    let helper = devicemesh_agent::desktop::testing::OneHelper::new(move || {
+        let (ours, theirs) = tokio::io::duplex(1 << 20);
+        let seen = seen.clone();
+        tokio::spawn(async move {
+            let (r, mut w) = tokio::io::split(theirs);
+            let mut bodies = Bodies::new(r, Limit::PIPE);
+            for _ in 0..2 {
+                let body = bodies.next().await.unwrap().unwrap();
+                seen.lock().unwrap().push(ToHelper::decode(&body).unwrap());
+            }
+            let (width, height) = (1280u16, 720u16);
+            let screen = ToViewer::Screen { width, height }.encode().unwrap();
+            write_body(&mut w, &screen, Limit::PIPE).await.unwrap();
+            let mut tiles = Vec::new();
+            for y in (0..height).step_by(64) {
+                for x in (0..width).step_by(64) {
+                    let raw = [40u8, 80, 160, 0].repeat(64 * 64);
+                    tiles.push(Tile {
+                        x,
+                        y,
+                        w: 64,
+                        h: 64,
+                        zstd: zstd::bulk::compress(&raw, 1).unwrap(),
+                    });
+                }
+            }
+            for part in tiles.chunks(50) {
+                let f = ToViewer::Frame {
+                    number: 1,
+                    tiles: part.to_vec(),
+                };
+                write_body(&mut w, &f.encode().unwrap(), Limit::PIPE)
+                    .await
+                    .unwrap();
+            }
+            // The agent closes the stream once it has the picture.
+            while let Ok(Some(_)) = bodies.next().await {}
+        });
+        Box::pin(
+            async move { Some(Box::new(ours) as Box<dyn devicemesh_agent::desktop::HelperIo>) },
+        )
+    });
+    agent.desktop = devicemesh_agent::desktop::Desktop::new(true, Some(Arc::new(helper)))
+        .with_consent(Consent::Allow);
+    let endpoint = agent_bind(&secret.signing_key().unwrap(), 0, None)
+        .await
+        .unwrap();
+    let port = endpoint
+        .bound_sockets()
+        .into_iter()
+        .find(SocketAddr::is_ipv4)
+        .unwrap()
+        .port();
+    tokio::spawn(serve(Arc::new(agent), endpoint.clone()));
+    let target = Target {
+        device_id: secret.device_id,
+        key: secret.signing_key().unwrap().verifying_key(),
+        addrs: vec![SocketAddr::from((Ipv4Addr::LOCALHOST, port))],
+        relay: None,
+    };
+    let ep = dial::bind(&controller, None).await.unwrap();
+    let (answer, fetched) = dial::run_fetch(
+        &ep,
+        &controller,
+        owner_id,
+        &target,
+        Op::Screenshot,
+        CommandId::new(),
+        &[],
+        now_ms,
+    )
+    .await;
+    let answer = answer.unwrap();
+    let OpState::Completed { output: Some(out) } = &answer.result.state else {
+        panic!("{:?}", answer.result.state);
+    };
+    assert!(out.starts_with("shot 1280 720 "), "{out}");
+    let bytes = devicemesh_bot::shot::received(&answer.result, fetched)
+        .unwrap()
+        .unwrap();
+    let photo = devicemesh_bot::shot::photo(&bytes).unwrap();
+    assert_eq!((photo.width, photo.height), (1280, 720));
+    assert_eq!(&photo.jpeg[..2], &[0xFF, 0xD8]);
+    // The helper got the device's consent setting first, then Start in view mode.
+    let asked = asked.lock().unwrap().clone();
+    assert_eq!(asked[0], ToHelper::Consent(Consent::Allow));
+    assert!(matches!(
+        asked[1],
+        ToHelper::Start {
+            mode: DesktopMode::View,
+            monitor: 0,
+            ..
+        }
+    ));
+}

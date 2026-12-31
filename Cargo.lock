@@ -1192,6 +1192,7 @@ dependencies = [
  "toml",
  "windows-services",
  "zeroize",
+ "zstd",
 ]
 
 [[package]]

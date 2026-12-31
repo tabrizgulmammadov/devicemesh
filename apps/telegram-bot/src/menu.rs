@@ -58,6 +58,8 @@ pub enum Tap {
     FileFrom(u8, DeviceId),
     /// A file the bot sent to the chat (by its message) goes on to this device.
     FileOn(i64, DeviceId),
+    /// One picture of the device's screen to the chat ([`Op::Screenshot`]).
+    Screenshot(DeviceId),
 }
 
 const READS: [(&str, Op, bool); 5] = [
@@ -112,6 +114,7 @@ impl Tap {
             Self::FileTo(tag, id) => format!("g:{tag}:{id}"),
             Self::FileFrom(n, id) => format!("h:{n}:{id}"),
             Self::FileOn(tag, id) => format!("j:{tag}:{id}"),
+            Self::Screenshot(id) => format!("sc:{id}"),
         }
     }
 
@@ -141,6 +144,7 @@ impl Tap {
             ("b", Some(v), None) => Self::BotUpdate(Version::parse(v)?),
             ("l", Some(l), None) => Self::Lang(Lang::parse(l)?),
             ("d", Some(id), None) => Self::Device(device(id)?),
+            ("sc", Some(id), None) => Self::Screenshot(device(id)?),
             ("h", Some(n), Some(id)) => {
                 let n: u8 = n.parse().ok()?;
                 Self::FileFrom(n, device(id)?)
@@ -477,6 +481,10 @@ impl Bot {
                         Tap::Desktop(id),
                     ),
                 ],
+                vec![button(
+                    ts!(l, "Screenshot", "Ekran şəkli", "Снимок экрана"),
+                    Tap::Screenshot(id),
+                )],
                 vec![
                     ask(
                         ts!(l, "Restart", "Yenidən başlat", "Перезагрузить"),
@@ -742,6 +750,22 @@ impl Bot {
                     reply,
                     notice,
                     view,
+                }
+            }
+            Tap::Screenshot(id) => {
+                let name = self.name(id);
+                match self.screenshot(update_id, chat, id, now_ms)? {
+                    // Can be longer than a notice holds: a message.
+                    Some(why) => Press {
+                        reply: Some(why),
+                        ..Press::default()
+                    },
+                    None => Press::default().with_notice(t!(
+                        l,
+                        "Asking {name} for a picture of its screen. It comes as a new message.",
+                        "{name} cihazından ekranın şəkli istənilir. Şəkil yeni mesajda gələcək.",
+                        "Запрос снимка экрана у {name}. Он придёт новым сообщением.",
+                    )),
                 }
             }
             Tap::Read(op, probe, id) => {
