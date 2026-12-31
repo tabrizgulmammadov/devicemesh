@@ -18,9 +18,10 @@ pub struct Secret {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     new_controller_key: Option<String>,
     pub bot_token: String,
-    /// Unused since 1.5.0 (no mail). Written so 1.4.0 can read the file after a rollback. With
-    /// a relay, `run` empties an old password ([`clear_mail_password`]).
-    #[serde(default)]
+    /// Unused since 1.5.0 (no mail). Read, so `run` can empty an old password with a relay
+    /// ([`clear_mail_password`]); not written since 1.8.0 (1.5.0 and newer read the file without
+    /// it). A later release drops it.
+    #[serde(default, skip_serializing)]
     pub mail_password: String,
 }
 
@@ -67,12 +68,11 @@ pub struct Config {
     pub owner_id: OwnerId,
     /// Telegram username of the bot, without `@`. Only used to print the start link.
     pub bot_username: String,
-    /// Unused since 1.5.0 (no mail). It and `imap_server` are written so 1.4.0 can read the
-    /// file after a rollback.
-    #[serde(default)]
+    /// Unused since 1.5.0 (no mail). It and `imap_server` are read from older files but not
+    /// written since 1.8.0: 1.5.0 and newer read the file without them.
+    #[serde(default, skip_serializing)]
     pub mail_address: String,
-    /// IMAP server with implicit TLS, `host:port`.
-    #[serde(default = "gmail_imap")]
+    #[serde(default = "gmail_imap", skip_serializing)]
     pub imap_server: String,
     /// HTTPS address of the Mini App page (ADR 0011). None: no keyboard button.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -122,7 +122,7 @@ fn yes() -> bool {
     true
 }
 
-/// Set the TLS crypto provider once for reqwest and IMAP (aws-lc-rs, ADR 0020). Err means one is set already.
+/// Set the TLS crypto provider once for reqwest (aws-lc-rs, ADR 0020). Err means one is set already.
 #[derive(Debug)]
 pub enum BotError {
     Protocol(devicemesh_protocol::Error),

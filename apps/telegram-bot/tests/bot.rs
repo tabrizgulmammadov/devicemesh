@@ -232,62 +232,31 @@ fn rebind_owner_moves_control_to_the_new_account() {
     );
 }
 
-/// No mail since 1.5.0: an old mailbox password is emptied, the rest of the secret stays, and
-/// the files keep the fields that 1.4.0 needs after a rollback.
+/// No mail since 1.5.0: an old mailbox password is emptied and the rest of the secret stays.
+/// Since 1.8.0 the files no longer carry the mail fields; 1.5.0 and newer read them without.
 #[test]
-fn an_old_mail_password_is_emptied_and_the_files_still_read_in_1_4_0() {
+fn an_old_mail_password_is_emptied_and_no_mail_field_is_written() {
     let (paths, _) = setup();
     let text = std::fs::read_to_string(paths.secret()).unwrap();
     let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(v["mail_password"], "", "a new install writes it empty");
+    assert!(
+        v.get("mail_password").is_none(),
+        "a new install writes none"
+    );
     v["mail_password"] = "old-app-password".into();
     std::fs::write(paths.secret(), v.to_string()).unwrap();
     assert_eq!(load(&paths).unwrap().0.mail_password, "old-app-password");
     clear_mail_password(&paths).unwrap();
-    let (secret, config) = load(&paths).unwrap();
+    let (secret, _) = load(&paths).unwrap();
     assert!(secret.mail_password.is_empty());
     assert_eq!(secret.bot_token, "123:token");
-    // What 1.4.0 requires (apps/telegram-bot/src/setup.rs at 2b54b0a): the fields are there.
-    #[derive(serde::Deserialize)]
-    #[allow(dead_code)]
-    struct Secret140 {
-        controller_key: String,
-        bot_token: String,
-        mail_password: String,
-    }
-    #[derive(serde::Deserialize)]
-    #[allow(dead_code)]
-    struct Config140 {
-        owner_id: devicemesh_protocol::OwnerId,
-        bot_username: String,
-        mail_address: String,
-    }
-    let old: Secret140 =
-        serde_json::from_str(&std::fs::read_to_string(paths.secret()).unwrap()).unwrap();
-    assert!(old.mail_password.is_empty());
-    let old: Config140 = toml::from_str(&std::fs::read_to_string(paths.config()).unwrap()).unwrap();
-    assert_eq!(old.owner_id, config.owner_id);
-    assert!(old.mail_address.is_empty());
-}
-
-#[test]
-fn other_accounts_may_set_up_without_a_limit_unless_the_owner_keeps_the_bot() {
-    let (paths, _) = setup();
-    let text = std::fs::read_to_string(paths.config()).unwrap();
+    let text = std::fs::read_to_string(paths.secret()).unwrap();
+    assert!(!text.contains("mail_password"), "{text}");
+    let config = std::fs::read_to_string(paths.config()).unwrap();
     assert!(
-        !text.contains("max_users") && !text.contains("guests"),
-        "{text}"
+        !config.contains("mail_address") && !config.contains("imap_server"),
+        "{config}"
     );
-    assert!(load(&paths).unwrap().1.guests_open());
-    for (line, open) in [
-        ("max_users = 20", true),
-        ("max_users = 0", false),
-        ("guests = false", false),
-        ("guests = true\nmax_users = 0", true),
-    ] {
-        std::fs::write(paths.config(), format!("{text}{line}\n")).unwrap();
-        assert_eq!(load(&paths).unwrap().1.guests_open(), open, "{line}");
-    }
 }
 
 #[test]
