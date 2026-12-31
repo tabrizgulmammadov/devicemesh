@@ -481,6 +481,12 @@ body.busy .fbtn { opacity: .55; pointer-events: none; }
 
 .danger-zone { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s2); }
 .danger-zone .btn { justify-content: flex-start; min-height: 48px; font-weight: 500; }
+/* Restart and Shut down ask first and are not red; the icon still says take care. */
+.danger-zone .btn.neutral .ic { color: var(--dm-danger-strong); }
+/* More: New key, then Delete, each across the whole width. */
+.more-ops { grid-column: 1 / -1; border-radius: 12px; background: var(--dm-fill); }
+.more-ops-list { display: grid; gap: var(--s2); padding: 0 var(--s2) var(--s2); }
+.more-ops .btn.neutral { background: var(--dm-surface); }
 .danger-zone:empty, .ops:empty { display: none; }
 .sheet .hint { margin-top: var(--s5); text-align: center; }
 
@@ -501,11 +507,11 @@ body.busy .fbtn { opacity: .55; pointer-events: none; }
 details > summary { list-style: none; }
 details > summary::-webkit-details-marker { display: none; }
 .diag { border-radius: var(--r-md); background: var(--dm-surface); box-shadow: var(--dm-shadow); font-size: 14px; color: var(--dm-text-2); }
-.diag > summary, .cmds > summary {
+.diag > summary, .cmds > summary, .more-ops > summary {
   display: flex; align-items: center; justify-content: space-between; gap: var(--s2);
   min-height: 48px; padding: 0 var(--s4); cursor: pointer; color: var(--dm-text); font-weight: 500;
 }
-.diag > summary::after, .cmds > summary::after {
+.diag > summary::after, .cmds > summary::after, .more-ops > summary::after {
   content: ""; width: 8px; height: 8px; margin-right: 4px; flex: none;
   border-right: 1.75px solid var(--dm-hint); border-bottom: 1.75px solid var(--dm-hint);
   transform: rotate(45deg) translate(-2px, -2px); transition: transform var(--t-fade) var(--ease-out);

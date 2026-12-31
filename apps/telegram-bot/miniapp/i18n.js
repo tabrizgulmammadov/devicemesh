@@ -147,6 +147,7 @@ const S = {
   opShutdown: ["Shut down", "Söndür", "Выключить"],
   opRotatekey: ["New key", "Yeni açar", "Новый ключ"],
   opDelete: ["Delete", "Sil", "Удалить"],
+  moreOps: ["More", "Digər əməliyyatlar", "Ещё"],
   opUpdate: ["Update", "Yeniləmə", "Обновление"],
   opDesktop: ["Remote desktop", "Uzaq masaüstü", "Удалённый рабочий стол"],
   opDesktopStop: ["End session", "Sessiyanı bitir", "Завершить сеанс"],

@@ -70,10 +70,15 @@ const DANGER = {
   authorized: [
     ["restart", "opRestart", "i-restart"],
     ["shutdown", "opShutdown", "i-power"],
+  ],
+  pending: [["delete", "reject", "i-ban"]],
+};
+// Rare and lasting: behind More in the Power tab, Delete last.
+const MORE = {
+  authorized: [
     ["rotatekey", "opRotatekey", "i-key"],
     ["delete", "opDelete", "i-trash"],
   ],
-  pending: [["delete", "reject", "i-ban"]],
 };
 // The actions in WARN act at once in the bot, so the page asks first (ADR 0018).
 const WARN = {
@@ -364,7 +369,16 @@ function openSheet(d) {
   renderDesk(d);
   const danger = $("sheet-danger");
   danger.replaceChildren();
-  for (const [op, label, ic] of DANGER[d.s] || []) danger.append(button(t(label), "btn danger", ic, () => act(op, d)));
+  // Every one of these asks first (WARN). Only Reject and Delete are red.
+  const red = (op) => op === "delete";
+  for (const [op, label, ic] of DANGER[d.s] || []) danger.append(button(t(label), red(op) ? "btn danger" : "btn neutral", ic, () => act(op, d)));
+  if (MORE[d.s]) {
+    const more = el("details", "more-ops");
+    const list = el("div", "more-ops-list");
+    for (const [op, label, ic] of MORE[d.s]) list.append(button(t(label), red(op) ? "btn danger" : "btn neutral", ic, () => act(op, d)));
+    more.append(el("summary", "", t("moreOps")), list);
+    danger.append(more);
+  }
   renderTabs(d, fileOps.childElementCount > 0);
   $("scrim").hidden = false;
   $("sheet").hidden = false;
