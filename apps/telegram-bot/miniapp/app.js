@@ -350,7 +350,10 @@ function openSheet(d) {
   for (const [op, label, ic] of OPS[d.s] || []) ops.append(button(t(label), "op", ic, () => act(op, d)));
   // The bot sends `u` only when a newer release is known (ADR 0024).
   if (d.s === "authorized" && typeof d.u === "string") {
-    ops.append(button(t("updateTo", { v: d.u }), "op op-update", "i-download", () => act("update", d)));
+    const up = button(t("updateTo", { v: d.u }), "op op-update", "i-download", () => act("update", d));
+    // The badge's word (app.css content: attr(data-badge)).
+    up.dataset.badge = t("badgeNew");
+    ops.append(up);
   }
   const fileOps = $("sheet-file-ops");
   fileOps.replaceChildren();

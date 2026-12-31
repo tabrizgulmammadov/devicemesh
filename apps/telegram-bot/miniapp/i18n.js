@@ -216,6 +216,7 @@ const S = {
   control: ["Control", "İdarə et", "Управлять"],
   viewScreen: ["View screen", "Ekrana bax", "Смотреть экран"],
   updateTo: ["Update to {v}", "{v} versiyasına yenilə", "Обновить до {v}"],
+  badgeNew: ["New", "Yeni", "Новое"],
   resultOk: ["done", "hazırdır", "готово"],
   resultFailed: ["failed", "alınmadı", "ошибка"],
   resultRejected: ["refused", "rədd edildi", "отклонено"],

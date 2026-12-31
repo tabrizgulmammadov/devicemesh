@@ -393,7 +393,7 @@ body.loading #empty, body.loading #pending { display: none; }
 .op.op-primary { grid-column: 1 / -1; justify-content: center; background: var(--dm-accent-strong); color: var(--dm-on-accent); font-weight: 600; }
 .op.op-primary .ic { color: currentColor; }
 .op.op-update { grid-column: 1 / -1; background: var(--dm-accent-fill); color: var(--dm-link-strong); font-weight: 600; }
-.op.op-update::after { content: "New"; margin-left: auto; padding: 1px 8px; border-radius: 999px; background: var(--dm-accent-strong); color: var(--dm-on-accent); font-size: var(--fs-cap); font-weight: 700; }
+.op.op-update::after { content: attr(data-badge); margin-left: auto; padding: 1px 8px; border-radius: 999px; background: var(--dm-accent-strong); color: var(--dm-on-accent); font-size: var(--fs-cap); font-weight: 700; }
 /* Remote desktop: the card's one primary row, View screen first. */
 .desk-ops .op { justify-content: center; font-weight: 600; }
 .desk-ops .op:first-child { background: var(--dm-accent-strong); color: var(--dm-on-accent); }
