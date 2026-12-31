@@ -88,15 +88,15 @@ impl Bot {
             .filter(|(id, _)| self.file_gate(*id).is_ok())
             .collect();
         if ready.is_empty() {
-            return ts!(
+            let min = crate::MIN_AGENT;
+            return t!(
                 l,
-                "No device takes files now. A device needs DeviceMesh 1.1.15 or newer (1.1.17 on Windows), remote desktop on, and someone signed in at the screen.",
-                "Hazırda heç bir cihaz fayl qəbul etmir. Bunun üçün cihazda DeviceMesh 1.1.15 və \
-                    ya daha yeni versiya (Windows-da 1.1.17) olmalı, uzaq masaüstü açıq olmalı və \
-                    ekranda bir istifadəçi daxil olmalıdır.",
-                "Сейчас ни одно устройство не принимает файлы. Нужны DeviceMesh 1.1.15 или новее (на Windows 1.1.17), включённый удалённый рабочий стол и вошедший пользователь.",
-            )
-            .into();
+                "No device takes files now. A device needs DeviceMesh {min} or newer, remote desktop on, and someone signed in at the screen.",
+                "Hazırda heç bir cihaz fayl qəbul etmir. Bunun üçün cihazda DeviceMesh {min} və \
+                    ya daha yeni versiya olmalı, uzaq masaüstü açıq olmalı və ekranda bir istifadəçi \
+                    daxil olmalıdır.",
+                "Сейчас ни одно устройство не принимает файлы. Нужны DeviceMesh {min} или новее, включённый удалённый рабочий стол и вошедший пользователь.",
+            );
         }
         self.keep_chat_file(ChatFile {
             tag,
@@ -410,7 +410,7 @@ pub(crate) mod tests {
     }
 
     /// Pair and approve one more device of `os` (updates `first`, `first + 1`); `ready`: it
-    /// reports 1.1.16 and remote desktop on.
+    /// reports [`crate::MIN_AGENT`] and remote desktop on.
     pub(crate) fn add_device(bot: &mut Bot, os: &str, ready: bool, first: i64) -> DeviceId {
         let key = generate_signing_key().unwrap();
         let id = DeviceId::new();
@@ -437,7 +437,7 @@ pub(crate) mod tests {
         if ready {
             bot.state
                 .registry
-                .accept_hello(id, u64::MAX - 1000, "1.1.16");
+                .accept_hello(id, u64::MAX - 1000, crate::MIN_AGENT);
             let info = DisplayInfo {
                 remote_desktop: true,
                 ..DisplayInfo::default()
@@ -449,12 +449,12 @@ pub(crate) mod tests {
         id
     }
 
-    /// A bot with one approved Mac; `ready`: it reports 1.1.16 and remote desktop on.
+    /// A bot with one approved Mac; `ready`: it reports [`crate::MIN_AGENT`] and remote desktop on.
     fn bot_with_mac(ready: bool) -> (Bot, DeviceId) {
         bot_with("macos", ready)
     }
 
-    /// A bot with one approved device of `os`; `ready`: it reports 1.1.16 and remote desktop on.
+    /// A bot with one approved device of `os`; `ready`: it reports [`crate::MIN_AGENT`] and remote desktop on.
     pub(crate) fn bot_with(os: &str, ready: bool) -> (Bot, DeviceId) {
         let dir = std::env::temp_dir().join(format!("dm-chatfile-{}", Uuid::new_v4().simple()));
         let paths = Paths::new(dir);
@@ -545,10 +545,14 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn windows_takes_files_from_agent_1_1_17() {
+    fn an_agent_older_than_the_floor_takes_no_files() {
         let (mut bot, id) = bot_with("windows", true);
-        assert!(bot.file_gate(id).unwrap_err().contains("1.1.17"));
-        bot.state.registry.accept_hello(id, u64::MAX, "1.1.17");
+        assert_eq!(bot.file_gate(id), Ok(()));
+        bot.state.registry.accept_hello(id, u64::MAX - 500, "1.3.9");
+        assert!(bot.file_gate(id).unwrap_err().contains(crate::MIN_AGENT));
+        bot.state
+            .registry
+            .accept_hello(id, u64::MAX, crate::MIN_AGENT);
         assert_eq!(bot.file_gate(id), Ok(()));
     }
 
@@ -579,9 +583,12 @@ pub(crate) mod tests {
     #[test]
     fn a_listing_gives_a_button_per_file_and_a_press_queues_the_copy() {
         let (mut bot, id) = bot_with_mac(true);
-        // 1.1.16 lists nothing yet.
+        // An agent older than the floor lists nothing.
+        bot.state.registry.accept_hello(id, u64::MAX - 500, "1.3.9");
         assert!(bot.file_get_gate(id).is_err());
-        bot.state.registry.accept_hello(id, u64::MAX, "1.1.17");
+        bot.state
+            .registry
+            .accept_hello(id, u64::MAX, crate::MIN_AGENT);
         assert_eq!(bot.file_get_gate(id), Ok(()));
         let entry = |name: &str, size| FileEntry {
             name: name.into(),
@@ -620,9 +627,12 @@ pub(crate) mod tests {
     #[test]
     fn a_device_file_in_the_chat_goes_on_to_another_device() {
         let (mut bot, mac) = bot_with_mac(true);
-        // Linux takes files at 1.1.16; Windows needs 1.1.17.
+        // An agent older than the floor takes no files.
         let lin = add_device(&mut bot, "linux", true, 30);
         let old = add_device(&mut bot, "windows", true, 40);
+        bot.state
+            .registry
+            .accept_hello(old, u64::MAX - 500, "1.3.9");
         let doc = |size| crate::telegram::Document {
             file_id: "FD".into(),
             file_name: Some("photo.jpg".into()),

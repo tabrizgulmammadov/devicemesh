@@ -915,8 +915,7 @@ async fn the_mini_app_screen_gets_the_picture_from_the_agent_without_a_chat_mess
         match event {
             WebEvent::Granted(link, video, quality) => {
                 let this = devicemesh_release::Version::parse(env!("CARGO_PKG_VERSION")).unwrap();
-                let first =
-                    devicemesh_release::Version::parse(screen::VIDEO_AGENT_VERSION).unwrap();
+                let first = devicemesh_release::Version::parse(MIN_AGENT).unwrap();
                 assert_eq!(video, this >= first, "the test agent is this version");
                 knows_video = video;
                 web.granted(&link, video, quality)

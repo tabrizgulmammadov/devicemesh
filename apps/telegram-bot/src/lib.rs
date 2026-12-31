@@ -56,8 +56,11 @@ use text::alias;
 /// The `/start` link works once and for this long (ADR 0004).
 pub const START_TOKEN_TTL_MS: u64 = 10 * 60 * 1000;
 
-/// The first agent version that knows `set_relay` (ADR 0032).
-pub const RELAY_AGENT_VERSION: &str = "0.1.8";
+/// The oldest agent that the bot serves since 1.8.0. Pairing needs it (no mail settings, 1.4.0),
+/// and everything older agents lacked is in it: `set_relay` (0.1.8), video (0.1.15), the Mini App
+/// QR (1.1.11), files (1.1.15, Windows 1.1.17), listings (1.1.17) and big files (1.1.18). An older
+/// agent is told to update first. Newer features still check their own version.
+pub const MIN_AGENT: &str = "1.4.0";
 
 /// Devices that one setup on someone else's bot may pair (the owner's own setup has no limit),
 /// so a guest cannot fill the host or the relay's allow list.
@@ -381,14 +384,6 @@ pub struct Dial {
     /// `file_put`: the uploaded file to send after the command; deleted when the dial is dropped.
     pub file: Option<upload::Upload>,
 }
-
-/// The first agent that takes `file_put`.
-pub const FIRST_FILE_AGENT: &str = "1.1.15";
-/// The first agent that lists its Downloads folder and sends a file from it (`file_list`,
-/// `file_get`).
-pub const FIRST_GET_AGENT: &str = "1.1.17";
-/// The first agent on Windows that saves a file as the signed-in user (`file_put`).
-pub const FIRST_WINDOWS_FILE_AGENT: &str = "1.1.17";
 
 /// An update the device took and has not shown in `Hello` yet (ADR 0024).
 struct PendingUpdate {

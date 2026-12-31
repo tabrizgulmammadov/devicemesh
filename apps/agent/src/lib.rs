@@ -33,9 +33,10 @@ pub const AGENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub struct Secret {
     pub device_id: DeviceId,
     device_key: String,
-    /// Unused since 1.5.0 (no mail). Written so 1.4.0 can read the file after a rollback. With a
-    /// relay, `run` empties an old password ([`node::Agent::drop_mail_password`]).
-    #[serde(default)]
+    /// Unused since 1.5.0 (no mail). Read, so `run` can empty an old password with a relay
+    /// ([`node::Agent::drop_mail_password`]); not written since 1.8.0 (1.5.0 and newer read the
+    /// file without it). A later release drops it.
+    #[serde(default, skip_serializing)]
     pub mail_password: String,
     /// A key rotation whose `KEY_ROTATED` event and journal record may be missing (ADR 0019).
     /// The next start finishes it.
@@ -99,13 +100,13 @@ pub struct Config {
     /// Pinned controller public key, base64url.
     pub controller_key: String,
     pub alias: String,
-    /// Unused since 1.5.0 (no mail). The next three are written so 1.4.0 can read the file after
-    /// a rollback.
-    #[serde(default)]
+    /// Unused since 1.5.0 (no mail). The next three are read from older files but not written
+    /// since 1.8.0: 1.5.0 and newer read the file without them.
+    #[serde(default, skip_serializing)]
     pub mail_address: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing)]
     pub smtp_server: String,
-    #[serde(default = "send_budget")]
+    #[serde(default = "send_budget", skip_serializing)]
     pub send_budget_per_day: u32,
     /// UDP port of the iroh endpoint. 0 picks a free port at each start.
     #[serde(default = "default_port")]

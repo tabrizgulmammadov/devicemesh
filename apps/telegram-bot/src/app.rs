@@ -5,7 +5,7 @@ use crate::i18n::Lang;
 use crate::pairing::no_pending;
 use crate::registry::AuthState;
 use crate::text::{alias, op_name, shown};
-use crate::{Bot, BotError, FIRST_FILE_AGENT, FIRST_WINDOWS_FILE_AGENT, desktop, live};
+use crate::{Bot, BotError, MIN_AGENT, desktop, live};
 use devicemesh_protocol::{DeviceId, Op, ViewerLink, bytes_to_text, fingerprint, key_from_text};
 use serde::Deserialize;
 
@@ -385,7 +385,7 @@ impl Bot {
     /// Why this device cannot take a file now, or Ok. The agent checks again: this is what the
     /// bot knows from the newest `Hello`.
     /// Can the bot list this device's Downloads and get a file from it now? The same as
-    /// [`Bot::file_gate`], with agent [`crate::FIRST_GET_AGENT`] on every OS.
+    /// [`Bot::file_gate`].
     pub(crate) fn file_get_gate(&self, id: DeviceId) -> Result<(), String> {
         let l = self.lang();
         let version = self
@@ -395,8 +395,8 @@ impl Bot {
             .and_then(|d| d.agent_version.as_ref())
             .map(|f| f.value.as_str())
             .unwrap_or_default();
-        if !crate::updates::version_at_least(version, crate::FIRST_GET_AGENT) {
-            let first = crate::FIRST_GET_AGENT;
+        if !crate::updates::version_at_least(version, MIN_AGENT) {
+            let first = MIN_AGENT;
             return Err(t!(
                 l,
                 "To get files from this device, update it to DeviceMesh {first} or newer.",
@@ -432,8 +432,7 @@ impl Bot {
             d.os.as_ref()
                 .map(|f| f.value.to_ascii_lowercase())
                 .unwrap_or_default();
-        let windows = os.contains("windows");
-        if !(windows || os.contains("mac") || os.contains("linux")) {
+        if !(os.contains("windows") || os.contains("mac") || os.contains("linux")) {
             return Err(ts!(
                 l,
                 "Files go to Windows, macOS and Linux only.",
@@ -447,12 +446,7 @@ impl Bot {
             .as_ref()
             .map(|f| f.value.as_str())
             .unwrap_or_default();
-        // Windows saves the file as the signed-in user from this agent on.
-        let first = if windows {
-            FIRST_WINDOWS_FILE_AGENT
-        } else {
-            FIRST_FILE_AGENT
-        };
+        let first = MIN_AGENT;
         if !crate::updates::version_at_least(version, first) {
             return Err(t!(
                 l,

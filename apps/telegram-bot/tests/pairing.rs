@@ -1821,7 +1821,7 @@ fn a_bot_with_a_relay_gives_it_at_pairing_and_moves_devices_to_it() {
     assert!(bot.take_dials().is_empty());
     // A new agent on no relay: one quiet set_relay.
     let d = n.dial(&mut bot, "/uptime office-pc");
-    bot.finish_dial(&d, answer(&d, up.clone(), RELAY_AGENT_VERSION), NOW)
+    bot.finish_dial(&d, answer(&d, up.clone(), MIN_AGENT), NOW)
         .unwrap();
     let push = bot.take_dials();
     assert_eq!(push.len(), 1);
@@ -1832,13 +1832,13 @@ fn a_bot_with_a_relay_gives_it_at_pairing_and_moves_devices_to_it() {
         output: Some("relay".into()),
     };
     assert_eq!(
-        bot.finish_dial(&push[0], answer(&push[0], done, RELAY_AGENT_VERSION), NOW)
+        bot.finish_dial(&push[0], answer(&push[0], done, MIN_AGENT), NOW)
             .unwrap(),
         ""
     );
     // Once per bot start.
     let d = n.dial(&mut bot, "/uptime office-pc");
-    bot.finish_dial(&d, answer(&d, up.clone(), RELAY_AGENT_VERSION), NOW)
+    bot.finish_dial(&d, answer(&d, up.clone(), MIN_AGENT), NOW)
         .unwrap();
     assert!(bot.take_dials().is_empty());
 
