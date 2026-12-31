@@ -1899,6 +1899,7 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
                     for (chat, note) in t.bot.update_checks(now_ms())? {
                         t.outbox.push(chat, note, Keys::App);
                     }
+                    t.bot.watch_checks(now_ms())?;
                     start_dials(t, i, &done_tx);
                 }
                 flush(&tg, &config, &mut tenants).await?;

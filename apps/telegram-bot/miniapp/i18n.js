@@ -148,6 +148,8 @@ const S = {
   opRotatekey: ["New key", "Yeni açar", "Новый ключ"],
   opDelete: ["Delete", "Sil", "Удалить"],
   moreOps: ["More", "Digər əməliyyatlar", "Ещё"],
+  watchOn: ["Tell me when it goes offline", "Cavab verməyəndə mənə xəbər ver", "Сообщать, если не отвечает"],
+  watchOff: ["Stop offline alerts", "Xəbərdarlığı dayandır", "Не сообщать об отключении"],
   opUpdate: ["Update", "Yeniləmə", "Обновление"],
   opDesktop: ["Remote desktop", "Uzaq masaüstü", "Удалённый рабочий стол"],
   opDesktopStop: ["End session", "Sessiyanı bitir", "Завершить сеанс"],
