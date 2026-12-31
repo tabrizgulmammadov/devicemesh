@@ -385,6 +385,7 @@ mod tests {
             registry: Registry::new(owner_id),
             viewers: Vec::new(),
             lang: None,
+            watched: Default::default(),
         }
     }
 

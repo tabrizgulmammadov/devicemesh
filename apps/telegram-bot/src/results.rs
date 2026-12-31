@@ -136,6 +136,7 @@ impl Bot {
         now_ms: u64,
     ) -> Result<String, BotError> {
         let device = dial.target.device_id;
+        let watch_note = self.watch_answer(device, answer.is_ok(), dial.watch_check, now_ms);
         let name = self.name(device);
         let l = self.lang();
         let mut path = None;
@@ -259,11 +260,13 @@ impl Bot {
             result: result.map(Box::new),
             at: now_ms,
         })?;
-        if dial.version_check {
-            if let Some(u) = self.updates.get_mut(&device) {
+        lines.extend(watch_note);
+        if dial.version_check || dial.watch_check {
+            if let Some(u) = self.updates.get_mut(&device).filter(|_| dial.version_check) {
                 u.checking = false;
                 u.next_check = now_ms + UPDATE_CHECK_MS;
             }
+            // Quiet: only notes from the device's Hello or an offline alert reach the chat.
             return Ok(lines.join("\n\n"));
         }
         if let (Op::Update(version), true) = (dial.op, started) {

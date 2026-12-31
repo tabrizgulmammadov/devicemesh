@@ -73,6 +73,8 @@ pub enum AppAction {
     Download(DeviceId, u8),
     /// Entry `n` of the first device straight to the second.
     PeerSend(DeviceId, DeviceId, u8),
+    /// Turn the offline alert of a device on or off (`/watch`).
+    Watch(DeviceId, bool),
 }
 
 impl AppAction {
@@ -100,6 +102,8 @@ impl AppAction {
             n: Option<u8>,
             /// Only with `peersend`: the device that gets the file.
             to: Option<DeviceId>,
+            /// Only with `watch`: on or off.
+            on: Option<bool>,
         }
         // Telegram limits sendData to 4096 bytes; do not trust that here.
         if data.len() > 4096 {
@@ -114,6 +118,7 @@ impl AppAction {
             || (w.lang.is_some() != (op == "lang"))
             || (w.n.is_some() != matches!(op, "fileget" | "download" | "peersend"))
             || (w.to.is_some() != (op == "peersend"))
+            || (w.on.is_some() != (op == "watch"))
         {
             return None;
         }
@@ -149,6 +154,7 @@ impl AppAction {
             ("fileget", Some(id)) => Self::FileGet(id, w.n?),
             ("download", Some(id)) => Self::Download(id, w.n?),
             ("peersend", Some(id)) => Self::PeerSend(id, w.to?, w.n?),
+            ("watch", Some(id)) => Self::Watch(id, w.on?),
             _ => return None,
         })
     }
@@ -223,6 +229,9 @@ impl Bot {
             },
             Some(AppAction::PeerSend(from, to, n)) => {
                 self.peer_send(update_id, chat_id, from, to, n, now_ms)?
+            }
+            Some(AppAction::Watch(id, on)) => {
+                self.watch_command(&format!("{id} {}", if on { "on" } else { "off" }))?
             }
             Some(AppAction::Run(op, id)) => {
                 let cmd = format!("/{}", op_name(op));
@@ -539,6 +548,9 @@ impl Bot {
                         "t": l.at,
                     })),
                 });
+                if self.watched(d.device_id) {
+                    j["wt"] = 1.into();
+                }
                 // The page shows "Send file" (live mode only); the agent decides in the end.
                 if self.file_gate(d.device_id).is_ok() {
                     j["fs"] = 1.into();

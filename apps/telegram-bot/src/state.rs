@@ -23,6 +23,9 @@ pub struct State {
     /// language of their Telegram app.
     #[serde(default)]
     pub lang: Option<crate::i18n::Lang>,
+    /// The devices with an offline alert (`/watch`). Absent in files of older bots.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub watched: std::collections::BTreeSet<devicemesh_protocol::DeviceId>,
 }
 
 impl State {
@@ -35,6 +38,7 @@ impl State {
             registry: registry::Registry::new(owner_id),
             viewers: Vec::new(),
             lang: None,
+            watched: std::collections::BTreeSet::new(),
         };
         match load_json::<Self>(&paths.state())? {
             Loaded::Primary(s) | Loaded::Backup(s) if s.schema_version > STATE_SCHEMA_VERSION => {

@@ -348,6 +348,12 @@ function openSheet(d) {
   ops.replaceChildren();
   if (d.s === "pending") ops.append(button(t("approve"), "op op-primary", "i-check", () => act("approve", d)));
   for (const [op, label, ic] of OPS[d.s] || []) ops.append(button(t(label), "op", ic, () => act(op, d)));
+  // Offline alert (`/watch`): the bot asks the device every 10 minutes and says when it stops
+  // answering. `wt`: it is on. Live mode only: the bot that serves the page knows the action.
+  if (live && d.s === "authorized") {
+    const on = d.wt === 1;
+    ops.append(button(t(on ? "watchOff" : "watchOn"), "op", "i-alert", () => act("watch", d, { on: !on })));
+  }
   // The bot sends `u` only when a newer release is known (ADR 0024).
   if (d.s === "authorized" && typeof d.u === "string") {
     const up = button(t("updateTo", { v: d.u }), "op op-update", "i-download", () => act("update", d));
@@ -835,6 +841,7 @@ function action(op, dev, ver, extra) {
   if (extra && extra.lang) a.lang = extra.lang;
   if (extra && Number.isInteger(extra.n)) a.n = extra.n;
   if (extra && extra.to) a.to = extra.to;
+  if (extra && typeof extra.on === "boolean") a.on = extra.on;
   return JSON.stringify(a);
 }
 

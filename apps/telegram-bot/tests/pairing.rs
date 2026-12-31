@@ -2003,3 +2003,114 @@ fn a_bot_stop_during_the_unpair_dial_finishes_the_delete_at_the_next_start() {
     assert_eq!(auth(&bot, id), None);
     assert!(bot.interrupted(NOW).unwrap().is_empty());
 }
+
+#[test]
+fn a_watched_device_that_stops_answering_is_reported_once_and_again_when_back() {
+    let (paths, mut bot) = setup();
+    let mut n = Next(1);
+    let a = approved(&mut bot, &mut n, "OFFICE-PC");
+    // Off by default: nothing is asked.
+    bot.watch_checks(NOW).unwrap();
+    assert!(bot.take_dials().is_empty());
+    let on = n.say(&mut bot, "/watch office-pc on");
+    assert!(
+        on.starts_with("I tell you when OFFICE-PC stops answering."),
+        "{on}"
+    );
+    assert!(
+        n.say(&mut bot, "/watch")
+            .contains("Offline alerts: OFFICE-PC.")
+    );
+    // Saved: a restart keeps it.
+    assert!(Bot::open(&paths).unwrap().watched(a));
+
+    let up = || OpState::Completed {
+        output: Some("up 1 h".into()),
+    };
+    let gone = || Err(dial::DialError::Unreachable("asleep".into()));
+    // One quiet uptime at a time, every 10 minutes.
+    bot.watch_checks(NOW).unwrap();
+    let check = only_dial(&mut bot);
+    assert_eq!(
+        (check.op, check.watch_check, check.version_check),
+        (Op::Uptime, true, false)
+    );
+    bot.watch_checks(NOW).unwrap();
+    assert!(bot.take_dials().is_empty(), "one check open at a time");
+    assert_eq!(
+        bot.finish_dial(&check, answer(&check, up(), "0.2.0"), NOW)
+            .unwrap(),
+        ""
+    );
+    bot.watch_checks(NOW + 1).unwrap();
+    assert!(bot.take_dials().is_empty(), "the next is 10 minutes later");
+
+    // The first miss says nothing; the second tells the owner, once.
+    let mut t = NOW;
+    let mut said = Vec::new();
+    for _ in 0..4 {
+        t += WATCH_EVERY_MS;
+        bot.watch_checks(t).unwrap();
+        let check = only_dial(&mut bot);
+        said.push(bot.finish_dial(&check, gone(), t).unwrap());
+    }
+    assert_eq!(said[0], "");
+    assert!(
+        said[1].starts_with("OFFICE-PC does not answer."),
+        "{}",
+        said[1]
+    );
+    assert_eq!((said[2].as_str(), said[3].as_str()), ("", ""));
+
+    // Any answer, a watch check or not, says it is back, once.
+    t += WATCH_EVERY_MS;
+    bot.watch_checks(t).unwrap();
+    let check = only_dial(&mut bot);
+    let back = bot
+        .finish_dial(&check, answer(&check, up(), "0.2.0"), t)
+        .unwrap();
+    assert_eq!(back, "OFFICE-PC answers again.");
+    t += WATCH_EVERY_MS;
+    bot.watch_checks(t).unwrap();
+    let check = only_dial(&mut bot);
+    assert_eq!(
+        bot.finish_dial(&check, answer(&check, up(), "0.2.0"), t)
+            .unwrap(),
+        ""
+    );
+
+    assert!(
+        n.say(&mut bot, "/watch office-pc off")
+            .starts_with("No more offline alerts")
+    );
+    bot.watch_checks(t + 10 * WATCH_EVERY_MS).unwrap();
+    assert!(bot.take_dials().is_empty());
+}
+
+#[test]
+fn the_page_turns_the_offline_alert_on_and_off_and_sees_it() {
+    let id = DeviceId::new();
+    assert_eq!(
+        AppAction::parse(&format!(r#"{{"v":2,"op":"watch","dev":"{id}","on":true}}"#)),
+        Some(AppAction::Watch(id, true))
+    );
+    // `on` only with `watch`, and `watch` only with `on`.
+    assert_eq!(
+        AppAction::parse(&format!(r#"{{"v":2,"op":"watch","dev":"{id}"}}"#)),
+        None
+    );
+    assert_eq!(
+        AppAction::parse(&format!(
+            r#"{{"v":2,"op":"status","dev":"{id}","on":true}}"#
+        )),
+        None
+    );
+
+    let (_, mut bot) = setup();
+    let mut n = Next(1);
+    let a = approved(&mut bot, &mut n, "OFFICE-PC");
+    let row = |bot: &Bot| bot.app_snapshot(NOW)["d"][0]["wt"].clone();
+    assert!(row(&bot).is_null());
+    bot.set_watch(a, true).unwrap();
+    assert_eq!(row(&bot), 1);
+}
