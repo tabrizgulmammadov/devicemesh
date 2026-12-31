@@ -459,6 +459,10 @@ mod windows {
             self.hub.video(session)
         }
 
+        fn text(&self, session: u32) -> bool {
+            self.hub.text(session)
+        }
+
         fn displays(&self) -> Vec<DisplaySession> {
             self.hub.displays()
         }

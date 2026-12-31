@@ -17,7 +17,7 @@ use crate::capture::{Capturer, Frame};
 use crate::control::Backend;
 #[cfg(windows)]
 use crate::desktop::{Desktop, DesktopKind};
-use crate::input::InputSink;
+use crate::input::{InputSink, TextFail, TextStep};
 use crate::keys::{Key, Side};
 use devicemesh_protocol::{Button, Monitor};
 #[cfg(not(windows))]
@@ -435,6 +435,119 @@ impl InputSink for EnigoInput {
             .key(k, direction(down))
             .map_err(|e| e.to_string())
     }
+
+    /// Characters as Unicode, whatever the layout: `SendInput` with `KEYEVENTF_UNICODE` on
+    /// Windows, `CGEventKeyboardSetUnicodeString` on macOS (both through `enigo::Keyboard::text`).
+    /// Line ends and tabs are the Enter and Tab keys.
+    fn type_text(&mut self, steps: &[TextStep]) -> Result<(), TextFail> {
+        let enigo = self.get().map_err(TextFail::Failed)?;
+        for step in steps {
+            let done = match step {
+                TextStep::Chars(run) => {
+                    for chunk in crate::input::text_chunks(run, TEXT_CHUNK) {
+                        enigo
+                            .text(chunk)
+                            .map_err(|e| TextFail::Failed(e.to_string()))?;
+                        // macOS: events posted at once can arrive out of order in some apps.
+                        if cfg!(target_os = "macos") {
+                            std::thread::sleep(TEXT_PAUSE);
+                        }
+                    }
+                    Ok(())
+                }
+                TextStep::Enter => enigo.key(enigo::Key::Return, Direction::Click),
+                TextStep::Tab => enigo.key(enigo::Key::Tab, Direction::Click),
+            };
+            done.map_err(|e| TextFail::Failed(e.to_string()))?;
+        }
+        Ok(())
+    }
+
+    fn clipboard(&mut self) -> Result<Option<String>, TextFail> {
+        read_clipboard()
+    }
+}
+
+/// Characters given to `enigo` at once; macOS takes 20 per event, `enigo` splits them.
+const TEXT_CHUNK: usize = 100;
+/// macOS: the pause after each chunk.
+const TEXT_PAUSE: Duration = Duration::from_millis(5);
+
+/// The clipboard's text through the Windows clipboard API.
+#[cfg(windows)]
+fn read_clipboard() -> Result<Option<String>, TextFail> {
+    // UTF-16 units: a character takes one or two, so twice the limit is always enough.
+    devicemesh_winsession::clipboard_text(2 * devicemesh_protocol::MAX_TEXT_CHARS + 2)
+        .map_err(|e| TextFail::Failed(format!("clipboard: {e}")))
+}
+
+/// The clipboard's text through `pbpaste`, which comes with macOS, in UTF-8.
+#[cfg(target_os = "macos")]
+fn read_clipboard() -> Result<Option<String>, TextFail> {
+    let mut cmd = std::process::Command::new("/usr/bin/pbpaste");
+    cmd.args(["-Prefer", "txt"])
+        .env("LANG", "en_US.UTF-8")
+        .env("LC_ALL", "en_US.UTF-8")
+        // pbpaste writes the text in this encoding: UTF-8 (0x08000100).
+        .env("__CF_USER_TEXT_ENCODING", "0x1F5:0x08000100:0x08000100");
+    let out = output(
+        cmd,
+        CLIPBOARD_WAIT,
+        4 * (devicemesh_protocol::MAX_TEXT_CHARS + 1),
+    )
+    .map_err(|e| TextFail::Failed(format!("pbpaste: {e}")))?;
+    let text = String::from_utf8_lossy(&out).into_owned();
+    Ok((!text.is_empty()).then_some(text))
+}
+
+/// macOS: how long `pbpaste` may take.
+#[cfg(target_os = "macos")]
+const CLIPBOARD_WAIT: Duration = Duration::from_secs(3);
+
+/// The first `max` bytes `cmd` writes, once it ended within `wait`; it is stopped after `wait`.
+#[cfg(target_os = "macos")]
+fn output(mut cmd: std::process::Command, wait: Duration, max: usize) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    use std::process::Stdio;
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let mut stdout = child.stdout.take().ok_or("no output")?;
+    // The reading thread ends when the program ends or is stopped: its pipe closes then.
+    let reader = std::thread::spawn(move || {
+        let mut out = Vec::new();
+        let mut buf = [0u8; 8192];
+        loop {
+            match stdout.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    let room = max.saturating_sub(out.len());
+                    out.extend_from_slice(&buf[..n.min(room)]);
+                }
+            }
+        }
+        out
+    });
+    let started = Instant::now();
+    let status = loop {
+        match child.try_wait().map_err(|e| e.to_string())? {
+            Some(status) => break status,
+            None if started.elapsed() >= wait => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("no answer in {} s", wait.as_secs()));
+            }
+            None => std::thread::sleep(Duration::from_millis(20)),
+        }
+    };
+    let out = reader.join().map_err(|_| "the reader stopped")?;
+    if !status.success() {
+        return Err(format!("ended with {status}"));
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

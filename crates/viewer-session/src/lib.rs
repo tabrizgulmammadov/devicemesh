@@ -13,7 +13,7 @@
 use devicemesh_framing::{Limit, read_body, write_body};
 use devicemesh_protocol::{
     DESKTOP_ALPN, DesktopMode, EndReason, Monitor, Quality, SessionKind, SignedViewerLink,
-    SigningKey, TILE_SIZE, Target, Tile, ToAgent, ToViewer, ViewerLink,
+    SigningKey, TILE_SIZE, Target, TextReply, Tile, ToAgent, ToViewer, ViewerLink,
 };
 use iroh::endpoint::presets;
 use iroh::{Endpoint, EndpointAddr, PublicKey, RelayMap, RelayMode, RelayUrl, SecretKey};
@@ -489,6 +489,9 @@ pub struct View {
     /// The device said its OS shows the helper only its own windows (macOS without Screen
     /// Recording).
     pub screen_blocked: bool,
+    /// The device's last answer to a text request (typing, reading its clipboard), with a number
+    /// that goes up with each answer, so a reader sends each one once.
+    pub text: Option<(u64, TextReply)>,
 }
 
 impl View {
@@ -594,6 +597,7 @@ impl Session {
                 video: VideoLog::new(limits.max_video_bytes),
                 input_blocked: false,
                 screen_blocked: false,
+                text: None,
             }),
             changed: watch::channel(0).0,
             on_change: Box::new(on_change),
@@ -866,6 +870,10 @@ fn apply(shared: &Shared, msg: ToViewer) -> Result<(), Ended> {
         }
         ToViewer::InputBlocked => shared.update(|v| v.input_blocked = true),
         ToViewer::ScreenBlocked => shared.update(|v| v.screen_blocked = true),
+        ToViewer::Text(reply) => shared.update(|v| {
+            let n = v.text.as_ref().map_or(1, |(n, _)| n + 1);
+            v.text = Some((n, reply));
+        }),
     }
     Ok(())
 }
@@ -1071,6 +1079,7 @@ mod tests {
                 video: VideoLog::new(limits.max_video_bytes),
                 input_blocked: false,
                 screen_blocked: false,
+                text: None,
             }),
             changed: watch::channel(0).0,
             on_change: Box::new(|| {}),
@@ -1194,6 +1203,7 @@ mod tests {
             video: VideoLog::default(),
             input_blocked: false,
             screen_blocked: false,
+            text: None,
         };
         v.set_targets(t.clone());
         assert_eq!(v.selected, Some((7, 1)));
@@ -1226,6 +1236,7 @@ mod tests {
             video: VideoLog::default(),
             input_blocked: false,
             screen_blocked: false,
+            text: None,
         };
         v.damage.reset(1);
         v.screen_version = 2;

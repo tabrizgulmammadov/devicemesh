@@ -13,7 +13,7 @@
 
 use crate::capture::{Capturer, Changes, Frame, Part};
 use crate::control::Backend;
-use crate::input::InputSink;
+use crate::input::{InputSink, TextFail, TextStep};
 use crate::keys::{Key, Side};
 use devicemesh_protocol::{Button, Monitor, TILE_SIZE};
 use std::collections::HashMap;
@@ -569,6 +569,276 @@ impl X11Input {
     fn flush(&self) -> Result<(), String> {
         self.x.conn.flush().map_err(err)
     }
+
+    /// The layout's first two columns, and the key codes that have no keysym at all.
+    fn layout(&self) -> Result<(Layout, Vec<u8>, u8), String> {
+        let setup = self.x.conn.setup();
+        let (min, max) = (setup.min_keycode, setup.max_keycode);
+        let map = self
+            .x
+            .conn
+            .get_keyboard_mapping(min, max - min + 1)
+            .map_err(err)?
+            .reply()
+            .map_err(err)?;
+        let per = map.keysyms_per_keycode;
+        let mut layout = Layout::new();
+        let mut spares = Vec::new();
+        if per == 0 {
+            return Ok((layout, spares, per));
+        }
+        for column in 0..2 {
+            for (i, syms) in map.keysyms.chunks(usize::from(per)).enumerate() {
+                if let Some(&sym) = syms.get(column)
+                    && sym != 0
+                {
+                    layout.entry(sym).or_insert((min + i as u8, column == 1));
+                }
+            }
+        }
+        // From the top: high codes are the least likely to be taken by a keyboard.
+        for (i, syms) in map.keysyms.chunks(usize::from(per)).enumerate().rev() {
+            if syms.iter().all(|&s| s == 0) {
+                spares.push(min + i as u8);
+            }
+            if spares.len() == SPARE_KEYS {
+                break;
+            }
+        }
+        Ok((layout, spares, per))
+    }
+
+    /// Give `keys` their keysyms (0 takes them back) and wait until the server has them.
+    fn remap(&self, keys: &[(u8, u32)], per: u8) -> Result<(), String> {
+        for &(code, sym) in keys {
+            let mut syms = vec![0u32; usize::from(per.max(2))];
+            syms[0] = sym;
+            syms[1] = sym;
+            self.x
+                .conn
+                .change_keyboard_mapping(1, code, per.max(2), &syms)
+                .map_err(err)?;
+        }
+        self.x
+            .conn
+            .get_input_focus()
+            .map_err(err)?
+            .reply()
+            .map_err(err)?;
+        Ok(())
+    }
+
+    fn tap(&self, code: u8, shift: Option<u8>) -> Result<(), String> {
+        if let Some(s) = shift {
+            self.fake(xproto::KEY_PRESS_EVENT, s, 0, 0)?;
+        }
+        self.fake(xproto::KEY_PRESS_EVENT, code, 0, 0)?;
+        self.fake(xproto::KEY_RELEASE_EVENT, code, 0, 0)?;
+        if let Some(s) = shift {
+            self.fake(xproto::KEY_RELEASE_EVENT, s, 0, 0)?;
+        }
+        Ok(())
+    }
+
+    fn type_steps(&mut self, steps: &[TextStep], borrowed: &mut Vec<u8>) -> Result<(), String> {
+        let (mut layout, spares, per) = self.layout()?;
+        let shift = layout.get(&keysym(Key::Shift(Side::Left))).map(|k| k.0);
+        // Without a Shift key, the second column cannot be typed: those characters borrow keys.
+        if shift.is_none() {
+            layout.retain(|_, k| !k.1);
+        }
+        for step in steps {
+            let chars = match step {
+                TextStep::Enter | TextStep::Tab => {
+                    let key = if *step == TextStep::Enter {
+                        Key::Enter
+                    } else {
+                        Key::Tab
+                    };
+                    let code = layout
+                        .get(&keysym(key))
+                        .ok_or_else(|| format!("X11: no key for {key:?}"))?
+                        .0;
+                    self.tap(code, None)?;
+                    continue;
+                }
+                TextStep::Chars(chars) => chars,
+            };
+            for typing in plan_chars(chars, &layout, &spares)? {
+                match typing {
+                    XTyping::Key { code, shift: up } => {
+                        self.tap(code, if up { shift } else { None })?;
+                    }
+                    XTyping::Remap(keys) => {
+                        // The keys of the batch before must be read with their keysyms.
+                        self.flush()?;
+                        std::thread::sleep(REMAP_PAUSE);
+                        for &(code, _) in &keys {
+                            if !borrowed.contains(&code) {
+                                borrowed.push(code);
+                            }
+                        }
+                        self.remap(&keys, per)?;
+                        std::thread::sleep(REMAP_PAUSE);
+                    }
+                }
+            }
+        }
+        self.flush()
+    }
+
+    /// The text of the CLIPBOARD selection as UTF-8, asked of its owner once.
+    fn read_clipboard(&self) -> Result<Option<String>, String> {
+        let conn = &self.x.conn;
+        let atom = |name: &[u8]| -> Result<u32, String> {
+            Ok(conn
+                .intern_atom(false, name)
+                .map_err(err)?
+                .reply()
+                .map_err(err)?
+                .atom)
+        };
+        let (clipboard, utf8, property) = (
+            atom(b"CLIPBOARD")?,
+            atom(b"UTF8_STRING")?,
+            atom(b"DEVICEMESH_CLIPBOARD")?,
+        );
+        let window = conn.generate_id().map_err(err)?;
+        conn.create_window(
+            x11rb::COPY_DEPTH_FROM_PARENT,
+            window,
+            self.x.root,
+            0,
+            0,
+            1,
+            1,
+            0,
+            xproto::WindowClass::INPUT_ONLY,
+            x11rb::COPY_FROM_PARENT,
+            &xproto::CreateWindowAux::new(),
+        )
+        .map_err(err)?;
+        let read = self.read_selection(window, clipboard, utf8, property);
+        let _ = conn.destroy_window(window);
+        let _ = conn.flush();
+        read
+    }
+
+    fn read_selection(
+        &self,
+        window: Window,
+        selection: u32,
+        target: u32,
+        property: u32,
+    ) -> Result<Option<String>, String> {
+        let conn = &self.x.conn;
+        conn.convert_selection(window, selection, target, property, x11rb::CURRENT_TIME)
+            .map_err(err)?;
+        conn.flush().map_err(err)?;
+        let started = std::time::Instant::now();
+        let got = loop {
+            match conn.poll_for_event().map_err(err)? {
+                Some(Event::SelectionNotify(e)) if e.requestor == window => break e.property,
+                Some(_) => {}
+                None if started.elapsed() >= CLIPBOARD_WAIT => {
+                    return Err("X11: the clipboard's owner did not answer".into());
+                }
+                None => std::thread::sleep(std::time::Duration::from_millis(10)),
+            }
+        };
+        // No owner, or it has no text.
+        if got == x11rb::NONE {
+            return Ok(None);
+        }
+        // UTF-8 bytes of the limit, in 32-bit units.
+        let units = (4 * devicemesh_protocol::MAX_TEXT_CHARS as u32 + 4) / 4;
+        let reply = conn
+            .get_property(true, window, property, xproto::AtomEnum::ANY, 0, units)
+            .map_err(err)?
+            .reply()
+            .map_err(err)?;
+        if reply.type_ == self.atom_incr()? {
+            return Err("X11: the clipboard's text is too large to read at once".into());
+        }
+        if reply.value.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(String::from_utf8_lossy(&reply.value).into_owned()))
+    }
+
+    fn atom_incr(&self) -> Result<u32, String> {
+        Ok(self
+            .x
+            .conn
+            .intern_atom(false, b"INCR")
+            .map_err(err)?
+            .reply()
+            .map_err(err)?
+            .atom)
+    }
+}
+
+/// Free key codes borrowed at once to type characters that no key of the layout gives.
+const SPARE_KEYS: usize = 8;
+/// After the borrowed keys get their characters, programs read the new keyboard map first.
+const REMAP_PAUSE: std::time::Duration = std::time::Duration::from_millis(10);
+/// How long the clipboard's owner may take to answer.
+const CLIPBOARD_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The X keysym of a character: Latin-1 keysyms are the character's code, the others are the
+/// Unicode keysyms (0x0100_0000 plus the code point).
+pub fn char_keysym(c: char) -> u32 {
+    match u32::from(c) {
+        cp @ (0x20..=0x7E | 0xA0..=0xFF) => cp,
+        cp => 0x0100_0000 + cp,
+    }
+}
+
+/// Where the layout has a keysym: its key code, and whether Shift goes with it (the second
+/// column of the keyboard map).
+pub type Layout = HashMap<u32, (u8, bool)>;
+
+/// One step of typing on X11.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum XTyping {
+    /// Press and release this key, with Shift held when `shift`.
+    Key { code: u8, shift: bool },
+    /// Give these free keys these keysyms before the keys that follow.
+    Remap(Vec<(u8, u32)>),
+}
+
+/// How to type `chars` on a layout: a key of the layout where one gives the character (with
+/// Shift for the second column), otherwise one of the `spares`, given that character first. The
+/// spares are reused in batches, so a text of many such characters needs few remaps.
+pub fn plan_chars(chars: &str, layout: &Layout, spares: &[u8]) -> Result<Vec<XTyping>, String> {
+    let mut out = Vec::new();
+    let mut batch: Vec<XTyping> = Vec::new();
+    let mut given: Vec<(u8, u32)> = Vec::new();
+    for c in chars.chars() {
+        let sym = char_keysym(c);
+        let key = if let Some(&(code, shift)) = layout.get(&sym) {
+            XTyping::Key { code, shift }
+        } else if let Some(&(code, _)) = given.iter().find(|(_, s)| *s == sym) {
+            XTyping::Key { code, shift: false }
+        } else {
+            if spares.is_empty() {
+                return Err(format!("X11: no free key to type {c:?}"));
+            }
+            if given.len() == spares.len().min(SPARE_KEYS) {
+                out.push(XTyping::Remap(std::mem::take(&mut given)));
+                out.append(&mut batch);
+            }
+            let code = spares[given.len()];
+            given.push((code, sym));
+            XTyping::Key { code, shift: false }
+        };
+        batch.push(key);
+    }
+    if !given.is_empty() {
+        out.push(XTyping::Remap(given));
+    }
+    out.append(&mut batch);
+    Ok(out)
 }
 
 /// The X keysym of a key.
@@ -663,6 +933,30 @@ impl InputSink for X11Input {
         self.fake(kind, code, 0, 0)?;
         self.flush()
     }
+
+    /// Each character through a key that gives it: the layout's own, or a free key that gets the
+    /// character's keysym for the moment, the way on-screen keyboards type, so any layout and any
+    /// language works. The borrowed keys go back to no keysym at the end.
+    fn type_text(&mut self, steps: &[TextStep]) -> Result<(), TextFail> {
+        let mut borrowed = Vec::new();
+        let typed = self.type_steps(steps, &mut borrowed);
+        if !borrowed.is_empty() {
+            // The last keys are read with their keysyms before the keys go back.
+            std::thread::sleep(REMAP_PAUSE * 3);
+            let back: Vec<(u8, u32)> = borrowed.iter().map(|&c| (c, 0)).collect();
+            let per = self.layout().map_or(2, |l| l.2);
+            if let Err(e) = self.remap(&back, per) {
+                crate::log(&format!("X11: giving the borrowed keys back: {e}"));
+            }
+            // The keyboard map changed and changed back.
+            let _ = self.load_keys();
+        }
+        typed.map_err(TextFail::Failed)
+    }
+
+    fn clipboard(&mut self) -> Result<Option<String>, TextFail> {
+        self.read_clipboard().map_err(TextFail::Failed)
+    }
 }
 
 #[cfg(test)]
@@ -673,6 +967,7 @@ mod tests {
     use std::path::Path;
     use std::process::{Child, Command, Stdio};
     use std::time::{Duration, Instant};
+    use x11rb::wrapper::ConnectionExt as _;
 
     #[test]
     fn keysyms_of_the_named_keys() {
@@ -751,6 +1046,228 @@ mod tests {
             std::thread::sleep(Duration::from_millis(100));
         }
         None
+    }
+
+    #[test]
+    fn characters_map_to_latin1_or_unicode_keysyms() {
+        assert_eq!(char_keysym('a'), 0x61);
+        assert_eq!(char_keysym('~'), 0x7E);
+        assert_eq!(char_keysym('ü'), 0xFC);
+        assert_eq!(char_keysym('ö'), 0xF6);
+        assert_eq!(char_keysym('ç'), 0xE7);
+        // Azerbaijani letters outside Latin-1, and Cyrillic: Unicode keysyms.
+        assert_eq!(char_keysym('ə'), 0x0100_0259);
+        assert_eq!(char_keysym('Ə'), 0x0100_018F);
+        assert_eq!(char_keysym('ş'), 0x0100_015F);
+        assert_eq!(char_keysym('ğ'), 0x0100_011F);
+        assert_eq!(char_keysym('ı'), 0x0100_0131);
+        assert_eq!(char_keysym('Ж'), 0x0100_0416);
+        assert_eq!(char_keysym('😀'), 0x0101_F600);
+    }
+
+    #[test]
+    fn a_text_types_through_the_layout_and_borrows_free_keys_for_the_rest() {
+        // A US layout: a on 38, A with Shift; ü only on a German key, 34, with Shift as Ü.
+        let layout: Layout = [
+            (0x61, (38, false)),
+            (0x41, (38, true)),
+            (0x20, (65, false)),
+            (0xFC, (34, false)),
+        ]
+        .into();
+        let key = |code, shift| XTyping::Key { code, shift };
+        assert_eq!(
+            plan_chars("aA ü", &layout, &[250]).unwrap(),
+            vec![
+                key(38, false),
+                key(38, true),
+                key(65, false),
+                key(34, false)
+            ]
+        );
+        // ə, ş and ğ borrow free keys; a second ə reuses its key.
+        assert_eq!(
+            plan_chars("əaşə", &layout, &[250, 249]).unwrap(),
+            vec![
+                XTyping::Remap(vec![(250, 0x0100_0259), (249, 0x0100_015F)]),
+                key(250, false),
+                key(38, false),
+                key(249, false),
+                key(250, false),
+            ]
+        );
+        // More different characters than free keys: one batch after another.
+        assert_eq!(
+            plan_chars("əşğ", &layout, &[250, 249]).unwrap(),
+            vec![
+                XTyping::Remap(vec![(250, 0x0100_0259), (249, 0x0100_015F)]),
+                key(250, false),
+                key(249, false),
+                XTyping::Remap(vec![(250, 0x0100_011F)]),
+                key(250, false),
+            ]
+        );
+        // Without a free key, only what the layout has.
+        assert!(plan_chars("aa", &layout, &[]).is_ok());
+        assert!(plan_chars("aı", &layout, &[]).is_err());
+        // Many Cyrillic letters need few remaps.
+        let text = "Привет, как дела? Всё хорошо.";
+        let plan = plan_chars(text, &layout, &(240..248).collect::<Vec<u8>>()).unwrap();
+        let remaps = plan
+            .iter()
+            .filter(|t| matches!(t, XTyping::Remap(_)))
+            .count();
+        let keys = plan
+            .iter()
+            .filter(|t| matches!(t, XTyping::Key { .. }))
+            .count();
+        assert_eq!(keys, text.chars().count());
+        assert!(remaps <= 3, "{remaps} remaps");
+    }
+
+    /// The real typing on Xvfb: the keys the server gets, and the keyboard map after.
+    #[test]
+    fn xvfb_types_azerbaijani_letters_and_gives_the_borrowed_keys_back() {
+        let Some(server) = xvfb() else {
+            eprintln!("Xvfb not available: skipped");
+            return;
+        };
+        let (conn, screen) = x11rb::connect(Some(&server.display)).unwrap();
+        let root = conn.setup().roots[screen].root;
+        let window = conn.generate_id().unwrap();
+        conn.create_window(
+            x11rb::COPY_DEPTH_FROM_PARENT,
+            window,
+            root,
+            0,
+            0,
+            320,
+            240,
+            0,
+            xproto::WindowClass::INPUT_OUTPUT,
+            x11rb::COPY_FROM_PARENT,
+            &xproto::CreateWindowAux::new().event_mask(xproto::EventMask::KEY_PRESS),
+        )
+        .unwrap();
+        conn.map_window(window).unwrap();
+        conn.set_input_focus(xproto::InputFocus::PARENT, window, x11rb::CURRENT_TIME)
+            .unwrap();
+        conn.get_input_focus().unwrap().reply().unwrap();
+
+        let mut input = X11Input::connect(Some(&server.display)).unwrap();
+        let (layout, spares, _) = input.layout().unwrap();
+        if spares.is_empty() {
+            eprintln!("this Xvfb keymap has no free key: skipped");
+            return;
+        }
+        let before = input.layout().unwrap();
+        let steps = crate::input::text_steps("aAə\nş");
+        input.type_text(&steps).unwrap();
+        // The borrowed keys have no keysym again, and the layout is as before.
+        assert_eq!(input.layout().unwrap(), before);
+
+        let mut presses = Vec::new();
+        let started = std::time::Instant::now();
+        while presses.len() < 6 && started.elapsed() < Duration::from_secs(5) {
+            match conn.poll_for_event().unwrap() {
+                Some(Event::KeyPress(e)) => presses.push(e.detail),
+                Some(_) => {}
+                None => std::thread::sleep(Duration::from_millis(10)),
+            }
+        }
+        let code = |sym: u32| layout[&sym].0;
+        let shift = code(0xFFE1);
+        assert_eq!(
+            presses,
+            vec![
+                code(0x61),
+                shift,
+                code(0x61),
+                spares[0],
+                code(0xFF0D),
+                // A new run starts with the first free key again.
+                spares[0],
+            ]
+        );
+    }
+
+    /// The clipboard of an Xvfb, owned by another program that answers with UTF-8.
+    #[test]
+    fn xvfb_reads_the_clipboard_text_of_its_owner() {
+        let Some(server) = xvfb() else {
+            eprintln!("Xvfb not available: skipped");
+            return;
+        };
+        let input = X11Input::connect(Some(&server.display)).unwrap();
+        // Nobody owns the clipboard yet.
+        assert_eq!(input.read_clipboard(), Ok(None));
+
+        let text = "Mətn: ə, ş, ğ, ı\nПривет";
+        let (conn, screen) = x11rb::connect(Some(&server.display)).unwrap();
+        let root = conn.setup().roots[screen].root;
+        let owner = conn.generate_id().unwrap();
+        conn.create_window(
+            x11rb::COPY_DEPTH_FROM_PARENT,
+            owner,
+            root,
+            0,
+            0,
+            1,
+            1,
+            0,
+            xproto::WindowClass::INPUT_ONLY,
+            x11rb::COPY_FROM_PARENT,
+            &xproto::CreateWindowAux::new(),
+        )
+        .unwrap();
+        let atom = |n: &[u8]| conn.intern_atom(false, n).unwrap().reply().unwrap().atom;
+        let clipboard = atom(b"CLIPBOARD");
+        conn.set_selection_owner(owner, clipboard, x11rb::CURRENT_TIME)
+            .unwrap();
+        // The server has the owner before the helper asks.
+        let got = conn
+            .get_selection_owner(clipboard)
+            .unwrap()
+            .reply()
+            .unwrap();
+        assert_eq!(got.owner, owner);
+        let answer = std::thread::spawn(move || {
+            let started = std::time::Instant::now();
+            while started.elapsed() < Duration::from_secs(5) {
+                let Some(Event::SelectionRequest(r)) = conn.poll_for_event().unwrap() else {
+                    std::thread::sleep(Duration::from_millis(10));
+                    continue;
+                };
+                conn.change_property8(
+                    xproto::PropMode::REPLACE,
+                    r.requestor,
+                    r.property,
+                    r.target,
+                    text.as_bytes(),
+                )
+                .unwrap()
+                .check()
+                .unwrap();
+                let notify = xproto::SelectionNotifyEvent {
+                    response_type: xproto::SELECTION_NOTIFY_EVENT,
+                    sequence: 0,
+                    time: r.time,
+                    requestor: r.requestor,
+                    selection: r.selection,
+                    target: r.target,
+                    property: r.property,
+                };
+                // Checked: the server has both before this connection closes.
+                conn.send_event(false, r.requestor, xproto::EventMask::NO_EVENT, notify)
+                    .unwrap()
+                    .check()
+                    .unwrap();
+                conn.flush().unwrap();
+                return;
+            }
+        });
+        assert_eq!(input.read_clipboard(), Ok(Some(text.to_owned())));
+        answer.join().unwrap();
     }
 
     /// The real backend on Xvfb, where it is installed (the CI image has it).

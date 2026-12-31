@@ -254,6 +254,83 @@ pub enum ToViewer {
     /// without Screen Recording): the picture goes on, but other windows are missing. Once per
     /// stream. Only after [`ToAgent::Video`].
     ScreenBlocked,
+    /// The answer to [`ToAgent::Type`] or [`ToAgent::ReadClipboard`], once per request. Only to a
+    /// viewer that sent one of them, so an older viewer never gets it.
+    Text(TextReply),
+}
+
+/// Longest text of [`ToAgent::Type`] and of a [`TextReply::Clipboard`], in characters.
+pub const MAX_TEXT_CHARS: usize = 4000;
+
+/// What the device answers to a text request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TextReply {
+    /// [`ToAgent::Type`]: the text was typed.
+    Typed,
+    /// [`ToAgent::ReadClipboard`]: the clipboard's text, at most [`MAX_TEXT_CHARS`]
+    /// characters; `cut` when the clipboard held more.
+    Clipboard { text: String, cut: bool },
+    /// The clipboard holds no text.
+    Empty,
+    /// This device's desktop cannot do it (reading the clipboard on Wayland, for example).
+    Unsupported,
+    /// The device's desktop helper is older than this request: the agent answers for it.
+    OldHelper,
+    /// The OS refused or failed.
+    Failed,
+}
+
+impl TextReply {
+    fn byte(&self) -> u8 {
+        match self {
+            TextReply::Typed => 0,
+            TextReply::Clipboard { .. } => 1,
+            TextReply::Empty => 2,
+            TextReply::Unsupported => 3,
+            TextReply::OldHelper => 4,
+            TextReply::Failed => 5,
+        }
+    }
+}
+
+/// `text` without the characters a text request cannot carry, at most [`MAX_TEXT_CHARS`]
+/// characters: line ends become `\n`, and control characters other than `\n` and `\t` go.
+/// The second value is `true` when the text was longer.
+pub fn clean_text(text: &str) -> (String, bool) {
+    let mut out = String::new();
+    let mut count = 0;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        let c = match c {
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                '\n'
+            }
+            '\n' | '\t' => c,
+            c if c.is_control() => continue,
+            c => c,
+        };
+        if count == MAX_TEXT_CHARS {
+            return (out, true);
+        }
+        out.push(c);
+        count += 1;
+    }
+    (out, false)
+}
+
+/// A text that [`clean_text`] keeps as it is and that is not empty.
+fn check_text(text: &str) -> Result<(), Error> {
+    if text.is_empty() {
+        return Err(malformed("empty text"));
+    }
+    match clean_text(text) {
+        (clean, false) if clean == text => Ok(()),
+        (_, true) => Err(Error::TooLarge),
+        _ => Err(malformed("text")),
+    }
 }
 
 /// Mouse buttons.
@@ -265,7 +342,7 @@ pub enum Button {
 }
 
 /// Viewer to agent.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ToAgent {
     /// First message: the session of the grant.
     Hello {
@@ -304,6 +381,16 @@ pub enum ToAgent {
         width: u16,
         quality: Quality,
     },
+    /// Type this text on the device as characters, whatever its keyboard layout: at most
+    /// [`MAX_TEXT_CHARS`], as [`clean_text`] leaves it, not empty. Input: control mode only.
+    /// Only to an agent from 1.9.0: an older one ends the session on an unknown tag. The agent
+    /// answers with [`ToViewer::Text`].
+    Type {
+        text: String,
+    },
+    /// Send the text on the device's clipboard once, with [`ToViewer::Text`]. Input: control mode
+    /// only, the same as typing. Only to an agent from 1.9.0.
+    ReadClipboard,
 }
 
 impl ToAgent {
@@ -314,6 +401,12 @@ impl ToAgent {
             ToAgent::Hello { .. } | ToAgent::Select { .. } | ToAgent::Video { .. }
         )
     }
+
+    /// `true` for [`ToAgent::Type`] and [`ToAgent::ReadClipboard`], which the agent answers with
+    /// [`ToViewer::Text`].
+    pub fn is_text(&self) -> bool {
+        matches!(self, ToAgent::Type { .. } | ToAgent::ReadClipboard)
+    }
 }
 
 const T_SCREEN: u8 = 0x01;
@@ -323,6 +416,7 @@ const T_TARGETS: u8 = 0x04;
 const T_VIDEO: u8 = 0x05;
 const T_INPUT_BLOCKED: u8 = 0x06;
 const T_SCREEN_BLOCKED: u8 = 0x07;
+const T_TEXT_REPLY: u8 = 0x08;
 const T_HELLO: u8 = 0x10;
 const T_MOVE: u8 = 0x11;
 const T_BUTTON: u8 = 0x12;
@@ -330,6 +424,8 @@ const T_WHEEL: u8 = 0x13;
 const T_KEY: u8 = 0x14;
 const T_SELECT: u8 = 0x15;
 const T_WANT_VIDEO: u8 = 0x16;
+const T_TYPE: u8 = 0x17;
+const T_READ_CLIPBOARD: u8 = 0x18;
 /// Tag of [`ToAgent::Video`], for a reader that peeks.
 pub const TAG_WANT_VIDEO: u8 = T_WANT_VIDEO;
 
@@ -401,6 +497,17 @@ impl ToViewer {
             }
             ToViewer::InputBlocked => out.push(T_INPUT_BLOCKED),
             ToViewer::ScreenBlocked => out.push(T_SCREEN_BLOCKED),
+            ToViewer::Text(reply) => {
+                out.push(T_TEXT_REPLY);
+                out.push(reply.byte());
+                if let TextReply::Clipboard { text, cut } = reply {
+                    if !text.is_empty() {
+                        check_text(text)?;
+                    }
+                    out.push(u8::from(*cut));
+                    out.extend(text.as_bytes());
+                }
+            }
         }
         if out.len() > MAX_DESKTOP_MESSAGE {
             return Err(Error::TooLarge);
@@ -478,6 +585,23 @@ impl ToViewer {
             }
             T_INPUT_BLOCKED => ToViewer::InputBlocked,
             T_SCREEN_BLOCKED => ToViewer::ScreenBlocked,
+            T_TEXT_REPLY => ToViewer::Text(match r.u8()? {
+                0 => TextReply::Typed,
+                1 => {
+                    let cut = r.bool()?;
+                    let text = String::from_utf8(r.rest().to_vec())
+                        .map_err(|_| malformed("clipboard text"))?;
+                    if !text.is_empty() {
+                        check_text(&text)?;
+                    }
+                    TextReply::Clipboard { text, cut }
+                }
+                2 => TextReply::Empty,
+                3 => TextReply::Unsupported,
+                4 => TextReply::OldHelper,
+                5 => TextReply::Failed,
+                _ => return Err(malformed("text reply")),
+            }),
             _ => return Err(malformed("message tag")),
         };
         r.finish()?;
@@ -486,9 +610,16 @@ impl ToViewer {
 }
 
 impl ToAgent {
+    /// A [`ToAgent::Type`] text that [`clean_text`] would change, or an empty one, does not
+    /// decode: send what [`clean_text`] gives.
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::new();
         match *self {
+            ToAgent::Type { ref text } => {
+                out.push(T_TYPE);
+                out.extend(text.as_bytes());
+            }
+            ToAgent::ReadClipboard => out.push(T_READ_CLIPBOARD),
             ToAgent::Hello { session_id } => {
                 out.push(T_HELLO);
                 out.extend(session_id.as_bytes());
@@ -578,6 +709,13 @@ impl ToAgent {
                 };
                 ToAgent::Video { width, quality }
             }
+            T_TYPE => {
+                let text =
+                    String::from_utf8(r.rest().to_vec()).map_err(|_| malformed("typed text"))?;
+                check_text(&text)?;
+                ToAgent::Type { text }
+            }
+            T_READ_CLIPBOARD => ToAgent::ReadClipboard,
             _ => return Err(malformed("message tag")),
         };
         r.finish()?;

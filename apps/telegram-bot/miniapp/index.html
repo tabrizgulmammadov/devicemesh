@@ -388,6 +388,8 @@
   </div>
   <div id="screen-keys" class="screen-keys" hidden>
     <button id="screen-kbd" class="key key-type" type="button" aria-label="Type" data-i18n-aria="keyType"><svg class="ic" aria-hidden="true"><use href="#i-keyboard"/></svg></button>
+    <button id="screen-paste" class="key" type="button" data-i18n="pasteText" hidden>Paste text</button>
+    <button id="screen-copy" class="key" type="button" data-i18n="copyFromDevice" hidden>Copy from device</button>
     <button class="key" type="button" data-hid="41">Esc</button>
     <button class="key" type="button" data-hid="43">Tab</button>
     <button class="key" type="button" data-hid="42" aria-label="Backspace" data-i18n-aria="keyBackspace">&#9003;</button>
@@ -415,6 +417,20 @@
       <option value="balanced" data-i18n="qualityBalanced">Balanced</option>
       <option value="sharp" data-i18n="qualitySharp">Sharp</option>
     </select>
+  </div>
+  <!-- Paste text and Copy from device (control mode): screen.js opens it, the device answers on the stream. -->
+  <div id="screen-text" class="screen-text" role="dialog" aria-labelledby="screen-text-title" hidden>
+    <div class="screen-text-head">
+      <h3 id="screen-text-title" class="grow"></h3>
+      <button id="screen-text-close" class="key" type="button" aria-label="Close" data-i18n-aria="close"><svg class="ic" aria-hidden="true"><use href="#i-close"/></svg></button>
+    </div>
+    <textarea id="screen-text-field" class="screen-text-field" rows="5" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="Text for the device" data-i18n-aria="textField"></textarea>
+    <p id="screen-text-note" class="screen-text-note" role="status"></p>
+    <div class="screen-text-foot">
+      <span id="screen-text-count" class="screen-text-count grow"></span>
+      <button id="screen-text-send" class="btn primary" type="button"><span data-i18n="sendText">Send</span></button>
+      <button id="screen-text-copy" class="btn primary" type="button" hidden><svg class="ic" aria-hidden="true"><use href="#i-copy"/></svg><span data-i18n="copy">Copy</span></button>
+    </div>
   </div>
   <input id="screen-type" class="screen-type" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="Type on the device" data-i18n-aria="typeOn">
 </section>

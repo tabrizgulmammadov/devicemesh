@@ -147,12 +147,18 @@ pub enum Skip {
     NoDevice(&'static str),
     /// No region matches the stream with this node.
     NoRegion(u32),
+    /// EIS takes key codes only, so a text is not typed.
+    Text,
 }
 
 impl std::fmt::Display for Skip {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NoDevice(what) => write!(f, "EIS: no {what} device is ready; input dropped"),
+            Self::Text => write!(
+                f,
+                "EIS: a text cannot be typed with key codes only; dropped"
+            ),
             Self::NoRegion(node) => {
                 write!(
                     f,
@@ -261,6 +267,7 @@ impl<D: Clone + PartialEq> Devices<D> {
                 self.first(Cap::Keyboard, "keyboard")?,
                 Emit::Key { code, press: down },
             )),
+            Command::Text(_) => Err(Skip::Text),
         }
     }
 
@@ -668,6 +675,11 @@ mod tests {
                     press: false
                 }
             ))
+        );
+        // A text: EIS has key codes only, so it is dropped with a line in the log.
+        assert_eq!(
+            plan(Command::Text(crate::input::text_steps("ə"))),
+            Err(Skip::Text)
         );
         // Wayland's direction (positive is down and right), in 120ths of a click.
         let wheel = |axis, steps| plan(Command::Wheel { axis, steps }).unwrap().1;

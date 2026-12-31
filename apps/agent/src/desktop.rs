@@ -20,7 +20,8 @@
 use devicemesh_framing::{Bodies, Limit, read_body, write_body};
 use devicemesh_protocol::{
     Consent, DesktopGrant, DesktopMode, DisplayKind, DisplaySession, EndReason, MAX_TARGETS,
-    Quality, SessionKind, TILE_SIZE, Target, ToAgent, ToHelper, ToViewer, Uuid, ViewerKey,
+    Quality, SessionKind, TILE_SIZE, Target, TextReply, ToAgent, ToHelper, ToViewer, Uuid,
+    ViewerKey,
 };
 use std::future::Future;
 use std::ops::ControlFlow;
@@ -67,6 +68,11 @@ pub trait Helpers: Send + Sync {
     }
     /// `true` when the helper of `session` said it saves files (`FromHelper::Files`).
     fn files(&self, _session: u32) -> bool {
+        false
+    }
+    /// `true` when the helper of `session` said it types text and reads the clipboard
+    /// (`FromHelper::Text`).
+    fn text(&self, _session: u32) -> bool {
         false
     }
     /// A file stream to the helper of `session`: the server sent `ToHelper::Receive` and got the
@@ -576,6 +582,7 @@ impl Desktop {
             targets,
             stream,
             wants: None,
+            text_asked: false,
         };
         let mut from_viewer = Bodies::new(from_viewer, Limit::DESKTOP);
         let mut stop = self.stop.subscribe();
@@ -629,6 +636,8 @@ struct Relay<'a> {
     /// ADR 0034: the viewer's `Video` request, once it sent one. Only such a viewer gets
     /// `Video` and `InputBlocked`; the native viewer and older bots never ask.
     wants: Option<(u16, Quality)>,
+    /// The viewer sent `Type` or `ReadClipboard`, so it reads `ToViewer::Text`.
+    text_asked: bool,
 }
 
 impl Relay<'_> {
@@ -669,6 +678,21 @@ impl Relay<'_> {
             // Not input: allowed in view mode too (ADR 0027, Decision 6).
             ToAgent::Select { session, monitor } => self.select(session, monitor, to_viewer).await,
             _ if !self.grant.mode.allows_input() => ControlFlow::Continue(()),
+            // Typing and reading the clipboard ride on the control mode of the session; a helper
+            // that does not know them would end the stream, so the agent answers for it.
+            ToAgent::Type { .. } | ToAgent::ReadClipboard => {
+                self.text_asked = true;
+                if self.helpers.text(self.stream.session) {
+                    return self.send_to_helper(body).await;
+                }
+                let Ok(reply) = ToViewer::Text(TextReply::OldHelper).encode() else {
+                    return ControlFlow::Continue(());
+                };
+                if write_body(to_viewer, &reply, Limit::DESKTOP).await.is_err() {
+                    return ControlFlow::Break(Outcome::default());
+                }
+                ControlFlow::Continue(())
+            }
             _ => self.send_to_helper(body).await,
         }
     }
@@ -734,6 +758,13 @@ impl Relay<'_> {
             // Only for a viewer that reads them (ADR 0034).
             Ok(ToViewer::Video { .. } | ToViewer::InputBlocked | ToViewer::ScreenBlocked) => {
                 if self.wants.is_none() {
+                    return ControlFlow::Continue(());
+                }
+            }
+            // Only answers to the viewer's own requests: nothing of the device's clipboard goes
+            // to a viewer that did not ask.
+            Ok(ToViewer::Text(_)) => {
+                if !self.text_asked {
                     return ControlFlow::Continue(());
                 }
             }
@@ -1125,6 +1156,8 @@ mod tests {
         opened: mpsc::UnboundedSender<(u32, DuplexStream)>,
         /// The helpers say they encode video (ADR 0034).
         video: Mutex<bool>,
+        /// The helpers say they type text and read the clipboard.
+        text: Mutex<bool>,
     }
 
     impl Helpers for Fake {
@@ -1145,6 +1178,10 @@ mod tests {
         fn video(&self, _session: u32) -> bool {
             *self.video.lock().unwrap()
         }
+
+        fn text(&self, _session: u32) -> bool {
+            *self.text.lock().unwrap()
+        }
     }
 
     type Opened = mpsc::UnboundedReceiver<(u32, DuplexStream)>;
@@ -1156,6 +1193,7 @@ mod tests {
             dead: Mutex::new(HashSet::new()),
             opened,
             video: Mutex::new(false),
+            text: Mutex::new(false),
         });
         let helpers: Arc<dyn Helpers> = fake.clone();
         (Desktop::new(true, Some(helpers)), fake, rx)
@@ -1169,6 +1207,7 @@ mod tests {
             dead: Mutex::new(HashSet::new()),
             opened,
             video: Mutex::new(false),
+            text: Mutex::new(false),
         });
         let helpers: Arc<dyn Helpers> = fake.clone();
         (
@@ -1419,7 +1458,7 @@ mod tests {
                     quality: devicemesh_protocol::Quality::Balanced,
                 };
                 if asks {
-                    v.send(want).await;
+                    v.send(want.clone()).await;
                     if encodes {
                         let body = read_body(&mut h, Limit::PIPE).await.unwrap().unwrap();
                         assert_eq!(ToAgent::decode(&body).unwrap(), want);
@@ -1463,6 +1502,91 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn text_requests_reach_only_a_helper_that_knows_them_in_control_mode() {
+        let typed = ToAgent::Type {
+            text: "Əli şəhərə gəldi\nПривет".into(),
+        };
+        for (mode, knows) in [
+            (DesktopMode::Control, true),
+            (DesktopMode::Control, false),
+            (DesktopMode::View, true),
+        ] {
+            let (d, fake, mut rx) = with_helpers();
+            *fake.text.lock().unwrap() = knows;
+            let d = Arc::new(d);
+            d.grant(grant(mode, 1), NOW).unwrap();
+            let (mut v, task) = connect(&d, VIEWER, 1).await;
+            v.targets().await;
+            let (_, _, mut h) = next_stream(&mut rx).await;
+            // A reply the viewer did not ask for stays on the device.
+            let unasked = ToViewer::Text(TextReply::Clipboard {
+                text: "secret".into(),
+                cut: false,
+            });
+            let marker = ToViewer::Screen {
+                width: 800,
+                height: 600,
+            };
+            for m in [&unasked, &marker] {
+                write_body(&mut h, &m.encode().unwrap(), Limit::PIPE)
+                    .await
+                    .unwrap();
+            }
+            assert_eq!(
+                v.next().await,
+                Some(marker.clone()),
+                "the unasked text stays"
+            );
+            v.send(typed.clone()).await;
+            v.send(ToAgent::ReadClipboard).await;
+            match (mode, knows) {
+                (DesktopMode::Control, true) => {
+                    for want in [typed.clone(), ToAgent::ReadClipboard] {
+                        let body = read_body(&mut h, Limit::PIPE).await.unwrap().unwrap();
+                        assert_eq!(ToAgent::decode(&body).unwrap(), want);
+                    }
+                    let reply = ToViewer::Text(TextReply::Clipboard {
+                        text: "ə".into(),
+                        cut: false,
+                    });
+                    for m in [
+                        ToViewer::Text(TextReply::Typed),
+                        reply.clone(),
+                        marker.clone(),
+                    ] {
+                        write_body(&mut h, &m.encode().unwrap(), Limit::PIPE)
+                            .await
+                            .unwrap();
+                    }
+                    let mut got = Vec::new();
+                    while got.last() != Some(&marker) {
+                        got.push(v.next().await.unwrap());
+                    }
+                    assert_eq!(got, vec![ToViewer::Text(TextReply::Typed), reply, marker]);
+                }
+                (DesktopMode::Control, false) => {
+                    // The agent answers for a helper that does not know them.
+                    for _ in 0..2 {
+                        assert_eq!(v.next().await, Some(ToViewer::Text(TextReply::OldHelper)));
+                    }
+                }
+                _ => {
+                    write_body(&mut h, &marker.encode().unwrap(), Limit::PIPE)
+                        .await
+                        .unwrap();
+                    assert_eq!(v.next().await, Some(marker));
+                }
+            }
+            drop(v);
+            task.await.unwrap().unwrap();
+            assert!(
+                read_body(&mut h, Limit::PIPE).await.unwrap().is_none(),
+                "nothing more reaches the helper ({mode:?}, {knows})"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn view_mode_drops_input_and_control_mode_passes_it() {
         for (mode, passes) in [(DesktopMode::View, false), (DesktopMode::Control, true)] {
             let (d, mut rx) = with_helper();
@@ -1475,7 +1599,7 @@ mod tests {
                 button: Button::Left,
                 down: true,
             };
-            v.send(click).await;
+            v.send(click.clone()).await;
             drop(v);
             task.await.unwrap().unwrap();
             let got = read_body(&mut h, Limit::PIPE).await.unwrap();
@@ -1568,7 +1692,7 @@ mod tests {
             code: 4,
             down: true,
         };
-        v.send(key).await;
+        v.send(key.clone()).await;
         let body = read_body(&mut new, Limit::PIPE).await.unwrap().unwrap();
         assert_eq!(ToAgent::decode(&body).unwrap(), key);
         drop(v);
@@ -1651,7 +1775,7 @@ mod tests {
             code: 4,
             down: true,
         };
-        v.send(key).await;
+        v.send(key.clone()).await;
         let body = read_body(&mut h, Limit::PIPE).await.unwrap().unwrap();
         assert_eq!(ToAgent::decode(&body).unwrap(), key);
         drop(v);

@@ -22,7 +22,7 @@
 use crate::capture::{Capturer, Changes};
 use crate::consent::{ASK_WAIT, Answer, SHOW_WAIT, Showing, Ui};
 use crate::desktop::{Desktop, may_share};
-use crate::input::{InputSink, Shown, apply};
+use crate::input::{InputSink, Shown, apply, text_reply};
 use crate::log;
 use crate::tiler::Tiler;
 use crate::video::{VideoMaker, VideoState};
@@ -280,7 +280,12 @@ impl<W: AsyncWrite + Unpin> Streaming<'_, '_, W> {
             return self.video_wanted(width, quality).await;
         }
         self.follow_desktop().await?;
-        if let Err(e) = apply(self.sink, self.mode, &self.shown, &msg) {
+        if msg.is_text() {
+            // Typed or read once; the viewer gets the answer, as it asked.
+            if let Some(reply) = text_reply(self.sink, self.mode, &msg) {
+                self.send(&ToViewer::Text(reply)).await?;
+            }
+        } else if let Err(e) = apply(self.sink, self.mode, &self.shown, &msg) {
             log(&format!("input: {e}"));
         }
         // Once, and again after input worked in between: the OS drops input (ADR 0034).
@@ -996,6 +1001,60 @@ mod tests {
                 Call::Move(105, 6),
                 Call::Button(Button::Left, true),
                 Call::Key(Key::Enter, true)
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_typed_text_and_a_clipboard_read_answer_the_viewer_once_each() {
+        let (mut agent, io) = pair();
+        let mut screen = FakeScreen::two_monitors();
+        let sink = FakeSink::default();
+        *sink.1.lock().unwrap() = Some(Ok(Some("Əlifba: ə, ğ, ı, ö, ü, ş, ç".into())));
+        let mut helper_sink = sink.clone();
+        let test = async {
+            agent.start(DesktopMode::Control, 1).await;
+            // Input before the stream runs is dropped, as while a dialog shows.
+            assert!(matches!(agent.next().await, ToViewer::Screen { .. }));
+            assert!(matches!(agent.next().await, ToViewer::Frame { .. }));
+            let typed = ToAgent::Type {
+                text: "Salam\nдруг".into(),
+            };
+            agent.send(&typed.encode()).await;
+            agent.send(&ToAgent::ReadClipboard.encode()).await;
+            let mut replies = Vec::new();
+            while replies.len() < 2 {
+                if let ToViewer::Text(r) = agent.next().await {
+                    replies.push(r);
+                }
+            }
+            assert_eq!(
+                replies,
+                vec![
+                    devicemesh_protocol::TextReply::Typed,
+                    devicemesh_protocol::TextReply::Clipboard {
+                        text: "Əlifba: ə, ğ, ı, ö, ü, ş, ç".into(),
+                        cut: false
+                    }
+                ]
+            );
+            drop(agent);
+        };
+        let (result, ()) = tokio::join!(
+            run_stream(io, fixed(), &mut screen, &mut helper_sink, allow_ui(), None),
+            test
+        );
+        assert_eq!(result, Ok(()));
+        use crate::input::TextStep;
+        assert_eq!(
+            sink.calls(),
+            vec![
+                Call::Text(vec![
+                    TextStep::Chars("Salam".into()),
+                    TextStep::Enter,
+                    TextStep::Chars("друг".into())
+                ]),
+                Call::Clipboard
             ]
         );
     }

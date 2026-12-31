@@ -501,3 +501,106 @@ fn the_add_code_is_the_viewer_key_text() {
     assert_eq!(code.len(), 43);
     assert_eq!(key_from_text(&code).unwrap(), viewer);
 }
+
+#[test]
+fn text_requests_and_replies_round_trip() {
+    for m in [
+        ToAgent::Type {
+            text: "Salam, dünya! Əli şəhərə gəldi.\nÜzüm, ögey, çay, ığdır\tПривет".into(),
+        },
+        ToAgent::Type { text: "a".into() },
+        ToAgent::ReadClipboard,
+    ] {
+        assert!(m.is_input() && m.is_text(), "{m:?}");
+        assert_eq!(ToAgent::decode(&m.encode()).unwrap(), m);
+    }
+    assert!(
+        !ToAgent::Key {
+            code: 4,
+            down: true
+        }
+        .is_text()
+    );
+    for r in [
+        TextReply::Typed,
+        TextReply::Clipboard {
+            text: "ə ş ğ ü ö ç ı\nЁж".into(),
+            cut: false,
+        },
+        TextReply::Clipboard {
+            text: "x".repeat(MAX_TEXT_CHARS),
+            cut: true,
+        },
+        TextReply::Empty,
+        TextReply::Unsupported,
+        TextReply::OldHelper,
+        TextReply::Failed,
+    ] {
+        let m = ToViewer::Text(r);
+        assert_eq!(ToViewer::decode(&m.encode().unwrap()).unwrap(), m);
+    }
+    // The bytes on the wire: the tag, then the text as it is.
+    assert_eq!(ToAgent::ReadClipboard.encode(), vec![0x18]);
+    assert_eq!(
+        ToAgent::Type { text: "ə".into() }.encode(),
+        vec![0x17, 0xC9, 0x99]
+    );
+}
+
+#[test]
+fn a_text_is_cut_and_cleaned_to_what_the_wire_carries() {
+    assert_eq!(clean_text("a\r\nb\rc\nd"), ("a\nb\nc\nd".into(), false));
+    assert_eq!(
+        clean_text("ə\u{0}\u{7}\u{1b}[31mş\u{7f}\u{85}\tğ"),
+        ("ə[31mş\tğ".into(), false)
+    );
+    let long = "ı".repeat(MAX_TEXT_CHARS + 1);
+    let (cut, more) = clean_text(&long);
+    assert!(more);
+    assert_eq!(cut.chars().count(), MAX_TEXT_CHARS);
+    // Exactly the limit is not cut; a dropped control character does not count.
+    let (all, more) = clean_text(&format!("{}\u{0}", "ç".repeat(MAX_TEXT_CHARS)));
+    assert!(!more);
+    assert_eq!(all.chars().count(), MAX_TEXT_CHARS);
+}
+
+#[test]
+fn texts_the_wire_cannot_carry_do_not_decode() {
+    let body = |text: &str| {
+        let mut b = vec![0x17];
+        b.extend(text.as_bytes());
+        b
+    };
+    assert!(ToAgent::decode(&body(&"a".repeat(MAX_TEXT_CHARS))).is_ok());
+    for bad in [
+        body(""),
+        body(&"a".repeat(MAX_TEXT_CHARS + 1)),
+        body("a\r\nb"),
+        body("a\u{0}b"),
+        vec![0x17, 0xFF, 0xFE],
+        vec![0x18, 0],
+    ] {
+        assert!(ToAgent::decode(&bad).is_err(), "{bad:?}");
+    }
+    let reply = |kind: u8, rest: &[u8]| {
+        let mut b = vec![0x08, kind];
+        b.extend(rest);
+        b
+    };
+    assert!(ToViewer::decode(&reply(1, &[0])).is_ok());
+    for bad in [
+        reply(6, &[]),
+        reply(0, &[0]),
+        reply(1, &[]),
+        reply(1, &[2, b'a']),
+        reply(1, &[0, 0xFF]),
+        reply(1, "b".repeat(MAX_TEXT_CHARS + 1).as_bytes()),
+    ] {
+        assert!(ToViewer::decode(&bad).is_err(), "{bad:?}");
+    }
+    let too_long = ToViewer::Text(TextReply::Clipboard {
+        text: "c".repeat(MAX_TEXT_CHARS + 1),
+        cut: true,
+    });
+    assert!(too_long.encode().is_err());
+}

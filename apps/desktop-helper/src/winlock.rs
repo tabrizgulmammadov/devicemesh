@@ -5,7 +5,7 @@
 //! session with `LockWorkStation`, any other key goes on with the Windows key held, and the
 //! Windows key alone is pressed and released as sent, so the Start menu still opens.
 
-use crate::input::InputSink;
+use crate::input::{InputSink, TextFail, TextStep};
 use crate::keys::{Key, Side};
 use devicemesh_protocol::Button;
 
@@ -95,6 +95,16 @@ impl<S: InputSink, L: FnMut() -> Result<(), String>> InputSink for WinLock<S, L>
 
     fn allowed(&mut self) -> bool {
         self.inner.allowed()
+    }
+
+    fn type_text(&mut self, steps: &[TextStep]) -> Result<(), TextFail> {
+        // A waiting Windows key goes first, as it would before a key.
+        self.flush().map_err(TextFail::Failed)?;
+        self.inner.type_text(steps)
+    }
+
+    fn clipboard(&mut self) -> Result<Option<String>, TextFail> {
+        self.inner.clipboard()
     }
 }
 

@@ -31,8 +31,9 @@ pub use ask::{
 };
 pub use desktop::{
     Button, DESKTOP_ALPN, DesktopGrant, DesktopMode, EndReason, GRANT_TTL_MS, GrantRefusal,
-    MAX_DESKTOP_MESSAGE, MAX_FPS, MAX_MONITORS, MAX_NAME, MAX_TARGETS, MAX_TILE_BYTES, Monitor,
-    Quality, SessionKind, TAG_WANT_VIDEO, TILE_SIZE, Target, Tile, ToAgent, ToViewer, ViewerKey,
+    MAX_DESKTOP_MESSAGE, MAX_FPS, MAX_MONITORS, MAX_NAME, MAX_TARGETS, MAX_TEXT_CHARS,
+    MAX_TILE_BYTES, Monitor, Quality, SessionKind, TAG_WANT_VIDEO, TILE_SIZE, Target, TextReply,
+    Tile, ToAgent, ToViewer, ViewerKey, clean_text,
 };
 pub use desktop_pipe::{
     Consent, FILE_CHUNK, FromHelper, MAX_REASON, ToHelper, decode_file_data, encode_file_data,

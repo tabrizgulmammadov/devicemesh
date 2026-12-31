@@ -826,8 +826,11 @@ impl Bot {
         let l = self.lang();
         let event = match (dial.op, &r.state) {
             (Op::DesktopGrant(g), OpState::Completed { .. }) => {
-                let knows_video = self.agent_at_least(id, crate::MIN_AGENT);
-                let knows_quality = self.agent_at_least(id, crate::screen::QUALITY_AGENT_VERSION);
+                let knows = crate::screen::Knows {
+                    video: self.agent_at_least(id, crate::MIN_AGENT),
+                    quality: self.agent_at_least(id, crate::screen::QUALITY_AGENT_VERSION),
+                    text: self.agent_at_least(id, crate::FEATURES_1_9_AGENT),
+                };
                 crate::WebEvent::Granted(
                     Box::new(ViewerLink {
                         device_id: id,
@@ -839,8 +842,7 @@ impl Bot {
                         name: self.name(id),
                         expires_at: g.expires_at,
                     }),
-                    knows_video,
-                    knows_quality,
+                    knows,
                 )
             }
             (
