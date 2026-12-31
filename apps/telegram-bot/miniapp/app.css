@@ -234,36 +234,8 @@ button { cursor: pointer; }
 .banner-icon { display: grid; place-items: center; flex: none; width: 36px; height: 36px; border-radius: 50%; background: var(--dm-accent-fill); color: var(--dm-link); }
 .banner.accent { background: var(--dm-surface); }
 
-/* ---------- 5. Filter (segmented control with counts) ---------- */
-.stats {
-  display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px;
-  margin-bottom: var(--s3); padding: 3px; border-radius: 12px; background: var(--dm-fill);
-}
-.stat {
-  display: flex; align-items: center; justify-content: center; gap: 6px; min-width: 0;
-  min-height: var(--tap); padding: 0 var(--s1); border: 0; border-radius: 9px;
-  background: transparent; color: var(--dm-text-2); font-size: var(--fs-meta); font-weight: 600;
-  transition: background-color var(--t-fade) var(--ease-out), color var(--t-fade) var(--ease-out);
-}
-.stat .l { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.stat .n {
-  min-width: 20px; padding: 1px 6px; border-radius: 999px; background: var(--dm-fill);
-  font-size: var(--fs-cap); font-weight: 700; line-height: 18px; text-align: center; font-variant-numeric: tabular-nums;
-}
-.stat[aria-pressed="true"] { background: var(--dm-surface); color: var(--dm-text); box-shadow: 0 1px 3px rgb(15 23 42 / .12); }
-/* app.js sets data-count; a pending device waits for the owner, so its count stands out. */
-.stat.wait:not([data-count="0"]) .n { background: var(--dm-warn-fill); color: var(--dm-warn); }
-/* Below 400 px a label and its count do not fit side by side ("Pending 12" needs about 90 px
-   per segment): the count goes under the label, still in its pill. */
-@media (max-width: 399px) {
-  .stat { flex-direction: column; gap: 2px; min-height: 52px; padding: 4px 2px; }
-}
-/* The same by the control's own width, so longer words (Russian, Azerbaijani) are not cut
-   in a Telegram window that is wider than a phone but still narrow. */
-.stats { container: stats / inline-size; }
-@container stats (max-width: 479px) {
-  .stat { flex-direction: column; gap: 2px; min-height: 52px; padding: 4px 2px; }
-}
+/* ---------- 5. Devices that wait for approval ---------- */
+.banner.wait .banner-icon { background: var(--dm-warn-fill); color: var(--dm-warn); }
 
 /* ---------- 6. Device list ---------- */
 .list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s2); }
@@ -280,7 +252,6 @@ button { cursor: pointer; }
 .card .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .card .meta { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--dm-text-2); font-size: var(--fs-meta); white-space: nowrap; overflow: hidden; }
 .card .meta .rest { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.card .meta .stale { color: var(--dm-warn); }
 .card-main > .chev { color: var(--dm-hint); width: 18px; height: 18px; }
 .card .last { grid-column: 2 / 4; display: flex; align-items: center; gap: 6px; font-size: var(--fs-cap); color: var(--dm-text-2); font-variant-numeric: tabular-nums; }
 .card .last .ic { width: 14px; height: 14px; stroke-width: 2.2; }
@@ -315,8 +286,16 @@ button { cursor: pointer; }
 .pill.pending { color: var(--dm-warn); background: var(--dm-warn-fill); }
 .pill.pending::before { box-shadow: inset 0 0 0 1.5px currentColor; }          /* ring */
 
+/* Presence of an approved device: a filled dot and the word when online, a ring and the last
+   time it was heard from otherwise (amber after a day). Never color alone. */
+.presence { display: inline-flex; align-items: center; gap: 5px; flex: none; }
+.presence::before { content: ""; flex: none; width: 7px; height: 7px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px currentColor; }
+.presence.online { color: var(--dm-ok); font-weight: 600; }
+.presence.online::before { background: currentColor; box-shadow: none; }
+.presence.stale { color: var(--dm-warn); }
+
 /* Loading: three placeholder rows (app.js shows #skeleton while body.loading). */
-body.loading #empty, body.loading #stats { display: none; }
+body.loading #empty, body.loading #pending { display: none; }
 .skeleton .card { display: flex; align-items: center; gap: var(--s3); min-height: 68px; padding: var(--s3); }
 .sk { display: block; border-radius: 6px; background: var(--dm-fill-strong); animation: pulse 1.4s ease-in-out infinite; }
 .sk-tile { width: 40px; height: 40px; border-radius: 11px; flex: none; }
@@ -402,7 +381,6 @@ body.loading #empty, body.loading #stats { display: none; }
 
 /* Operations. */
 .ops { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s2); }
-.ops-group:has(> .ops:empty) { display: none; }
 .op {
   display: flex; align-items: center; gap: 10px;
   min-height: 52px; padding: 10px var(--s3); border: 0; border-radius: 12px;
@@ -415,16 +393,33 @@ body.loading #empty, body.loading #stats { display: none; }
 .op.op-primary { grid-column: 1 / -1; justify-content: center; background: var(--dm-accent-strong); color: var(--dm-on-accent); font-weight: 600; }
 .op.op-primary .ic { color: currentColor; }
 .op.op-update { grid-column: 1 / -1; background: var(--dm-accent-fill); color: var(--dm-link-strong); font-weight: 600; }
-.op.op-update::after { content: "New"; margin-left: auto; padding: 1px 8px; border-radius: 999px; background: var(--dm-accent-strong); color: var(--dm-on-accent); font-size: var(--fs-cap); font-weight: 700; }
-/* Remote desktop: the two large tiles. */
-.desk-ops .op { flex-direction: column; align-items: flex-start; justify-content: space-between; min-height: 84px; padding: var(--s3) 14px; font-weight: 600; }
-.desk-ops .op .ic { width: 24px; height: 24px; }
+.op.op-update::after { content: attr(data-badge); margin-left: auto; padding: 1px 8px; border-radius: 999px; background: var(--dm-accent-strong); color: var(--dm-on-accent); font-size: var(--fs-cap); font-weight: 700; }
+/* Remote desktop: the card's one primary row, View screen first. */
+.desk-ops .op { justify-content: center; font-weight: 600; }
 .desk-ops .op:first-child { background: var(--dm-accent-strong); color: var(--dm-on-accent); }
 .desk-ops .op:first-child .ic { color: currentColor; }
-.desk-ops .op:nth-child(3) { grid-column: 1 / -1; flex-direction: row; align-items: center; min-height: 48px; }
+.desk-ops .op:nth-child(3) { grid-column: 1 / -1; min-height: 48px; }
+
+/* The card's sections: a segmented control, one panel at a time. */
+.tabs {
+  display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 2px;
+  margin: var(--s4) 0 var(--s3); padding: 3px; border-radius: 12px; background: var(--dm-fill);
+}
+.tab {
+  position: relative; min-width: 0; min-height: var(--tap); padding: 0 var(--s2); border: 0; border-radius: 9px;
+  background: transparent; color: var(--dm-text-2); font-size: var(--fs-meta); font-weight: 600;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  transition: background-color var(--t-fade) var(--ease-out), color var(--t-fade) var(--ease-out);
+}
+.tab[aria-selected="true"] { background: var(--dm-surface); color: var(--dm-text); box-shadow: 0 1px 3px rgb(15 23 42 / .12); }
+/* An update waits in Checks. */
+.tab.dot::after { content: ""; position: absolute; top: 9px; right: 9px; width: 7px; height: 7px; border-radius: 50%; background: var(--dm-accent-strong); }
+.tab-panel { display: grid; gap: var(--s2); }
+.tab-panel:empty { display: none; }
+.tabs[hidden] ~ .tab-panel + .tab-panel { margin-top: var(--s2); }
 
 /* The device's Downloads: one row per file, its buttons under the name. */
-.files { margin-top: var(--s5); }
+.files .group-title { margin-top: var(--s2); }
 .file-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s2); }
 .file-row, .file-empty { padding: 10px var(--s3); border-radius: 12px; background: var(--dm-fill); }
 .file-empty { color: var(--dm-hint); }
@@ -445,7 +440,7 @@ body.loading #empty, body.loading #stats { display: none; }
 .fbtn.fbtn-primary .ic { color: currentColor; }
 
 /* "How files move": one row per way, a path from where the file is to where it goes. */
-.fhelp { margin-top: var(--s4); padding: 0 var(--s3); border-radius: 12px; background: var(--dm-accent-fill); }
+.fhelp { margin-top: var(--s2); padding: 0 var(--s3); border-radius: 12px; background: var(--dm-accent-fill); }
 .fhelp > summary {
   display: flex; align-items: center; gap: var(--s2); min-height: 44px;
   font-weight: 600; color: var(--dm-link-strong); cursor: pointer; list-style: none;
@@ -486,12 +481,17 @@ body.busy .fbtn { opacity: .55; pointer-events: none; }
 
 .danger-zone { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s2); }
 .danger-zone .btn { justify-content: flex-start; min-height: 48px; font-weight: 500; }
+/* Restart and Shut down ask first and are not red; the icon still says take care. */
+.danger-zone .btn.neutral .ic { color: var(--dm-danger-strong); }
+/* More: New key, then Delete, each across the whole width. */
+.more-ops { grid-column: 1 / -1; border-radius: 12px; background: var(--dm-fill); }
+.more-ops-list { display: grid; gap: var(--s2); padding: 0 var(--s2) var(--s2); }
+.more-ops .btn.neutral { background: var(--dm-surface); }
 .danger-zone:empty, .ops:empty { display: none; }
 .sheet .hint { margin-top: var(--s5); text-align: center; }
 
 /* Remote desktop part. */
 .desk { display: grid; gap: var(--s2); }
-.desk .group-title { margin-bottom: 0; }
 .desk-note { font-size: var(--fs-meta); line-height: 1.5; color: var(--dm-text); padding: 10px var(--s3); border-radius: 12px; background: var(--dm-warn-fill); }
 .desk-note b { color: var(--dm-text); }
 .desk-none { border-radius: 12px; padding: var(--s3) 14px; background: var(--dm-fill); font-size: 14px; line-height: 1.5; }
@@ -507,11 +507,11 @@ body.busy .fbtn { opacity: .55; pointer-events: none; }
 details > summary { list-style: none; }
 details > summary::-webkit-details-marker { display: none; }
 .diag { border-radius: var(--r-md); background: var(--dm-surface); box-shadow: var(--dm-shadow); font-size: 14px; color: var(--dm-text-2); }
-.diag > summary, .cmds > summary {
+.diag > summary, .cmds > summary, .more-ops > summary {
   display: flex; align-items: center; justify-content: space-between; gap: var(--s2);
   min-height: 48px; padding: 0 var(--s4); cursor: pointer; color: var(--dm-text); font-weight: 500;
 }
-.diag > summary::after, .cmds > summary::after {
+.diag > summary::after, .cmds > summary::after, .more-ops > summary::after {
   content: ""; width: 8px; height: 8px; margin-right: 4px; flex: none;
   border-right: 1.75px solid var(--dm-hint); border-bottom: 1.75px solid var(--dm-hint);
   transform: rotate(45deg) translate(-2px, -2px); transition: transform var(--t-fade) var(--ease-out);
@@ -861,7 +861,7 @@ body.screen-open .toast.error::before { background: #fbbf24; }
 }
 
 /* Live: the first list failed and there is no snapshot. */
-body.load-failed #empty, body.load-failed #stats { display: none; }
+body.load-failed #empty, body.load-failed #pending { display: none; }
 
 /* ---------- 18. Older web views without color-mix() (before iOS 16.2, Chrome 111) ----------
    Last in the file and with the dark blocks' selectors: a custom property set to color-mix()
