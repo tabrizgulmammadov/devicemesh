@@ -2002,3 +2002,88 @@ async fn a_screenshot_comes_from_the_helper_as_a_photo() {
         }
     ));
 }
+
+/// The child side of the ready action below: the action runs this test program with fixed
+/// arguments that pick this one ignored test.
+#[test]
+#[ignore = "run as a ready action by a_ready_action_runs_from_the_devices_config_and_is_journaled"]
+fn action_child() {
+    println!("READY-ACTION-RAN");
+}
+
+/// The bot sends a name only; the agent lists and runs what its own config.toml names, journals
+/// the run like any command, refuses a name that the file lacks, and keeps the table when it
+/// writes the relay line.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_ready_action_runs_from_the_devices_config_and_is_journaled() {
+    let s = start_agent().await;
+    let exe = std::env::current_exe().unwrap();
+    let mut config = std::fs::read_to_string(s.paths.config()).unwrap();
+    config += &format!(
+        "\n[actions.say-hi]\nprogram = '{}'\nargs = [\"--exact\", \"action_child\", \"--ignored\", \
+         \"--nocapture\"]\ntimeout_secs = 120\n\n[actions.Bad]\nprogram = \"x\"\n",
+        exe.display()
+    );
+    std::fs::write(s.paths.config(), config).unwrap();
+    let ep = dial::bind(&s.controller, None).await.unwrap();
+    let run = |op, id| {
+        dial::run(
+            &ep,
+            &s.controller,
+            s.owner_id,
+            &s.target,
+            op,
+            id,
+            &[],
+            now_ms,
+        )
+    };
+
+    let listed = run(Op::ActionList, CommandId::new()).await.unwrap().result;
+    let OpState::Completed { output: Some(json) } = &listed.state else {
+        panic!("{listed:?}");
+    };
+    let listing: ActionListing = serde_json::from_str(json).unwrap();
+    let hi = ActionName::new("say-hi").unwrap();
+    assert_eq!(listing.names, [hi]);
+    assert_eq!(listing.bad.len(), 1, "{listing:?}");
+
+    let id = CommandId::new();
+    let ran = run(Op::RunAction(hi), id).await.unwrap().result;
+    let OpState::Completed { output: Some(out) } = &ran.state else {
+        panic!("{ran:?}");
+    };
+    assert!(
+        out.starts_with("exit 0\n") && out.contains("READY-ACTION-RAN"),
+        "{out}"
+    );
+    let journal = std::fs::read_to_string(s.paths.ops()).unwrap();
+    let recs: Vec<&str> = journal
+        .lines()
+        .filter(|l| l.contains(&id.to_string()))
+        .collect();
+    assert_eq!(recs.len(), 2, "one accepted and one done record: {journal}");
+    assert!(recs[0].contains("\"accepted\"") && recs[1].contains("\"done\""));
+    assert!(recs[0].contains(r#""run_action":"say-hi""#), "{}", recs[0]);
+
+    let nope = ActionName::new("rm-everything").unwrap();
+    let refused = run(Op::RunAction(nope), CommandId::new())
+        .await
+        .unwrap()
+        .result;
+    assert_eq!(
+        refused.state,
+        OpState::Failed {
+            reason: "no action of this name in the device's config.toml".into()
+        }
+    );
+
+    // A relay change rewrites config.toml through the agent's own type: the actions stay.
+    let relay: iroh::RelayUrl = "https://relay.example.org".parse().unwrap();
+    assert!(devicemesh_agent::write_relay(&s.paths, Some(&relay)).unwrap());
+    let text = std::fs::read_to_string(s.paths.config()).unwrap();
+    assert!(
+        text.contains("[actions.say-hi]") && text.contains("relay.example.org"),
+        "{text}"
+    );
+}

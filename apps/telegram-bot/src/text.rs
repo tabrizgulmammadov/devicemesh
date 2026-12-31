@@ -167,6 +167,9 @@ pub(crate) fn describe(
     display: Option<&DisplayInfo>,
     l: Lang,
 ) -> (&'static str, String) {
+    if let Some(said) = crate::action::describe(name, r, l) {
+        return said;
+    }
     let op = op_label(r.op, l);
     match &r.state {
         OpState::Completed { output: Some(out) }
@@ -364,6 +367,8 @@ pub(crate) fn op_name(op: Op) -> &'static str {
         Op::FileGrant(_) => "filegrant",
         Op::FileSendTo(_) => "sendfile",
         Op::Screenshot => "screenshot",
+        Op::ActionList => "actions",
+        Op::RunAction(_) => "action",
     }
 }
 
@@ -390,6 +395,8 @@ pub(crate) fn op_label(op: Op, l: Lang) -> &'static str {
             Op::FileGrant(_) => "fayl icazəsi",
             Op::FileSendTo(_) => "cihaza fayl göndərmə",
             Op::Screenshot => "ekran şəkli",
+            Op::ActionList => "hazır əməliyyatlar",
+            Op::RunAction(_) => "hazır əməliyyat",
         },
         Lang::Ru => match op {
             Op::Status => "состояние",
@@ -410,6 +417,8 @@ pub(crate) fn op_label(op: Op, l: Lang) -> &'static str {
             Op::FileGrant(_) => "разрешение на файл",
             Op::FileSendTo(_) => "файл на устройство",
             Op::Screenshot => "снимок экрана",
+            Op::ActionList => "готовые действия",
+            Op::RunAction(_) => "готовое действие",
         },
     }
 }

@@ -81,6 +81,10 @@ pub enum AppAction {
     Group(DeviceId, String),
     /// One picture of the device's screen to the chat (`/screenshot`).
     Screenshot(DeviceId),
+    /// The device's ready actions to the chat and the page (`/action NAME`).
+    Actions(DeviceId),
+    /// Run this ready action of the device. The page confirmed it, as a restart.
+    RunAction(DeviceId, devicemesh_protocol::ActionName),
 }
 
 impl AppAction {
@@ -115,6 +119,8 @@ impl AppAction {
             name: Option<String>,
             /// Only with `group`: the group label, empty to clear it.
             label: Option<String>,
+            /// Only with `runaction`: the name of the device's ready action.
+            act: Option<String>,
         }
         // Telegram limits sendData to 4096 bytes; do not trust that here.
         if data.len() > 4096 {
@@ -132,6 +138,7 @@ impl AppAction {
             || (w.on.is_some() != (op == "watch"))
             || (w.name.is_some() != (op == "rename"))
             || (w.label.is_some() != (op == "group"))
+            || (w.act.is_some() != (op == "runaction"))
         {
             return None;
         }
@@ -171,6 +178,10 @@ impl AppAction {
             ("rename", Some(id)) => Self::Rename(id, w.name?),
             ("group", Some(id)) => Self::Group(id, w.label?),
             ("screenshot", Some(id)) => Self::Screenshot(id),
+            ("actions", Some(id)) => Self::Actions(id),
+            ("runaction", Some(id)) => {
+                Self::RunAction(id, devicemesh_protocol::ActionName::new(&w.act?).ok()?)
+            }
             _ => return None,
         })
     }
@@ -250,6 +261,16 @@ impl Bot {
                 Some(why) => why,
                 None => return Ok(None),
             },
+            Some(AppAction::Actions(id)) => match self.action_list(update_id, chat_id, id, now_ms)? {
+                Some(why) => why,
+                None => return Ok(None),
+            },
+            Some(AppAction::RunAction(id, name)) => {
+                match self.run_action(update_id, chat_id, id, name, now_ms)? {
+                    Some(why) => why,
+                    None => return Ok(None),
+                }
+            }
             Some(AppAction::Watch(id, on)) => {
                 self.watch_command(&format!("{id} {}", if on { "on" } else { "off" }))?
             }
@@ -590,6 +611,12 @@ impl Bot {
                     && d.display.as_ref().is_some_and(|s| s.info.remote_desktop && !s.info.headless)
                 {
                     j["sc"] = 1.into();
+                }
+                // The ready actions of the device's last listing, as the Power tab's buttons.
+                if d.auth == AuthState::Authorized
+                    && let Some(names) = self.page_actions(d.device_id)
+                {
+                    j["ac"] = names;
                 }
                 // Over 50 MB and to other devices (live mode only: the page needs the endpoint).
                 if self.live_page.is_some() {

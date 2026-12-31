@@ -3,6 +3,7 @@
 // First, so its t! and ts! macros reach every module below.
 #[macro_use]
 pub mod i18n;
+pub mod action;
 mod agent_text;
 mod app;
 pub mod ask;
@@ -65,6 +66,11 @@ pub const START_TOKEN_TTL_MS: u64 = 10 * 60 * 1000;
 /// QR (1.1.11), files (1.1.15, Windows 1.1.17), listings (1.1.17) and big files (1.1.18). An older
 /// agent is told to update first. Newer features still check their own version.
 pub const MIN_AGENT: &str = "1.4.0";
+
+/// The first agent of the 1.9.0 features: `screenshot` ([`shot`]) and the owner's ready actions
+/// ([`action`]). An older one fails to parse those operations and closes the connection, so the
+/// bot does not send them there and tells the owner to update the device first.
+pub const FEATURES_1_9_AGENT: &str = "1.9.0";
 
 /// Devices that one setup on someone else's bot may pair (the owner's own setup has no limit),
 /// so a guest cannot fill the host or the relay's allow list.
@@ -129,6 +135,8 @@ pub fn help(live: bool, join: bool, l: Lang) -> String {
          /desktop NAME stop ends a session\n\
          /screenshot NAME: one picture of the device's screen, here in the chat; it asks the \
          person at the device first, like a view session\n\
+         /action NAME: the ready actions in the device's own config.toml, as buttons; \
+         /action NAME ACTION runs one after you confirm\n\
          /watch NAME on: tell me when a device stops answering; /watch NAME off stops it\n\
          /alert NAME: for a watched device, tell me when its disk is almost full or its memory \
          almost all in use; /alert NAME disk 15, /alert NAME memory 85, /alert NAME off\n\
@@ -151,7 +159,8 @@ pub fn help(live: bool, join: bool, l: Lang) -> String {
          BARMAQ-İZİ\n/desktop AD: ekrana DeviceMesh Viewer-də baxmaq; /desktop AD control əvvəlcə \
          soruşur, /desktop AD stop sessiyanı bitirir\n/screenshot AD: cihazın ekranının bir \
          şəklini bu söhbətə göndərir; baxış sessiyası kimi, əvvəlcə cihazın yanındakı şəxsdən \
-         soruşur\n/watch AD on: cihaz cavab verməyəndə \
+         soruşur\n/action AD: cihazın öz config.toml faylındakı hazır əməliyyatları düymələrlə göstərir; \
+         /action AD ƏMƏLİYYAT siz təsdiqlədikdən sonra birini icra edir\n/watch AD on: cihaz cavab verməyəndə \
          xəbər verir; /watch AD off dayandırır\n/alert AD: izlənən cihazın diskində yer az \
          qalanda və ya yaddaşı demək olar ki, dolanda xəbər verir; /alert AD disk 15, /alert AD \
          memory 85, /alert AD off\n/lang: dili dəyişir\n/help: bu mətni \
@@ -178,6 +187,8 @@ pub fn help(live: bool, join: bool, l: Lang) -> String {
          спрашивает, /desktop ИМЯ stop завершает сеанс\n\
          /screenshot ИМЯ: один снимок экрана устройства, сюда в чат; как и сеанс просмотра, \
          сначала спрашивает человека у устройства\n\
+         /action ИМЯ: готовые действия из config.toml самого устройства, кнопками; \
+         /action ИМЯ ДЕЙСТВИЕ запускает одно после вашего подтверждения\n\
          /watch ИМЯ on: сообщить, когда устройство перестанет отвечать; /watch ИМЯ off отключает\n\
          /alert ИМЯ: для отслеживаемого устройства сообщить, когда диск почти заполнен или почти \
          вся память занята; /alert ИМЯ disk 15, /alert ИМЯ memory 85, /alert ИМЯ off\n\
@@ -283,7 +294,7 @@ pub fn profile_description(l: Lang) -> &'static str {
 }
 
 /// Command menu, shown only in the owner's chat. Every entry is a command that `handle` knows.
-pub const COMMAND_NAMES: [&str; 24] = [
+pub const COMMAND_NAMES: [&str; 25] = [
     "menu",
     "devices",
     "status",
@@ -303,6 +314,7 @@ pub const COMMAND_NAMES: [&str; 24] = [
     "delete",
     "desktop",
     "screenshot",
+    "action",
     "viewer",
     "watch",
     "alert",
@@ -312,7 +324,7 @@ pub const COMMAND_NAMES: [&str; 24] = [
 
 /// The command menu in one language: [`COMMAND_NAMES`] with their descriptions.
 pub fn commands(l: Lang) -> Vec<(&'static str, &'static str)> {
-    let desc: [&str; 24] = match l {
+    let desc: [&str; 25] = match l {
         Lang::En => [
             "Buttons for every device and action",
             "List your devices",
@@ -333,6 +345,7 @@ pub fn commands(l: Lang) -> Vec<(&'static str, &'static str)> {
             "Delete a device from the bot: /delete NAME",
             "Remote desktop: /desktop NAME [view|control|stop]",
             "A picture of the screen: /screenshot NAME",
+            "Ready actions from the device's config: /action NAME",
             "Your viewers: /viewer, /viewer add CODE",
             "Tell me when a device stops answering: /watch NAME on",
             "Disk and memory alerts: /alert NAME",
@@ -359,6 +372,7 @@ pub fn commands(l: Lang) -> Vec<(&'static str, &'static str)> {
             "Cihazı botdan sil: /delete AD",
             "Uzaq masaüstü: /desktop AD [view|control|stop]",
             "Ekranın şəkli: /screenshot AD",
+            "Cihazın config faylındakı hazır əməliyyatlar: /action AD",
             "Baxış proqramlarınız: /viewer, /viewer add KOD",
             "Cihaz cavab verməyəndə xəbər: /watch AD on",
             "Disk və yaddaş xəbərdarlığı: /alert AD",
@@ -385,6 +399,7 @@ pub fn commands(l: Lang) -> Vec<(&'static str, &'static str)> {
             "Удалить устройство из бота: /delete ИМЯ",
             "Удалённый рабочий стол: /desktop ИМЯ [view|control|stop]",
             "Снимок экрана: /screenshot ИМЯ",
+            "Готовые действия из конфига устройства: /action ИМЯ",
             "Программы просмотра: /viewer, /viewer add КОД",
             "Сообщить, когда устройство не отвечает: /watch ИМЯ on",
             "Оповещения о диске и памяти: /alert ИМЯ",
@@ -534,6 +549,9 @@ pub struct Bot {
     downloads: Vec<chatfile::ChatDownload>,
     /// The last Downloads listing of each device, for its buttons. In memory.
     file_lists: HashMap<DeviceId, (Vec<devicemesh_protocol::FileEntry>, u64)>,
+    /// The ready actions of each device's last `action_list`, and when it came (in memory, for the
+    /// page's buttons; a bot restart lists them again).
+    action_lists: HashMap<DeviceId, (Vec<devicemesh_protocol::ActionName>, u64)>,
     /// Buttons for the reply of a finished dial ([`Bot::take_result_keys`]).
     result_keys: Vec<(CommandId, Keys)>,
     /// The download address that the page's last "Download" made, for the main loop.
@@ -646,6 +664,7 @@ impl Bot {
             chat_files: Vec::new(),
             downloads: Vec::new(),
             file_lists: HashMap::new(),
+            action_lists: HashMap::new(),
             result_keys: Vec::new(),
             dl_minted: None,
             sinks: HashMap::new(),
@@ -708,6 +727,7 @@ impl Bot {
         self.state.health.remove(&id);
         self.dials.retain(|d| d.target.device_id != id);
         self.relay_pushed.remove(&id);
+        self.action_lists.remove(&id);
         self.switch_failed.remove(&id);
         if self.confirm.is_some_and(|(d, ..)| d == id) {
             self.confirm = None;

@@ -183,6 +183,10 @@ impl Bot {
             "/alert" => self.alert_command(arg.trim())?,
             "/rename" => self.rename_command(arg)?,
             "/group" => self.group_command(arg)?,
+            "/action" => match self.action_command(update.update_id, msg.chat.id, arg, now_ms)? {
+                Some(text) => text,
+                None => return Ok(None),
+            },
             "/screenshot" => {
                 match self.screenshot_command(update.update_id, msg.chat.id, arg.trim(), now_ms)? {
                     Some(text) => text,

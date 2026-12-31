@@ -89,6 +89,8 @@ const WARN = {
   // Delete removes the device from the bot; it pairs again only with a new code or QR join.
   delete: (d) => t(d.s === "pending" ? "warnReject" : "warnDelete", { name: d.a }),
   restart: (d) => t("warnRestart", { name: d.a }),
+  // A ready action runs a program on the device: one question, as for a restart.
+  runaction: (d, x) => t("warnAction", { name: d.a, action: x.act }),
   shutdown: (d) => t("warnShutdown", { name: d.a }),
   rotatekey: (d) => t("warnRotatekey", { name: d.a }),
   update: (d) => t("warnUpdate", { name: d.a, v: d.u }),
@@ -120,7 +122,7 @@ function stateText(d) {
   return p ? p.text : d.s === "authorized" ? t("unknown") : String(d.s);
 }
 const OS = { windows: ["Windows", "i-windows"], linux: ["Linux", "i-linux"], macos: ["macOS", "i-apple"] };
-const OP_NAME = { status: "opStatus", uptime: "opUptime", netdiag: "opNetdiag", publicip: "opPublicip", restart: "opRestart", shutdown: "opShutdown", rotatekey: "opRotatekey", update: "opUpdate", desktop: "opDesktop", "desktop stop": "opDesktopStop", file: "opFile", files: "opFiles", getfile: "opGetFile", filegrant: "opFileGrant", sendfile: "opSendFile", screenshot: "opScreenshot" };
+const OP_NAME = { actions: "opActions", action: "opAction", status: "opStatus", uptime: "opUptime", netdiag: "opNetdiag", publicip: "opPublicip", restart: "opRestart", shutdown: "opShutdown", rotatekey: "opRotatekey", update: "opUpdate", desktop: "opDesktop", "desktop stop": "opDesktopStop", file: "opFile", files: "opFiles", getfile: "opGetFile", filegrant: "opFileGrant", sendfile: "opSendFile", screenshot: "opScreenshot" };
 const RESULT = { ok: "resultOk", failed: "resultFailed", rejected: "resultRejected", unreachable: "resultUnreachable", uncertain: "resultUncertain", executing: "resultExecuting" };
 const opText = (op) => (OP_NAME[op] ? t(OP_NAME[op]) : String(op));
 const resultText = (r) => (RESULT[r] ? t(RESULT[r]) : String(r));
@@ -407,6 +409,7 @@ function openSheet(d) {
   // Each card opens with the help closed; it stays as the person leaves it while the card is open.
   $("sheet-fhelp").open = false;
   renderDesk(d);
+  renderActions(d);
   const danger = $("sheet-danger");
   danger.replaceChildren();
   // Every one of these asks first (WARN). Only Reject and Delete are red.
@@ -550,6 +553,31 @@ function refreshSheetFiles() {
   if ($("sheet-files").dataset.key === key) return;
   renderFiles(d);
   renderFileHelp(d);
+}
+
+// Ready actions (`/action`): `ac` holds the names of the device's last listing. Each name's
+// button asks first, as Restart does; the bot sends the name only. "Show ready actions" asks the
+// device for its list; it comes in the chat too.
+const ACTION_NAME = /^[a-z0-9-]{1,32}$/;
+function renderActions(d) {
+  const box = $("sheet-actions");
+  box.replaceChildren();
+  box.dataset.key = JSON.stringify(d.ac || null);
+  if (d.s !== "authorized") return;
+  const names = Array.isArray(d.ac) ? d.ac.filter((n) => typeof n === "string" && ACTION_NAME.test(n)) : null;
+  box.append(el("p", "sub", t(names && names.length === 0 ? "actionsNone" : "actionsHead")));
+  const list = el("div", "ops");
+  for (const n of names || []) list.append(button(n, "op", "i-pointer", () => act("runaction", d, { act: n })));
+  list.append(button(t(names ? "actionsAgain" : "actionsShow"), "op", "i-refresh", () => act("actions", d)));
+  box.append(list);
+}
+
+// An open card gets a new list of actions as soon as the bot has it.
+function refreshSheetActions() {
+  if ($("sheet").hidden || !snap) return;
+  const d = snap.d.find((x) => String(x.id) === $("sheet").dataset.dev);
+  if (!d || $("sheet-actions").dataset.key === JSON.stringify(d.ac || null)) return;
+  renderActions(d);
 }
 
 function sizeText(bytes) {
@@ -894,7 +922,7 @@ function toast(text, kind) {
 }
 
 // Operations that dial the device. Their result comes later, so the page asks again.
-const DIALS = new Set(["status", "uptime", "netdiag", "publicip", "restart", "shutdown", "rotatekey", "update", "desktop", "desktopstop"]);
+const DIALS = new Set(["status", "uptime", "netdiag", "publicip", "restart", "shutdown", "rotatekey", "update", "desktop", "desktopstop", "runaction"]);
 
 // The action the bot reads: `dev` where the action needs it, `ver` only with update and
 // updatebot, `mode` only with desktop, `fp` only with desktop and viewerrevoke.
@@ -910,6 +938,7 @@ function action(op, dev, ver, extra) {
   if (extra && typeof extra.on === "boolean") a.on = extra.on;
   if (extra && typeof extra.name === "string") a.name = extra.name;
   if (extra && typeof extra.label === "string") a.label = extra.label;
+  if (extra && typeof extra.act === "string") a.act = extra.act;
   return JSON.stringify(a);
 }
 
@@ -952,6 +981,7 @@ async function postAction(wire) {
   else if (snapKey(snap) !== was) {
     render();
     refreshSheetFiles();
+    refreshSheetActions();
   } else renderFresh();
   return j;
 }
@@ -992,6 +1022,14 @@ function watchResult(dev, before, maxTries, op) {
           showTab("files", true);
           refreshSheetFiles();
           $("sheet-files").scrollIntoView({ block: "start" });
+        }
+      }
+      // The list of ready actions came: its buttons open in the card's Power tab.
+      if (d.l.op === "actions" && d.l.r === "ok" && !busy) {
+        if ($("sheet").hidden) openSheet(d);
+        if ($("sheet").dataset.dev === dev) {
+          showTab("power", true);
+          refreshSheetActions();
         }
       }
     } else if (tries >= limit) {
@@ -1143,6 +1181,9 @@ async function sendLive(op, dev, ver, extra) {
       toast(t("filesInChat"), "ok");
       // The bot waits up to 90 s for the device: watch a little longer, for the listing only.
       watchResult(dev, before, 40, "files");
+    } else if (op === "actions" && !j.text) {
+      toast(t("actionsInChat"), "ok");
+      watchResult(dev, before, 20, "actions");
     } else if (op === "screenshot" && !j.text) {
       toast(t("shotInChat"), "ok");
     } else if (DIALS.has(op) && !j.text) {
@@ -1234,7 +1275,7 @@ function act(op, d, extra) {
   const warn = WARN[op];
   if (!warn) return go();
   if (op !== "approve") haptic("warning");
-  confirmThen(warn(d), go);
+  confirmThen(warn(d, extra), go);
 }
 
 // Telegram's confirm takes at most 256 characters and throws past that, which left the page

@@ -195,6 +195,15 @@ impl Bot {
         };
         // A listing: its text and a button per file.
         let text = match (&result, dial.op) {
+            // The ready actions: a button each, and the list for the page.
+            (Ok(r), Op::ActionList) => match &r.state {
+                OpState::Completed { output: Some(json) } => {
+                    let (text, keys) = self.action_menu(device, json, now_ms);
+                    self.result_keys.push((dial.command_id, keys));
+                    text
+                }
+                _ => text,
+            },
             (Ok(r), Op::FileList) => match &r.state {
                 OpState::Completed { output: Some(json) } => {
                     let files = serde_json::from_str(json).unwrap_or_default();
