@@ -1211,3 +1211,17 @@ async fn without_the_controller_key_no_unsigned_link_is_sent() {
     assert!(reply.contains("could not sign the viewer link"), "{reply}");
     assert!(!reply.contains("devicemesh-view://"), "{reply}");
 }
+
+#[test]
+fn a_guest_setup_adds_at_most_five_viewers() {
+    let mut t = T::new();
+    t.bot.guest = true;
+    for _ in 0..GUEST_MAX_VIEWERS {
+        t.add_viewer(&viewer().1);
+    }
+    let refused = t.say(&format!("/viewer add {}", viewer().1));
+    assert!(refused.contains("at most 5 viewers"), "{refused}");
+    assert_eq!(t.bot.state.viewers.len(), GUEST_MAX_VIEWERS);
+    t.bot.guest = false;
+    t.add_viewer(&viewer().1);
+}

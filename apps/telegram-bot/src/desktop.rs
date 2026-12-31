@@ -240,6 +240,18 @@ impl Bot {
         if self.state.viewers.iter().any(|v| v.key == text) {
             return already_added(&print, l);
         }
+        if self.guest && self.state.viewers.len() >= crate::GUEST_MAX_VIEWERS {
+            let max = crate::GUEST_MAX_VIEWERS;
+            return t!(
+                l,
+                "A setup on someone else's bot takes at most {max} viewers. Remove one with \
+                 /viewer remove FINGERPRINT first.",
+                "Başqasının botundakı quraşdırmaya ən çox {max} baxış proqramı əlavə etmək olar. \
+                 Əvvəlcə birini /viewer remove BARMAQ_İZİ ilə silin.",
+                "В настройку на чужом боте можно добавить не больше {max} программ просмотра. \
+                 Сначала удалите одну командой /viewer remove ОТПЕЧАТОК.",
+            );
+        }
         self.viewer_ask = Some((text, now_ms + CONFIRM_TTL_MS));
         self.keys = Keys::Inline(vec![
             vec![(

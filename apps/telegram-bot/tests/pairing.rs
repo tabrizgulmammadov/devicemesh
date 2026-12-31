@@ -2003,3 +2003,22 @@ fn a_bot_stop_during_the_unpair_dial_finishes_the_delete_at_the_next_start() {
     assert_eq!(auth(&bot, id), None);
     assert!(bot.interrupted(NOW).unwrap().is_empty());
 }
+
+#[test]
+fn a_guest_setup_pairs_at_most_twenty_devices_and_the_owner_has_no_limit() {
+    let (_paths, mut bot) = setup();
+    let code = common::code_of(&bot);
+    bot.guest = true;
+    for i in 0..GUEST_MAX_DEVICES {
+        let (env, _, _) = request(&code, &format!("PC-{i}"));
+        common::accept(&mut bot, &env, NOW + 1).unwrap().unwrap();
+    }
+    let (env, id, _) = request(&code, "ONE-TOO-MANY");
+    let why = common::accept(&mut bot, &env, NOW + 1)
+        .unwrap()
+        .unwrap_err();
+    assert!(why.contains("at most 20 devices"), "{why}");
+    assert!(bot.state.registry.get(id).is_none());
+    bot.guest = false;
+    common::accept(&mut bot, &env, NOW + 1).unwrap().unwrap();
+}
