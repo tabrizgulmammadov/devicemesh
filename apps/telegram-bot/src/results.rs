@@ -194,7 +194,18 @@ impl Bot {
             }
         };
         // A listing: its text and a button per file.
-        let text = self.listing_text(dial, &result, now_ms).unwrap_or(text);
+        let text = match (&result, dial.op) {
+            // The ready actions: a button each, and the list for the page.
+            (Ok(r), Op::ActionList) => match &r.state {
+                OpState::Completed { output: Some(json) } => {
+                    let (text, keys) = self.action_menu(device, json, now_ms);
+                    self.result_keys.push((dial.command_id, keys));
+                    text
+                }
+                _ => text,
+            },
+            _ => self.listing_text(dial, &result, now_ms).unwrap_or(text),
+        };
         // Device to device: the receiver's grant lets the sender go; the sender's result names both.
         let text = match dial.op {
             Op::FileGrant(_) => {

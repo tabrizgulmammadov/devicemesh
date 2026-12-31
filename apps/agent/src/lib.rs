@@ -1,5 +1,6 @@
 //! `devicemesh-agent`: the background program on each managed device.
 
+pub mod action;
 pub mod desktop;
 pub mod desktop_hub;
 pub mod desktop_pipe;
@@ -94,7 +95,7 @@ impl Secret {
 }
 
 /// `config.toml`. No secrets in this file.
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub struct Config {
     pub owner_id: OwnerId,
     /// Pinned controller public key, base64url.
@@ -132,6 +133,11 @@ pub struct Config {
     /// bot to Downloads. Read from this file only: no command changes it.
     #[serde(default = "yes", skip_serializing_if = "is_yes")]
     pub extra_folders: bool,
+    /// The owner's ready actions ([`action`]): name to program, arguments and time. Read from
+    /// this file only, at each `action_list` and `run_action`; kept as written, so a relay
+    /// change does not drop them. Last: TOML puts tables after the plain values.
+    #[serde(default, skip_serializing_if = "toml::Table::is_empty")]
+    pub actions: toml::Table,
 }
 
 fn yes() -> bool {
@@ -438,6 +444,7 @@ pub fn write_identity(
         remote_desktop: preset.remote_desktop,
         remote_desktop_consent: preset.remote_desktop_consent,
         extra_folders: preset.extra_folders,
+        actions: preset.actions,
     };
     let toml = toml::to_string(&config).map_err(|e| AgentError::Usage(e.to_string()))?;
     write_atomic(&paths.config(), toml.as_bytes())?;
@@ -446,7 +453,7 @@ pub fn write_identity(
 
 /// The remote desktop lines of a `config.toml` written before pairing (`devicemesh-remote-desktop` or the
 /// setup's "Allow remote desktop", ADR 0026 step 7). Pairing writes a new file and keeps only these
-/// two, the relay line and `extra_folders`.
+/// two, the relay line, `extra_folders` and the ready actions.
 /// Without such a file, pairing turns remote desktop on without asking (ADR 0031): installing and
 /// pairing the agent as an administrator is the one consent. A file with the lines keeps them.
 #[derive(Deserialize)]
@@ -461,6 +468,9 @@ struct RemoteDesktopLines {
     /// `extra_folders = false` written before pairing stays.
     #[serde(default = "yes")]
     extra_folders: bool,
+    /// Ready actions written before pairing stay too.
+    #[serde(default)]
+    actions: toml::Table,
 }
 
 /// The relay line of a `config.toml` written before pairing (`set-relay`), if any.
@@ -477,6 +487,7 @@ fn remote_desktop_before_pairing(paths: &Paths) -> Result<RemoteDesktopLines, Ag
             remote_desktop_consent: Consent::Allow,
             relay_url: None,
             extra_folders: true,
+            actions: toml::Table::new(),
         }),
         Err(e) => Err(StoreError::Io(e).into()),
     }

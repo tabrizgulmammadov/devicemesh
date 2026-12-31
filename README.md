@@ -44,6 +44,7 @@ flowchart LR
 - Disk and memory alerts: while a device is watched, the 10-minute check reads the memory and main disk lines of its status (agents 1.8.0 and newer). The bot tells you once when less than 10% of the disk is free or more than 90% of memory is in use, and once when it is back to normal. `/alert NAME` shows the limits, `/alert NAME disk 15` and `/alert NAME memory 85` change them, `/alert NAME off` stops these notes and keeps the offline alert. The Checks tab shows the limits. The agent reports no CPU load or battery, so there are no alerts for those.
 - Scheduled commands: `/schedule NAME 03:00 restart` sends a command once, at the next 03:00; `/schedule NAME daily 03:00 restart` sends it every day. The commands are `restart`, `shutdown`, `update` (to the newest release the bot knows at that time; a device that already runs it gets nothing), `status` and `uptime`. Restart, shutdown and update ask once, when you add the schedule. At the time the bot sends the same signed command as if you typed it, so the reply comes to the chat after a short "Scheduled" note; devices need no update. The bot checks every 2 minutes, so the command goes out within 2 minutes after the set time. A run that the bot misses by more than 10 minutes, because it was not running, is not sent late: you get a note, a one-time schedule is removed and a daily one waits for the next day. `/schedule` lists the schedules with their numbers, `/schedule cancel ID` removes one; up to 20. Times are in your time zone: `/timezone +04:00` sets it as a fixed offset from UTC (UTC by default). Summer time is not followed: when the clocks change, set the new offset yourself. The Power tab of the Mini App lists a device's schedules; the chat adds and removes them.
 - Names and groups: `/rename NAME NEW NAME` shows a device under your own name (up to 32 characters) in the chat and the Mini App; `/rename NAME` goes back to the name the device reported, and that name keeps working in commands. `/group NAME LABEL` puts a device in a group such as Home (up to 16 characters); lists show the devices under their group, and `/update group LABEL X.Y.Z` updates every device in it after one confirm. The Mini App has **Rename** and **Group** under **More** in the Power tab. Only the bot keeps names and groups; devices need no update.
+- Ready actions: programs that the device's own `config.toml` names, such as restarting a service. `/action NAME` lists them as buttons and runs one after a confirm; the bot sends only the name. See [Ready actions](#ready-actions).
 - The chat and the Mini App speak English, Azerbaijani and Russian. They start in the language of your Telegram app; `/lang` in the chat or the AZ/RU/EN choice in the Mini App changes both.
 
 ## Other people on your bot
@@ -109,6 +110,40 @@ Setup asks how remote desktop works: on with no question at the screen (the defa
 - **Linux H.264:** `devicemesh-pair` offers to download Cisco's OpenH264 binary and checks its pinned SHA-256. Change it later with `sudo devicemesh-openh264 on` or `off`. Without it, the screen uses JPEG pictures.
 - **Wayland:** the Wayland helper shares the screen through the desktop portal: view and control on GNOME and KDE Plasma, view only on wlroots desktops. It was tested in CI only, not by hand.
 - **Screenshot:** `/screenshot NAME`, **Screenshot** on the device's page in the chat, or **Screenshot** in the device's Checks tab in the Mini App sends one picture of the screen to the chat as a photo, without opening the live screen. It is taken like a view session: remote desktop must be on, someone must be signed in at the screen, and with `--consent ask` the person at the screen gets Allow or Deny first. It shows the primary monitor of the console session. The photo is at most 1920 pixels across and 5 MB; the device has 75 seconds to take it. It needs agent 1.9.0 or newer: for an older one the bot says to update the device first.
+
+### Ready actions
+
+Tasks such as restarting a service or clearing a cache need no remote screen: the device's owner names them as ready actions in the agent's own `config.toml`. Only programs listed there can run. The bot sends only an action's name, never a program, a path or an argument, and the agent refuses a name that its file does not have. Nobody can add or change an action from Telegram: that takes someone who may edit the file on the device.
+
+Add one table per action at the end of `config.toml` (Linux `/var/lib/devicemesh/config.toml`, macOS `/Library/Application Support/DeviceMesh/agent/config.toml`, Windows `C:\ProgramData\DeviceMesh\agent\config.toml`), as root or an administrator:
+
+```toml
+# Linux: the agent's account _devicemesh may run only this one command as root
+# (sudoers line: _devicemesh ALL=(root) NOPASSWD: /usr/bin/systemctl restart nginx)
+[actions.restart-web]
+program = "/usr/bin/sudo"
+args = ["-n", "/usr/bin/systemctl", "restart", "nginx"]
+timeout_secs = 120
+
+# macOS
+[actions.clear-cache]
+program = "/usr/bin/find"
+args = ["/Users/Shared/app-cache", "-mindepth", "1", "-delete"]
+
+# Windows: single quotes keep the backslashes
+[actions.restart-spooler]
+program = 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe'
+args = ["-NoProfile", "-NonInteractive", "-Command", "Restart-Service -Name Spooler"]
+timeout_secs = 300
+```
+
+- **Names:** 1 to 32 characters, `a`-`z`, `0`-`9` and `-`; at most 20 actions. An entry that is not valid is left out, and the list in the chat says why.
+- **Program:** a full path. It starts directly with the fixed `args`, without a shell, and with nothing from the bot. The working folder and the environment are the agent's.
+- **Time:** `timeout_secs`, 60 when left out, at most 600. The agent stops the program after it.
+- **Account:** the program runs as the agent's account: `_devicemesh` on Linux and macOS, and on Windows LocalSystem when remote desktop is on, else `NT SERVICE\DeviceMeshAgent`. Give that account only the rights the action needs.
+- **In the chat:** `/action NAME` lists the device's actions, with a button for each. A button sends `/action NAME ACTION`, and the bot asks once, as for `/restart`; the confirm button runs it. The result gives the exit code and the last 3500 characters of stdout and stderr. One run of each action at a time.
+- **In the Mini App:** the device's Power tab has **Show ready actions**; after the list came, each action is a button that asks first, as Restart does.
+- The agent reads the table at each list and run, so a change needs no restart. It needs agent 1.9.0 or newer: for an older one the bot says to update the device first.
 
 ### Send a file
 

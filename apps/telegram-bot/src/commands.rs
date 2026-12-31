@@ -191,6 +191,10 @@ impl Bot {
                     None => return Ok(None),
                 }
             }
+            "/action" => match self.action_command(update.update_id, msg.chat.id, arg, now_ms)? {
+                Some(text) => text,
+                None => return Ok(None),
+            },
             "/screenshot" => {
                 match self.screenshot_command(update.update_id, msg.chat.id, arg.trim(), now_ms)? {
                     Some(text) => text,

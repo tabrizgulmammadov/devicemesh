@@ -1122,6 +1122,15 @@ impl Agent {
                     }
                 },
             },
+            Op::ActionList => crate::action::list(&self.paths),
+            Op::RunAction(name) => {
+                let paths = crate::Paths::new(self.paths.dir.clone());
+                tokio::task::spawn_blocking(move || crate::action::run_named(&paths, name))
+                    .await
+                    .unwrap_or_else(|e| OpState::Failed {
+                        reason: e.to_string(),
+                    })
+            }
             // Answered above; never runs here.
             Op::Restart | Op::Shutdown | Op::RotateKey | Op::Unpair => OpState::Failed {
                 reason: "operation outside its own path".into(),
