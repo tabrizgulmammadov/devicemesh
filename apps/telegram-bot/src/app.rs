@@ -86,6 +86,8 @@ pub enum AppAction {
     Actions(DeviceId),
     /// Run this ready action of the device. The page confirmed it, as a restart.
     RunAction(DeviceId, devicemesh_protocol::ActionName),
+    /// Wake the device through a neighbour in its network (`/wake`).
+    Wake(DeviceId),
 }
 
 impl AppAction {
@@ -196,6 +198,7 @@ impl AppAction {
             ("group", Some(id)) => Self::Group(id, w.label?),
             ("screenshot", Some(id)) => Self::Screenshot(id),
             ("actions", Some(id)) => Self::Actions(id),
+            ("wake", Some(id)) => Self::Wake(id),
             ("runaction", Some(id)) => {
                 Self::RunAction(id, devicemesh_protocol::ActionName::new(&w.act?).ok()?)
             }
@@ -287,6 +290,7 @@ impl Bot {
                     None => return Ok(None),
                 }
             }
+            Some(AppAction::Wake(id)) => self.wake(update_id, chat_id, id, now_ms)?,
             Some(AppAction::Watch(id, on)) => {
                 self.watch_command(&format!("{id} {}", if on { "on" } else { "off" }))?
             }
@@ -643,6 +647,10 @@ impl Bot {
                     && d.display.as_ref().is_some_and(|s| s.info.remote_desktop && !s.info.headless)
                 {
                     j["sc"] = 1.into();
+                }
+                // Not heard from lately, with a known network card: Wake in the Power tab.
+                if self.wake_offered(d.device_id, now_ms) {
+                    j["wk"] = 1.into();
                 }
                 // The ready actions of the device's last listing, as the Power tab's buttons.
                 if d.auth == AuthState::Authorized

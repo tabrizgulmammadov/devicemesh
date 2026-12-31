@@ -72,6 +72,10 @@ impl Bot {
                 for note in self.late_results(device, &results, now_ms)? {
                     notes.push((note, Keys::App));
                 }
+                // A woken device's agent started and sent its first event.
+                if let Some(note) = self.wake_arrived(device) {
+                    notes.push((note, Keys::App));
+                }
             }
             Outcome::KeyRotated {
                 device,

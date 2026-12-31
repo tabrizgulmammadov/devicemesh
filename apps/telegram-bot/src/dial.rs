@@ -61,6 +61,8 @@ pub struct Answer {
     pub display: Option<DisplayInfo>,
     /// From `Hello`: the relay the device uses. None: none, or an agent before it (ADR 0032).
     pub relay_url: Option<devicemesh_protocol::RelayText>,
+    /// From `Hello`: the device's network cards, for Wake-on-LAN. Empty from an agent before it.
+    pub nics: Vec<devicemesh_protocol::Nic>,
     /// The path iroh had selected when the result came, and its round-trip time.
     pub path: Path,
     pub rtt_ms: u64,
@@ -608,6 +610,7 @@ async fn run_inner(
             agent_version: hello.agent_version,
             display: hello.display,
             relay_url: hello.relay_url,
+            nics: hello.nics,
             path,
             rtt_ms,
         })

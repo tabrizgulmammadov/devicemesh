@@ -681,6 +681,7 @@ async fn agent_that_stops_after_the_command() -> (Setup, tokio::task::JoinHandle
         // An agent before the display report.
         display: None,
         relay_url: None,
+        nics: Vec::new(),
     };
     let hello = Envelope::seal(Kind::Hello, &hello, &device).unwrap();
     let task = tokio::spawn(async move {
@@ -2088,4 +2089,38 @@ async fn a_ready_action_runs_from_the_devices_config_and_is_journaled() {
         text.contains("[actions.say-hi]") && text.contains("relay.example.org"),
         "{text}"
     );
+}
+
+/// The agent's `Hello` lists its network cards, and a signed `wake` for an address that is not
+/// the broadcast address of one of its own subnets is refused: nothing goes out.
+#[tokio::test(flavor = "multi_thread")]
+async fn hello_lists_the_cards_and_a_foreign_wake_address_is_refused() {
+    let s = start_agent().await;
+    let ep = dial::bind(&s.controller, None).await.unwrap();
+    let mac = Mac::parse("00:11:22:33:44:55").unwrap();
+    // TEST-NET-3: never a network of a test host.
+    let op = Op::Wake {
+        mac,
+        broadcast: "203.0.113.255".parse().unwrap(),
+    };
+    let a = dial::run(
+        &ep,
+        &s.controller,
+        s.owner_id,
+        &s.target,
+        op,
+        CommandId::new(),
+        &[],
+        now_ms,
+    )
+    .await
+    .unwrap();
+    assert_eq!(a.nics, devicemesh_agent::wake::nics());
+    match &a.result.state {
+        OpState::Failed { reason } => {
+            assert!(reason.contains("not the broadcast address"), "{reason}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(a.result.op, op);
 }

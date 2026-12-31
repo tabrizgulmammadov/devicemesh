@@ -45,6 +45,7 @@ flowchart LR
 - Scheduled commands: `/schedule NAME 03:00 restart` sends a command once, at the next 03:00; `/schedule NAME daily 03:00 restart` sends it every day. The commands are `restart`, `shutdown`, `update` (to the newest release the bot knows at that time; a device that already runs it gets nothing), `status` and `uptime`. Restart, shutdown and update ask once, when you add the schedule. At the time the bot sends the same signed command as if you typed it, so the reply comes to the chat after a short "Scheduled" note; devices need no update. The bot checks every 2 minutes, so the command goes out within 2 minutes after the set time. A run that the bot misses by more than 10 minutes, because it was not running, is not sent late: you get a note, a one-time schedule is removed and a daily one waits for the next day. `/schedule` lists the schedules with their numbers, `/schedule cancel ID` removes one; up to 20. Times are in your time zone: `/timezone +04:00` sets it as a fixed offset from UTC (UTC by default). Summer time is not followed: when the clocks change, set the new offset yourself. The Power tab of the Mini App lists a device's schedules; the chat adds and removes them.
 - Names and groups: `/rename NAME NEW NAME` shows a device under your own name (up to 32 characters) in the chat and the Mini App; `/rename NAME` goes back to the name the device reported, and that name keeps working in commands. `/group NAME LABEL` puts a device in a group such as Home (up to 16 characters); lists show the devices under their group, and `/update group LABEL X.Y.Z` updates every device in it after one confirm. The Mini App has **Rename** and **Group** under **More** in the Power tab. Only the bot keeps names and groups; devices need no update.
 - Ready actions: programs that the device's own `config.toml` names, such as restarting a service. `/action NAME` lists them as buttons and runs one after a confirm; the bot sends only the name. See [Ready actions](#ready-actions).
+- Wake-on-LAN: `/wake NAME` turns a device on after `/shutdown` or sleep. Another of your devices in the same network sends the Wake-on-LAN signal for it. See [Wake-on-LAN](#wake-on-lan).
 - The chat and the Mini App speak English, Azerbaijani and Russian. They start in the language of your Telegram app; `/lang` in the chat or the AZ/RU/EN choice in the Mini App changes both.
 
 ## Other people on your bot
@@ -144,6 +145,23 @@ timeout_secs = 300
 - **In the chat:** `/action NAME` lists the device's actions, with a button for each. A button sends `/action NAME ACTION`, and the bot asks once, as for `/restart`; the confirm button runs it. The result gives the exit code and the last 3500 characters of stdout and stderr. One run of each action at a time.
 - **In the Mini App:** the device's Power tab has **Show ready actions**; after the list came, each action is a button that asks first, as Restart does.
 - The agent reads the table at each list and run, so a change needs no restart. It needs agent 1.9.0 or newer: for an older one the bot says to update the device first.
+
+### Wake-on-LAN
+
+A device that is off cannot take a command, so another device of yours in the same local network wakes it: it sends the standard Wake-on-LAN magic packet to the sleeping computer's network card.
+
+- **What the bot knows:** each agent from 1.9.0 reports the MAC address and the IPv4 subnet (address/prefix) of its wired and wireless network cards when it answers. The bot keeps the newest ones, also while the device is off. A device must answer once with 1.9.0 or newer before it can be woken.
+- **Who sends it:** the bot picks an approved device that shares an IPv4 network with the sleeping one and runs agent 1.9.0 or newer, the one heard from most recently first. A wired card of the sleeping device comes before Wi-Fi. If that device does not answer or cannot send, the next one tries (up to 3). With no such device, the bot says so; with only older agents there, it says to update one first.
+- **What the helper sends:** only the magic packet (6 bytes of 0xFF, then the MAC 16 times) by UDP to the subnet's broadcast address and to 255.255.255.255, ports 9 and 7, three times. The agent checks that the address is the broadcast address of one of its own subnets and sends at most 10 signals a minute.
+- **After it:** the bot says that the signal was sent and asks the device for 5 minutes; it tells you when the device is online, or that it did not come up.
+- **In the chat and the Mini App:** `/wake NAME`; **Wake** on the page of a device that the bot has not heard from for 2 minutes; **Wake** in the Power tab of such a device in the Mini App.
+
+Wake-on-LAN must also be on at the sleeping computer itself. Most computers wake only from a wired network cable, and many only from sleep, not from a full shutdown.
+
+1. **BIOS or UEFI:** open the setup at start (often Del, F2 or F10) and turn on "Wake on LAN", "Power on by PCI-E" or "Resume by LAN". Turn off "ErP" or "Deep Sleep" if the board has it: they cut the card's power when the computer is off.
+2. **Windows:** in Device Manager, open the network card, then: on Power Management, turn on "Allow this device to wake the computer" and "Only allow a magic packet to wake the computer"; on Advanced, set "Wake on Magic Packet" to Enabled. Fast Startup can block waking from shutdown: Control Panel, Power Options, "Choose what the power buttons do", turn off "Turn on fast startup".
+3. **macOS:** System Settings, Energy (or Battery, Options on a laptop), turn on "Wake for network access". A Mac wakes from sleep this way, not from shutdown.
+4. **Linux:** `sudo ethtool -s eth0 wol g` (use your card's name from `ip link`); `ethtool eth0` shows `Wake-on: g` when it is on. To keep it after a restart with NetworkManager: `nmcli connection modify "CONNECTION" 802-3-ethernet.wake-on-lan magic`.
 
 ### Send a file
 
