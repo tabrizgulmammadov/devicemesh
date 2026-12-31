@@ -701,6 +701,7 @@ fn unpair_round_trips_and_the_other_ops_keep_their_wire_names() {
         (Op::Restart, r#""restart""#),
         (Op::RotateKey, r#""rotate_key""#),
         (Op::DesktopStop, r#""desktop_stop""#),
+        (Op::Screenshot, r#""screenshot""#),
     ] {
         assert_eq!(serde_json::to_string(&op).unwrap(), wire);
         assert_eq!(serde_json::from_str::<Op>(wire).unwrap(), op);
@@ -713,5 +714,33 @@ fn unpair_round_trips_and_the_other_ops_keep_their_wire_names() {
         Restart,
     }
     assert!(serde_json::from_str::<OlderOp>(&json).is_err());
+    assert!(serde_json::from_str::<OlderOp>(r#""screenshot""#).is_err());
     assert!(!Op::Unpair.is_power());
+    assert!(!Op::Screenshot.is_power());
+}
+
+/// A signed `screenshot` command and its result round-trip; the output names the picture's size
+/// and the bytes that came on the stream.
+#[test]
+fn a_screenshot_command_and_its_result_round_trip() {
+    let k = key();
+    let mut cmd = command(DeviceId::new(), OwnerId::new(), "n");
+    cmd.op = Op::Screenshot;
+    let env = Envelope::seal(Kind::Command, &cmd, &k).unwrap();
+    let back = Envelope::from_bytes(&env.to_bytes()).unwrap();
+    let opened: Command = back.open(Kind::Command, &k.verifying_key()).unwrap();
+    assert_eq!(opened, cmd);
+    let r = OpResult {
+        command_id: cmd.command_id,
+        device_id: cmd.target,
+        op: Op::Screenshot,
+        seq: 3,
+        state: OpState::Completed {
+            output: Some(format!("shot 1920 1080 4096 {}", "ab".repeat(32))),
+        },
+        at: NOW,
+    };
+    let json = serde_json::to_value(&r).unwrap();
+    assert_eq!(json["op"], "screenshot");
+    assert_eq!(serde_json::from_value::<OpResult>(json).unwrap(), r);
 }
