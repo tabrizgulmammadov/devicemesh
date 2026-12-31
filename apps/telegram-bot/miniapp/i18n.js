@@ -119,13 +119,12 @@ const S = {
   joinClose: ["Close", "Bağla", "Закрыть"],
 
   // List
-  filter: ["Filter devices", "Cihazları süz", "Фильтр устройств"],
-  all: ["All", "Hamısı", "Все"],
-  active: ["Active", "Aktiv", "Активные"],
-  pending: ["Pending", "Gözləyir", "Ожидают"],
   devices: ["Devices", "Cihazlar", "Устройства"],
-  stateActive: ["Active", "Aktiv", "Активно"],
+  pendingOne: ["1 device waits for approval", "1 cihaz təsdiqinizi gözləyir", "1 устройство ждёт одобрения"],
+  pendingMany: ["{n} devices wait for approval", "{n} cihaz təsdiqinizi gözləyir", "Ждут одобрения: {n}"],
+  showAll: ["Show all", "Hamısını göstər", "Показать все"],
   statePending: ["Pending", "Gözləyir", "Ожидает"],
+  online: ["Online", "Şəbəkədə", "В сети"],
   unknownOs: ["Unknown OS", "Naməlum ƏS", "Неизвестная ОС"],
   screen: ["screen", "ekran var", "есть экран"],
   noScreen: ["no screen", "ekran yoxdur", "нет экрана"],
@@ -134,8 +133,6 @@ const S = {
   emptyTitle: ["No devices yet", "Hələ cihaz yoxdur", "Устройств пока нет"],
   emptyText: ["Install DeviceMesh Agent on a computer, then pair it with this bot.", "Kompüterə DeviceMesh Agent qurun, sonra onu bu bota qoşun.", "Установите DeviceMesh Agent на компьютер и подключите его к этому боту."],
   emptyHow: ["How to add a device", "Cihazı necə əlavə etmək olar", "Как добавить устройство"],
-  nothingHere: ["Nothing here", "Burada heç nə yoxdur", "Здесь пусто"],
-  noneInGroup: ["No device is in this group.", "Bu qrupda cihaz yoxdur.", "В этой группе нет устройств."],
   refresh: ["Refresh", "Yenilə", "Обновить"],
   pairDevice: ["Pair a device", "Cihaz qoş", "Подключить устройство"],
   // The Telegram button under the page has room for one or two words.

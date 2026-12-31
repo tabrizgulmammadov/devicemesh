@@ -160,10 +160,14 @@
     </div>
   </section>
 
-  <section id="stats" class="stats" aria-label="Filter devices" data-i18n-aria="filter">
-    <button class="stat" type="button" data-filter="all" aria-pressed="true"><span class="l" data-i18n="all">All</span><span class="n" id="n-all">0</span></button>
-    <button class="stat ok" type="button" data-filter="authorized" aria-pressed="false"><span class="l" data-i18n="active">Active</span><span class="n" id="n-authorized">0</span></button>
-    <button class="stat wait" type="button" data-filter="pending" aria-pressed="false"><span class="l" data-i18n="pending">Pending</span><span class="n" id="n-pending">0</span></button>
+  <!-- Devices that wait for the owner's approval: shown only when there are some. View shows
+       only them; the same button shows the whole list again. -->
+  <section id="pending" class="banner wait" hidden>
+    <span class="banner-icon"><svg class="ic" aria-hidden="true"><use href="#i-clock"/></svg></span>
+    <div>
+      <h2 id="pending-title"></h2>
+      <button id="pending-go" class="btn tonal small" type="button"></button>
+    </div>
   </section>
 
   <ul id="devices" class="list" aria-label="Devices" data-i18n-aria="devices"></ul>

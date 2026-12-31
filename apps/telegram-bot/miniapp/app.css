@@ -234,36 +234,8 @@ button { cursor: pointer; }
 .banner-icon { display: grid; place-items: center; flex: none; width: 36px; height: 36px; border-radius: 50%; background: var(--dm-accent-fill); color: var(--dm-link); }
 .banner.accent { background: var(--dm-surface); }
 
-/* ---------- 5. Filter (segmented control with counts) ---------- */
-.stats {
-  display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px;
-  margin-bottom: var(--s3); padding: 3px; border-radius: 12px; background: var(--dm-fill);
-}
-.stat {
-  display: flex; align-items: center; justify-content: center; gap: 6px; min-width: 0;
-  min-height: var(--tap); padding: 0 var(--s1); border: 0; border-radius: 9px;
-  background: transparent; color: var(--dm-text-2); font-size: var(--fs-meta); font-weight: 600;
-  transition: background-color var(--t-fade) var(--ease-out), color var(--t-fade) var(--ease-out);
-}
-.stat .l { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.stat .n {
-  min-width: 20px; padding: 1px 6px; border-radius: 999px; background: var(--dm-fill);
-  font-size: var(--fs-cap); font-weight: 700; line-height: 18px; text-align: center; font-variant-numeric: tabular-nums;
-}
-.stat[aria-pressed="true"] { background: var(--dm-surface); color: var(--dm-text); box-shadow: 0 1px 3px rgb(15 23 42 / .12); }
-/* app.js sets data-count; a pending device waits for the owner, so its count stands out. */
-.stat.wait:not([data-count="0"]) .n { background: var(--dm-warn-fill); color: var(--dm-warn); }
-/* Below 400 px a label and its count do not fit side by side ("Pending 12" needs about 90 px
-   per segment): the count goes under the label, still in its pill. */
-@media (max-width: 399px) {
-  .stat { flex-direction: column; gap: 2px; min-height: 52px; padding: 4px 2px; }
-}
-/* The same by the control's own width, so longer words (Russian, Azerbaijani) are not cut
-   in a Telegram window that is wider than a phone but still narrow. */
-.stats { container: stats / inline-size; }
-@container stats (max-width: 479px) {
-  .stat { flex-direction: column; gap: 2px; min-height: 52px; padding: 4px 2px; }
-}
+/* ---------- 5. Devices that wait for approval ---------- */
+.banner.wait .banner-icon { background: var(--dm-warn-fill); color: var(--dm-warn); }
 
 /* ---------- 6. Device list ---------- */
 .list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s2); }
@@ -280,7 +252,6 @@ button { cursor: pointer; }
 .card .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .card .meta { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--dm-text-2); font-size: var(--fs-meta); white-space: nowrap; overflow: hidden; }
 .card .meta .rest { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.card .meta .stale { color: var(--dm-warn); }
 .card-main > .chev { color: var(--dm-hint); width: 18px; height: 18px; }
 .card .last { grid-column: 2 / 4; display: flex; align-items: center; gap: 6px; font-size: var(--fs-cap); color: var(--dm-text-2); font-variant-numeric: tabular-nums; }
 .card .last .ic { width: 14px; height: 14px; stroke-width: 2.2; }
@@ -315,8 +286,16 @@ button { cursor: pointer; }
 .pill.pending { color: var(--dm-warn); background: var(--dm-warn-fill); }
 .pill.pending::before { box-shadow: inset 0 0 0 1.5px currentColor; }          /* ring */
 
+/* Presence of an approved device: a filled dot and the word when online, a ring and the last
+   time it was heard from otherwise (amber after a day). Never color alone. */
+.presence { display: inline-flex; align-items: center; gap: 5px; flex: none; }
+.presence::before { content: ""; flex: none; width: 7px; height: 7px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px currentColor; }
+.presence.online { color: var(--dm-ok); font-weight: 600; }
+.presence.online::before { background: currentColor; box-shadow: none; }
+.presence.stale { color: var(--dm-warn); }
+
 /* Loading: three placeholder rows (app.js shows #skeleton while body.loading). */
-body.loading #empty, body.loading #stats { display: none; }
+body.loading #empty, body.loading #pending { display: none; }
 .skeleton .card { display: flex; align-items: center; gap: var(--s3); min-height: 68px; padding: var(--s3); }
 .sk { display: block; border-radius: 6px; background: var(--dm-fill-strong); animation: pulse 1.4s ease-in-out infinite; }
 .sk-tile { width: 40px; height: 40px; border-radius: 11px; flex: none; }
@@ -861,7 +840,7 @@ body.screen-open .toast.error::before { background: #fbbf24; }
 }
 
 /* Live: the first list failed and there is no snapshot. */
-body.load-failed #empty, body.load-failed #stats { display: none; }
+body.load-failed #empty, body.load-failed #pending { display: none; }
 
 /* ---------- 18. Older web views without color-mix() (before iOS 16.2, Chrome 111) ----------
    Last in the file and with the dark blocks' selectors: a custom property set to color-mix()

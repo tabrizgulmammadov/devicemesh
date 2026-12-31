@@ -90,10 +90,27 @@ const WARN = {
   // ADR 0031: control from this page.
   screencontrol: (d) => t("warnScreenControl", { name: d.a }),
 };
-const STATE = { authorized: "stateActive", pending: "statePending" };
-const stateText = (s) => (STATE[s] ? t(STATE[s]) : String(s));
-// A device not heard from for this long shows its "seen" time in amber.
+// An approved device shows when the bot last heard from it (`w`); the snapshot has no online
+// flag. Heard from in the last 2 minutes: online. Not for a day: the time shows in amber.
+const ONLINE_MS = 2 * 60000;
 const STALE_MS = 24 * 60 * 60000;
+function presence(d) {
+  if (d.s !== "authorized" || typeof d.w !== "number") return null;
+  const age = Date.now() - d.w;
+  if (age < ONLINE_MS) return { text: t("online"), cls: "presence online" };
+  return { text: t("seen", { ago: ago(d.w) }), cls: age > STALE_MS ? "presence stale" : "presence" };
+}
+// A pill only for a device that waits for approval; an approved one shows its presence.
+function stateBadge(d) {
+  if (d.s === "pending") return el("span", "pill pending", t("statePending"));
+  const p = presence(d);
+  return p ? el("span", p.cls, p.text) : null;
+}
+function stateText(d) {
+  if (d.s === "pending") return t("statePending");
+  const p = presence(d);
+  return p ? p.text : d.s === "authorized" ? t("unknown") : String(d.s);
+}
 const OS = { windows: ["Windows", "i-windows"], linux: ["Linux", "i-linux"], macos: ["macOS", "i-apple"] };
 const OP_NAME = { status: "opStatus", uptime: "opUptime", netdiag: "opNetdiag", publicip: "opPublicip", restart: "opRestart", shutdown: "opShutdown", rotatekey: "opRotatekey", update: "opUpdate", desktop: "opDesktop", "desktop stop": "opDesktopStop", file: "opFile", files: "opFiles", getfile: "opGetFile", filegrant: "opFileGrant", sendfile: "opSendFile" };
 const RESULT = { ok: "resultOk", failed: "resultFailed", rejected: "resultRejected", unreachable: "resultUnreachable", uncertain: "resultUncertain", executing: "resultExecuting" };
@@ -101,6 +118,7 @@ const opText = (op) => (OP_NAME[op] ? t(OP_NAME[op]) : String(op));
 const resultText = (r) => (RESULT[r] ? t(RESULT[r]) : String(r));
 
 let snap = null;
+// "all", or "pending" after View in the banner.
 let filter = "all";
 let busy = false;
 let watch = null;
@@ -214,22 +232,16 @@ function render() {
   list.replaceChildren();
   // A bot before delete still lists the devices it revoked: they count as deleted.
   const all = snap ? snap.d.filter((d) => d.s !== "revoked") : [];
-  const count = { all: all.length, authorized: 0, pending: 0 };
-  for (const d of all) if (d.s in count) count[d.s] += 1;
-  for (const k of Object.keys(count)) $("n-" + k).textContent = String(count[k]);
-  for (const b of document.querySelectorAll(".stat")) {
-    b.setAttribute("aria-pressed", String(b.dataset.filter === filter));
-    b.dataset.count = String(count[b.dataset.filter]);
-  }
+  const waiting = all.filter((d) => d.s === "pending").length;
+  // The last waiting device was approved or rejected: the whole list again.
+  if (!waiting) filter = "all";
+  renderPending(waiting);
   // Pending devices first: they wait for the owner.
   const shown = all
     .filter((d) => filter === "all" || d.s === filter)
     .sort((a, b) => (b.s === "pending") - (a.s === "pending"));
   for (const d of shown) list.append(card(d));
-  const none = shown.length === 0;
-  $("empty").hidden = !none;
-  $("empty-title").textContent = t(none && all.length > 0 ? "nothingHere" : "emptyTitle");
-  $("empty-text").textContent = t(none && all.length > 0 ? "noneInGroup" : "emptyText");
+  $("empty").hidden = all.length > 0;
   renderFresh();
   renderBotUpdate();
   renderViewers();
@@ -241,6 +253,14 @@ function render() {
   }
 }
 
+// The banner over the list while devices wait for approval.
+function renderPending(n) {
+  $("pending").hidden = n === 0;
+  if (!n) return;
+  $("pending-title").textContent = t(n === 1 ? "pendingOne" : "pendingMany", { n });
+  $("pending-go").textContent = t(filter === "pending" ? "showAll" : "view");
+}
+
 function card(d) {
   const li = el("li", "card " + String(d.s));
   const main = el("button", "card-main");
@@ -248,21 +268,19 @@ function card(d) {
   const body = el("span", "body");
   const name = el("span", "name", String(d.a));
   const meta = el("span", "meta");
-  const pill = el("span", "pill " + String(d.s), stateText(d.s));
+  const badge = stateBadge(d);
   const rest = el("span", "rest", `${osOf(d)[0]}${screenOf(d)}`);
-  meta.append(pill, rest);
-  if (typeof d.w === "number") {
-    // Not heard from for a day: shown in amber. The snapshot has no online flag.
-    const stale = d.s === "authorized" && Date.now() - d.w > STALE_MS;
-    rest.append(" · ", el("span", stale ? "stale" : "", t("seen", { ago: ago(d.w) })));
-  }
+  if (badge) meta.append(badge);
+  meta.append(rest);
+  // A waiting device: when it asked.
+  if (d.s === "pending" && typeof d.w === "number") rest.append(" · ", t("seen", { ago: ago(d.w) }));
   body.append(name, meta);
   const chev = icon("i-chevron");
   chev.classList.add("chev");
   main.append(osBadge(d), body, chev);
   const last = lastLine(d);
   if (last) main.append(last);
-  main.setAttribute("aria-label", t("openActions", { name: d.a, state: stateText(d.s), os: osOf(d)[0] }));
+  main.setAttribute("aria-label", t("openActions", { name: d.a, state: stateText(d), os: osOf(d)[0] }));
   main.addEventListener("click", () => openSheet(d));
   li.append(main);
   if (d.s === "pending") {
@@ -308,7 +326,8 @@ function openSheet(d) {
   $("sheet-os").replaceWith(Object.assign(osBadge(d), { id: "sheet-os" }));
   $("sheet-title").textContent = String(d.a);
   $("sheet").dataset.dev = String(d.id);
-  $("sheet-sub").replaceChildren(el("span", "pill " + String(d.s), stateText(d.s)), osOf(d)[0]);
+  const badge = stateBadge(d);
+  $("sheet-sub").replaceChildren(...(badge ? [badge] : []), osOf(d)[0]);
   const facts = $("sheet-facts");
   facts.replaceChildren();
   fact(facts, t("factId"), String(d.id), true);
@@ -1333,13 +1352,11 @@ if (tg) {
   }
 }
 
-for (const b of document.querySelectorAll(".stat")) {
-  b.addEventListener("click", () => {
-    haptic("tap");
-    filter = b.dataset.filter;
-    render();
-  });
-}
+$("pending-go").addEventListener("click", () => {
+  haptic("tap");
+  filter = filter === "pending" ? "all" : "pending";
+  render();
+});
 $("refresh").addEventListener("click", () => send("devices"));
 $("pair").addEventListener("click", openGuide);
 $("empty-how").addEventListener("click", openGuide);
