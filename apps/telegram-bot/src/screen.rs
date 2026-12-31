@@ -720,7 +720,7 @@ fn screen_blocked_text(l: Lang) -> &'static str {
 fn ended_message(e: &Ended, l: Lang) -> String {
     let (az, ru) = match e {
         Ended::Device(EndReason::Denied) => (
-            "Cihaz sessiyanı rədd etdi. Link yalnız bir dəfə və 10 dəqiqə ərzində işləyir; eyni \
+            "Cihaz sessiyanı rədd etdi. Keçid yalnız bir dəfə və 10 dəqiqə ərzində işləyir; eyni \
                 anda yalnız bir sessiya ola bilər.",
             "Устройство отклонило сеанс. Ссылка работает один раз и 10 минут, одновременно идёт только один сеанс.",
         ),

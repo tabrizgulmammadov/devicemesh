@@ -150,12 +150,16 @@ impl Bot {
                 return Ok(crate::t!(
                     l,
                     "Offline alerts: {list}.\nSend /watch NAME on to be told when a device stops \
-                     answering, and /watch NAME off to stop. A device is asked every 10 minutes.",
-                    "Söndü xəbərdarlığı: {list}.\nCihaz cavab verməyəndə xəbər almaq üçün /watch AD on, \
-                     dayandırmaq üçün /watch AD off göndərin. Cihaz hər 10 dəqiqədən bir yoxlanılır.",
+                     answering, and /watch NAME off to stop. A device is asked every 10 minutes; \
+                     the note comes after two checks in a row without an answer (about 20 minutes).",
+                    "Cavab verməmə xəbərdarlığı: {list}.\nCihaz cavab verməyəndə xəbər almaq üçün \
+                     /watch AD on, dayandırmaq üçün /watch AD off göndərin. Cihaz hər 10 dəqiqədən \
+                     bir yoxlanılır; ardıcıl iki yoxlamaya cavab gəlməsə (təxminən 20 dəqiqə), \
+                     bildiriş göndərilir.",
                     "Оповещения об отключении: {list}.\nОтправьте /watch ИМЯ on, чтобы узнавать, \
                      когда устройство перестаёт отвечать, и /watch ИМЯ off, чтобы отключить. \
-                     Устройство проверяется каждые 10 минут.",
+                     Устройство проверяется каждые 10 минут; сообщение придёт после двух проверок \
+                     подряд без ответа (около 20 минут).",
                 ));
             }
         };
@@ -168,15 +172,19 @@ impl Bot {
         Ok(if on {
             crate::t!(
                 l,
-                "I tell you when {name} stops answering. It is asked every 10 minutes.",
-                "{name} cavab verməyəndə sizə xəbər verəcəyəm. Cihaz hər 10 dəqiqədən bir yoxlanılır.",
-                "Я сообщу, когда {name} перестанет отвечать. Устройство проверяется каждые 10 минут.",
+                "I tell you when {name} stops answering. It is asked every 10 minutes; the note \
+                 comes after two checks in a row without an answer (about 20 minutes).",
+                "{name} cavab verməyəndə sizə xəbər verəcəyəm. Cihaz hər 10 dəqiqədən bir \
+                 yoxlanılır; ardıcıl iki yoxlamaya cavab gəlməsə (təxminən 20 dəqiqə), bildiriş \
+                 göndərilir.",
+                "Я сообщу, когда {name} перестанет отвечать. Устройство проверяется каждые 10 минут; \
+                 сообщение придёт после двух проверок подряд без ответа (около 20 минут).",
             )
         } else {
             crate::t!(
                 l,
                 "No more offline alerts for {name}.",
-                "{name} üçün söndü xəbərdarlığı dayandırıldı.",
+                "{name} üçün cavab verməmə xəbərdarlığı dayandırıldı.",
                 "Оповещения об отключении {name} выключены.",
             )
         })

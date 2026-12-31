@@ -879,11 +879,11 @@ pub fn taken(l: Lang) -> &'static str {
 pub fn gone(l: Lang) -> &'static str {
     ts!(
         l,
-        "This pairing link no longer works. Run devicemesh-pair on the device again for a new QR.",
-        "Bu qoşma keçidi artıq işləmir. Yeni QR kod almaq üçün cihazda devicemesh-pair əmrini \
-            yenidən işlədin.",
-        "Эта ссылка подключения больше не работает. Запустите devicemesh-pair на устройстве \
-         снова, чтобы получить новый QR.",
+        "This pairing link no longer works. Scan the new QR code that the device shows; if it shows none, run devicemesh-pair on it again.",
+        "Bu qoşma keçidi artıq işləmir. Cihazın göstərdiyi yeni QR kodu skan edin; yeni kod \
+            görünmürsə, cihazda devicemesh-pair əmrini yenidən işlədin.",
+        "Эта ссылка подключения больше не работает. Отсканируйте новый QR-код, который показывает \
+         устройство; если его нет, снова запустите на нём devicemesh-pair.",
     )
 }
 

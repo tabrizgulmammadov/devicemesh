@@ -1469,9 +1469,12 @@ async fn finish_setup(
     if !s.setup_allowed(c.user, now_ms()) {
         let why = devicemesh_bot::ts!(
             c.lang,
-            "too many new setups right now; try again tomorrow",
-            "hazırda çox yeni quraşdırma edilib; sabah yenidən cəhd edin",
-            "сейчас слишком много новых настроек; попробуйте завтра",
+            "too many new setups: one account may make 3 a day, and the bot takes 30 an hour; \
+             try again later",
+            "yeni quraşdırma həddi dolub: bir hesab gündə 3, bot isə saatda ən çox 30 quraşdırma \
+             qəbul edir; sonra yenidən cəhd edin",
+            "слишком много новых настроек: один аккаунт — до 3 в день, бот — до 30 в час; \
+             попробуйте позже",
         );
         return page_error(c.answer, 429, why);
     }
