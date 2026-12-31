@@ -3,6 +3,7 @@
 //! Both applications must use this crate for signing and verification, so that
 //! the two sides can never disagree about what a valid message is.
 
+mod action;
 mod ask;
 mod desktop;
 mod desktop_pipe;
@@ -19,6 +20,10 @@ mod rotate;
 mod rules;
 mod viewer_link;
 
+pub use action::{
+    ACTION_DEFAULT_TIMEOUT_SECS, ACTION_MAX_TIMEOUT_SECS, ActionListing, ActionName,
+    MAX_ACTION_NAME, MAX_ACTION_OUTPUT, MAX_ACTIONS,
+};
 pub use ask::{
     ASK_ALPN, Ask, AskReply, FromSender, MAX_PEER_NAME, MAX_SEND_FILES, PeerDevice, T_SEND,
     ToSender, cut_text,

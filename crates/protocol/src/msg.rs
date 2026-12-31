@@ -173,6 +173,15 @@ pub enum Op {
     /// stream from the agent, and the output is `shot <width> <height> <size> <sha256 hex>`.
     /// Agents before 1.9.0 fail to parse it and close the connection.
     Screenshot,
+    /// List the owner's ready actions in the device's `config.toml` ([`crate::ActionListing`] as
+    /// JSON in the output). Agents before 1.9.0 fail to parse it and close the connection.
+    ActionList,
+    /// Run the ready action of this name from the device's `config.toml`: the program and the
+    /// arguments that the entry names, without a shell, within the entry's time. The output is
+    /// `exit 0`, a newline and the end of what the program wrote; a failure's reason starts with
+    /// `exit <code>`, `signal <n>` or `timeout <seconds>` the same way, or says why it did not
+    /// start. Agents before 1.9.0 fail to parse it and close the connection.
+    RunAction(crate::ActionName),
 }
 
 impl Op {

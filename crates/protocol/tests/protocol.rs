@@ -702,6 +702,7 @@ fn unpair_round_trips_and_the_other_ops_keep_their_wire_names() {
         (Op::RotateKey, r#""rotate_key""#),
         (Op::DesktopStop, r#""desktop_stop""#),
         (Op::Screenshot, r#""screenshot""#),
+        (Op::ActionList, r#""action_list""#),
     ] {
         assert_eq!(serde_json::to_string(&op).unwrap(), wire);
         assert_eq!(serde_json::from_str::<Op>(wire).unwrap(), op);
@@ -715,6 +716,8 @@ fn unpair_round_trips_and_the_other_ops_keep_their_wire_names() {
     }
     assert!(serde_json::from_str::<OlderOp>(&json).is_err());
     assert!(serde_json::from_str::<OlderOp>(r#""screenshot""#).is_err());
+    assert!(serde_json::from_str::<OlderOp>(r#""action_list""#).is_err());
+    assert!(serde_json::from_str::<OlderOp>(r#"{"run_action":"clear-cache"}"#).is_err());
     assert!(!Op::Unpair.is_power());
     assert!(!Op::Screenshot.is_power());
 }
@@ -743,4 +746,54 @@ fn a_screenshot_command_and_its_result_round_trip() {
     let json = serde_json::to_value(&r).unwrap();
     assert_eq!(json["op"], "screenshot");
     assert_eq!(serde_json::from_value::<OpResult>(json).unwrap(), r);
+}
+
+/// A signed `run_action` command carries the name only, and its result round-trips. A name that
+/// is not a valid action name does not parse, so it never reaches the agent's lookup.
+#[test]
+fn an_action_command_and_its_result_round_trip() {
+    use devicemesh_protocol::{ActionListing, ActionName};
+    let k = key();
+    let mut cmd = command(DeviceId::new(), OwnerId::new(), "n");
+    let name = ActionName::new("restart-web").unwrap();
+    cmd.op = Op::RunAction(name);
+    let env = Envelope::seal(Kind::Command, &cmd, &k).unwrap();
+    let back = Envelope::from_bytes(&env.to_bytes()).unwrap();
+    let opened: Command = back.open(Kind::Command, &k.verifying_key()).unwrap();
+    assert_eq!(opened, cmd);
+    let json = serde_json::to_value(&cmd).unwrap();
+    assert_eq!(
+        json["op"],
+        serde_json::json!({ "run_action": "restart-web" })
+    );
+    let mut bad = json.clone();
+    bad["op"] = serde_json::json!({ "run_action": "/bin/sh" });
+    assert!(serde_json::from_value::<Command>(bad).is_err());
+    let mut long = json;
+    long["op"] = serde_json::json!({ "run_action": "x".repeat(33) });
+    assert!(serde_json::from_value::<Command>(long).is_err());
+
+    let r = OpResult {
+        command_id: cmd.command_id,
+        device_id: cmd.target,
+        op: Op::RunAction(name),
+        seq: 4,
+        state: OpState::Failed {
+            reason: "exit 3\nnginx: not found".into(),
+        },
+        at: NOW,
+    };
+    let json = serde_json::to_value(&r).unwrap();
+    assert_eq!(json["op"]["run_action"], "restart-web");
+    assert_eq!(serde_json::from_value::<OpResult>(json).unwrap(), r);
+
+    let listing = ActionListing {
+        names: vec![name, ActionName::new("clear-cache").unwrap()],
+        bad: vec!["Bad: not a valid name".into()],
+    };
+    let text = serde_json::to_string(&listing).unwrap();
+    assert_eq!(
+        serde_json::from_str::<ActionListing>(&text).unwrap(),
+        listing
+    );
 }
