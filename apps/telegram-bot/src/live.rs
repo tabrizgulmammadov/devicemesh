@@ -651,7 +651,8 @@ pub async fn bind(addr: SocketAddr) -> std::io::Result<TcpListener> {
 
 /// Serve the page (`GET /app/...`) and `POST /v1` until the process stops. Each request with
 /// valid `initData` goes to the main loop as a [`Call`]. `origin` is the endpoint's own
-/// (`api_url`): only the page that the bot serves may call it (ADR 0035).
+/// (`api_url`): only the page that the bot serves may call it (ADR 0035). File uploads take
+/// `slots`, whose owner the main loop keeps up to date.
 #[allow(clippy::too_many_arguments)]
 pub async fn serve(
     listener: TcpListener,
@@ -661,6 +662,7 @@ pub async fn serve(
     calls: mpsc::Sender<Call>,
     join: JoinApi,
     uploads: PathBuf,
+    slots: Arc<crate::upload::Slots>,
     downloads: Downloads,
 ) {
     let Ok(origin) = HeaderValue::from_str(&origin) else {
@@ -669,7 +671,7 @@ pub async fn serve(
     crate::upload::clean(&uploads);
     let files = Files {
         dir: uploads.into(),
-        slots: Arc::default(),
+        slots,
     };
     let key: Arc<str> = page_key(&bot_token).into();
     let bot_token: Arc<str> = bot_token.into();
@@ -1223,7 +1225,7 @@ async fn file_upload(
     };
     let slot = match files.slots.take(user) {
         Ok(slot) => slot,
-        Err(why) => return (429, error(why)),
+        Err(why) => return (429, error(why.text(l))),
     };
     let (upload, file) = match crate::upload::Upload::create(&files.dir, slot) {
         Ok(pair) => pair,

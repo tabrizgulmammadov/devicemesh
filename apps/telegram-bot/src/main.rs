@@ -1660,7 +1660,7 @@ async fn chat_download(
     l: Lang,
 ) -> Result<(), String> {
     use sha2::Digest;
-    let slot = slots.take(d.user).map_err(str::to_owned)?;
+    let slot = slots.take(d.user).map_err(|why| why.text(l).to_owned())?;
     let bytes = tg
         .download(&d.file_id, d.size, devicemesh_bot::chatfile::CHAT_FILE_MAX)
         .await
@@ -1700,6 +1700,7 @@ async fn chat_download(
 }
 
 /// Start the live Mini App endpoint, when the config sets `api_listen` and `api_url`.
+#[allow(clippy::too_many_arguments)]
 async fn start_live(
     config: &Config,
     secret: &Secret,
@@ -1707,6 +1708,7 @@ async fn start_live(
     api_tx: &tokio::sync::mpsc::Sender<live::Call>,
     join: live::JoinApi,
     uploads: std::path::PathBuf,
+    slots: Arc<devicemesh_bot::upload::Slots>,
     downloads: live::Downloads,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (Some(addr), Some(api_url)) = (config.api_listen, config.api_url.as_deref()) else {
@@ -1726,6 +1728,7 @@ async fn start_live(
         api_tx.clone(),
         join,
         uploads,
+        slots,
         downloads,
     ));
     devicemesh_store::log_line!(
@@ -1837,6 +1840,11 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
         slots: Arc::default(),
         calls: api_tx.clone(),
     };
+    // Uploads from the Mini App; the owner's slot follows `owner_user` (below, each turn).
+    let page_slots = Arc::new(devicemesh_bot::upload::Slots::default());
+    for slots in [&page_slots, &chat_files.slots] {
+        slots.set_owner(tenants[0].bot.owner_user);
+    }
     let (join_tx, mut join_rx) = tokio::sync::mpsc::channel::<JoinCall>(16);
     let join_api = live::JoinApi {
         joins: joins.clone(),
@@ -1850,6 +1858,7 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
         &api_tx,
         join_api,
         paths.dir.join("uploads"),
+        page_slots.clone(),
         downloads.clone(),
     )
     .await?;
@@ -1909,6 +1918,11 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
             {
                 screen.end();
             }
+        }
+        // Whose upload slot no guest may take: the bot's own setup's account, also right after
+        // it is bound.
+        for slots in [&page_slots, &chat_files.slots] {
+            slots.set_owner(tenants[0].bot.owner_user);
         }
         // And which device keys a join hello may come from.
         if page.is_some() {

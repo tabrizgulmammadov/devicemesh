@@ -4,17 +4,58 @@
 //! The [`Upload`] travels with the call and the dial; when it is dropped (the dial ended, or the
 //! bot refused it) the file is deleted and the account's upload slot is free again.
 
+use crate::i18n::Lang;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// Uploads at once on this host.
 pub const MAX_UPLOADS: usize = 2;
+/// Slots that only the bot's owner may take: other accounts share the rest, so a slow upload
+/// from a guest setup never keeps the owner waiting.
+pub const OWNER_SLOTS: usize = 1;
 const PART: &str = ".part";
 
-/// Who uploads now: at most one upload per account and [`MAX_UPLOADS`] in all.
+/// Who uploads now: at most one upload per account, [`MAX_UPLOADS`] in all, and
+/// [`OWNER_SLOTS`] of them kept for the owner ([`Slots::set_owner`]).
 #[derive(Default)]
-pub struct Slots(Mutex<HashSet<i64>>);
+pub struct Slots {
+    busy: Mutex<HashSet<i64>>,
+    /// The Telegram account of the bot's own setup; 0 while nobody owns the bot.
+    owner: AtomicI64,
+}
+
+/// Why an upload got no slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SlotRefused {
+    /// The account uploads a file already.
+    OneAtATime,
+    /// All slots that this account may take are in use.
+    Full,
+    /// The slots' lock broke.
+    Broken,
+}
+
+impl SlotRefused {
+    pub fn text(self, l: Lang) -> &'static str {
+        match self {
+            Self::OneAtATime => ts!(
+                l,
+                "one file at a time: wait until the last one has arrived",
+                "bir dəfəyə bir fayl göndərilir; əvvəlki fayl çatana qədər gözləyin",
+                "по одному файлу за раз: подождите, пока придёт предыдущий",
+            ),
+            Self::Full => ts!(
+                l,
+                "the bot is receiving other files; try again in a few minutes",
+                "bot indi başqa faylları qəbul edir; bir neçə dəqiqədən sonra yenidən cəhd edin",
+                "бот сейчас принимает другие файлы; попробуйте через несколько минут",
+            ),
+            Self::Broken => "lock poisoned",
+        }
+    }
+}
 
 /// One account's upload slot; free again when dropped.
 pub struct Slot {
@@ -23,14 +64,28 @@ pub struct Slot {
 }
 
 impl Slots {
+    /// The account of the bot's own setup, whose slots no other account may take. None while
+    /// nobody owns the bot. The main loop sets it each turn.
+    pub fn set_owner(&self, owner: Option<i64>) {
+        self.owner.store(owner.unwrap_or(0), Ordering::Relaxed);
+    }
+
     /// Take the slot of `user`, or say why not.
-    pub fn take(self: &Arc<Self>, user: i64) -> Result<Slot, &'static str> {
-        let mut busy = self.0.lock().map_err(|_| "lock poisoned")?;
+    pub fn take(self: &Arc<Self>, user: i64) -> Result<Slot, SlotRefused> {
+        let mut busy = self.busy.lock().map_err(|_| SlotRefused::Broken)?;
         if busy.contains(&user) {
-            return Err("one file at a time: wait until the last one has arrived");
+            return Err(SlotRefused::OneAtATime);
         }
-        if busy.len() >= MAX_UPLOADS {
-            return Err("the bot is receiving other files; try again in a few minutes");
+        let owner = self.owner.load(Ordering::Relaxed);
+        let owner_uploads = usize::from(owner != 0 && busy.contains(&owner));
+        let room = if owner != 0 && user == owner {
+            MAX_UPLOADS
+        } else {
+            // Each other account has one at most (above); together they leave the owner's.
+            MAX_UPLOADS - OWNER_SLOTS + owner_uploads
+        };
+        if busy.len() >= room {
+            return Err(SlotRefused::Full);
         }
         busy.insert(user);
         Ok(Slot {
@@ -41,13 +96,13 @@ impl Slots {
 
     #[cfg(test)]
     fn count(&self) -> usize {
-        self.0.lock().map_or(0, |b| b.len())
+        self.busy.lock().map_or(0, |b| b.len())
     }
 }
 
 impl Drop for Slot {
     fn drop(&mut self) {
-        if let Ok(mut busy) = self.slots.0.lock() {
+        if let Ok(mut busy) = self.slots.busy.lock() {
             busy.remove(&self.user);
         }
     }
@@ -117,17 +172,65 @@ pub fn clean(dir: &Path) {
 mod tests {
     use super::*;
 
+    const OWNER: i64 = 1;
+
+    fn owned() -> Arc<Slots> {
+        let slots = Arc::new(Slots::default());
+        slots.set_owner(Some(OWNER));
+        slots
+    }
+
     #[test]
     fn one_upload_per_account_and_two_in_all() {
-        let slots = Arc::new(Slots::default());
-        let a = slots.take(1).unwrap();
-        assert!(slots.take(1).is_err());
+        let slots = owned();
+        let a = slots.take(OWNER).unwrap();
+        assert_eq!(slots.take(OWNER).err(), Some(SlotRefused::OneAtATime));
         let b = slots.take(2).unwrap();
-        assert!(slots.take(3).is_err());
+        assert_eq!(slots.take(2).err(), Some(SlotRefused::OneAtATime));
+        assert_eq!(slots.take(3).err(), Some(SlotRefused::Full));
         drop(a);
-        assert!(slots.take(1).is_ok());
+        assert!(slots.take(OWNER).is_ok());
         drop(b);
         assert_eq!(slots.count(), 0);
+    }
+
+    #[test]
+    fn other_accounts_never_take_the_owners_slot() {
+        let slots = owned();
+        // A guest's slow upload holds the one shared slot.
+        let guest = slots.take(2).unwrap();
+        assert_eq!(slots.take(3).err(), Some(SlotRefused::Full));
+        // The owner still gets a slot at once, and then nobody else does.
+        let owner = slots.take(OWNER).unwrap();
+        assert_eq!(slots.take(3).err(), Some(SlotRefused::Full));
+        // With the guest gone, the next guest gets the shared slot beside the owner's.
+        drop(guest);
+        let next = slots.take(3).unwrap();
+        assert_eq!(slots.count(), MAX_UPLOADS);
+        drop(owner);
+        // The owner's slot stays the owner's while it is free.
+        assert_eq!(slots.take(4).err(), Some(SlotRefused::Full));
+        drop(next);
+        assert!(slots.take(4).is_ok());
+    }
+
+    #[test]
+    fn a_new_owner_gets_the_kept_slot() {
+        let slots = owned();
+        let _guest = slots.take(5).unwrap();
+        assert_eq!(slots.take(6).err(), Some(SlotRefused::Full));
+        // The bot is bound to account 6 now (rebind-owner).
+        slots.set_owner(Some(6));
+        let _owner = slots.take(6).unwrap();
+        assert_eq!(slots.take(OWNER).err(), Some(SlotRefused::Full));
+    }
+
+    #[test]
+    fn the_refusals_are_in_three_languages() {
+        for why in [SlotRefused::OneAtATime, SlotRefused::Full] {
+            let texts = [Lang::En, Lang::Az, Lang::Ru].map(|l| why.text(l));
+            assert!(texts[0] != texts[1] && texts[1] != texts[2], "{texts:?}");
+        }
     }
 
     #[test]
