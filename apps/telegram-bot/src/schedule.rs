@@ -6,6 +6,7 @@
 
 use crate::i18n::Lang;
 use crate::registry::AuthState;
+use crate::text::{ru_plural, shown};
 use crate::{Bot, BotError, CONFIRM_TTL_MS, Keys};
 use devicemesh_protocol::{DeviceId, Op};
 use serde::{Deserialize, Serialize};
@@ -65,7 +66,13 @@ impl Planned {
 pub struct Schedule {
     /// The number the owner cancels it by.
     pub id: u32,
+    /// The device. For a group schedule the nil ID ([`no_device`]), so that a bot before 1.10.0
+    /// reads the state file and sends nothing for it.
     pub device: DeviceId,
+    /// A group schedule (`/schedule group LABEL ...`): the label, as the group spelled it. Each
+    /// run sends the command to every approved device that has this label then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
     pub op: Planned,
     /// Minutes after midnight, in the owner's time zone.
     pub at: u16,
@@ -80,10 +87,33 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
+/// The device of a group schedule: no device.
+pub fn no_device() -> DeviceId {
+    DeviceId(Default::default())
+}
+
+/// What a schedule sends its command to.
+#[derive(Clone, PartialEq, Eq)]
+enum Target {
+    Device(DeviceId),
+    /// The label as the group spells it.
+    Group(String),
+}
+
+impl Target {
+    fn same(&self, s: &Schedule) -> bool {
+        match (self, &s.group) {
+            (Self::Device(id), None) => s.device == *id,
+            (Self::Group(g), Some(o)) => g.to_lowercase() == o.to_lowercase(),
+            _ => false,
+        }
+    }
+}
+
 /// The open question before a restart, shutdown or update schedule. In memory: a bot restart
 /// asks again.
 pub(crate) struct ScheduleAsk {
-    device: DeviceId,
+    target: Target,
     op: Planned,
     at: u16,
     daily: bool,
@@ -243,11 +273,95 @@ fn sentence(l: Lang, name: &str, op: Planned, when: &str) -> String {
     }
 }
 
+/// What a group schedule does, in one sentence. Russian takes the imperfective for every day
+/// and the perfective for once.
+fn group_sentence(l: Lang, label: &str, op: Planned, daily: bool, when: &str) -> String {
+    match op {
+        Planned::Restart => {
+            let ru = if daily {
+                "будут перезагружаться"
+            } else {
+                "будут перезагружены"
+            };
+            t!(
+                l,
+                "The devices in the group {label} will be restarted {when}.",
+                "{label} qrupundakı cihazlar {when} yenidən başladılacaq.",
+                "Устройства группы «{label}» {ru} {when}.",
+            )
+        }
+        Planned::Shutdown => {
+            let ru = if daily {
+                "будут выключаться"
+            } else {
+                "будут выключены"
+            };
+            t!(
+                l,
+                "The devices in the group {label} will be shut down {when}.",
+                "{label} qrupundakı cihazlar {when} söndürüləcək.",
+                "Устройства группы «{label}» {ru} {when}.",
+            )
+        }
+        Planned::Update => {
+            let ru = if daily {
+                "будут обновляться"
+            } else {
+                "будут обновлены"
+            };
+            t!(
+                l,
+                "The devices in the group {label} will be updated to the newest release {when}.",
+                "{label} qrupundakı cihazlar {when} ən yeni buraxılışa yenilənəcək.",
+                "Устройства группы «{label}» {ru} до новейшего выпуска {when}.",
+            )
+        }
+        Planned::Status => {
+            let ru = if daily {
+                "Я буду запрашивать"
+            } else {
+                "Я запрошу"
+            };
+            t!(
+                l,
+                "I will ask each device in the group {label} for its status {when}.",
+                "{label} qrupundakı hər cihazın vəziyyəti {when} soruşulacaq.",
+                "{ru} состояние каждого устройства группы «{label}» {when}.",
+            )
+        }
+        Planned::Uptime => {
+            let ru = if daily {
+                "Я буду запрашивать"
+            } else {
+                "Я запрошу"
+            };
+            t!(
+                l,
+                "I will ask each device in the group {label} for its uptime {when}.",
+                "{label} qrupundakı hər cihazın işləmə müddəti {when} soruşulacaq.",
+                "{ru} время работы каждого устройства группы «{label}» {when}.",
+            )
+        }
+    }
+}
+
+/// A group schedule reads its group at each run.
+fn group_rule(l: Lang) -> &'static str {
+    ts!(
+        l,
+        "The group is read at each run: a device put in the group later gets the command too,          and a device taken out does not.",
+        "Qrupun cihazları hər dəfə əmr göndəriləndə yoxlanılır: qrupa sonradan əlavə edilən cihaz          da əmri alacaq, qrupdan çıxarılan cihaz isə almayacaq.",
+        "Состав группы проверяется при каждом запуске: устройство, добавленное в группу позже,          тоже получит команду, а убранное из группы — нет.",
+    )
+}
+
 /// What `/schedule` was asked to do.
 enum Ask {
     List,
     Cancel(String),
     Add {
+        /// `group LABEL` was asked.
+        group: bool,
         name: String,
         op: Planned,
         at: u16,
@@ -283,12 +397,17 @@ fn parse_ask(arg: &str) -> Result<Ask, Bad> {
         [name @ .., d] if d.eq_ignore_ascii_case("daily") => (name, true),
         name => (name, false),
     };
+    let (group, name) = match name {
+        [g, label @ ..] if g.eq_ignore_ascii_case("group") && !label.is_empty() => (true, label),
+        name => (false, name),
+    };
     if name.is_empty() {
         return Err(Bad::Usage);
     }
     let at = parse_time(time).ok_or(Bad::Time)?;
     let op = Planned::parse(cmd).ok_or(Bad::Command)?;
     Ok(Ask::Add {
+        group,
         name: name.join(" "),
         op,
         at,
@@ -303,13 +422,22 @@ impl Bot {
         self.state.tz_minutes
     }
 
-    /// The schedules of `id`, in time order.
+    /// The schedules of `id`, in time order: its own, and those of its group.
     pub fn schedules_of(&self, id: DeviceId) -> Vec<&Schedule> {
+        let group = self
+            .state
+            .registry
+            .get(id)
+            .and_then(|d| d.group.as_ref())
+            .map(|g| g.to_lowercase());
         let mut list: Vec<&Schedule> = self
             .state
             .schedules
             .iter()
-            .filter(|s| s.device == id)
+            .filter(|s| match &s.group {
+                None => s.device == id,
+                Some(g) => group.as_deref() == Some(g.to_lowercase().as_str()),
+            })
             .collect();
         list.sort_by_key(|s| (s.at, s.id));
         list
@@ -325,15 +453,57 @@ impl Bot {
         } else {
             Day::Today
         };
-        sentence(l, &self.name(s.device), s.op, &when(l, day, s.at, tz))
+        let when = when(l, day, s.at, tz);
+        match &s.group {
+            Some(g) => group_sentence(l, &shown(g), s.op, s.daily, &when),
+            None => sentence(l, &self.name(s.device), s.op, &when),
+        }
     }
 
-    /// The command line that a schedule sends, as the owner would type it.
+    /// The approved devices in the group `label` now, by name, and the label as the group
+    /// spells it.
+    fn group_members(&self, label: &str) -> (Vec<DeviceId>, Option<String>) {
+        let mut ids: Vec<DeviceId> = self
+            .state
+            .registry
+            .in_group(label)
+            .into_iter()
+            .filter(|id| self.auth(*id) == Some(AuthState::Authorized))
+            .collect();
+        ids.sort_by_cached_key(|id| (self.name(*id).to_lowercase(), *id));
+        let spelled = ids
+            .first()
+            .and_then(|id| self.state.registry.get(*id))
+            .and_then(|d| d.group.clone());
+        (ids, spelled)
+    }
+
+    /// The command line that a schedule sends, as the owner would type it. For a group
+    /// schedule as a whole, what it sends to whom.
     fn schedule_line(&self, s: &Schedule, version: Option<devicemesh_release::Version>) -> String {
-        let name = self.name(s.device);
+        if let Some(g) = &s.group {
+            let (l, op, g) = (self.lang(), s.op.word(), shown(g));
+            return t!(
+                l,
+                "{op} for the devices in the group {g}",
+                "{g} qrupundakı cihazlar üçün {op}",
+                "{op} для устройств группы «{g}»",
+            );
+        }
+        self.device_line(s.op, s.device, version)
+    }
+
+    /// The command line for one device, as the owner would type it.
+    fn device_line(
+        &self,
+        op: Planned,
+        id: DeviceId,
+        version: Option<devicemesh_release::Version>,
+    ) -> String {
+        let name = self.name(id);
         match version {
-            Some(v) => format!("/{} {name} {v}", s.op.word()),
-            None => format!("/{} {name}", s.op.word()),
+            Some(v) => format!("/{} {name} {v}", op.word()),
+            None => format!("/{} {name}", op.word()),
         }
     }
 
@@ -341,16 +511,17 @@ impl Bot {
     pub(crate) fn schedule_command(&mut self, arg: &str, now_ms: u64) -> Result<String, BotError> {
         let l = self.lang();
         let asked = self.schedule_ask.take();
-        let (name, op, at, daily, confirm) = match parse_ask(arg) {
+        let (group, name, op, at, daily, confirm) = match parse_ask(arg) {
             Ok(Ask::List) => return Ok(self.schedule_list(now_ms)),
             Ok(Ask::Cancel(id)) => return self.schedule_cancel(&id),
             Ok(Ask::Add {
+                group,
                 name,
                 op,
                 at,
                 daily,
                 confirm,
-            }) => (name, op, at, daily, confirm),
+            }) => (group, name, op, at, daily, confirm),
             Err(Bad::Usage) => return Ok(self.schedule_usage()),
             Err(Bad::Time) => {
                 return Ok(ts!(
@@ -376,15 +547,32 @@ impl Bot {
                 .into());
             }
         };
-        let id = match self.resolve("/schedule", &name) {
-            Ok(id) => id,
-            Err(why) => return Ok(why),
+        let target = if group {
+            let (members, spelled) = self.group_members(&name);
+            match spelled {
+                Some(label) if !members.is_empty() => Target::Group(label),
+                _ => {
+                    let label = shown(&name);
+                    return Ok(t!(
+                        l,
+                        "No approved device is in the group {label}. /group lists the groups.",
+                        "{label} qrupunda təsdiqlənmiş cihaz yoxdur. Qrupları /group əmri \
+                         göstərir.",
+                        "В группе «{label}» нет одобренных устройств. Группы показывает /group.",
+                    ));
+                }
+            }
+        } else {
+            match self.resolve("/schedule", &name) {
+                Ok(id) => Target::Device(id),
+                Err(why) => return Ok(why),
+            }
         };
         if let Some(same) = self
             .state
             .schedules
             .iter()
-            .find(|s| s.device == id && s.op == op && s.at == at && s.daily == daily)
+            .find(|s| target.same(s) && s.op == op && s.at == at && s.daily == daily)
         {
             let n = same.id;
             return Ok(t!(
@@ -409,25 +597,22 @@ impl Bot {
         let next = next_at(now_ms, at, tz);
         let confirmed = confirm
             && asked.is_some_and(|a| {
-                a.device == id
+                a.target == target
                     && a.op == op
                     && a.at == at
                     && a.daily == daily
                     && now_ms <= a.expires
             });
         if op.asks_first() && !confirmed {
-            return Ok(self.schedule_question(id, op, at, daily, now_ms));
+            return Ok(self.schedule_question(target, op, at, daily, now_ms));
         }
         let n = self.state.schedules.iter().map(|s| s.id).max().unwrap_or(0) + 1;
-        let s = Schedule {
-            id: n,
-            device: id,
-            op,
-            at,
-            daily,
-            next,
-        };
-        let said = self.schedule_sentence(&s, now_ms);
+        let s = planned(n, target, op, at, daily, next);
+        let mut said = self.schedule_sentence(&s, now_ms);
+        if s.group.is_some() {
+            said.push(' ');
+            said.push_str(group_rule(l));
+        }
         self.state.schedules.push(s);
         self.state.save(&self.paths)?;
         Ok(t!(
@@ -445,7 +630,7 @@ impl Bot {
     /// full Device ID and works for [`CONFIRM_TTL_MS`].
     fn schedule_question(
         &mut self,
-        id: DeviceId,
+        target: Target,
         op: Planned,
         at: u16,
         daily: bool,
@@ -453,24 +638,30 @@ impl Bot {
     ) -> String {
         let l = self.lang();
         self.schedule_ask = Some(ScheduleAsk {
-            device: id,
+            target: target.clone(),
             op,
             at,
             daily,
             expires: now_ms + CONFIRM_TTL_MS,
         });
         let every = if daily { " daily" } else { "" };
-        let confirm = format!("/schedule {id}{every} {} {} confirm", clock(at), op.word());
-        self.keys = Keys::Commands(vec![confirm.clone()]);
-        let s = Schedule {
-            id: 0,
-            device: id,
-            op,
-            at,
-            daily,
-            next: next_at(now_ms, at, self.time_zone()),
+        let whom = match &target {
+            Target::Device(id) => id.to_string(),
+            Target::Group(g) => format!("group {g}"),
         };
+        let confirm = format!(
+            "/schedule {whom}{every} {} {} confirm",
+            clock(at),
+            op.word()
+        );
+        self.keys = Keys::Commands(vec![confirm.clone()]);
+        let next = next_at(now_ms, at, self.time_zone());
+        let s = planned(0, target, op, at, daily, next);
         let said = self.schedule_sentence(&s, now_ms);
+        if let Some(label) = &s.group {
+            return self.group_question(label, op, &said, &confirm);
+        }
+        let id = s.device;
         let warn = match op {
             Planned::Update => ts!(
                 l,
@@ -504,6 +695,66 @@ impl Bot {
             "Bu plan əlavə edilsin?\n{said}\nDevice ID: {id}\n\n{warn}\nTəsdiqləmək üçün 2 dəqiqə \
              ərzində bu əmrə toxunun və ya onu göndərin:\n{confirm}",
             "Добавить это расписание?\n{said}\nDevice ID: {id}\n\n{warn}\nЧтобы подтвердить в \
+             течение 2 минут, нажмите или отправьте:\n{confirm}",
+        )
+    }
+
+    /// The question before a group schedule: the devices in the group now, and what the
+    /// command does to them.
+    fn group_question(&self, label: &str, op: Planned, said: &str, confirm: &str) -> String {
+        let l = self.lang();
+        let (members, _) = self.group_members(label);
+        let (n, names, g) = (members.len(), self.names(&members), shown(label));
+        let now = if n == 1 {
+            t!(
+                l,
+                "The group {g} has 1 device now: {names}.",
+                "Hazırda {g} qrupunda 1 cihaz var: {names}.",
+                "Сейчас в группе «{g}» 1 устройство: {names}.",
+            )
+        } else {
+            let dev = ru_plural(n, "устройство", "устройства", "устройств");
+            t!(
+                l,
+                "The group {g} has {n} devices now: {names}.",
+                "Hazırda {g} qrupunda {n} cihaz var: {names}.",
+                "Сейчас в группе «{g}» {n} {dev}: {names}.",
+            )
+        };
+        let warn = match op {
+            Planned::Update => ts!(
+                l,
+                "At that time I send each device the newest release that I know of. A device \
+                 that already runs it gets nothing.",
+                "O vaxt hər cihaza bildiyim ən yeni buraxılışı göndərəcəyəm. Artıq onu işlədən \
+                 cihaza heç nə göndərilməyəcək.",
+                "В это время я отправлю каждому устройству новейший известный мне выпуск. \
+                 Устройство, которое уже на нём, ничего не получит.",
+            ),
+            Planned::Shutdown => ts!(
+                l,
+                "At that time open apps on these devices close without saving. They stay off \
+                 until someone turns them on.",
+                "O vaxt bu cihazlardakı açıq proqramlar yadda saxlanmadan bağlanacaq. Cihazlar \
+                 kimsə onları yandırana qədər sönülü qalacaq.",
+                "В это время открытые программы на этих устройствах закроются без сохранения. \
+                 Устройства останутся выключенными, пока их не включат.",
+            ),
+            _ => ts!(
+                l,
+                "At that time open apps on these devices close without saving.",
+                "O vaxt bu cihazlardakı açıq proqramlar yadda saxlanmadan bağlanacaq.",
+                "В это время открытые программы на этих устройствах закроются без сохранения.",
+            ),
+        };
+        let rule = group_rule(l);
+        t!(
+            l,
+            "Add this schedule?\n{said}\n{now}\n\n{warn}\n{rule}\nTo confirm in the next 2 \
+             minutes, tap or send:\n{confirm}",
+            "Bu plan əlavə edilsin?\n{said}\n{now}\n\n{warn}\n{rule}\nTəsdiqləmək üçün 2 \
+             dəqiqə ərzində bu əmrə toxunun və ya onu göndərin:\n{confirm}",
+            "Добавить это расписание?\n{said}\n{now}\n\n{warn}\n{rule}\nЧтобы подтвердить в \
              течение 2 минут, нажмите или отправьте:\n{confirm}",
         )
     }
@@ -548,6 +799,8 @@ impl Bot {
             "A schedule sends a command at a set time, as if you typed it then.\n\
              /schedule NAME 03:00 restart: once, at the next 03:00.\n\
              /schedule NAME daily 03:00 restart: every day.\n\
+             /schedule group LABEL daily 03:00 restart: every approved device in the group \
+             (/group) at that time.\n\
              Commands: restart, shutdown, update (to the newest release), status, uptime. For \
              restart, shutdown and update the bot asks first.\n\
              Times are in {zone}; /timezone changes it.\n\
@@ -558,6 +811,8 @@ impl Bot {
             "Plan əmri təyin olunmuş vaxtda göndərir, sanki onu həmin vaxt özünüz yazmısınız.\n\
              /schedule AD 03:00 restart: bir dəfə, növbəti 03:00-da.\n\
              /schedule AD daily 03:00 restart: hər gün.\n\
+             /schedule group QRUP daily 03:00 restart: həmin vaxt qrupdakı (/group) bütün \
+             təsdiqlənmiş cihazlar.\n\
              Əmrlər: restart, shutdown, update (ən yeni buraxılışa), status, uptime. restart, \
              shutdown və update üçün bot əvvəlcə soruşur.\n\
              Vaxtlar {zone} ilədir; /timezone bunu dəyişir.\n\
@@ -568,6 +823,8 @@ impl Bot {
             "Расписание отправляет команду в заданное время, как будто вы ввели её сами.\n\
              /schedule ИМЯ 03:00 restart: один раз, в ближайшие 03:00.\n\
              /schedule ИМЯ daily 03:00 restart: каждый день.\n\
+             /schedule group ГРУППА daily 03:00 restart: все одобренные устройства группы \
+             (/group) на тот момент.\n\
              Команды: restart, shutdown, update (до новейшего выпуска), status, uptime. Для \
              restart, shutdown и update бот сначала спрашивает.\n\
              Время указано по {zone}; /timezone его меняет.\n\
@@ -723,92 +980,141 @@ impl Bot {
                 notes.push((chat, text));
                 continue;
             }
-            let id = s.device;
-            let name = self.name(id);
             let head = t!(
                 l,
                 "Scheduled (#{n}, {time} {zone})",
                 "Plan üzrə (#{n}, {time} {zone})",
                 "По расписанию (#{n}, {time} {zone})",
             );
-            if self.auth(id) != Some(AuthState::Authorized) {
+            let Some(label) = s.group.clone() else {
+                let said = self.run_planned(s.op, s.device, chat, now_ms)?;
+                notes.push((chat, format!("{head}: {said}")));
+                continue;
+            };
+            // The group as it is now: one command per approved device in it.
+            let (members, _) = self.group_members(&label);
+            let g = shown(&label);
+            if members.is_empty() {
                 let line = self.schedule_line(&s, None);
                 notes.push((
                     chat,
                     t!(
                         l,
-                        "{head}: {line}. Not sent: {name} is not an approved device now.",
-                        "{head}: {line}. Göndərilmədi: {name} indi təsdiqlənmiş cihaz deyil.",
-                        "{head}: {line}. Не отправлено: {name} сейчас не одобренное устройство.",
+                        "{head}: {line}. Not sent: no approved device is in the group {g} now.",
+                        "{head}: {line}. Göndərilmədi: {g} qrupunda indi təsdiqlənmiş cihaz yoxdur.",
+                        "{head}: {line}. Не отправлено: в группе «{g}» сейчас нет одобренных \
+                         устройств.",
                     ),
                 ));
                 continue;
             }
-            let op = match s.op {
-                Planned::Restart => Op::Restart,
-                Planned::Shutdown => Op::Shutdown,
-                Planned::Status => Op::Status,
-                Planned::Uptime => Op::Uptime,
-                Planned::Update => {
-                    let line = self.schedule_line(&s, None);
-                    let Some(latest) = self.latest_release else {
-                        notes.push((
-                            chat,
-                            t!(
-                                l,
-                                "{head}: {line}. Not sent: the newest release is not known yet. \
-                                 Send /update {name} X.Y.Z yourself.",
-                                "{head}: {line}. Göndərilmədi: ən yeni buraxılış hələ məlum \
-                                 deyil. /update {name} X.Y.Z əmrini özünüz göndərin.",
-                                "{head}: {line}. Не отправлено: новейший выпуск пока \
-                                 неизвестен. Отправьте /update {name} X.Y.Z сами.",
-                            ),
-                        ));
-                        continue;
-                    };
-                    let running = self
-                        .state
-                        .registry
-                        .get(id)
-                        .and_then(|d| d.agent_version.as_ref())
-                        .and_then(|f| devicemesh_release::Version::parse(&f.value));
-                    if let Some(v) = running.filter(|r| *r >= latest) {
-                        notes.push((
-                            chat,
-                            t!(
-                                l,
-                                "{head}: {line}. Not sent: {name} already runs {v}, the newest \
-                                 release.",
-                                "{head}: {line}. Göndərilmədi: {name} cihazında artıq ən yeni \
-                                 buraxılış, {v} işləyir.",
-                                "{head}: {line}. Не отправлено: на {name} уже работает \
-                                 новейший выпуск {v}.",
-                            ),
-                        ));
-                        continue;
-                    }
-                    Op::Update(latest)
-                }
-            };
-            let version = match op {
-                Op::Update(v) => Some(v),
-                _ => None,
-            };
-            let line = self.schedule_line(&s, version);
-            notes.push((chat, format!("{head}: {line}")));
-            // The same path as the typed command: its reply comes to the chat.
-            let update_id = self.last_update_id.unwrap_or(0);
-            self.queue_dial(update_id, chat, op, id, now_ms, false)?;
+            let mut text = t!(
+                l,
+                "{head}, group {g}:",
+                "{head}, {g} qrupu:",
+                "{head}, группа «{g}»:",
+            );
+            for id in members {
+                text.push('\n');
+                text.push_str(&self.run_planned(s.op, id, chat, now_ms)?);
+            }
+            notes.push((chat, text));
         }
         Ok(notes)
     }
 
+    /// Send one planned command to `id`, the same way as the typed command, whose reply comes
+    /// to the chat. Returns the line for the owner: the command sent, or why it was not.
+    fn run_planned(
+        &mut self,
+        planned: Planned,
+        id: DeviceId,
+        chat: i64,
+        now_ms: u64,
+    ) -> Result<String, BotError> {
+        let (l, name) = (self.lang(), self.name(id));
+        let line = self.device_line(planned, id, None);
+        if self.auth(id) != Some(AuthState::Authorized) {
+            return Ok(t!(
+                l,
+                "{line}. Not sent: {name} is not an approved device now.",
+                "{line}. Göndərilmədi: {name} indi təsdiqlənmiş cihaz deyil.",
+                "{line}. Не отправлено: {name} сейчас не одобренное устройство.",
+            ));
+        }
+        let op = match planned {
+            Planned::Restart => Op::Restart,
+            Planned::Shutdown => Op::Shutdown,
+            Planned::Status => Op::Status,
+            Planned::Uptime => Op::Uptime,
+            Planned::Update => {
+                let Some(latest) = self.latest_release else {
+                    return Ok(t!(
+                        l,
+                        "{line}. Not sent: the newest release is not known yet. Send /update \
+                         {name} X.Y.Z yourself.",
+                        "{line}. Göndərilmədi: ən yeni buraxılış hələ məlum deyil. /update \
+                         {name} X.Y.Z əmrini özünüz göndərin.",
+                        "{line}. Не отправлено: новейший выпуск пока неизвестен. Отправьте \
+                         /update {name} X.Y.Z сами.",
+                    ));
+                };
+                let running = self
+                    .state
+                    .registry
+                    .get(id)
+                    .and_then(|d| d.agent_version.as_ref())
+                    .and_then(|f| devicemesh_release::Version::parse(&f.value));
+                if let Some(v) = running.filter(|r| *r >= latest) {
+                    return Ok(t!(
+                        l,
+                        "{line}. Not sent: {name} already runs {v}, the newest release.",
+                        "{line}. Göndərilmədi: {name} cihazında artıq ən yeni buraxılış, {v} \
+                         işləyir.",
+                        "{line}. Не отправлено: на {name} уже работает новейший выпуск {v}.",
+                    ));
+                }
+                Op::Update(latest)
+            }
+        };
+        let version = match op {
+            Op::Update(v) => Some(v),
+            _ => None,
+        };
+        let update_id = self.last_update_id.unwrap_or(0);
+        self.queue_dial(update_id, chat, op, id, now_ms, false)?;
+        Ok(self.device_line(planned, id, version))
+    }
+
     /// The device left the registry: its schedules and an open question about it go.
     pub(crate) fn forget_schedules(&mut self, id: DeviceId) {
-        self.state.schedules.retain(|s| s.device != id);
-        if self.schedule_ask.as_ref().is_some_and(|a| a.device == id) {
+        self.state
+            .schedules
+            .retain(|s| s.group.is_some() || s.device != id);
+        if self
+            .schedule_ask
+            .as_ref()
+            .is_some_and(|a| a.target == Target::Device(id))
+        {
             self.schedule_ask = None;
         }
+    }
+}
+
+/// A schedule for `target`.
+fn planned(id: u32, target: Target, op: Planned, at: u16, daily: bool, next: u64) -> Schedule {
+    let (device, group) = match target {
+        Target::Device(id) => (id, None),
+        Target::Group(g) => (no_device(), Some(g)),
+    };
+    Schedule {
+        id,
+        device,
+        group,
+        op,
+        at,
+        daily,
+        next,
     }
 }
 

@@ -149,8 +149,8 @@ pub fn help(live: bool, join: bool, l: Lang) -> String {
          /alert NAME: for a watched device, tell me when its disk is almost full or its memory \
          almost all in use; /alert NAME disk 15, /alert NAME memory 85, /alert NAME off\n\
          /schedule NAME daily 03:00 restart: send a command at a set time, once or every day \
-         (restart, shutdown, update, status, uptime); /schedule lists them, /schedule cancel ID \
-         removes one\n\
+         (restart, shutdown, update, status, uptime); /schedule group LABEL daily 03:00 restart \
+         does it for a group; /schedule lists them, /schedule cancel ID removes one\n\
          /timezone +04:00: your time zone for schedules, as an offset from UTC\n\
          /lang: change the language\n\
          /help: show this text",
@@ -181,7 +181,8 @@ pub fn help(live: bool, join: bool, l: Lang) -> String {
          qalanda və ya yaddaşı demək olar ki, dolanda xəbər verir; /alert AD disk 15, /alert AD \
          memory 85, /alert AD off\n/schedule AD daily 03:00 restart: əmri təyin olunmuş \
          vaxtda, bir dəfə və ya hər gün göndərir (restart, shutdown, update, status, uptime); \
-         /schedule planları göstərir, /schedule cancel ID planı silir\n/timezone +04:00: planlar \
+         /schedule group QRUP daily 03:00 restart bunu qrup üçün edir; /schedule planları \
+         göstərir, /schedule cancel ID planı silir\n/timezone +04:00: planlar \
          üçün saat qurşağınız, UTC-yə görə fərq kimi\n/lang: dili dəyişir\n/help: bu mətni \
          göstərir",
         "Бот DeviceMesh. Всё есть в приложении: {open}. Если страница не открывается, отправьте \
@@ -216,8 +217,9 @@ pub fn help(live: bool, join: bool, l: Lang) -> String {
          /alert ИМЯ: для отслеживаемого устройства сообщить, когда диск почти заполнен или почти \
          вся память занята; /alert ИМЯ disk 15, /alert ИМЯ memory 85, /alert ИМЯ off\n\
          /schedule ИМЯ daily 03:00 restart: отправить команду в заданное время, один раз или \
-         каждый день (restart, shutdown, update, status, uptime); /schedule показывает список, \
-         /schedule cancel ID удаляет\n\
+         каждый день (restart, shutdown, update, status, uptime); /schedule group ГРУППА daily \
+         03:00 restart делает это для группы; /schedule показывает список, /schedule cancel ID \
+         удаляет\n\
          /timezone +04:00: ваш часовой пояс для расписаний, как смещение от UTC\n\
          /lang: сменить язык\n\
          /help: показать этот текст",

@@ -614,18 +614,24 @@ impl Bot {
                     j["ha"] = serde_json::json!([a.disk_min(), a.memory_max()]);
                 }
                 // Scheduled commands (`/schedule`), read-only in the Power tab: [number, every day
-                // (1) or once (0), the owner's clock time, the command].
+                // (1) or once (0), the owner's clock time, the command], and the group label for
+                // a schedule of the device's group.
                 let plans = self.schedules_of(d.device_id);
                 if !plans.is_empty() {
                     j["pl"] = plans
                         .iter()
                         .map(|s| {
-                            serde_json::json!([
+                            let mut p = serde_json::json!([
                                 s.id,
                                 u8::from(s.daily),
                                 crate::schedule::clock(s.at),
                                 s.op.word()
-                            ])
+                            ]);
+                            // A group schedule: its label, fifth.
+                            if let (Some(g), Some(a)) = (&s.group, p.as_array_mut()) {
+                                a.push(shown(g).into());
+                            }
+                            p
                         })
                         .collect();
                 }

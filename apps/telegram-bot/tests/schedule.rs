@@ -597,3 +597,251 @@ fn empty_schedules_and_utc_are_not_written_and_the_page_gets_the_list() {
         .clone();
     assert_eq!(row["pl"], serde_json::json!([[1, 0, "09:00", "status"]]));
 }
+
+#[test]
+fn a_group_schedule_asks_with_the_members_and_runs_for_the_group_as_it_is_then() {
+    let (paths, mut bot) = setup();
+    let mut n = Next(1);
+    let a = approved(&mut bot, &mut n, "Alpha");
+    let b = approved(&mut bot, &mut n, "Beta");
+    let c = approved(&mut bot, &mut n, "Gamma");
+    n.say(&mut bot, "/group Alpha Work");
+    n.say(&mut bot, "/group Beta work");
+    n.say(&mut bot, "/timezone +04:00");
+
+    // No such group.
+    assert_eq!(
+        n.say(&mut bot, "/schedule group Home daily 03:00 status"),
+        "No approved device is in the group Home. /group lists the groups."
+    );
+    let ask = n.say(&mut bot, "/schedule group WORK daily 03:00 restart");
+    assert!(
+        ask.starts_with(
+            "Add this schedule?\nThe devices in the group Work will be restarted every day at \
+             03:00 (UTC+04:00).\nThe group Work has 2 devices now: Alpha, Beta.\n\n\
+             At that time open apps on these devices close without saving.\n\
+             The group is read at each run"
+        ),
+        "{ask}"
+    );
+    let confirm = confirm_of(&mut bot);
+    assert_eq!(confirm, "/schedule group Work daily 03:00 restart confirm");
+    assert!(ask.ends_with(&confirm), "{ask}");
+    assert!(bot.state.schedules.is_empty());
+    let done = n.say(&mut bot, &confirm);
+    assert!(
+        done.starts_with(
+            "Added schedule #1. The devices in the group Work will be restarted every day at \
+             03:00 (UTC+04:00). The group is read at each run"
+        ),
+        "{done}"
+    );
+    let s = &bot.state.schedules[0];
+    assert_eq!(
+        (s.group.as_deref(), s.device),
+        (Some("Work"), schedule::no_device())
+    );
+    // Twice is refused, in any letter case.
+    assert_eq!(
+        n.say(&mut bot, "/schedule group work daily 03:00 restart confirm"),
+        "This schedule already exists: #1. /schedule lists the schedules."
+    );
+    assert!(
+        n.say(&mut bot, "/schedule")
+            .contains("#1: The devices in the group Work will be restarted every day")
+    );
+    // The Power tab of each member lists it, with the label; not of the others.
+    let row = |bot: &Bot, id: DeviceId| {
+        bot.app_snapshot(NOW)["d"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["id"] == id.to_string())
+            .unwrap()["pl"]
+            .clone()
+    };
+    assert_eq!(
+        row(&bot, a),
+        serde_json::json!([[1, 1, "03:00", "restart", "Work"]])
+    );
+    assert_eq!(row(&bot, b), row(&bot, a));
+    assert!(row(&bot, c).is_null());
+
+    // The group changes before the run: Gamma joins, Alpha leaves.
+    n.say(&mut bot, "/group Gamma Work");
+    n.say(&mut bot, "/group Alpha");
+    let first = NOW + 15 * HOUR;
+    let notes = bot.schedule_checks(first + MIN).unwrap();
+    assert_eq!(
+        notes,
+        vec![(
+            OWNER,
+            "Scheduled (#1, 03:00 UTC+04:00), group Work:\n/restart Beta\n/restart Gamma"
+                .to_owned()
+        )]
+    );
+    let mut sent: Vec<(Op, DeviceId)> = bot
+        .take_dials()
+        .iter()
+        .map(|d| (d.op, d.target.device_id))
+        .collect();
+    sent.sort_by_key(|(_, id)| bot.name(*id));
+    assert_eq!(sent, vec![(Op::Restart, b), (Op::Restart, c)]);
+    assert_eq!(bot.state.schedules[0].next, first + DAY);
+
+    // It survives a restart of the bot.
+    drop(bot);
+    let mut bot = Bot::open(&paths).unwrap();
+    assert_eq!(bot.state.schedules[0].group.as_deref(), Some("Work"));
+
+    // An empty group at run time: one note, nothing sent, the daily schedule stays.
+    n.say(&mut bot, "/group Beta");
+    n.say(&mut bot, "/group Gamma");
+    let notes = bot.schedule_checks(first + DAY + MIN).unwrap();
+    assert_eq!(
+        notes,
+        vec![(
+            OWNER,
+            "Scheduled (#1, 03:00 UTC+04:00): restart for the devices in the group Work. Not \
+             sent: no approved device is in the group Work now."
+                .to_owned()
+        )]
+    );
+    assert!(bot.take_dials().is_empty());
+    assert_eq!(bot.state.schedules.len(), 1);
+
+    // Missed while the bot was down: not sent late.
+    n.say(&mut bot, "/group Beta Work");
+    let notes = bot
+        .schedule_checks(first + 2 * DAY + MISSED_MS + MIN)
+        .unwrap();
+    assert_eq!(
+        notes,
+        vec![(
+            OWNER,
+            "Missed (#1, 03:00 UTC+04:00): restart for the devices in the group Work. The bot \
+             was not running then, so it is not sent late. The daily schedule stays."
+                .to_owned()
+        )]
+    );
+    assert!(bot.take_dials().is_empty());
+
+    // Cancel removes it.
+    assert!(
+        n.say(&mut bot, "/schedule cancel 1")
+            .starts_with("Removed schedule #1.")
+    );
+    assert!(bot.state.schedules.is_empty());
+}
+
+#[test]
+fn a_group_schedule_counts_once_and_status_asks_nothing() {
+    let (_, mut bot) = setup();
+    let mut n = Next(1);
+    approved(&mut bot, &mut n, "Alpha");
+    approved(&mut bot, &mut n, "Beta");
+    n.say(&mut bot, "/group Alpha Lab");
+    n.say(&mut bot, "/group Beta Lab");
+    let reply = n.say(&mut bot, "/schedule group lab 09:00 status");
+    assert!(
+        reply.starts_with(
+            "Added schedule #1. I will ask each device in the group Lab for its status today at \
+             09:00 (UTC+00:00)."
+        ),
+        "{reply}"
+    );
+    let notes = bot.schedule_checks(NOW + HOUR).unwrap();
+    assert_eq!(
+        notes[0].1,
+        "Scheduled (#1, 09:00 UTC+00:00), group Lab:\n/status Alpha\n/status Beta"
+    );
+    assert_eq!(bot.take_dials().len(), 2);
+    assert!(bot.state.schedules.is_empty(), "once: gone");
+
+    // A group schedule is one of the 20.
+    for i in 0..MAX_SCHEDULES - 1 {
+        let at = clock(u16::try_from(i).unwrap());
+        assert!(
+            n.say(&mut bot, &format!("/schedule Alpha daily {at} status"))
+                .starts_with("Added schedule")
+        );
+    }
+    assert!(
+        n.say(&mut bot, "/schedule group Lab daily 23:00 uptime")
+            .starts_with("Added schedule #20.")
+    );
+    assert!(
+        n.say(&mut bot, "/schedule group Lab daily 23:30 uptime")
+            .starts_with("You have 20 schedules")
+    );
+}
+
+#[test]
+fn a_group_schedule_reads_naturally_in_azerbaijani_and_russian() {
+    let (_, mut bot) = setup();
+    let mut n = Next(1);
+    approved(&mut bot, &mut n, "Alpha");
+    approved(&mut bot, &mut n, "Beta");
+    approved(&mut bot, &mut n, "Gamma");
+    n.say(&mut bot, "/timezone +04:00");
+    n.say(&mut bot, "/group Alpha İş");
+    n.say(&mut bot, "/group Beta Работа");
+    n.say(&mut bot, "/group Gamma Работа");
+
+    bot.set_lang(Lang::Az, true).unwrap();
+    let ask = n.say(&mut bot, "/schedule group İş daily 03:00 restart");
+    assert!(
+        ask.starts_with(
+            "Bu plan əlavə edilsin?\nİş qrupundakı cihazlar hər gün 03:00-da (UTC+04:00) yenidən \
+             başladılacaq.\nHazırda İş qrupunda 1 cihaz var: Alpha.\n\nO vaxt bu cihazlardakı \
+             açıq proqramlar yadda saxlanmadan bağlanacaq.\n"
+        ),
+        "{ask}"
+    );
+    let confirm = confirm_of(&mut bot);
+    n.say(&mut bot, &confirm);
+    assert!(
+        n.say(&mut bot, "/schedule").contains(
+            "#1: İş qrupundakı cihazlar hər gün 03:00-da (UTC+04:00) yenidən başladılacaq."
+        )
+    );
+    let notes = bot.schedule_checks(NOW + 15 * HOUR).unwrap();
+    assert_eq!(
+        notes[0].1,
+        "Plan üzrə (#1, 03:00 UTC+04:00), İş qrupu:\n/restart Alpha"
+    );
+
+    bot.set_lang(Lang::Ru, true).unwrap();
+    let ask = n.say(&mut bot, "/schedule group работа daily 03:00 restart");
+    assert!(
+        ask.starts_with(
+            "Добавить это расписание?\nУстройства группы «Работа» будут перезагружаться каждый \
+             день в 03:00 (UTC+04:00).\nСейчас в группе «Работа» 2 устройства: Beta, Gamma.\n"
+        ),
+        "{ask}"
+    );
+    let once = n.say(&mut bot, "/schedule group Работа 04:00 shutdown");
+    assert!(
+        once.contains(
+            "Устройства группы «Работа» будут выключены завтра в 04:00 (UTC+04:00).\n\
+             Сейчас в группе «Работа» 2 устройства: Beta, Gamma.\n\nВ это время открытые \
+             программы на этих устройствах закроются без сохранения. Устройства останутся \
+             выключенными, пока их не включат."
+        ),
+        "{once}"
+    );
+    let status = n.say(&mut bot, "/schedule group Работа daily 12:30 status");
+    assert!(
+        status.contains(
+            "Я буду запрашивать состояние каждого устройства группы «Работа» каждый день в 12:30 \
+             (UTC+04:00)."
+        ),
+        "{status}"
+    );
+    bot.set_lang(Lang::En, true).unwrap();
+    n.say(&mut bot, "/group Gamma");
+    assert!(
+        n.say(&mut bot, "/schedule group Работа 04:00 shutdown")
+            .contains("The group Работа has 1 device now: Beta.")
+    );
+}

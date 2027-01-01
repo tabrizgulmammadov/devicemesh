@@ -375,7 +375,7 @@ impl Bot {
     }
 
     /// The names of these devices, joined with commas.
-    fn names(&self, ids: &[DeviceId]) -> String {
+    pub(crate) fn names(&self, ids: &[DeviceId]) -> String {
         ids.iter()
             .map(|id| self.name(*id))
             .collect::<Vec<_>>()
