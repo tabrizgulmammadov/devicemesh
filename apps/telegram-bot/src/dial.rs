@@ -214,6 +214,26 @@ pub async fn run(
     .await
 }
 
+/// [`run`] for `run_action` with values for the action's parameters (agents from 1.11.0),
+/// signed with the command.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_values(
+    endpoint: &Endpoint,
+    controller: &SigningKey,
+    owner_id: OwnerId,
+    target: &Target,
+    op: Op,
+    command_id: CommandId,
+    ack: &[CommandId],
+    now_ms: impl Fn() -> u64,
+    values: &[devicemesh_protocol::ActionValue],
+) -> Result<Answer, DialError> {
+    run_inner(
+        endpoint, controller, owner_id, target, op, command_id, ack, now_ms, None, None, values,
+    )
+    .await
+}
+
 /// [`run`] for `file_put`: after the command, the file's bytes go on a stream of the same
 /// connection while the bot waits for the result.
 #[allow(clippy::too_many_arguments)]
@@ -267,6 +287,7 @@ pub async fn run_fetch(
         now_ms,
         None,
         Some(Fetch::Keep(&got)),
+        &[],
     )
     .await;
     (r, got.into_inner().ok().flatten())
@@ -321,6 +342,7 @@ pub async fn run_stream(
             size,
             tail: &tail,
         }),
+        &[],
     )
     .await;
     let came = tail.into_inner().ok().flatten();
@@ -401,7 +423,17 @@ async fn run_with(
     file: Option<&std::path::Path>,
 ) -> Result<Answer, DialError> {
     run_inner(
-        endpoint, controller, owner_id, target, op, command_id, ack, now_ms, file, None,
+        endpoint,
+        controller,
+        owner_id,
+        target,
+        op,
+        command_id,
+        ack,
+        now_ms,
+        file,
+        None,
+        &[],
     )
     .await
 }
@@ -439,6 +471,25 @@ async fn stream_to(
     Ok(Vec::new())
 }
 
+/// How long the bot waits for one command's answer.
+pub fn time_limit(op: Op) -> Duration {
+    match op {
+        Op::Update(_) => UPDATE_TIMEOUT,
+        // The whole output of a run comes like a file.
+        Op::FilePut(_)
+        | Op::FileGet(_)
+        | Op::FileGetIn(_)
+        | Op::FileSendTo(_)
+        | Op::ActionOutput(..) => FILE_TIMEOUT,
+        // The agent waits up to 75 s for the picture (a question at the device), then sends it.
+        Op::Screenshot | Op::ScreenshotOf(_) => SCREENSHOT_TIMEOUT,
+        Op::RunAction(_) => ACTION_TIMEOUT,
+        // The person at the screen may be asked first.
+        Op::FileList | Op::FileListIn(_) => Duration::from_secs(90),
+        _ => TIMEOUT,
+    }
+}
+
 /// `fetch`: for `file_get`, where the bytes from the agent go.
 #[allow(clippy::too_many_arguments)]
 async fn run_inner(
@@ -452,23 +503,11 @@ async fn run_inner(
     now_ms: impl Fn() -> u64,
     file: Option<&std::path::Path>,
     fetch: Option<Fetch<'_>>,
+    values: &[devicemesh_protocol::ActionValue],
 ) -> Result<Answer, DialError> {
     let addr = endpoint_addr(target)?;
     let sent = AtomicBool::new(false);
-    let limit = match op {
-        Op::Update(_) => UPDATE_TIMEOUT,
-        Op::FilePut(_)
-        | Op::FileGet(_)
-        | Op::FileGetIn(_)
-        | Op::FileSendTo(_)
-        | Op::ActionOutput(..) => FILE_TIMEOUT,
-        // The agent waits up to 75 s for the picture (a question at the device), then sends it.
-        Op::Screenshot | Op::ScreenshotOf(_) => SCREENSHOT_TIMEOUT,
-        Op::RunAction(_) => ACTION_TIMEOUT,
-        // The person at the screen may be asked first.
-        Op::FileList | Op::FileListIn(_) => Duration::from_secs(90),
-        _ => TIMEOUT,
-    };
+    let limit = time_limit(op);
     let outcome = tokio::time::timeout(limit, async {
         let conn = endpoint
             .connect(addr, ALPN)
@@ -504,7 +543,7 @@ async fn run_inner(
             issued_at,
             expires_at: issued_at + MAX_COMMAND_TTL_MS,
             session_nonce: hello.session_nonce,
-            values: Vec::new(),
+            values: values.to_vec(),
         };
         let env = Envelope::seal(Kind::Command, &cmd, controller).map_err(|e| err("sign")(&e))?;
         let (mut send, mut recv) = conn.open_bi().await.map_err(|e| err("send")(&e))?;

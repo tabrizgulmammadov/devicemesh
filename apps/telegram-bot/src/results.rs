@@ -195,15 +195,43 @@ impl Bot {
         };
         // A listing: its text and a button per file.
         let text = match (&result, dial.op) {
-            // The ready actions: a button each, and the list for the page.
+            // The ready actions: a button each, and the list for the page. A line that waited
+            // for this listing goes on now ([`Bot::action_listed`]).
             (Ok(r), Op::ActionList) => match &r.state {
                 OpState::Completed { output: Some(json) } => {
-                    let (text, keys) = self.action_menu(device, json, now_ms);
-                    self.result_keys.push((dial.command_id, keys));
+                    let (menu, keys) = self.action_menu(device, json, now_ms);
+                    let update_id = self.last_update_id.unwrap_or(0);
+                    match self.action_listed(update_id, dial.chat_id, device, now_ms)? {
+                        Some((text, keys)) => {
+                            self.result_keys.push((dial.command_id, keys));
+                            text
+                        }
+                        None => {
+                            self.result_keys.push((dial.command_id, keys));
+                            menu
+                        }
+                    }
+                }
+                _ => {
+                    self.action_list_failed(device);
                     text
                 }
-                _ => text,
             },
+            (Err(_), Op::ActionList) => {
+                self.action_list_failed(device);
+                text
+            }
+            // A run: its history, and the whole output when the result shows only its end.
+            (_, Op::RunAction(_)) => {
+                self.record_action_run(dial.command_id, device, &result, now_ms)?;
+                match result.as_ref().ok().and_then(|r| self.output_offer(r)) {
+                    Some((offer, keys)) => {
+                        self.result_keys.push((dial.command_id, keys));
+                        format!("{text}\n\n{offer}")
+                    }
+                    None => text,
+                }
+            }
             _ => self.listing_text(dial, &result, now_ms).unwrap_or(text),
         };
         // Device to device: the receiver's grant lets the sender go; the sender's result names both.
