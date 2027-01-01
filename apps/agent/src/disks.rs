@@ -4,6 +4,9 @@
 
 /// At most this many disks in the status.
 pub const MAX_DISKS: usize = 8;
+/// A Linux or Unix mount smaller than this (in bytes) is a tool or boot partition, not a disk to
+/// watch; the system disk always counts.
+const MIN_UNIX_DISK: u64 = 1_000_000_000;
 
 /// One mounted file system, as the system lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -242,7 +245,7 @@ const NOT_A_DISK_MOUNT: &[&str] = &[
 
 /// Linux and other Unix systems: the real file systems, each device once (a bind mount or a
 /// second btrfs subvolume of `/` is left out, and so is a mount with the very numbers of one
-/// shown), `/` first. USB sticks count as removable.
+/// shown), each of at least 1 GB, `/` first. USB sticks count as removable.
 fn unix(mounts: &[Mount]) -> Vec<Disk> {
     let mut sorted: Vec<&Mount> = mounts.iter().collect();
     sorted.sort_by_key(|m| (m.mount != "/", m.mount.len()));
@@ -254,6 +257,7 @@ fn unix(mounts: &[Mount]) -> Vec<Disk> {
         let root_overlay = m.mount == "/" && m.fs == "overlay";
         let skip = m.removable
             || m.total == 0
+            || (m.total < MIN_UNIX_DISK && m.mount != "/")
             || !m.mount.starts_with('/')
             || (NOT_A_DISK.contains(&m.fs.as_str()) && !root_overlay)
             || m.fs.starts_with("fuse.")
@@ -443,6 +447,10 @@ mod tests {
             m("server:/share", "/mnt/share", "nfs4", false, 9000, 100),
             m("sshfs", "/mnt/remote", "fuse.sshfs", false, 100, 50),
             m("/dev/sda1", "/boot", "ext4", false, 1, 1),
+            Mount {
+                total: GB - 1,
+                ..m("/dev/vdc", "/opt/tool", "ext4", false, 0, 0)
+            },
         ];
         let disks = pick(System::Unix, "", &mounts);
         assert_eq!(
@@ -523,7 +531,9 @@ mod tests {
 
     #[test]
     fn zz_temporary_list_the_raw_disks_of_this_machine() {
-        let list = sysinfo::Disks::new_with_refreshed_list().expect("disks");
+        let Ok(list) = sysinfo::Disks::new_with_refreshed_list() else {
+            panic!("no disk list");
+        };
         let raw: Vec<_> = list
             .iter()
             .map(|d| {
