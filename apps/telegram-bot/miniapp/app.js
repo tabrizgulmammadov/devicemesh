@@ -399,13 +399,7 @@ function openSheet(d) {
     ops.append(button(t("screenshot"), "op", "i-camera", () => act("screenshot", d, pick && pick.value ? { scr: pick.value } : undefined)));
     if (pick) ops.append(pick);
   }
-  // The bot sends `u` only when a newer release is known (ADR 0024).
-  if (d.s === "authorized" && typeof d.u === "string") {
-    const up = button(t("updateTo", { v: d.u }), "op op-update", "i-download", () => act("update", d));
-    // The badge's word (app.css content: attr(data-badge)).
-    up.dataset.badge = t("badgeNew");
-    ops.append(up);
-  }
+  renderUpdate(d);
   const fileOps = $("sheet-file-ops");
   fileOps.replaceChildren();
   // The bot sends `fs` when the device can take a file; the upload needs the live endpoint.
@@ -424,6 +418,8 @@ function openSheet(d) {
   $("sheet-fhelp").open = false;
   renderDesk(d);
   renderWake(d);
+  // Each card opens with the ready actions help closed (renderActions keeps it only for a new list).
+  delete $("sheet-actions").dataset.dev;
   renderActions(d);
   const danger = $("sheet-danger");
   danger.replaceChildren();
@@ -449,6 +445,19 @@ function openSheet(d) {
   nativeButtons(false);
   if (at("6.1")) tg.BackButton.show();
   $("sheet-close").focus();
+}
+
+// The bot sends `u` only when a newer release is known (ADR 0024): one line over the tabs, seen
+// in every tab. After Update the device's last result is "started" until it answers again.
+function renderUpdate(d) {
+  const box = $("sheet-update");
+  const v = d.s === "authorized" && typeof d.u === "string" ? d.u : null;
+  box.hidden = !v;
+  if (!v) return;
+  const started = !!(d.l && d.l.op === "update" && d.l.r === "executing");
+  box.classList.toggle("started", started);
+  $("sheet-update-text").textContent = t(started ? "updateStarted" : "updateLine", { v });
+  $("sheet-update-label").textContent = t("updateTo", { v });
 }
 
 // Scheduled commands (`/schedule`), read-only: `pl` holds [number, every day (1) or once (0),
@@ -508,8 +517,6 @@ function renderTabs(d, files) {
   const tabbed = d.s === "authorized";
   $("sheet-tabs").hidden = !tabbed;
   $("tab-files").hidden = !files;
-  // The Checks tab carries a dot while an update waits there.
-  $("tab-checks").classList.toggle("dot", tabbed && typeof d.u === "string");
   if (!tabbed) {
     for (const p of document.querySelectorAll("#sheet .tab-panel")) p.hidden = p.dataset.panel === "files";
     return;
@@ -708,15 +715,74 @@ function refreshSheetFiles() {
 const ACTION_NAME = /^[a-z0-9-]{1,32}$/;
 function renderActions(d) {
   const box = $("sheet-actions");
+  // A new list keeps the help open if the person opened it; a new card opens with it closed.
+  const keep = box.dataset.dev === String(d.id) && !!box.querySelector(".ahelp:not([hidden])");
   box.replaceChildren();
   box.dataset.key = JSON.stringify(d.ac || null);
+  box.dataset.dev = String(d.id);
   if (d.s !== "authorized") return;
   const names = Array.isArray(d.ac) ? d.ac.filter((n) => typeof n === "string" && ACTION_NAME.test(n)) : null;
-  box.append(el("p", "sub", t(names && names.length === 0 ? "actionsNone" : "actionsHead")));
+  const none = !!names && names.length === 0;
+  const head = el("div", "actions-head");
+  head.append(el("p", "sub", t(none ? "actionsNone" : "actionsHead")));
+  // No actions: the help shows at once, in place of an empty list. Otherwise the i opens it.
+  const help = actionsHelp(!none);
+  if (!none) {
+    const info = el("button", "icon-btn info-btn");
+    info.type = "button";
+    info.id = "sheet-actions-info";
+    info.setAttribute("aria-label", t("ahelpOpen"));
+    info.setAttribute("aria-controls", help.id);
+    info.append(icon("i-info"));
+    const show = (on) => {
+      help.hidden = !on;
+      info.setAttribute("aria-expanded", String(on));
+    };
+    info.addEventListener("click", () => {
+      haptic("tap");
+      show(help.hidden);
+    });
+    help.querySelector(".ahelp-close").addEventListener("click", () => {
+      show(false);
+      info.focus();
+    });
+    show(keep);
+    head.append(info);
+  }
+  box.append(head, help);
   const list = el("div", "ops");
   for (const n of names || []) list.append(button(n, "op", "i-pointer", () => act("runaction", d, { act: n })));
   list.append(button(t(names ? "actionsAgain" : "actionsShow"), "op", "i-refresh", () => act("actions", d)));
   box.append(list);
+}
+
+// What a ready action is, what a run does, how to add one, and the README's section.
+const ACTIONS_GUIDE = "https://github.com/tabrizgulmammadov/devicemesh#ready-actions";
+function actionsHelp(closable) {
+  const help = el("div", "ahelp");
+  help.id = "sheet-actions-help";
+  help.setAttribute("role", "region");
+  help.setAttribute("aria-label", t("ahelpHead"));
+  help.append(el("p", "", t("ahelpWhat")), el("p", "", t("ahelpRun")), el("p", "", t("ahelpAdd")));
+  const row = el("div", "ahelp-row");
+  // Telegram opens the page in the browser; outside Telegram it is a plain link.
+  const link = el("a", "btn text ahelp-link", t("ahelpGuide"));
+  link.href = ACTIONS_GUIDE;
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  link.addEventListener("click", (e) => {
+    if (!tg || !at("6.1")) return;
+    e.preventDefault();
+    tg.openLink(ACTIONS_GUIDE);
+  });
+  row.append(link);
+  if (closable) {
+    const close = el("button", "btn text ahelp-close", t("close"));
+    close.type = "button";
+    row.append(close);
+  }
+  help.append(row);
+  return help;
 }
 
 // `wk`: the bot has not heard from the device lately and knows its network card. Wake asks
@@ -731,11 +797,19 @@ function renderWake(d) {
   box.append(el("p", "sub", t("wakeHint")), list);
 }
 
-// An open card gets a new list of actions as soon as the bot has it.
+// The device of the open card, as the newest list has it.
+function sheetDevice() {
+  if ($("sheet").hidden || !snap) return null;
+  return snap.d.find((x) => String(x.id) === $("sheet").dataset.dev) || null;
+}
+
+// An open card gets a new list of actions, and the update line its new state, as soon as the
+// bot has them.
 function refreshSheetActions() {
-  if ($("sheet").hidden || !snap) return;
-  const d = snap.d.find((x) => String(x.id) === $("sheet").dataset.dev);
-  if (!d || $("sheet-actions").dataset.key === JSON.stringify(d.ac || null)) return;
+  const d = sheetDevice();
+  if (!d) return;
+  renderUpdate(d);
+  if ($("sheet-actions").dataset.key === JSON.stringify(d.ac || null)) return;
   renderActions(d);
 }
 
@@ -1750,6 +1824,10 @@ $("botupdate-go").addEventListener("click", () => {
 });
 $("scrim").addEventListener("click", () => closeGuide() || closeSheet());
 $("sheet-close").addEventListener("click", closeSheet);
+$("sheet-update-go").addEventListener("click", () => {
+  const d = sheetDevice();
+  if (d && typeof d.u === "string") act("update", d);
+});
 $("sheet-edit").addEventListener("submit", saveEdit);
 $("sheet-edit-cancel").addEventListener("click", () => ($("sheet-edit").hidden = true));
 for (const b of document.querySelectorAll("#sheet-tabs .tab")) {

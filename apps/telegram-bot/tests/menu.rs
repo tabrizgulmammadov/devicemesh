@@ -388,6 +388,26 @@ fn the_update_button_shows_only_a_newer_release_and_runs_its_version() {
     let view = t.tap(Tap::Device(a));
     let update = Act::Power(Op::Update(v));
     assert_eq!(data_of(&view.keys, label), Tap::Ask(update, a).data());
+    // Near the top: next to the agent's version, and the first row of buttons.
+    assert!(
+        view.text.contains("\nAgent: 0.1.0 (0.3.0 is out)\n"),
+        "{}",
+        view.text
+    );
+    assert_eq!(buttons(&view.keys)[0].0, label);
+    t.bot
+        .set_lang(devicemesh_bot::i18n::Lang::Az, true)
+        .unwrap();
+    let az = t.tap(Tap::Device(a));
+    assert!(
+        az.text.contains("\nAgent: 0.1.0 (0.3.0 çıxıb)\n"),
+        "{}",
+        az.text
+    );
+    assert_eq!(buttons(&az.keys)[0].0, "0.3.0 versiyasına yenilə");
+    t.bot
+        .set_lang(devicemesh_bot::i18n::Lang::En, true)
+        .unwrap();
 
     let ask = t.tap(Tap::Ask(update, a));
     assert!(

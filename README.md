@@ -191,7 +191,7 @@ polkit.addRule(function (action, subject) {
 - **Time:** `timeout_secs`, 60 when left out, at most 600. The agent stops the program after it, together with the programs it started: on Linux and macOS it sends SIGTERM to the program's own process group, then SIGKILL 2 seconds later; on Windows it ends the program's job object. What an action leaves running after it ended in time keeps running. When the agent stops (an update or a restart of the service), an action that still runs on Linux or macOS stops with it, the same way.
 - **Account:** the program runs as the agent's account: `_devicemesh` on Linux and macOS, and on Windows LocalSystem when remote desktop is on, else `NT SERVICE\DeviceMeshAgent`. Give that account only the rights the action needs.
 - **In the chat:** `/action NAME` lists the device's actions, with a button for each. A button sends `/action NAME ACTION`, and the bot asks once, as for `/restart`; the confirm button runs it. The result gives the exit code and the last 3500 characters of stdout and stderr. One run of each action at a time.
-- **In the Mini App:** the device's Power tab has **Show ready actions**; after the list came, each action is a button that asks first, as Restart does.
+- **In the Mini App:** the device's Power tab has **Show ready actions**; after the list came, each action is a button that asks first, as Restart does. The **i** next to it explains ready actions in short and links here; a device with no actions shows that help in place of an empty list.
 - The agent reads the table at each list and run, so a change needs no restart. It needs agent 1.9.0 or newer: for an older one the bot says to update the device first.
 
 ### Wake-on-LAN

@@ -16,6 +16,8 @@ pub const ACTIONS_AGENT_VERSION: &str = crate::FEATURES_1_9_AGENT;
 
 /// The agent's reasons that the bot puts in its own words (`apps/agent/src/action.rs`).
 const UNKNOWN: &str = "no action of this name in the device's config.toml";
+/// The README's section on ready actions: what they are and how to add one.
+pub(crate) const GUIDE: &str = "https://github.com/tabrizgulmammadov/devicemesh#ready-actions";
 const RUNNING: &str = "this action is still running";
 
 /// Reasons for left-out entries shown in the chat, and the length of each.
@@ -376,15 +378,16 @@ impl Bot {
         self.action_lists
             .insert(id, (listing.names.clone(), now_ms));
         let mut text = if listing.names.is_empty() {
+            let guide = GUIDE;
             t!(
                 l,
                 "{device} has no ready actions. Someone at the device adds them to the [actions] \
-                 table of its config.toml; the README shows how.",
+                 table of its config.toml; the README shows how.\nGuide: {guide}",
                 "{device} cihazında hazır əməliyyat yoxdur. Onları cihazın yanındakı şəxs \
                  config.toml faylının [actions] bölməsinə əlavə edir. Necə ediləcəyi README-də \
-                 göstərilib.",
+                 göstərilib.\nTəlimat: {guide}",
                 "На {device} нет готовых действий. Их добавляет человек у устройства в таблицу \
-                 [actions] файла config.toml; как — показано в README.",
+                 [actions] файла config.toml; как — показано в README.\nРуководство: {guide}",
             )
         } else {
             t!(
@@ -580,7 +583,20 @@ mod tests {
         assert!(bot.take_dials().is_empty());
         let (text, keys) = bot.action_menu(id, r#"{"names":[]}"#, NOW);
         assert!(text.contains("has no ready actions"), "{text}");
+        assert!(
+            text.ends_with(
+                "\nGuide: https://github.com/tabrizgulmammadov/devicemesh#ready-actions"
+            ),
+            "{text}"
+        );
         assert_eq!(keys, Keys::App);
+        bot.set_lang(Lang::Az, true).unwrap();
+        let (text, _) = bot.action_menu(id, r#"{"names":[]}"#, NOW);
+        assert!(text.ends_with(&format!("\nTəlimat: {GUIDE}")), "{text}");
+        bot.set_lang(Lang::Ru, true).unwrap();
+        let (text, _) = bot.action_menu(id, r#"{"names":[]}"#, NOW);
+        assert!(text.ends_with(&format!("\nРуководство: {GUIDE}")), "{text}");
+        bot.set_lang(Lang::En, true).unwrap();
         let (text, _) = bot.action_menu(id, "not json", NOW);
         assert!(text.contains("does not read"), "{text}");
     }

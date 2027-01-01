@@ -49,7 +49,8 @@ function open(p, name) {
   const card = [...p.w.document.querySelectorAll("#devices li")].find((li) => li.textContent.includes(name));
   (card.querySelector("button") || card).click();
 }
-const buttons = (p) => [...p.$("sheet-actions").querySelectorAll("button")];
+// The action buttons; the i and the help's own buttons are not in the list.
+const buttons = (p) => [...p.$("sheet-actions").querySelectorAll(".ops button")];
 const find = (p, label) => buttons(p).find((b) => b.textContent.trim() === label);
 const labels = (p) => buttons(p).map((b) => b.textContent.trim());
 

@@ -246,6 +246,12 @@
       <p id="sheet-cmds-note" class="desk-note" hidden></p>
     </details>
   </div>
+  <!-- A newer agent release (`u`, ADR 0024): one line over the tabs, so every tab shows it. -->
+  <div id="sheet-update" class="sheet-update" role="group" aria-labelledby="sheet-update-text" hidden>
+    <span id="sheet-update-badge" class="sheet-update-badge" data-i18n="badgeNew">New</span>
+    <p id="sheet-update-text" class="sheet-update-text"></p>
+    <button id="sheet-update-go" class="btn tonal small" type="button"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span id="sheet-update-label"></span></button>
+  </div>
   <!-- An approved device: one section at a time (app.js showTab). A pending device shows the
        facts, Approve and Reject without tabs. -->
   <div id="sheet-tabs" class="tabs" role="tablist" aria-label="Device sections" data-i18n-aria="tabsLabel" hidden>

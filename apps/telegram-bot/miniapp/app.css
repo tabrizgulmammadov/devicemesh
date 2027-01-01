@@ -389,11 +389,20 @@ body.loading #empty, body.loading #pending { display: none; }
 }
 .op .ic { color: var(--dm-link); }
 .op:active { transform: scale(.97); background: var(--dm-fill-strong); }
-/* Approve on a pending device, and the update offer: the one highlighted operation. */
+/* Approve on a pending device: the one highlighted operation. */
 .op.op-primary { grid-column: 1 / -1; justify-content: center; background: var(--dm-accent-strong); color: var(--dm-on-accent); font-weight: 600; }
 .op.op-primary .ic { color: currentColor; }
-.op.op-update { grid-column: 1 / -1; background: var(--dm-accent-fill); color: var(--dm-link-strong); font-weight: 600; }
-.op.op-update::after { content: attr(data-badge); margin-left: auto; padding: 1px 8px; border-radius: 999px; background: var(--dm-accent-strong); color: var(--dm-on-accent); font-size: var(--fs-cap); font-weight: 700; }
+/* A newer agent: one line over the tabs, the same in every tab. */
+.sheet-update {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3);
+  margin-top: var(--s3); padding: var(--s2) var(--s2) var(--s2) var(--s3); border-radius: 12px;
+  background: var(--dm-accent-fill); color: var(--dm-link-strong);
+}
+.sheet-update[hidden] { display: none; }
+.sheet-update-badge { flex: none; padding: 1px 8px; border-radius: 999px; background: var(--dm-accent-strong); color: var(--dm-on-accent); font-size: var(--fs-cap); font-weight: 700; }
+.sheet-update-text { flex: 1 1 10em; min-width: 0; margin: 0; font-size: var(--fs-meta); font-weight: 600; }
+.sheet-update .btn { flex: none; margin-left: auto; background: var(--dm-surface); }
+.sheet-update .btn .ic { width: 16px; height: 16px; }
 /* Remote desktop: the card's one primary row, View screen first. */
 .desk-ops .op { justify-content: center; font-weight: 600; }
 .desk-ops .op:first-child { background: var(--dm-accent-strong); color: var(--dm-on-accent); }
@@ -412,8 +421,6 @@ body.loading #empty, body.loading #pending { display: none; }
   transition: background-color var(--t-fade) var(--ease-out), color var(--t-fade) var(--ease-out);
 }
 .tab[aria-selected="true"] { background: var(--dm-surface); color: var(--dm-text); box-shadow: 0 1px 3px rgb(15 23 42 / .12); }
-/* An update waits in Checks. */
-.tab.dot::after { content: ""; position: absolute; top: 9px; right: 9px; width: 7px; height: 7px; border-radius: 50%; background: var(--dm-accent-strong); }
 .tab-panel { display: grid; gap: var(--s2); }
 .tab-panel:empty { display: none; }
 .tabs[hidden] ~ .tab-panel + .tab-panel { margin-top: var(--s2); }
@@ -501,6 +508,18 @@ body.busy .fbtn { opacity: .55; pointer-events: none; }
 .actions-zone { display: grid; gap: var(--s2); margin-bottom: var(--s3); }
 .actions-zone:empty { display: none; }
 .actions-zone .sub { margin: 0; }
+/* The lead line and its i: what ready actions are, opened in the page. */
+.actions-head { display: flex; align-items: center; gap: var(--s2); }
+.actions-head .sub { flex: 1; min-width: 0; }
+.info-btn { background: var(--dm-accent-fill); color: var(--dm-link-strong); }
+.info-btn .ic { width: 20px; height: 20px; }
+.info-btn[aria-expanded="true"] { background: var(--dm-accent-strong); color: var(--dm-on-accent); }
+.ahelp { display: grid; gap: var(--s2); padding: var(--s3); border-radius: 12px; background: var(--dm-accent-fill); font-size: var(--fs-meta); }
+.ahelp[hidden] { display: none; }
+.ahelp p { margin: 0; }
+.ahelp-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
+.ahelp-link { min-height: var(--tap); display: inline-flex; align-items: center; padding: 0 var(--s1); text-decoration: underline; }
+.ahelp-close { min-height: var(--tap); margin-left: auto; }
 /* Rename and Group change only the bot's list: no warning colour. */
 .danger-zone .btn.neutral.calm .ic { color: inherit; }
 /* The Rename or Group field under the Power buttons. */
