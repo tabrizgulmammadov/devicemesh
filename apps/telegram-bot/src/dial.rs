@@ -459,7 +459,7 @@ async fn run_inner(
         Op::Update(_) => UPDATE_TIMEOUT,
         Op::FilePut(_) | Op::FileGet(_) | Op::FileGetIn(_) | Op::FileSendTo(_) => FILE_TIMEOUT,
         // The agent waits up to 75 s for the picture (a question at the device), then sends it.
-        Op::Screenshot => SCREENSHOT_TIMEOUT,
+        Op::Screenshot | Op::ScreenshotOf(_) => SCREENSHOT_TIMEOUT,
         Op::RunAction(_) => ACTION_TIMEOUT,
         // The person at the screen may be asked first.
         Op::FileList | Op::FileListIn(_) => Duration::from_secs(90),

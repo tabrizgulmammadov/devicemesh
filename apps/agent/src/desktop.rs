@@ -59,7 +59,7 @@ pub trait Helpers: Send + Sync {
     fn displays(&self) -> Vec<DisplaySession> {
         self.targets()
             .iter()
-            .map(|t| DisplaySession::new(DisplayKind::Unknown, &t.monitors))
+            .map(|t| DisplaySession::new(DisplayKind::Unknown, &t.monitors).in_session(t.session))
             .collect()
     }
     /// `true` when the helper of `session` said it encodes video (ADR 0034).
@@ -453,16 +453,59 @@ impl Desktop {
         &self,
         out: &mut W,
     ) -> Result<(u16, u16, u64, [u8; 32]), String> {
+        self.screenshot_of(None, out).await
+    }
+
+    /// `screenshot_of`: [`Desktop::screenshot`] of the screen that the owner picked, or of the
+    /// default target with None. A pick of every monitor of a session (`monitor` None) takes
+    /// each monitor in turn on one stream, so the person at the device is asked once, and sends
+    /// one picture of them laid out as on the desktop.
+    pub async fn screenshot_of<W: AsyncWrite + Unpin>(
+        &self,
+        pick: Option<devicemesh_protocol::ShotPick>,
+        out: &mut W,
+    ) -> Result<(u16, u16, u64, [u8; 32]), String> {
         let helpers = match (&self.helpers, self.enabled) {
             (Some(h), true) => h.clone(),
             _ => return Err(SHOT_OFF.into()),
         };
         let targets = list(helpers.as_ref());
-        let Some((session, monitor)) = default_target(&startable(&targets, self.consent)) else {
-            if default_target(&targets).is_some() {
-                return Err(SHOT_SIGN_IN.into());
+        let (session, monitors, places) = match pick {
+            None => {
+                let Some((session, monitor)) = default_target(&startable(&targets, self.consent))
+                else {
+                    if default_target(&targets).is_some() {
+                        return Err(SHOT_SIGN_IN.into());
+                    }
+                    return Err(SHOT_NO_SESSION.into());
+                };
+                (session, vec![monitor], None)
             }
-            return Err(SHOT_NO_SESSION.into());
+            Some(p) => {
+                let Some(t) = targets.iter().find(|t| t.session == p.session) else {
+                    return Err(SHOT_GONE.into());
+                };
+                if needs_allow(&targets, p.session, self.consent) {
+                    return Err(SHOT_SIGN_IN.into());
+                }
+                let sized: Vec<&devicemesh_protocol::Monitor> = t
+                    .monitors
+                    .iter()
+                    .filter(|m| m.width > 0 && m.height > 0)
+                    .collect();
+                match p.monitor {
+                    Some(id) if sized.iter().any(|m| m.id == id) => (p.session, vec![id], None),
+                    Some(_) => return Err(SHOT_GONE.into()),
+                    None if sized.is_empty() => return Err(SHOT_GONE.into()),
+                    // One monitor: the same as a pick of it.
+                    None if sized.len() == 1 => (p.session, vec![sized[0].id], None),
+                    None => {
+                        let places = layout(&sized)?;
+                        let ids = sized.iter().map(|m| m.id).collect();
+                        (p.session, ids, Some(places))
+                    }
+                }
+            }
         };
         let session_id = Uuid::new_v4();
         {
@@ -476,17 +519,33 @@ impl Desktop {
         stop.mark_unchanged();
         let taken = tokio::select! {
             r = tokio::time::timeout(SHOT_WAIT, async {
-                let stream = Stream::start_as(
+                let mut stream = Stream::start_as(
                     helpers.as_ref(),
                     session_id,
                     DesktopMode::View,
                     self.consent,
                     session,
-                    monitor,
+                    monitors[0],
                 )
                 .await
                 .ok_or(SHOT_HELPER_GONE)?;
-                one_picture(stream).await
+                let mut pictures = Vec::new();
+                let mut bytes = 0usize;
+                for (i, id) in monitors.iter().enumerate() {
+                    if i > 0 {
+                        let switch = ToHelper::Monitor { id: *id };
+                        write_body(&mut stream.to_helper, &switch.encode(), Limit::PIPE)
+                            .await
+                            .map_err(|_| SHOT_HELPER_GONE)?;
+                    }
+                    let p = one_picture(&mut stream).await?;
+                    bytes += p.bodies.iter().map(Vec::len).sum::<usize>();
+                    if bytes > MAX_SHOT_BYTES {
+                        return Err(SHOT_TOO_LARGE.into());
+                    }
+                    pictures.push(p);
+                }
+                Ok::<_, String>(pictures)
             }) => r.unwrap_or_else(|_| Err(SHOT_TIMEOUT.into())),
             _ = stop.changed() => Err(end_reason_text(EndReason::StoppedByOwner).into()),
         };
@@ -494,7 +553,11 @@ impl Desktop {
         if let Ok(mut running) = self.running.lock() {
             *running = None;
         }
-        let picture = taken?;
+        let mut pictures = taken?;
+        let picture = match places {
+            None => pictures.remove(0),
+            Some(places) => join_pictures(pictures, &monitors, &places)?,
+        };
         use sha2::Digest;
         let mut sha = sha2::Sha256::new();
         let mut size = 0u64;
@@ -896,6 +959,133 @@ pub const SHOT_BUSY: &str = "a desktop session already runs";
 pub const SHOT_HELPER_GONE: &str = "the desktop helper stopped before the picture was taken";
 pub const SHOT_TIMEOUT: &str = "no picture came from the desktop helper in 75 seconds";
 pub const SHOT_TOO_LARGE: &str = "the picture of the screen is too large";
+pub const SHOT_GONE: &str = "that screen is not there now: the monitors or the sign-ins changed; ask for the screenshot again";
+pub const SHOT_ALL_TOO_LARGE: &str = "all screens together are too large for one picture";
+
+/// One picture of all monitors is at most this large on each side, and in all: what the bot's
+/// web viewer takes (devicemesh-viewer-session `Limits::WEB`).
+pub const MAX_JOINED_SIDE: u32 = 8192;
+pub const MAX_JOINED_PIXELS: u64 = 6144 * 3456;
+
+/// Where each monitor goes in one picture of all of them, by monitor id: its place on the
+/// desktop, moved so that the leftmost and topmost start at 0. When the monitors' places
+/// overlap (a desktop that scales its monitors reports places in other units than the pixels),
+/// they go side by side from left to right instead. Err: the picture would be too large.
+struct Layout {
+    width: u16,
+    height: u16,
+    at: Vec<(u32, u16, u16)>,
+}
+
+fn layout(monitors: &[&devicemesh_protocol::Monitor]) -> Result<Layout, String> {
+    let rect = |m: &devicemesh_protocol::Monitor| {
+        (
+            i64::from(m.x),
+            i64::from(m.y),
+            i64::from(m.x) + i64::from(m.width),
+            i64::from(m.y) + i64::from(m.height),
+        )
+    };
+    let overlap = monitors.iter().enumerate().any(|(i, a)| {
+        monitors[i + 1..].iter().any(|b| {
+            let (a, b) = (rect(a), rect(b));
+            a.0 < b.2 && b.0 < a.2 && a.1 < b.3 && b.1 < a.3
+        })
+    });
+    let mut at: Vec<(u32, i64, i64)> = Vec::new();
+    if overlap {
+        let mut order: Vec<&&devicemesh_protocol::Monitor> = monitors.iter().collect();
+        order.sort_by_key(|m| (m.x, m.y));
+        let mut x = 0i64;
+        for m in order {
+            at.push((m.id, x, 0));
+            x += i64::from(m.width);
+        }
+    } else {
+        let left = monitors.iter().map(|m| i64::from(m.x)).min().unwrap_or(0);
+        let top = monitors.iter().map(|m| i64::from(m.y)).min().unwrap_or(0);
+        at = monitors
+            .iter()
+            .map(|m| (m.id, i64::from(m.x) - left, i64::from(m.y) - top))
+            .collect();
+    }
+    let size = |m: u32| {
+        monitors
+            .iter()
+            .find(|x| x.id == m)
+            .map(|m| (m.width, m.height))
+    };
+    let width = at
+        .iter()
+        .filter_map(|(id, x, _)| Some(x + i64::from(size(*id)?.0)))
+        .max()
+        .unwrap_or(0);
+    let height = at
+        .iter()
+        .filter_map(|(id, _, y)| Some(y + i64::from(size(*id)?.1)))
+        .max()
+        .unwrap_or(0);
+    let side = i64::from(MAX_JOINED_SIDE);
+    if width <= 0 || height <= 0 {
+        return Err(SHOT_GONE.into());
+    }
+    if width > side || height > side || (width * height) as u64 > MAX_JOINED_PIXELS {
+        return Err(format!(
+            "{SHOT_ALL_TOO_LARGE} ({width}x{height}); take one screen at a time"
+        ));
+    }
+    let small = |v: i64| u16::try_from(v).unwrap_or(u16::MAX);
+    Ok(Layout {
+        width: small(width),
+        height: small(height),
+        at: at
+            .into_iter()
+            .map(|(id, x, y)| (id, small(x), small(y)))
+            .collect(),
+    })
+}
+
+/// One picture of several monitors: a `Screen` of the whole layout, then each monitor's tiles
+/// moved to its place. A monitor whose picture came in another size than it said still fits:
+/// tiles past the layout's edge are cut off by the viewer.
+fn join_pictures(
+    pictures: Vec<Picture>,
+    monitors: &[u32],
+    places: &Layout,
+) -> Result<Picture, String> {
+    let screen = ToViewer::Screen {
+        width: places.width,
+        height: places.height,
+    }
+    .encode()
+    .map_err(|e| e.to_string())?;
+    let mut bodies = vec![screen];
+    for (picture, id) in pictures.into_iter().zip(monitors) {
+        let Some((_, dx, dy)) = places.at.iter().find(|(m, _, _)| m == id) else {
+            return Err(SHOT_GONE.into());
+        };
+        for body in picture.bodies.iter().skip(1) {
+            let Ok(ToViewer::Frame { number, mut tiles }) = ToViewer::decode(body) else {
+                continue;
+            };
+            tiles.retain_mut(|t| match (t.x.checked_add(*dx), t.y.checked_add(*dy)) {
+                (Some(x), Some(y)) if x < places.width && y < places.height => {
+                    t.x = x;
+                    t.y = y;
+                    true
+                }
+                _ => false,
+            });
+            let frame = ToViewer::Frame { number, tiles };
+            bodies.push(frame.encode().map_err(|e| e.to_string())?);
+        }
+    }
+    Ok(Picture {
+        width: places.width,
+        height: places.height,
+        bodies,
+    })
+}
 
 /// The picture of one monitor: the bodies to send and its size.
 struct Picture {
@@ -906,7 +1096,7 @@ struct Picture {
 
 /// Read the helper's bodies until a `Screen` and the tiles that cover all of it have come. A
 /// new `Screen` (the monitor changed size) starts over.
-async fn one_picture(mut stream: Stream) -> Result<Picture, String> {
+async fn one_picture(stream: &mut Stream) -> Result<Picture, String> {
     let mut picture: Option<(Picture, Vec<bool>, usize)> = None;
     let mut bytes = 0usize;
     loop {
@@ -2253,6 +2443,163 @@ mod tests {
         let mut rest = Vec::new();
         assert_eq!(h.read_to_end(&mut rest).await.unwrap(), 0);
         assert!(desktop.running.lock().unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_picked_screenshot_takes_that_monitor_of_that_session() {
+        use devicemesh_protocol::ShotPick;
+        let (desktop, mut rx) = with_helper();
+        let pick = ShotPick {
+            session: OTHER,
+            monitor: Some(OTHER_SECOND),
+        };
+        let task = tokio::spawn(async move {
+            let mut out = Vec::new();
+            let r = desktop.screenshot_of(Some(pick), &mut out).await;
+            (r, out)
+        });
+        let (session, start, mut h) = next_stream(&mut rx).await;
+        assert_eq!(session, OTHER);
+        let ToHelper::Start { mode, monitor, .. } = start else {
+            panic!("no Start");
+        };
+        assert_eq!((mode, monitor), (DesktopMode::View, OTHER_SECOND));
+        let screen = ToViewer::Screen {
+            width: 64,
+            height: 64,
+        };
+        helper_says(&mut h, &screen).await;
+        helper_says(&mut h, &tiles(&[(0, 0)])).await;
+        let (r, out) = task.await.unwrap();
+        assert_eq!(r.unwrap().0, 64);
+        assert_eq!(written(&out).await, vec![screen, tiles(&[(0, 0)])]);
+    }
+
+    #[tokio::test]
+    async fn a_pick_that_is_not_there_or_the_sign_in_screen_with_ask_is_refused() {
+        use devicemesh_protocol::ShotPick;
+        let (desktop, fake, _rx) = with_helpers();
+        let mut out = Vec::new();
+        for pick in [
+            ShotPick {
+                session: 99,
+                monitor: None,
+            },
+            ShotPick {
+                session: CONSOLE,
+                monitor: Some(999),
+            },
+        ] {
+            let r = desktop.screenshot_of(Some(pick), &mut out).await;
+            assert_eq!(r, Err(SHOT_GONE.into()), "{pick:?}");
+        }
+        fake.targets.lock().unwrap().push(sign_in());
+        let pick = ShotPick {
+            session: 0,
+            monitor: Some(1),
+        };
+        let r = desktop.screenshot_of(Some(pick), &mut out).await;
+        assert_eq!(r, Err(SHOT_SIGN_IN.into()));
+        assert!(out.is_empty());
+        assert!(desktop.running.lock().unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn all_screens_come_as_one_picture_laid_out_as_on_the_desktop() {
+        use devicemesh_protocol::ShotPick;
+        let (desktop, fake, mut rx) = with_helpers();
+        {
+            let mut t = fake.targets.lock().unwrap();
+            let console = &mut t[1].monitors;
+            // The other monitor is left of the primary one, a little lower.
+            console[0].x = -128;
+            console[0].y = 10;
+            console[0].width = 128;
+            console[0].height = 64;
+            console[1].width = 64;
+            console[1].height = 64;
+        }
+        let pick = ShotPick {
+            session: CONSOLE,
+            monitor: None,
+        };
+        let task = tokio::spawn(async move {
+            let mut out = Vec::new();
+            let r = desktop.screenshot_of(Some(pick), &mut out).await;
+            (r, out)
+        });
+        let (session, start, mut h) = next_stream(&mut rx).await;
+        assert_eq!(session, CONSOLE);
+        let ToHelper::Start { monitor, .. } = start else {
+            panic!("no Start");
+        };
+        assert_eq!(monitor, CONSOLE_OTHER);
+        let first = ToViewer::Screen {
+            width: 128,
+            height: 64,
+        };
+        helper_says(&mut h, &first).await;
+        helper_says(&mut h, &tiles(&[(0, 0), (64, 0)])).await;
+        // The agent asks for the next monitor on the same stream: one question at the device.
+        let body = read_body(&mut h, Limit::PIPE).await.unwrap().unwrap();
+        assert_eq!(
+            ToHelper::decode(&body).unwrap(),
+            ToHelper::Monitor {
+                id: CONSOLE_PRIMARY
+            }
+        );
+        // A late frame of the first monitor is not part of the second.
+        helper_says(&mut h, &tiles(&[(64, 0)])).await;
+        let second = ToViewer::Screen {
+            width: 64,
+            height: 64,
+        };
+        helper_says(&mut h, &second).await;
+        helper_says(&mut h, &tiles(&[(0, 0)])).await;
+        let (r, out) = task.await.unwrap();
+        let (w, hh, size, _) = r.unwrap();
+        assert_eq!((w, hh, size), (192, 74, out.len() as u64));
+        assert_eq!(
+            written(&out).await,
+            vec![
+                ToViewer::Screen {
+                    width: 192,
+                    height: 74
+                },
+                // The other monitor at (0, 10), the primary at (128, 0).
+                tiles(&[(0, 10), (64, 10)]),
+                tiles(&[(128, 0)]),
+            ]
+        );
+    }
+
+    #[test]
+    fn screens_that_overlap_go_side_by_side_and_a_huge_desktop_is_refused() {
+        let m = |id, x, width| Monitor {
+            id,
+            name: String::new(),
+            x,
+            y: 0,
+            width,
+            height: 1000,
+            primary: false,
+        };
+        // Scaled places: the second starts inside the first.
+        let (a, b) = (m(1, 0, 2880), m(2, 1440, 1920));
+        let l = layout(&[&b, &a]).unwrap();
+        assert_eq!((l.width, l.height), (4800, 1000));
+        assert_eq!(l.at, vec![(1, 0, 0), (2, 2880, 0)]);
+        // Side by side with a gap: the gap stays.
+        let (a, b) = (m(1, -100, 100), m(2, 50, 100));
+        let l = layout(&[&a, &b]).unwrap();
+        assert_eq!((l.width, l.at.clone()), (250, vec![(1, 0, 0), (2, 150, 0)]));
+        // Three 4K monitors: too large for one picture.
+        let big: Vec<Monitor> = (0..3)
+            .map(|i| m(i, i32::try_from(i).unwrap() * 3840, 3840))
+            .collect();
+        let refs: Vec<&Monitor> = big.iter().collect();
+        let why = layout(&refs).err().unwrap();
+        assert!(why.starts_with(SHOT_ALL_TOO_LARGE), "{why}");
     }
 
     #[tokio::test]

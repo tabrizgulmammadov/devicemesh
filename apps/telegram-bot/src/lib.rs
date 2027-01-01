@@ -77,10 +77,11 @@ pub const MIN_AGENT: &str = "1.4.0";
 pub const FEATURES_1_9_AGENT: &str = "1.9.0";
 
 /// The first agent with the 1.10.0 features: a file that the owner sends goes to another folder
-/// than Downloads (`folder` on `file_put` and `file_grant`, see [`folders`]), and the `CPU:` and
-/// `Battery:` lines of the status, which the health alerts read ([`health::LOAD_AGENT_VERSION`]).
-/// An older agent refuses or skips what it does not know, so the bot sends those only here and
-/// tells the owner to update the device first. Versions compare as numbers: 1.10.0 is after 1.9.0.
+/// than Downloads (`folder` on `file_put` and `file_grant`, see [`folders`]), a screenshot of a
+/// picked screen (`screenshot_of`, see [`shot`]), and the `CPU:` and `Battery:` lines of the
+/// status, which the health alerts read ([`health::LOAD_AGENT_VERSION`]). An older agent refuses
+/// or skips what it does not know, so the bot sends those only here and tells the owner to update
+/// the device first. Versions compare as numbers: 1.10.0 is after 1.9.0.
 pub const FEATURES_1_10_AGENT: &str = "1.10.0";
 
 /// Devices that one setup on someone else's bot may pair (the owner's own setup has no limit),
@@ -146,8 +147,9 @@ pub fn help(live: bool, join: bool, l: Lang) -> String {
          /viewer: list your remote desktop viewers; /viewer add CODE, /viewer revoke FINGERPRINT\n\
          /desktop NAME: view the screen in DeviceMesh Viewer; /desktop NAME control asks first, \
          /desktop NAME stop ends a session\n\
-         /screenshot NAME: one picture of the device's screen, here in the chat; it asks the \
-         person at the device first, like a view session\n\
+         /screenshot NAME [N|all]: one picture of the device's screen, here in the chat; it \
+         asks the person at the device first, like a view session; with several screens it asks \
+         which one, or send the number or all\n\
          /files NAME [FOLDER] [PAGE]: the files in Downloads, Desktop, Documents or Pictures, \
          newest first, 40 a page; tap one and it comes here\n\
          /action NAME: the ready actions in the device's own config.toml, as buttons; \
@@ -178,9 +180,10 @@ pub fn help(live: bool, join: bool, l: Lang) -> String {
          cihazı botdan silir ki, onu yenidən qoşmaq mümkün olsun (/revoke da işləyir)\n/viewer: \
          uzaq masaüstü üçün baxış proqramlarınız; /viewer add KOD, /viewer revoke \
          BARMAQ-İZİ\n/desktop AD: ekrana DeviceMesh Viewer-də baxmaq; /desktop AD control əvvəlcə \
-         soruşur, /desktop AD stop sessiyanı bitirir\n/screenshot AD: cihazın ekranının bir \
+         soruşur, /desktop AD stop sessiyanı bitirir\n/screenshot AD [N|all]: cihazın ekranının bir \
          şəklini bu söhbətə göndərir; baxış sessiyası kimi, əvvəlcə cihazın yanındakı şəxsdən \
-         soruşur\n/files AD [QOVLUQ] [SƏHİFƏ]: Downloads, Desktop (Masaüstü), Documents \
+         soruşur; bir neçə ekran varsa, hansını istədiyinizi soruşur, nömrəni və ya all sözünü \
+         özünüz də yaza bilərsiniz\n/files AD [QOVLUQ] [SƏHİFƏ]: Downloads, Desktop (Masaüstü), Documents \
          (Sənədlər) və ya Pictures (Şəkillər) qovluğundakı faylları göstərir; ən yenisi yuxarıda, \
          hər səhifədə 40 fayl. Fayla toxunsanız, o bura gələcək\n/action AD: cihazın öz config.toml faylındakı hazır \
          əməliyyatları düymələrlə göstərir; /action AD ƏMƏLİYYAT siz təsdiqlədikdən sonra \
@@ -216,8 +219,9 @@ pub fn help(live: bool, join: bool, l: Lang) -> String {
          /viewer: ваши программы просмотра; /viewer add КОД, /viewer revoke ОТПЕЧАТОК\n\
          /desktop ИМЯ: смотреть экран в DeviceMesh Viewer; /desktop ИМЯ control сначала \
          спрашивает, /desktop ИМЯ stop завершает сеанс\n\
-         /screenshot ИМЯ: один снимок экрана устройства, сюда в чат; как и сеанс просмотра, \
-         сначала спрашивает человека у устройства\n\
+         /screenshot ИМЯ [N|all]: один снимок экрана устройства, сюда в чат; как и сеанс \
+         просмотра, сначала спрашивает человека у устройства; если экранов несколько, спросит \
+         какой, или укажите номер или all\n\
          /files ИМЯ [ПАПКА] [СТРАНИЦА]: файлы в Downloads, Desktop, Documents или Pictures, \
          новые сверху, по 40 на странице; нажмите на файл, и он придёт сюда\n\
          /action ИМЯ: готовые действия из config.toml самого устройства, кнопками; \

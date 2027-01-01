@@ -1119,11 +1119,15 @@ impl Agent {
             },
             Op::FileGet(name) => self.get_file(conn, Folder::Downloads, name).await,
             Op::FileGetIn(at) => self.get_file(conn, at.folder, at.name).await,
-            Op::Screenshot => match conn.open_uni().await {
+            Op::Screenshot | Op::ScreenshotOf(_) => match conn.open_uni().await {
                 Err(e) => OpState::Failed {
                     reason: format!("the picture's stream: {e}"),
                 },
-                Ok(mut out) => match self.desktop.screenshot(&mut out).await {
+                Ok(mut out) => match self
+                    .desktop
+                    .screenshot_of(shot_pick(cmd.op), &mut out)
+                    .await
+                {
                     Ok((width, height, size, sha)) => {
                         let _ = out.finish();
                         let hex: String = sha.iter().map(|b| format!("{b:02x}")).collect();
@@ -1516,6 +1520,14 @@ async fn peer_answer(
         .map_err(|e| format!("the other device: {e}"))?
         .ok_or("the other device closed without an answer")?;
     devicemesh_protocol::PeerAnswer::decode(&body).map_err(|e| format!("the other device: {e}"))
+}
+
+/// The screen that a screenshot command picked; None for the default one.
+fn shot_pick(op: Op) -> Option<devicemesh_protocol::ShotPick> {
+    match op {
+        Op::ScreenshotOf(pick) => Some(pick),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
