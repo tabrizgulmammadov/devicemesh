@@ -526,6 +526,10 @@ body.busy .fbtn { opacity: .55; pointer-events: none; }
 .desk-note b { color: var(--dm-text); }
 .desk-none { border-radius: 12px; padding: var(--s3) 14px; background: var(--dm-fill); font-size: 14px; line-height: 1.5; }
 .desk-none ol { margin: var(--s2) 0; padding-left: 20px; }
+.shot-pick {
+  min-height: var(--tap); max-width: 100%; padding: 0 var(--s3); border: 0; border-radius: 12px;
+  background: var(--dm-fill); color: var(--dm-text);
+}
 .vpick { display: flex; align-items: center; gap: 10px; font-size: 14px; color: var(--dm-text-2); }
 .vpick select, .vlist select {
   flex: 1; min-height: var(--tap); padding: 0 var(--s3); border: 0; border-radius: 12px;

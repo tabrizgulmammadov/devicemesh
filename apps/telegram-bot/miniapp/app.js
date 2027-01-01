@@ -385,7 +385,11 @@ function openSheet(d) {
   // `sc`: remote desktop is on, so the device can send one picture of its screen to the chat. It
   // asks the person at the device like a view session; an older agent gets an update note.
   if (d.s === "authorized" && d.sc === 1) {
-    ops.append(button(t("screenshot"), "op", "i-camera", () => act("screenshot", d)));
+    // `sp`: an agent from 1.10.0 with several screens; a small selector beside the button picks
+    // one, or all of a session. Without it the bot takes the default screen or asks in the chat.
+    const pick = shotPicker(d);
+    ops.append(button(t("screenshot"), "op", "i-camera", () => act("screenshot", d, pick && pick.value ? { scr: pick.value } : undefined)));
+    if (pick) ops.append(pick);
   }
   // The bot sends `u` only when a newer release is known (ADR 0024).
   if (d.s === "authorized" && typeof d.u === "string") {
@@ -587,6 +591,36 @@ function renderFolders(d) {
     b.setAttribute("aria-pressed", String(f === shown));
     box.append(b);
   }
+}
+
+// The screens of `sp`, `[session, monitor or null, width, height, primary]`, as the bot
+// numbers them in the chat: one option per screen, then "All screens" for each session with
+// more than one. The value is the pick the bot takes: `SESSION.MONITOR` or `SESSION.a`.
+function shotPicker(d) {
+  if (!Array.isArray(d.sp) || d.sp.length < 2) return null;
+  const ok = (v) => Number.isInteger(v) && v >= 0;
+  const rows = d.sp.filter((x) => Array.isArray(x) && ok(x[0]) && (x[1] === null || ok(x[1])));
+  const sessions = [...new Set(rows.map((x) => x[0]))];
+  const several = sessions.length > 1;
+  const sel = el("select", "shot-pick");
+  sel.setAttribute("aria-label", t("shotPickLabel"));
+  let n = 0;
+  for (const [session, monitor, w, h, primary] of rows) {
+    const k = sessions.indexOf(session) + 1;
+    let text;
+    if (monitor === null) {
+      text = several ? t("shotAllOf", { k }) : t("shotAll");
+    } else {
+      n += 1;
+      const main = primary === 1;
+      const key = several ? (main ? "shotScreenPrimaryIn" : "shotScreenIn") : main ? "shotScreenPrimary" : "shotScreen";
+      text = t(key, { n, w, h, k });
+    }
+    const o = el("option", "", text);
+    o.value = `${session}.${monitor === null ? "a" : monitor}`;
+    sel.append(o);
+  }
+  return sel.options.length > 1 ? sel : null;
 }
 
 // Back and Next under a listing of more than one page.
@@ -1028,6 +1062,7 @@ function action(op, dev, ver, extra) {
   if (extra && typeof extra.folder === "string") a.folder = extra.folder;
   if (extra && Number.isInteger(extra.page)) a.page = extra.page;
   if (extra && typeof extra.act === "string") a.act = extra.act;
+  if (extra && typeof extra.scr === "string" && /^\d+\.(\d+|a)$/.test(extra.scr)) a.scr = extra.scr;
   return JSON.stringify(a);
 }
 
