@@ -1,8 +1,10 @@
-//! Disk and memory alerts for watched devices (`/alert`). While `/watch` is on, the 10-minute
-//! check asks for the status, and the bot reads the agent's `Memory:` and `Disk:` lines (agents
-//! [`HEALTH_AGENT_VERSION`] and newer). It tells the owner once when the main disk is almost full
-//! or memory is almost all in use, and once when it is back to normal. An older agent sends no
-//! such lines: then nothing is said. The agent reports no CPU load and no battery.
+//! Disk, memory, CPU and battery alerts for watched devices (`/alert`). While `/watch` is on, the
+//! 10-minute check asks for the status, and the bot reads the agent's `Memory:` and `Disk:` lines
+//! (agents [`HEALTH_AGENT_VERSION`] and newer) and its `CPU:` and `Battery:` lines (agents
+//! [`LOAD_AGENT_VERSION`] and newer). It tells the owner once when the main disk is almost full,
+//! memory is almost all in use, the CPU is busy at two checks in a row or the battery runs low
+//! while the device runs on it, and once when it is back to normal. An older agent sends no such
+//! lines: then nothing is said.
 
 use crate::{Bot, BotError};
 use devicemesh_protocol::DeviceId;
@@ -10,25 +12,70 @@ use serde::{Deserialize, Serialize};
 
 /// The first agent whose status has the `Memory:` and `Disk:` lines.
 pub const HEALTH_AGENT_VERSION: &str = "1.8.0";
+/// The first agent whose status has the `CPU:` line, and the `Battery:` line on a device with a
+/// battery.
+pub const LOAD_AGENT_VERSION: &str = crate::FEATURES_1_10_AGENT;
 /// Alert when less than this percent of the main disk is free.
 pub const DISK_FREE_MIN: u8 = 10;
 /// Alert when more than this percent of the memory is in use.
 pub const MEMORY_USED_MAX: u8 = 90;
+/// Alert when more than this percent of the CPU is in use at two checks in a row.
+pub const CPU_USED_MAX: u8 = 90;
+/// Alert when the battery is below this percent while the device runs on it.
+pub const BATTERY_MIN: u8 = 15;
 /// Back to normal only this many points away from the threshold, so a value that hovers around
 /// it does not send a note at every check.
 const MARGIN: f64 = 2.0;
 
-/// The values of one status, in GB, as the agent wrote them.
+/// The values of one status, as the agent wrote them.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Health {
-    /// In use and in all.
+    /// In use and in all, in GB.
     pub memory: Option<(f64, f64)>,
-    /// Free and in all, of the main disk.
+    /// Free and in all, of the main disk, in GB.
     pub disk: Option<(f64, f64)>,
+    /// Percent of the CPU in use.
+    pub cpu: Option<f64>,
+    /// Percent of charge and where the power comes from.
+    pub battery: Option<(f64, Power)>,
 }
 
-/// Read `Memory: X of Y GB in use` and `Disk: X GB free of Y GB` from the agent's English status
-/// output (`apps/agent/src/ops.rs`). A line that is missing or does not read well gives None.
+/// Where the power comes from, as the agent's `Battery:` line says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Power {
+    Charging,
+    OnBattery,
+    Full,
+    PluggedIn,
+    /// The line says nothing about it.
+    Unknown,
+}
+
+impl Power {
+    /// The words of the agent's `Battery:` line, in brackets after the percent.
+    pub fn parse(words: &str) -> Option<Self> {
+        Some(match words {
+            "" => Self::Unknown,
+            "(charging)" => Self::Charging,
+            "(on battery)" => Self::OnBattery,
+            "(full)" => Self::Full,
+            "(plugged in)" => Self::PluggedIn,
+            _ => return None,
+        })
+    }
+}
+
+/// `N% in use` of the agent's `CPU:` line and `N% (charging)` of its `Battery:` line: the percent
+/// from 0 to 100 and the rest of the line.
+pub(crate) fn percent_of(text: &str) -> Option<(f64, &str)> {
+    let (n, rest) = text.trim().split_once('%')?;
+    let n = n.trim().replace(',', ".").parse::<f64>().ok()?;
+    (0.0..=100.0).contains(&n).then_some((n, rest.trim()))
+}
+
+/// Read `Memory: X of Y GB in use`, `Disk: X GB free of Y GB`, `CPU: N% in use` and
+/// `Battery: N% (charging)` from the agent's English status output (`apps/agent/src/ops.rs`). A
+/// line that is missing or does not read well gives None.
 pub fn parse_health(output: &str) -> Health {
     let num = |s: &str| {
         s.trim()
@@ -54,6 +101,12 @@ pub fn parse_health(output: &str) -> Health {
             h.disk = rest
                 .split_once("GB free of")
                 .and_then(|(free, total)| pair(free, total.trim().strip_suffix("GB")?));
+        } else if let Some(rest) = line.strip_prefix("CPU:") {
+            h.cpu = percent_of(rest)
+                .filter(|(_, rest)| *rest == "in use")
+                .map(|(n, _)| n);
+        } else if let Some(rest) = line.strip_prefix("Battery:") {
+            h.battery = percent_of(rest).and_then(|(n, rest)| Some((n, Power::parse(rest)?)));
         }
     }
     h
@@ -78,6 +131,21 @@ pub struct HealthAlert {
     /// The owner was told that memory is almost all in use.
     #[serde(default, skip_serializing_if = "is_false")]
     pub memory_high: bool,
+    /// Percent of the CPU in use above which the owner is told. None: [`CPU_USED_MAX`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu: Option<u8>,
+    /// Percent of charge below which the owner is told. None: [`BATTERY_MIN`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub battery: Option<u8>,
+    /// The last check found the CPU above the limit: one more such check sends the alert.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub cpu_busy: bool,
+    /// The owner was told that the CPU is busy.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub cpu_high: bool,
+    /// The owner was told that the battery is low.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub battery_low: bool,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -91,6 +159,23 @@ impl HealthAlert {
 
     pub fn memory_max(&self) -> u8 {
         self.memory.unwrap_or(MEMORY_USED_MAX)
+    }
+
+    pub fn cpu_max(&self) -> u8 {
+        self.cpu.unwrap_or(CPU_USED_MAX)
+    }
+
+    pub fn battery_min(&self) -> u8 {
+        self.battery.unwrap_or(BATTERY_MIN)
+    }
+
+    /// Forget the alerts sent and the busy CPU seen; the limits stay.
+    fn forget_alerts(&mut self) {
+        self.disk_low = false;
+        self.memory_high = false;
+        self.cpu_busy = false;
+        self.cpu_high = false;
+        self.battery_low = false;
     }
 }
 
@@ -121,7 +206,12 @@ enum Ask {
     Off,
     Disk(u8),
     Memory(u8),
+    Cpu(u8),
+    Battery(u8),
 }
+
+/// The kinds of `/alert NAME KIND PERCENT`.
+const KINDS: [&str; 4] = ["disk", "memory", "cpu", "battery"];
 
 impl Bot {
     /// Disk and memory alerts run for `id`: it is watched and the owner did not turn them off.
@@ -198,6 +288,70 @@ impl Bot {
                 None => {}
             }
         }
+        // A check without the line (an older agent, a failed read) ends a busy streak.
+        let cpu = h.cpu.unwrap_or(0.0);
+        let max = f64::from(a.cpu_max());
+        let busy_twice = a.cpu_busy && cpu > max;
+        a.cpu_busy = cpu > max;
+        if let Some(cpu) = h.cpu {
+            let p = format!("{cpu:.0}");
+            match change(&mut a.cpu_high, busy_twice, cpu <= max - MARGIN) {
+                Some(Change::Alert) => {
+                    alerted = true;
+                    notes.push(crate::t!(
+                        l,
+                        "{name}: the CPU is very busy: {p}% in use, and above the limit at two \
+                         checks in a row.",
+                        "{name}: prosessor çox yüklənib: {p}% istifadədədir. Ardıcıl iki yoxlamada \
+                         həddən yuxarı olub.",
+                        "{name}: процессор сильно загружен: занято {p}%, и выше порога две \
+                         проверки подряд.",
+                    ));
+                }
+                Some(Change::Normal) => notes.push(crate::t!(
+                    l,
+                    "{name}: CPU use is back to normal: {p}% in use.",
+                    "{name}: prosessorun yüklənməsi normala qayıtdı: {p}% istifadədədir.",
+                    "{name}: загрузка процессора снова в норме: занято {p}%.",
+                )),
+                None => {}
+            }
+        }
+        if let Some((charge, power)) = h.battery {
+            let min = f64::from(a.battery_min());
+            let p = format!("{charge:.0}");
+            let on_battery = power == Power::OnBattery;
+            let low = on_battery && charge < min;
+            match change(
+                &mut a.battery_low,
+                low,
+                !on_battery || charge >= min + MARGIN,
+            ) {
+                Some(Change::Alert) => {
+                    alerted = true;
+                    notes.push(crate::t!(
+                        l,
+                        "{name}: the battery is low: {p}%. The device runs on battery.",
+                        "{name}: batareyanın enerjisi azalıb: {p}%. Cihaz batareyadan işləyir.",
+                        "{name}: батарея почти разряжена: {p}%. Устройство работает от батареи.",
+                    ));
+                }
+                Some(Change::Normal) if on_battery => notes.push(crate::t!(
+                    l,
+                    "{name}: the battery is no longer low: {p}%.",
+                    "{name}: batareyada yenə kifayət qədər enerji var: {p}%.",
+                    "{name}: батарея больше не разряжена: {p}%.",
+                )),
+                Some(Change::Normal) => notes.push(crate::t!(
+                    l,
+                    "{name}: the device is on power again. The battery is at {p}%.",
+                    "{name}: cihaz yenidən elektrik şəbəkəsinə qoşulub. Batareyada {p}% enerji \
+                     var.",
+                    "{name}: устройство снова подключено к сети. Заряд батареи: {p}%.",
+                )),
+                None => {}
+            }
+        }
         let (changed, empty) = (*a != before, *a == HealthAlert::default());
         if empty {
             self.state.health.remove(&id);
@@ -220,8 +374,7 @@ impl Bot {
     /// thresholds stay.
     pub(crate) fn health_reset(&mut self, id: DeviceId) {
         if let Some(a) = self.state.health.get_mut(&id) {
-            a.disk_low = false;
-            a.memory_high = false;
+            a.forget_alerts();
             if *a == HealthAlert::default() {
                 self.state.health.remove(&id);
             }
@@ -234,24 +387,36 @@ impl Bot {
         let usage = || {
             crate::t!(
                 l,
-                "Disk and memory alerts tell you when the main disk of a watched device is almost \
-                 full or its memory is almost all in use.\n/alert NAME shows the limits.\n/alert NAME \
-                 disk 15: tell me when less than 15% of the disk is free (the default is \
-                 {DISK_FREE_MIN}%).\n/alert NAME memory 85: tell me when more than 85% of memory \
-                 is in use (the default is {MEMORY_USED_MAX}%).\n/alert NAME off stops them, \
-                 /alert NAME on starts them again.",
-                "Disk və yaddaş xəbərdarlığı izlənən cihazın əsas diskində yer az qalanda və ya \
-                 yaddaşı demək olar ki, tam istifadədə olanda sizə xəbər verir.\n/alert AD \
-                 hədləri göstərir.\n/alert AD disk 15: diskin 15%-dən azı boş qalanda xəbər \
-                 verir (standart: {DISK_FREE_MIN}%).\n/alert AD memory 85: yaddaşın 85%-dən çoxu \
-                 istifadədə olanda xəbər verir (standart: {MEMORY_USED_MAX}%).\n/alert AD off \
-                 bunları dayandırır, /alert AD on yenidən başladır.",
-                "Оповещения о диске и памяти сообщают, когда на основном диске отслеживаемого \
-                 устройства мало места или почти вся память занята.\n/alert ИМЯ показывает \
-                 пороги.\n/alert ИМЯ disk 15: сообщить, когда свободно меньше 15% диска (по \
-                 умолчанию {DISK_FREE_MIN}%).\n/alert ИМЯ memory 85: сообщить, когда занято \
-                 больше 85% памяти (по умолчанию {MEMORY_USED_MAX}%).\n/alert ИМЯ off \
-                 отключает их, /alert ИМЯ on включает снова.",
+                "Health alerts tell you when a watched device has little room on its main disk, \
+                 uses almost all of its memory, keeps its CPU busy or runs low on battery.\n/alert \
+                 NAME shows the limits.\n/alert NAME disk 15: tell me when less than 15% of the \
+                 disk is free (the default is {DISK_FREE_MIN}%).\n/alert NAME memory 85: tell me \
+                 when more than 85% of memory is in use (the default is {MEMORY_USED_MAX}%).\n\
+                 /alert NAME cpu 85: tell me when more than 85% of the CPU is in use at two checks \
+                 in a row (the default is {CPU_USED_MAX}%).\n/alert NAME battery 20: tell me when \
+                 the battery is below 20% while the device runs on it (the default is \
+                 {BATTERY_MIN}%).\n/alert NAME off stops them, /alert NAME on starts them again.",
+                "Vəziyyət xəbərdarlığı izlənən cihazın əsas diskində yer az qalanda, yaddaşı \
+                 demək olar ki, tam istifadədə olanda, prosessoru uzun müddət çox yüklənəndə və ya \
+                 batareyasının enerjisi azalanda sizə xəbər verir.\n/alert AD hədləri \
+                 göstərir.\n/alert AD disk 15: diskin 15%-dən azı boş qalanda xəbər verir \
+                 (standart: {DISK_FREE_MIN}%).\n/alert AD memory 85: yaddaşın 85%-dən çoxu \
+                 istifadədə olanda xəbər verir (standart: {MEMORY_USED_MAX}%).\n/alert AD cpu 85: \
+                 ardıcıl iki yoxlamada prosessorun 85%-dən çoxu istifadədə olanda xəbər verir \
+                 (standart: {CPU_USED_MAX}%).\n/alert AD battery 20: cihaz batareyadan işləyərkən \
+                 batareyanın enerjisi 20%-dən aşağı düşəndə xəbər verir (standart: \
+                 {BATTERY_MIN}%).\n/alert AD off bunları dayandırır, /alert AD on yenidən \
+                 başladır.",
+                "Оповещения о состоянии сообщают, когда на основном диске отслеживаемого \
+                 устройства мало места, почти вся память занята, процессор долго сильно загружен \
+                 или батарея разряжается.\n/alert ИМЯ показывает пороги.\n/alert ИМЯ disk 15: \
+                 сообщить, когда свободно меньше 15% диска (по умолчанию {DISK_FREE_MIN}%).\n\
+                 /alert ИМЯ memory 85: сообщить, когда занято больше 85% памяти (по умолчанию \
+                 {MEMORY_USED_MAX}%).\n/alert ИМЯ cpu 85: сообщить, когда процессор загружен \
+                 больше чем на 85% две проверки подряд (по умолчанию {CPU_USED_MAX}%).\n/alert ИМЯ \
+                 battery 20: сообщить, когда заряд батареи ниже 20%, а устройство работает от неё \
+                 (по умолчанию {BATTERY_MIN}%).\n/alert ИМЯ off отключает их, /alert ИМЯ on \
+                 включает снова.",
             )
         };
         let words: Vec<&str> = arg.split_whitespace().collect();
@@ -267,9 +432,7 @@ impl Bot {
             [] => return Ok(usage()),
             [name @ .., last] if !name.is_empty() && is(last, "off") => (name, Ask::Off),
             [name @ .., last] if !name.is_empty() && is(last, "on") => (name, Ask::On),
-            [name @ .., kind, n]
-                if !name.is_empty() && (is(kind, "disk") || is(kind, "memory")) =>
-            {
+            [name @ .., kind, n] if !name.is_empty() && KINDS.iter().any(|k| is(kind, k)) => {
                 let Some(p) = percent(n) else {
                     return Ok(crate::ts!(
                         l,
@@ -279,16 +442,15 @@ impl Bot {
                     )
                     .to_owned());
                 };
-                (
-                    name,
-                    if is(kind, "disk") {
-                        Ask::Disk(p)
-                    } else {
-                        Ask::Memory(p)
-                    },
-                )
+                let ask = match kind.to_ascii_lowercase().as_str() {
+                    "disk" => Ask::Disk(p),
+                    "memory" => Ask::Memory(p),
+                    "cpu" => Ask::Cpu(p),
+                    _ => Ask::Battery(p),
+                };
+                (name, ask)
             }
-            [.., last] if is(last, "disk") || is(last, "memory") => return Ok(usage()),
+            [.., last] if KINDS.iter().any(|k| is(last, k)) => return Ok(usage()),
             name => (name, Ask::Show),
         };
         let id = match self.resolve("/alert", &name.join(" ")) {
@@ -303,8 +465,7 @@ impl Bot {
                 // The limits stay for a later `on`; the alerts sent are forgotten.
                 Ask::Off => {
                     a.off = true;
-                    a.disk_low = false;
-                    a.memory_high = false;
+                    a.forget_alerts();
                 }
                 Ask::Disk(p) => {
                     a.off = false;
@@ -313,6 +474,14 @@ impl Bot {
                 Ask::Memory(p) => {
                     a.off = false;
                     a.memory = (p != MEMORY_USED_MAX).then_some(p);
+                }
+                Ask::Cpu(p) => {
+                    a.off = false;
+                    a.cpu = (p != CPU_USED_MAX).then_some(p);
+                }
+                Ask::Battery(p) => {
+                    a.off = false;
+                    a.battery = (p != BATTERY_MIN).then_some(p);
                 }
             }
             if self.state.health.get(&id) == Some(&HealthAlert::default()) {
@@ -329,28 +498,33 @@ impl Bot {
         if a.off {
             return crate::t!(
                 l,
-                "Disk and memory alerts for {name} are off. The offline alert stays as it is. Send \
-                 /alert {name} on to turn them on again.",
-                "{name} üçün disk və yaddaş xəbərdarlığı söndürülüb. Cavab verməmə xəbərdarlığı olduğu \
+                "Health alerts for {name} are off. The offline alert stays as it is. Send /alert \
+                 {name} on to turn them on again.",
+                "{name} üçün vəziyyət xəbərdarlığı söndürülüb. Cavab verməmə xəbərdarlığı olduğu \
                  kimi qalır. Yenidən yandırmaq üçün /alert {name} on göndərin.",
-                "Оповещения о диске и памяти {name} выключены. Оповещение об отключении не меняется. \
+                "Оповещения о состоянии {name} выключены. Оповещение об отключении не меняется. \
                  Чтобы включить их снова, отправьте /alert {name} on.",
             );
         }
-        let (d, m) = (a.disk_min(), a.memory_max());
+        let (d, m, c, b) = (a.disk_min(), a.memory_max(), a.cpu_max(), a.battery_min());
         let mut text = crate::t!(
             l,
-            "Disk and memory alerts for {name}: I tell you when less than {d}% of the main disk is \
-             free or more than {m}% of memory is in use. I tell you again when it is back to normal. \
-             Change: /alert {name} disk 15 or /alert {name} memory 85. Stop: /alert {name} off.",
-            "{name} üçün disk və yaddaş xəbərdarlığı: əsas diskin {d}%-dən azı boş qalanda və ya \
-             yaddaşın {m}%-dən çoxu istifadədə olanda sizə xəbər verəcəyəm. Vəziyyət normala \
-             qayıdanda da xəbər verəcəyəm. Dəyişmək üçün: /alert {name} disk 15 və ya /alert \
-             {name} memory 85. Dayandırmaq üçün: /alert {name} off.",
-            "Оповещения о диске и памяти {name}: я сообщу, когда на основном диске свободно меньше \
-             {d}% или занято больше {m}% памяти. Я сообщу ещё раз, когда всё вернётся в норму. \
-             Изменить: /alert {name} disk 15 или /alert {name} memory 85. Отключить: /alert \
-             {name} off.",
+            "Health alerts for {name}: I tell you when less than {d}% of the main disk is free, \
+             more than {m}% of memory is in use, more than {c}% of the CPU is in use at two checks \
+             in a row, or the battery is below {b}% while the device runs on it. I tell you again \
+             when it is back to normal. Change: /alert {name} disk 15, /alert {name} memory 85, \
+             /alert {name} cpu 85 or /alert {name} battery 20. Stop: /alert {name} off.",
+            "{name} üçün vəziyyət xəbərdarlığı: əsas diskin {d}%-dən azı boş qalanda, yaddaşın \
+             {m}%-dən çoxu istifadədə olanda, ardıcıl iki yoxlamada prosessorun {c}%-dən çoxu \
+             istifadədə olanda və ya cihaz batareyadan işləyərkən batareyanın enerjisi {b}%-dən \
+             aşağı düşəndə sizə xəbər verəcəyəm. Vəziyyət normala qayıdanda da xəbər verəcəyəm. \
+             Dəyişmək üçün: /alert {name} disk 15, /alert {name} memory 85, /alert {name} cpu 85 \
+             və ya /alert {name} battery 20. Dayandırmaq üçün: /alert {name} off.",
+            "Оповещения о состоянии {name}: я сообщу, когда на основном диске свободно меньше \
+             {d}%, занято больше {m}% памяти, процессор загружен больше чем на {c}% две проверки \
+             подряд или заряд батареи ниже {b}%, а устройство работает от неё. Я сообщу ещё раз, \
+             когда всё вернётся в норму. Изменить: /alert {name} disk 15, /alert {name} memory \
+             85, /alert {name} cpu 85 или /alert {name} battery 20. Отключить: /alert {name} off.",
         );
         text.push('\n');
         text += &if self.watched(id) {
@@ -378,21 +552,34 @@ impl Bot {
             .get(id)
             .and_then(|d| d.agent_version.as_ref())
             .map(|f| f.value.clone());
-        if let Some(v) = running.filter(|_| !self.agent_at_least(id, HEALTH_AGENT_VERSION)) {
+        if let Some(v) = running.filter(|_| !self.agent_at_least(id, LOAD_AGENT_VERSION)) {
             let update = self.latest_release.map_or_else(
                 || format!("/update {name} X.Y.Z"),
                 |r| format!("/update {name} {r}"),
             );
             text.push('\n');
-            text += &crate::t!(
-                l,
-                "{name} runs agent {v}, which does not report memory and disk. Send {update} to \
-                 update it.",
-                "{name} cihazında agentin {v} versiyası işləyir; bu versiya yaddaş və disk \
-                 haqqında məlumat vermir. Agenti yeniləmək üçün {update} göndərin.",
-                "На {name} работает агент {v}, он не сообщает о памяти и диске. Отправьте \
-                 {update}, чтобы обновить его.",
-            );
+            text += &if self.agent_at_least(id, HEALTH_AGENT_VERSION) {
+                crate::t!(
+                    l,
+                    "{name} runs agent {v}, which does not report the CPU and the battery. Send \
+                     {update} to update it.",
+                    "{name} cihazında agentin {v} versiyası işləyir; bu versiya prosessor və \
+                     batareya haqqında məlumat vermir. Agenti yeniləmək üçün {update} göndərin.",
+                    "На {name} работает агент {v}, он не сообщает о процессоре и батарее. \
+                     Отправьте {update}, чтобы обновить его.",
+                )
+            } else {
+                crate::t!(
+                    l,
+                    "{name} runs agent {v}, which does not report memory, disk, CPU and battery. \
+                     Send {update} to update it.",
+                    "{name} cihazında agentin {v} versiyası işləyir; bu versiya yaddaş, disk, \
+                     prosessor və batareya haqqında məlumat vermir. Agenti yeniləmək üçün \
+                     {update} göndərin.",
+                    "На {name} работает агент {v}, он не сообщает о памяти, диске, процессоре и \
+                     батарее. Отправьте {update}, чтобы обновить его.",
+                )
+            };
         }
         text
     }
@@ -413,6 +600,7 @@ mod tests {
             Health {
                 memory: Some((6.1, 16.0)),
                 disk: Some((120.4, 500.1)),
+                ..Health::default()
             }
         );
         // Windows line ends and spaces around the lines.
@@ -422,6 +610,7 @@ mod tests {
             Health {
                 memory: Some((15.0, 16.0)),
                 disk: Some((0.0, 250.0)),
+                ..Health::default()
             }
         );
     }
@@ -442,7 +631,13 @@ mod tests {
             "Disk: 600.0 GB free of 500.0 GB",
             "Disk: 1.0 GB free of inf GB",
             "Disk: 1.0 GB free of 2.0 TB",
-            "Battery: 80%",
+            "CPU: 35%",
+            "CPU: 135% in use",
+            "CPU: -1% in use",
+            "CPU: lots% in use",
+            "Battery: 80 (charging)",
+            "Battery: 80% (on fire)",
+            "Battery: 101% (full)",
         ] {
             assert_eq!(parse_health(odd), Health::default(), "{odd}");
         }
@@ -452,8 +647,42 @@ mod tests {
             Health {
                 memory: None,
                 disk: Some((1.5, 3.0)),
+                ..Health::default()
             }
         );
+    }
+
+    #[test]
+    fn the_cpu_and_battery_lines_of_an_agent_since_1_10_0_read_well() {
+        let out = "PC: online\nAgent: 1.10.0\nMemory: 6.1 of 16.0 GB in use\n\
+                   Disk: 120.4 GB free of 500.1 GB\nCPU: 35% in use\nBattery: 80% (charging)\n\
+                   Addresses: 2";
+        assert_eq!(
+            parse_health(out),
+            Health {
+                memory: Some((6.1, 16.0)),
+                disk: Some((120.4, 500.1)),
+                cpu: Some(35.0),
+                battery: Some((80.0, Power::Charging)),
+            }
+        );
+        for (line, power) in [
+            ("Battery: 7% (on battery)\r", Power::OnBattery),
+            ("Battery: 100% (full)", Power::Full),
+            ("Battery: 80% (plugged in)", Power::PluggedIn),
+            (" Battery: 7% ", Power::Unknown),
+        ] {
+            let charge = if power == Power::Full {
+                100.0
+            } else if power == Power::PluggedIn {
+                80.0
+            } else {
+                7.0
+            };
+            assert_eq!(parse_health(line).battery, Some((charge, power)), "{line}");
+        }
+        assert_eq!(parse_health("CPU: 0% in use").cpu, Some(0.0));
+        assert_eq!(parse_health("CPU: 100% in use\r\n").cpu, Some(100.0));
     }
 
     #[test]
@@ -481,6 +710,17 @@ mod tests {
         assert_eq!(
             (a.disk_min(), a.memory_max(), a.off),
             (15, MEMORY_USED_MAX, false)
+        );
+        // Settings saved by a bot before 1.10.0 read with the CPU and battery defaults.
+        assert_eq!(
+            (
+                a.cpu_max(),
+                a.battery_min(),
+                a.cpu_busy,
+                a.cpu_high,
+                a.battery_low
+            ),
+            (CPU_USED_MAX, BATTERY_MIN, false, false, false)
         );
     }
 }

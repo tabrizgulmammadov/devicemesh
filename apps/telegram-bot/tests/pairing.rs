@@ -2175,7 +2175,7 @@ fn a_watched_device_with_a_full_disk_or_memory_is_reported_once_and_again_when_n
     // Own limits: memory 40% is above 30.
     let set = n.say(&mut bot, "/alert office-pc memory 30");
     assert!(
-        set.starts_with("Disk and memory alerts for OFFICE-PC: I tell you when less than 10% of the main disk is free or more than 30% of memory"),
+        set.starts_with("Health alerts for OFFICE-PC: I tell you when less than 10% of the main disk is free, more than 30% of memory"),
         "{set}"
     );
     assert!(
@@ -2200,11 +2200,11 @@ fn a_watched_device_with_a_full_disk_or_memory_is_reported_once_and_again_when_n
     );
     assert!(
         n.say(&mut bot, "/alert office-pc disk")
-            .starts_with("Disk and memory alerts tell you")
+            .starts_with("Health alerts tell you")
     );
     assert!(
         n.say(&mut bot, "/alert")
-            .starts_with("Disk and memory alerts tell you")
+            .starts_with("Health alerts tell you")
     );
     assert!(
         n.say(&mut bot, "/alert nobody")
@@ -2219,7 +2219,7 @@ fn a_watched_device_with_a_full_disk_or_memory_is_reported_once_and_again_when_n
     // Off: the watch check goes back to the uptime, the offline alert stays, the limits stay.
     let off = n.say(&mut bot, "/alert office-pc off");
     assert!(
-        off.starts_with("Disk and memory alerts for OFFICE-PC are off."),
+        off.starts_with("Health alerts for OFFICE-PC are off."),
         "{off}"
     );
     assert!(!bot.health_on(a) && bot.watched(a));
@@ -2263,17 +2263,197 @@ fn alert_says_when_the_agent_is_too_old_for_memory_and_disk() {
     n.say(&mut bot, "/watch office-pc on");
     let shown = n.say(&mut bot, "/alert office-pc");
     assert!(
-        shown.contains("OFFICE-PC runs agent 0.1.0, which does not report memory and disk. Send /update OFFICE-PC X.Y.Z to update it."),
+        shown.contains("OFFICE-PC runs agent 0.1.0, which does not report memory, disk, CPU and battery. Send /update OFFICE-PC X.Y.Z to update it."),
         "{shown}"
     );
-    // The page sees the limits while both alerts are on.
+    // The page sees the limits while both alerts are on: disk and memory in `ha`, as older
+    // pages read them, CPU and battery in `hc`.
     let row = |bot: &Bot| bot.app_snapshot(NOW)["d"][0]["ha"].clone();
+    let row2 = |bot: &Bot| bot.app_snapshot(NOW)["d"][0]["hc"].clone();
     assert_eq!(row(&bot), serde_json::json!([10, 90]));
+    assert_eq!(row2(&bot), serde_json::json!([90, 15]));
+    n.say(&mut bot, "/alert office-pc cpu 80");
+    n.say(&mut bot, "/alert office-pc battery 25");
+    assert_eq!(row2(&bot), serde_json::json!([80, 25]));
     n.say(&mut bot, "/alert office-pc off");
-    assert!(row(&bot).is_null());
+    assert!(row(&bot).is_null() && row2(&bot).is_null());
     n.say(&mut bot, "/alert office-pc on");
     bot.set_watch(a, false).unwrap();
-    assert!(row(&bot).is_null());
+    assert!(row(&bot).is_null() && row2(&bot).is_null());
+}
+
+/// [`answer`] with a `Hello` newer than the pairing's, so the bot keeps the agent's version.
+fn answer_from(
+    d: &Dial,
+    state: OpState,
+    agent_version: &str,
+) -> Result<dial::Answer, dial::DialError> {
+    let mut a = answer(d, state, agent_version)?;
+    a.seq = u64::MAX - 100;
+    Ok(a)
+}
+
+/// A watch check's status of an agent since 1.10.0: memory and disk with room, then the CPU and
+/// battery lines that are given.
+fn load_status(cpu: Option<u8>, battery: Option<&str>) -> OpState {
+    let mut out = "OFFICE-PC: online\nOS: Linux\nAgent: 1.10.0\nUptime: 1 h 0 m\n\
+                   Memory: 4.0 of 16.0 GB in use\nDisk: 200.0 GB free of 500.0 GB\n"
+        .to_owned();
+    if let Some(cpu) = cpu {
+        out += &format!("CPU: {cpu}% in use\n");
+    }
+    if let Some(battery) = battery {
+        out += &format!("Battery: {battery}\n");
+    }
+    out += "Addresses: 1\n";
+    OpState::Completed { output: Some(out) }
+}
+
+#[test]
+fn a_busy_cpu_is_reported_only_at_two_checks_in_a_row_and_again_when_normal() {
+    let (paths, mut bot) = setup();
+    let mut n = Next(1);
+    let a = approved(&mut bot, &mut n, "OFFICE-PC");
+    n.say(&mut bot, "/watch office-pc on");
+    let mut t = NOW;
+    let mut check = |bot: &mut Bot, state: OpState, version: &str| {
+        t += WATCH_EVERY_MS;
+        bot.watch_checks(t).unwrap();
+        let d = only_dial(bot);
+        assert_eq!((d.op, d.watch_check), (Op::Status, true));
+        bot.finish_dial(&d, answer_from(&d, state, version), t)
+            .unwrap()
+    };
+    // One busy check, then a quiet one, then a busy one: no alert, the streak starts anew.
+    assert_eq!(check(&mut bot, load_status(Some(97), None), "1.10.0"), "");
+    assert_eq!(check(&mut bot, load_status(Some(40), None), "1.10.0"), "");
+    assert_eq!(check(&mut bot, load_status(Some(95), None), "1.10.0"), "");
+    // A check without the CPU line ends the streak too.
+    assert_eq!(check(&mut bot, load_status(None, None), "1.10.0"), "");
+    assert_eq!(check(&mut bot, load_status(Some(95), None), "1.10.0"), "");
+    // The second busy check in a row: one alert, with the newest value.
+    assert_eq!(
+        check(&mut bot, load_status(Some(99), None), "1.10.0"),
+        "OFFICE-PC: the CPU is very busy: 99% in use, and above the limit at two checks in a \
+         row.\nSend /alert OFFICE-PC off to stop these notes."
+    );
+    // Still busy, and after a restart: no second alert.
+    assert_eq!(check(&mut bot, load_status(Some(98), None), "1.10.0"), "");
+    drop(bot);
+    let mut bot = Bot::open(&paths).unwrap();
+    assert_eq!(check(&mut bot, load_status(Some(96), None), "1.10.0"), "");
+    // 89% is below the limit but inside the margin: still quiet.
+    assert_eq!(check(&mut bot, load_status(Some(89), None), "1.10.0"), "");
+    assert_eq!(
+        check(&mut bot, load_status(Some(30), None), "1.10.0"),
+        "OFFICE-PC: CPU use is back to normal: 30% in use."
+    );
+    // An own limit: 60% twice is busy now.
+    let set = n.say(&mut bot, "/alert office-pc cpu 50");
+    assert!(
+        set.contains("more than 50% of the CPU is in use at two checks in a row"),
+        "{set}"
+    );
+    assert!(!set.contains("does not report"), "{set}");
+    assert_eq!(bot.health_alert(a).cpu_max(), 50);
+    assert_eq!(check(&mut bot, load_status(Some(60), None), "1.10.0"), "");
+    assert!(
+        check(&mut bot, load_status(Some(60), None), "1.10.0")
+            .starts_with("OFFICE-PC: the CPU is very busy: 60% in use")
+    );
+    // Off forgets the alert and the streak; the limit stays.
+    n.say(&mut bot, "/alert office-pc off");
+    n.say(&mut bot, "/alert office-pc on");
+    let h = bot.health_alert(a);
+    assert!(!h.cpu_high && !h.cpu_busy && h.cpu_max() == 50);
+    assert!(
+        n.say(&mut bot, "/alert office-pc cpu 100")
+            .starts_with("Send a whole percent from 1 to 99")
+    );
+    assert!(
+        n.say(&mut bot, "/alert office-pc cpu")
+            .starts_with("Health alerts tell you")
+    );
+}
+
+#[test]
+fn a_low_battery_is_reported_only_on_battery_and_again_when_plugged_in() {
+    let (_, mut bot) = setup();
+    let mut n = Next(1);
+    let a = approved(&mut bot, &mut n, "OFFICE-PC");
+    n.say(&mut bot, "/watch office-pc on");
+    let mut t = NOW;
+    let mut check = |bot: &mut Bot, battery: &str| {
+        t += WATCH_EVERY_MS;
+        bot.watch_checks(t).unwrap();
+        let d = only_dial(bot);
+        let state = load_status(Some(10), Some(battery));
+        bot.finish_dial(&d, answer_from(&d, state, "1.10.0"), t)
+            .unwrap()
+    };
+    // Low but charging, or held at a limit: nothing.
+    assert_eq!(check(&mut bot, "9% (charging)"), "");
+    assert_eq!(check(&mut bot, "9% (plugged in)"), "");
+    assert_eq!(check(&mut bot, "9%"), "");
+    assert_eq!(check(&mut bot, "40% (on battery)"), "");
+    // Below 15% on battery: one alert.
+    assert_eq!(
+        check(&mut bot, "14% (on battery)"),
+        "OFFICE-PC: the battery is low: 14%. The device runs on battery.\n\
+         Send /alert OFFICE-PC off to stop these notes."
+    );
+    assert_eq!(check(&mut bot, "12% (on battery)"), "");
+    // Plugged in: the note that it is over.
+    assert_eq!(
+        check(&mut bot, "12% (charging)"),
+        "OFFICE-PC: the device is on power again. The battery is at 12%."
+    );
+    assert_eq!(check(&mut bot, "12% (charging)"), "");
+    // An own limit, and back above it on battery (the limit was lowered).
+    assert!(
+        n.say(&mut bot, "/alert office-pc battery 30")
+            .contains("the battery is below 30% while the device runs on it")
+    );
+    assert_eq!(bot.health_alert(a).battery_min(), 30);
+    assert!(check(&mut bot, "25% (on battery)").starts_with("OFFICE-PC: the battery is low: 25%."));
+    n.say(&mut bot, "/alert office-pc battery 10");
+    assert_eq!(
+        check(&mut bot, "25% (on battery)"),
+        "OFFICE-PC: the battery is no longer low: 25%."
+    );
+    // Azerbaijani.
+    bot.set_lang(devicemesh_bot::i18n::Lang::Az, true).unwrap();
+    n.say(&mut bot, "/alert office-pc battery 30");
+    assert_eq!(
+        check(&mut bot, "20% (on battery)"),
+        "OFFICE-PC: batareyanın enerjisi azalıb: 20%. Cihaz batareyadan işləyir.\n\
+         Bu bildirişləri dayandırmaq üçün /alert OFFICE-PC off göndərin."
+    );
+}
+
+#[test]
+fn alert_says_when_the_agent_is_too_old_for_cpu_and_battery() {
+    let (_, mut bot) = setup();
+    let mut n = Next(1);
+    approved(&mut bot, &mut n, "OFFICE-PC");
+    n.say(&mut bot, "/watch office-pc on");
+    let t = NOW + WATCH_EVERY_MS;
+    bot.watch_checks(t).unwrap();
+    let d = only_dial(&mut bot);
+    // A 1.9.0 agent: memory and disk only, so no CPU or battery note and no error.
+    let out = bot
+        .finish_dial(
+            &d,
+            answer_from(&d, status((8.0, 16.0), (200.0, 500.0)), "1.9.0"),
+            t,
+        )
+        .unwrap();
+    assert_eq!(out, "");
+    let shown = n.say(&mut bot, "/alert office-pc");
+    assert!(
+        shown.contains("OFFICE-PC runs agent 1.9.0, which does not report the CPU and the battery. Send /update OFFICE-PC X.Y.Z to update it."),
+        "{shown}"
+    );
 }
 
 #[test]

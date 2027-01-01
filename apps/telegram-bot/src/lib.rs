@@ -76,6 +76,10 @@ pub const MIN_AGENT: &str = "1.4.0";
 /// not send them there and tells the owner to update the device first.
 pub const FEATURES_1_9_AGENT: &str = "1.9.0";
 
+/// The first agent with the 1.10.0 features: the `CPU:` and `Battery:` lines of the status, which
+/// the health alerts read ([`health::LOAD_AGENT_VERSION`]). An older agent has no such lines.
+pub const FEATURES_1_10_AGENT: &str = "1.10.0";
+
 /// Devices that one setup on someone else's bot may pair (the owner's own setup has no limit),
 /// so a guest cannot fill the host or the relay's allow list.
 pub const GUEST_MAX_DEVICES: usize = 20;
@@ -146,8 +150,9 @@ pub fn help(live: bool, join: bool, l: Lang) -> String {
          /action NAME: the ready actions in the device's own config.toml, as buttons; \
          /action NAME ACTION runs one after you confirm\n\
          /watch NAME on: tell me when a device stops answering; /watch NAME off stops it\n\
-         /alert NAME: for a watched device, tell me when its disk is almost full or its memory \
-         almost all in use; /alert NAME disk 15, /alert NAME memory 85, /alert NAME off\n\
+         /alert NAME: for a watched device, tell me when its disk is almost full, its memory \
+         almost all in use, its CPU busy or its battery low; /alert NAME disk 15, /alert NAME \
+         memory 85, /alert NAME cpu 85, /alert NAME battery 20, /alert NAME off\n\
          /schedule NAME daily 03:00 restart: send a command at a set time, once or every day \
          (restart, shutdown, update, status, uptime); /schedule lists them, /schedule cancel ID \
          removes one\n\
@@ -178,8 +183,9 @@ pub fn help(live: bool, join: bool, l: Lang) -> String {
          əməliyyatları düymələrlə göstərir; /action AD ƏMƏLİYYAT siz təsdiqlədikdən sonra \
          birini icra edir\n/watch AD on: cihaz cavab verməyəndə \
          xəbər verir; /watch AD off dayandırır\n/alert AD: izlənən cihazın diskində yer az \
-         qalanda və ya yaddaşı demək olar ki, dolanda xəbər verir; /alert AD disk 15, /alert AD \
-         memory 85, /alert AD off\n/schedule AD daily 03:00 restart: əmri təyin olunmuş \
+         qalanda, yaddaşı demək olar ki, dolanda, prosessoru çox yüklənəndə və ya batareyasının \
+         enerjisi azalanda xəbər verir; /alert AD disk 15, /alert AD memory 85, /alert AD cpu 85, \
+         /alert AD battery 20, /alert AD off\n/schedule AD daily 03:00 restart: əmri təyin olunmuş \
          vaxtda, bir dəfə və ya hər gün göndərir (restart, shutdown, update, status, uptime); \
          /schedule planları göstərir, /schedule cancel ID planı silir\n/timezone +04:00: planlar \
          üçün saat qurşağınız, UTC-yə görə fərq kimi\n/lang: dili dəyişir\n/help: bu mətni \
@@ -213,8 +219,9 @@ pub fn help(live: bool, join: bool, l: Lang) -> String {
          /action ИМЯ: готовые действия из config.toml самого устройства, кнопками; \
          /action ИМЯ ДЕЙСТВИЕ запускает одно после вашего подтверждения\n\
          /watch ИМЯ on: сообщить, когда устройство перестанет отвечать; /watch ИМЯ off отключает\n\
-         /alert ИМЯ: для отслеживаемого устройства сообщить, когда диск почти заполнен или почти \
-         вся память занята; /alert ИМЯ disk 15, /alert ИМЯ memory 85, /alert ИМЯ off\n\
+         /alert ИМЯ: для отслеживаемого устройства сообщить, когда диск почти заполнен, почти \
+         вся память занята, процессор сильно загружен или батарея разряжается; /alert ИМЯ disk \
+         15, /alert ИМЯ memory 85, /alert ИМЯ cpu 85, /alert ИМЯ battery 20, /alert ИМЯ off\n\
          /schedule ИМЯ daily 03:00 restart: отправить команду в заданное время, один раз или \
          каждый день (restart, shutdown, update, status, uptime); /schedule показывает список, \
          /schedule cancel ID удаляет\n\
@@ -381,7 +388,7 @@ pub fn commands(l: Lang) -> Vec<(&'static str, &'static str)> {
             "Ready actions from the device's config: /action NAME",
             "Your viewers: /viewer, /viewer add CODE",
             "Tell me when a device stops answering: /watch NAME on",
-            "Disk and memory alerts: /alert NAME",
+            "Disk, memory, CPU and battery alerts: /alert NAME",
             "Send a command at a set time: /schedule",
             "Time zone for schedules: /timezone +04:00",
             "Change the language",
@@ -412,7 +419,7 @@ pub fn commands(l: Lang) -> Vec<(&'static str, &'static str)> {
             "Cihazın config faylındakı hazır əməliyyatlar: /action AD",
             "Baxış proqramlarınız: /viewer, /viewer add KOD",
             "Cihaz cavab verməyəndə xəbər: /watch AD on",
-            "Disk və yaddaş xəbərdarlığı: /alert AD",
+            "Disk, yaddaş, prosessor və batareya xəbərdarlığı: /alert AD",
             "Əmri təyin olunmuş vaxtda göndər: /schedule",
             "Planlar üçün saat qurşağı: /timezone +04:00",
             "Dili dəyiş",
@@ -443,7 +450,7 @@ pub fn commands(l: Lang) -> Vec<(&'static str, &'static str)> {
             "Готовые действия из конфига устройства: /action ИМЯ",
             "Программы просмотра: /viewer, /viewer add КОД",
             "Сообщить, когда устройство не отвечает: /watch ИМЯ on",
-            "Оповещения о диске и памяти: /alert ИМЯ",
+            "Оповещения о диске, памяти, процессоре и батарее: /alert ИМЯ",
             "Отправить команду в заданное время: /schedule",
             "Часовой пояс для расписаний: /timezone +04:00",
             "Сменить язык",

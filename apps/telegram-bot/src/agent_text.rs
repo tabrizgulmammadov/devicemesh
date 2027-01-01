@@ -265,6 +265,37 @@ fn line_text(op: Op, line: &str, display: Option<&DisplayInfo>, l: Lang) -> Opti
             "Диск: свободно {free} из {total} ГБ",
         ));
     }
+    // Agents since 1.10.0.
+    if let Some(n) = line
+        .strip_prefix("CPU: ")
+        .and_then(|r| r.strip_suffix("% in use"))
+    {
+        return Some(t!(
+            l,
+            "",
+            "Prosessor: {n}% istifadədədir",
+            "Процессор: занято {n}%",
+        ));
+    }
+    if let Some((n, power)) = line
+        .strip_prefix("Battery: ")
+        .and_then(|r| r.split_once('%'))
+    {
+        use crate::health::Power;
+        let power = match Power::parse(power.trim())? {
+            Power::Unknown => "",
+            Power::Charging => ts!(l, "", " (enerji alır)", " (заряжается)"),
+            Power::OnBattery => ts!(l, "", " (batareyadan işləyir)", " (работает от батареи)"),
+            Power::Full => ts!(l, "", " (doludur)", " (заряжена)"),
+            Power::PluggedIn => ts!(
+                l,
+                "",
+                " (şəbəkəyə qoşulub, enerji almır)",
+                " (от сети, не заряжается)"
+            ),
+        };
+        return Some(t!(l, "", "Batareya: {n}%{power}", "Батарея: {n}%{power}"));
+    }
     if let Some(n) = line.strip_prefix("Addresses: ") {
         return Some(t!(l, "", "Ünvanlar: {n}", "Адресов: {n}"));
     }
@@ -442,9 +473,46 @@ mod tests {
     }
 
     #[test]
+    fn cpu_and_battery_lines_of_agents_since_1_10_0_read_in_azerbaijani_and_russian() {
+        let out = "PC: online\nCPU: 35% in use\nBattery: 80% (charging)";
+        assert_eq!(
+            output(Op::Status, out, None, Lang::Az),
+            "PC: onlayndır\nProsessor: 35% istifadədədir\nBatareya: 80% (enerji alır)"
+        );
+        assert_eq!(
+            output(Op::Status, out, None, Lang::Ru),
+            "PC: в сети\nПроцессор: занято 35%\nБатарея: 80% (заряжается)"
+        );
+        assert_eq!(output(Op::Status, out, None, Lang::En), out);
+        for (line, az, ru) in [
+            (
+                "Battery: 12% (on battery)",
+                "Batareya: 12% (batareyadan işləyir)",
+                "Батарея: 12% (работает от батареи)",
+            ),
+            (
+                "Battery: 100% (full)",
+                "Batareya: 100% (doludur)",
+                "Батарея: 100% (заряжена)",
+            ),
+            (
+                "Battery: 80% (plugged in)",
+                "Batareya: 80% (şəbəkəyə qoşulub, enerji almır)",
+                "Батарея: 80% (от сети, не заряжается)",
+            ),
+            ("Battery: 55%", "Batareya: 55%", "Батарея: 55%"),
+        ] {
+            assert_eq!(output(Op::Status, line, None, Lang::Az), az);
+            assert_eq!(output(Op::Status, line, None, Lang::Ru), ru);
+        }
+    }
+
+    #[test]
     fn a_line_the_bot_does_not_know_stays() {
-        let out = output(Op::Status, "PC: online\nBattery: 80%", None, Lang::Az);
-        assert_eq!(out, "PC: onlayndır\nBattery: 80%");
+        let out = output(Op::Status, "PC: online\nFan: 1200 rpm", None, Lang::Az);
+        assert_eq!(out, "PC: onlayndır\nFan: 1200 rpm");
+        let odd = output(Op::Status, "Battery: 80% (on fire)", None, Lang::Az);
+        assert_eq!(odd, "Battery: 80% (on fire)");
         assert_eq!(
             output(Op::Uptime, "Up soon (later).", None, Lang::Az),
             "Up soon (later)."
