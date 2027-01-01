@@ -623,11 +623,13 @@ impl Bot {
                 if self.watched(d.device_id) {
                     j["wt"] = 1.into();
                 }
-                // Disk and memory alerts (`/alert`): the limits for disk free and memory in use,
-                // in percent.
+                // Health alerts (`/alert`): the limits for disk free and memory in use, in
+                // percent, and apart from them, so that an older page still reads `ha`, the
+                // limits for CPU in use and battery charge.
                 if self.health_on(d.device_id) {
                     let a = self.health_alert(d.device_id);
                     j["ha"] = serde_json::json!([a.disk_min(), a.memory_max()]);
+                    j["hc"] = serde_json::json!([a.cpu_max(), a.battery_min()]);
                 }
                 // Scheduled commands (`/schedule`), read-only in the Power tab: [number, every day
                 // (1) or once (0), the owner's clock time, the command], and the group label for

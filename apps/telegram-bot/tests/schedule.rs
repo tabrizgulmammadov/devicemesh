@@ -856,6 +856,8 @@ fn set_everything(bot: &mut Bot, n: &mut Next) -> (DeviceId, DeviceId) {
     n.say(bot, "/watch Beta on");
     n.say(bot, "/alert Beta disk 15");
     n.say(bot, "/alert Beta memory 80");
+    n.say(bot, "/alert Beta cpu 70");
+    n.say(bot, "/alert Beta battery 25");
     n.say(bot, "/timezone +04:00");
     n.say(bot, "/schedule Beta daily 12:00 status");
     n.say(bot, "/schedule group Work daily 03:00 restart");
@@ -876,6 +878,7 @@ fn assert_everything(bot: &Bot, a: DeviceId, b: DeviceId) {
     assert!(bot.watched(b) && !bot.watched(a));
     let h = bot.health_alert(b);
     assert_eq!((h.disk_min(), h.memory_max(), h.off), (15, 80, false));
+    assert_eq!((h.cpu_max(), h.battery_min()), (70, 25));
     assert_eq!(bot.time_zone(), 240);
     let plans: Vec<(u32, Option<&str>, u16, bool, u64)> = bot
         .state

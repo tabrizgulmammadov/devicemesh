@@ -364,6 +364,12 @@ const S = {
     "Diskin {d}%-dən azı boş qalanda və ya yaddaşın {m}%-dən çoxu istifadədə olanda. Söhbətdəki /alert əmri bunu dəyişir.",
     "Когда на диске свободно меньше {d}% или занято больше {m}% памяти. Команда /alert в чате это меняет.",
   ],
+  factHealthAll: ["Health alerts", "Vəziyyət xəbərdarlığı", "Оповещения о состоянии"],
+  factHealthAllText: [
+    "When less than {d}% of the disk is free, more than {m}% of memory is in use, more than {c}% of the CPU is in use at two checks in a row, or the battery is below {b}% while the device runs on it. /alert in the chat changes this.",
+    "Diskin {d}%-dən azı boş qalanda, yaddaşın {m}%-dən çoxu istifadədə olanda, ardıcıl iki yoxlamada prosessorun {c}%-dən çoxu istifadədə olanda və ya cihaz batareyadan işləyərkən batareyanın enerjisi {b}%-dən aşağı düşəndə. Söhbətdəki /alert əmri bunu dəyişir.",
+    "Когда на диске свободно меньше {d}%, занято больше {m}% памяти, процессор загружен больше чем на {c}% две проверки подряд или заряд батареи ниже {b}%, а устройство работает от неё. Команда /alert в чате это меняет.",
+  ],
   tabsLabel: ["Device sections", "Cihaz bölmələri", "Разделы устройства"],
   tabFiles: ["Files", "Fayllar", "Файлы"],
   tabChecks: ["Checks", "Yoxlamalar", "Проверки"],
