@@ -45,6 +45,9 @@ jobs:
       publish: ${{ steps.version.outputs.publish }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # No job pushes with git: the token is not kept in .git/config, where build scripts could read it.
+          persist-credentials: false
       # The Rust version of rust-toolchain.toml, the one source for local builds and CI.
       - id: rust
         shell: bash
@@ -67,6 +70,7 @@ jobs:
               build=true publish=true ;;
             push:branch)
               # ADR 0029: release only a version that has no tag yet. Exit code 2: no such tag.
+              # The repository is public, so this read needs no token (the checkout keeps none).
               rc=0
               git ls-remote --exit-code --tags origin "refs/tags/v$version" > /dev/null || rc=$?
               case $rc in
@@ -182,6 +186,9 @@ jobs:
       BOT: devicemesh-bot-${{ needs.prepare.outputs.version }}-linux-${{ matrix.bot_arch }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # No job pushes with git: the token is not kept in .git/config, where build scripts could read it.
+          persist-credentials: false
       # The Rust version of rust-toolchain.toml, the one source for local builds and CI.
       - id: rust
         shell: bash
@@ -557,6 +564,9 @@ jobs:
       BOT: devicemesh-bot-${{ needs.prepare.outputs.version }}-macos-${{ matrix.arch }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # No job pushes with git: the token is not kept in .git/config, where build scripts could read it.
+          persist-credentials: false
       # The Rust version of rust-toolchain.toml, the one source for local builds and CI.
       - id: rust
         shell: bash
@@ -809,6 +819,9 @@ jobs:
         shell: pwsh
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # No job pushes with git: the token is not kept in .git/config, where build scripts could read it.
+          persist-credentials: false
       # The Rust version of rust-toolchain.toml, the one source for local builds and CI.
       - id: rust
         shell: bash
@@ -1085,6 +1098,9 @@ jobs:
       PUBLISH: ${{ needs.prepare.outputs.publish }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # No job pushes with git: the token is not kept in .git/config, where build scripts could read it.
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: pkg-*
@@ -1164,6 +1180,9 @@ jobs:
       RELEASES_REPO: tabrizgulmammadov/devicemesh-releases
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # No job pushes with git: the token is not kept in .git/config, where build scripts could read it.
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: signed
