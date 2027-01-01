@@ -48,6 +48,35 @@ flowchart LR
 - Wake-on-LAN: `/wake NAME` turns a device on after `/shutdown` or sleep. Another of your devices in the same network sends the Wake-on-LAN signal for it. See [Wake-on-LAN](#wake-on-lan).
 - The chat and the Mini App speak English, Azerbaijani and Russian. They start in the language of your Telegram app; `/lang` in the chat or the AZ/RU/EN choice in the Mini App changes both.
 
+## Chat commands
+
+Everything is in the Mini App. The same actions also work as text commands in the bot chat; `/help` lists them there, in your language. `NAME` is a device name from `/devices`.
+
+| Command | Does |
+|---------|------|
+| `/menu` | Buttons for every device and action, in the chat |
+| `/devices` | Lists your devices |
+| `/status NAME`, `/uptime NAME`, `/netdiag NAME`, `/publicip NAME` | Asks the device directly |
+| `/connect NAME` | Opens a connection and shows its path and round-trip time |
+| `/restart NAME`, `/shutdown NAME` | Restarts or shuts down the device after you confirm |
+| `/wake NAME` | Turns the device on with Wake-on-LAN, see [Wake-on-LAN](#wake-on-lan) |
+| `/rotatekey NAME` | Gives the device a new key after you confirm |
+| `/update NAME X.Y.Z`, `/update group LABEL X.Y.Z` | Installs a signed release on a device or a group after you confirm |
+| `/updatebot` | Updates the bot to the newest release now |
+| `/pair` | How to pair a new device, or what the bot still needs for it |
+| `/approve DEVICE-ID` | Approves a paired device after you compare its fingerprint |
+| `/rename NAME NEW NAME`, `/group NAME LABEL` | Your own name for a device, and its group |
+| `/delete NAME` | Deletes the device from the bot (`/revoke` is the older name), see [Delete a device](#delete-a-device) |
+| `/desktop NAME [view\|control\|stop]` | The screen in DeviceMesh Viewer, see [Remote desktop](#remote-desktop) |
+| `/viewer`, `/viewer add CODE`, `/viewer revoke FINGERPRINT` | Your DeviceMesh Viewer programs |
+| `/screenshot NAME [N\|all]` | One picture of the screen, in the chat |
+| `/files NAME [FOLDER] [PAGE]` | Files on the device, see [Send a file](#send-a-file) |
+| `/action NAME` | The device's ready actions, see [Ready actions](#ready-actions) |
+| `/watch NAME on`, `/alert NAME` | Offline and health alerts |
+| `/schedule`, `/timezone +04:00` | Commands at a set time |
+| `/lang` | Changes the language of the chat and the Mini App |
+| `/leave` | For another account on your bot: deletes its own setup and keys after it confirms |
+
 ## Other people on your bot
 
 In live mode, anyone who opens your bot can set up their own DeviceMesh on it. The bot answers them with a **Set up** button. In the Mini App, one tap on **Set up** gives them their own setup:
