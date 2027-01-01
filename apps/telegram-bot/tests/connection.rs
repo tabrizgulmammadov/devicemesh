@@ -542,14 +542,37 @@ async fn wrong_device_key_is_unreachable() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn connections_past_the_limit_are_refused() {
+    let mut fails = Vec::new();
+    for round in 0..30 {
+        eprintln!("DBG ===== round {round} t={}", now_ms());
+        if let Err(e) = limit_round().await {
+            fails.push(format!("round {round}: {e}"));
+        }
+    }
+    assert!(fails.is_empty(), "{fails:#?}");
+}
+
+async fn limit_round() -> Result<(), String> {
     let s = start_agent().await;
     let ep = dial::bind(&s.controller, None).await.unwrap();
     let id = iroh::PublicKey::from_bytes(s.target.key.as_bytes()).unwrap();
     let addr = iroh::EndpointAddr::new(id).with_ip_addr(s.target.addrs[0]);
     let mut held = Vec::new();
-    // All from one address, so the per-source limit is the one that refuses.
     for _ in 0..devicemesh_agent::slots::MAX_PER_SOURCE {
-        held.push(ep.connect(addr.clone(), ALPN).await.unwrap());
+        let c = ep.connect(addr.clone(), ALPN).await.unwrap();
+        eprintln!(
+            "DBG test: held remote={:?} t={}",
+            c.paths()
+                .iter()
+                .map(|p| format!(
+                    "{:?}{}",
+                    p.remote_addr(),
+                    if p.is_selected() { "*" } else { "" }
+                ))
+                .collect::<Vec<_>>(),
+            now_ms()
+        );
+        held.push(c);
     }
     let r = dial::run(
         &ep,
@@ -562,15 +585,30 @@ async fn connections_past_the_limit_are_refused() {
         now_ms,
     )
     .await;
-    assert!(
-        matches!(&r, Err(dial::DialError::Unreachable(e)) if e.starts_with("connect")),
-        "{r:?}"
+    eprintln!(
+        "DBG test: first extra dial -> {:?} t={}",
+        r.as_ref().map(|a| a.path),
+        now_ms()
     );
-
-    // A closed connection frees its slot.
+    for c in &held {
+        eprintln!(
+            "DBG test: held now remote={:?}",
+            c.paths()
+                .iter()
+                .map(|p| format!(
+                    "{:?}{}",
+                    p.remote_addr(),
+                    if p.is_selected() { "*" } else { "" }
+                ))
+                .collect::<Vec<_>>()
+        );
+    }
+    if !matches!(&r, Err(dial::DialError::Unreachable(e)) if e.starts_with("connect")) {
+        return Err(format!("first: {:?}", r.map(|a| a.path)));
+    }
     held.pop().unwrap().close(0u32.into(), b"done");
-    let mut ok = false;
-    for _ in 0..50 {
+    eprintln!("DBG test: closed one t={}", now_ms());
+    for i in 0..50 {
         let r = dial::run(
             &ep,
             &s.controller,
@@ -582,13 +620,17 @@ async fn connections_past_the_limit_are_refused() {
             now_ms,
         )
         .await;
+        eprintln!(
+            "DBG test: retry {i} -> {:?} t={}",
+            r.as_ref().map(|a| a.path),
+            now_ms()
+        );
         if r.is_ok() {
-            ok = true;
-            break;
+            return Ok(());
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
-    assert!(ok);
+    Err("no dial after close".into())
 }
 
 #[test]

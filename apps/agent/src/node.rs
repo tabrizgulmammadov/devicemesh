@@ -1304,6 +1304,10 @@ impl From<IncomingAddr> for Source {
     }
 }
 
+fn slot_key(s: &crate::slots::Slot<Source>) -> Source {
+    s.key().clone()
+}
+
 fn desktop_state(r: Result<&'static str, String>) -> OpState {
     match r {
         Ok(text) => OpState::Completed {
@@ -1318,7 +1322,14 @@ pub async fn serve(agent: Arc<Agent>, endpoint: Endpoint) {
     // A flood of handshakes from any key costs CPU before the controller check; more are refused (T10, T17).
     let slots = Slots::<Source>::new();
     while let Some(incoming) = endpoint.accept().await {
-        let Some(slot) = slots.take(incoming.remote_addr().into()) else {
+        let src: Source = incoming.remote_addr().into();
+        eprintln!(
+            "DBG accept src={src:?} validated={} t={}",
+            incoming.remote_addr_validated(),
+            crate::now_ms()
+        );
+        let Some(slot) = slots.take(src.clone()) else {
+            eprintln!("DBG refuse src={src:?}");
             incoming.refuse();
             continue;
         };
@@ -1329,6 +1340,11 @@ pub async fn serve(agent: Arc<Agent>, endpoint: Endpoint) {
                 Ok(conn) => agent.session(conn, &endpoint).await,
                 Err(e) => Err(AgentError::Net(e.to_string())),
             };
+            eprintln!(
+                "DBG session end src={:?} outcome={outcome:?} t={}",
+                slot_key(&slot),
+                crate::now_ms()
+            );
             if let Err(e) = outcome {
                 devicemesh_store::log_line!("connection: {e}");
             }
