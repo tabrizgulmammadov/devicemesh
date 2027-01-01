@@ -1065,6 +1065,42 @@ pub fn set_console_utf8() -> bool {
     unsafe { windows_sys::Win32::System::Console::SetConsoleOutputCP(65001) != 0 }
 }
 
+/// The system's OEM code page (`GetOEMCP`), such as 437, 857 or 866. A console program started
+/// with a new console, as a ready action is, writes text to a pipe in it: cmd.exe and Windows
+/// PowerShell 5.1 do.
+pub fn oem_code_page() -> u32 {
+    // SAFETY: no arguments and no pointers; it reads a system setting.
+    unsafe { windows_sys::Win32::Globalization::GetOEMCP() }
+}
+
+/// `bytes` as text in the system's OEM code page. None: Windows could not convert them.
+pub fn oem_text(bytes: &[u8]) -> Option<String> {
+    code_page_text(oem_code_page(), bytes)
+}
+
+/// `bytes` as text in `code_page` (`MultiByteToWideChar`); a byte that the code page has no
+/// character for becomes its default character. None: Windows refused, such as for a code page
+/// it does not have, or the input is longer than 2 GiB.
+pub fn code_page_text(code_page: u32, bytes: &[u8]) -> Option<String> {
+    use windows_sys::Win32::Globalization::MultiByteToWideChar;
+    if bytes.is_empty() {
+        return Some(String::new());
+    }
+    let len = i32::try_from(bytes.len()).ok()?;
+    // SAFETY: `bytes` is valid for reads of `len` bytes for the call; with a null output buffer
+    // and a size of 0 the call writes nothing and returns the length in UTF-16 units.
+    let units = unsafe { MultiByteToWideChar(code_page, 0, bytes.as_ptr(), len, null_mut(), 0) };
+    let size = usize::try_from(units).ok().filter(|n| *n > 0)?;
+    let mut wide = vec![0u16; size];
+    // SAFETY: `bytes` as above; `wide` is valid for writes of `units` UTF-16 units, the size that
+    // the call above returned, and the call writes at most that many.
+    let written =
+        unsafe { MultiByteToWideChar(code_page, 0, bytes.as_ptr(), len, wide.as_mut_ptr(), units) };
+    let written = usize::try_from(written).ok().filter(|n| *n > 0)?;
+    wide.truncate(written);
+    Some(String::from_utf16_lossy(&wide))
+}
+
 /// Keeps the calling thread on the desktop that takes input (ADR 0027
 /// Decision 2), so a screen capture (GDI) and `SendInput` from this thread act
 /// on the desktop that shows: `Default`, or `Winlogon` while the sign-in
@@ -1399,6 +1435,29 @@ fn wide(text: &str) -> Vec<u16> {
 mod tests {
     use super::*;
     use windows_sys::Win32::Security::SE_PRIVILEGE_ENABLED;
+
+    /// Cyrillic in code page 866, Turkish and Azerbaijani letters in 857, and the system's own
+    /// OEM code page, as cmd.exe writes them to a pipe.
+    #[test]
+    fn oem_code_pages_become_text() {
+        // "Привет" in 866.
+        assert_eq!(
+            code_page_text(866, &[0x8F, 0xE0, 0xA8, 0xA2, 0xA5, 0xE2]).as_deref(),
+            Some("Привет")
+        );
+        // "şığöüç" in 857.
+        assert_eq!(
+            code_page_text(857, &[0x9F, 0x8D, 0xA7, 0x94, 0x81, 0x87]).as_deref(),
+            Some("şığöüç")
+        );
+        assert_eq!(code_page_text(437, b"").as_deref(), Some(""));
+        assert_eq!(code_page_text(437, b"ok\r\n").as_deref(), Some("ok\r\n"));
+        assert!(code_page_text(0xFFFF_FFF0, b"x").is_none());
+        // Every byte has a character in the system's OEM code page.
+        let all: Vec<u8> = (1..=255).collect();
+        let text = oem_text(&all).unwrap_or_default();
+        assert!(!text.is_empty(), "{}", oem_code_page());
+    }
 
     fn names(token: &OwnedHandle) -> Vec<String> {
         match privileges(token) {

@@ -193,9 +193,9 @@ impl Drop for Slot {
     }
 }
 
-/// The end of the output: at most [`KEEP_BYTES`] while it runs.
+/// The end of the output: at most [`KEEP_BYTES`] while it runs, and whether its start was cut.
 #[derive(Default)]
-struct Tail(Vec<u8>);
+struct Tail(Vec<u8>, bool);
 
 impl Tail {
     fn push(&mut self, bytes: &[u8]) {
@@ -203,6 +203,7 @@ impl Tail {
         if self.0.len() > KEEP_BYTES {
             let cut = self.0.len() - KEEP_BYTES;
             self.0.drain(..cut);
+            self.1 = true;
         }
     }
 }
@@ -298,7 +299,7 @@ pub fn run(action: &Action) -> OpState {
         let t = tail
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        output_tail(&t.0)
+        output_tail(&output_text(&t.0, t.1, local_text))
     };
     let with = |head: String| {
         if output.is_empty() {
@@ -447,10 +448,46 @@ fn signal_head(_: &std::process::ExitStatus) -> String {
     "exit unknown".into()
 }
 
-/// The last [`MAX_ACTION_OUTPUT`] characters of the output, as text, without NULs and without
-/// blank lines at its ends. A cut start begins with `…`.
-pub fn output_tail(bytes: &[u8]) -> String {
-    let text = String::from_utf8_lossy(bytes).replace('\0', "");
+/// The output's bytes as text: UTF-8 when they are, else what `local` makes of them (Windows:
+/// the OEM code page), else UTF-8 with U+FFFD for the bad bytes. `cut`: the start was dropped
+/// ([`Tail`]), so the bytes may begin inside a UTF-8 character; those few bytes are skipped.
+fn output_text(bytes: &[u8], cut: bool, local: impl Fn(&[u8]) -> Option<String>) -> String {
+    let skip = if cut {
+        bytes
+            .iter()
+            .take(3)
+            .take_while(|b| **b & 0xC0 == 0x80)
+            .count()
+    } else {
+        0
+    };
+    match std::str::from_utf8(&bytes[skip..]) {
+        Ok(text) => return text.to_owned(),
+        // Only the end is short of a character, as when the program was stopped mid-write.
+        Err(e) if e.error_len().is_none() => {
+            return String::from_utf8_lossy(&bytes[skip..]).into_owned();
+        }
+        Err(_) => {}
+    }
+    local(bytes).unwrap_or_else(|| String::from_utf8_lossy(bytes).into_owned())
+}
+
+/// cmd.exe and Windows PowerShell 5.1 write to a pipe in the console code page, which for the
+/// new console of an action is the system's OEM code page (437, 857, 866 …), not UTF-8.
+#[cfg(windows)]
+fn local_text(bytes: &[u8]) -> Option<String> {
+    devicemesh_winsession::oem_text(bytes)
+}
+
+#[cfg(not(windows))]
+fn local_text(_: &[u8]) -> Option<String> {
+    None
+}
+
+/// The last [`MAX_ACTION_OUTPUT`] characters of the output, without NULs and without blank lines
+/// at its ends. A cut start begins with `…`.
+pub fn output_tail(text: &str) -> String {
+    let text = text.replace('\0', "");
     let text = text.trim_matches(|c: char| c == '\n' || c == '\r');
     let count = text.chars().count();
     if count <= MAX_ACTION_OUTPUT {
@@ -552,17 +589,80 @@ mod tests {
 
     #[test]
     fn the_output_keeps_its_last_characters() {
-        assert_eq!(output_tail(b"\nhello\n"), "hello");
+        assert_eq!(output_tail("\nhello\n"), "hello");
         let long = "é".repeat(MAX_ACTION_OUTPUT + 10) + "END";
-        let out = output_tail(long.as_bytes());
+        let out = output_tail(&long);
         assert_eq!(out.chars().count(), MAX_ACTION_OUTPUT);
         assert!(out.starts_with('…') && out.ends_with("END"));
-        assert_eq!(output_tail(b"a\0b"), "ab");
+        assert_eq!(output_tail("a\0b"), "ab");
         let mut t = Tail::default();
         t.push(&vec![b'x'; KEEP_BYTES]);
         t.push(b"tail");
         assert_eq!(t.0.len(), KEEP_BYTES);
         assert!(t.0.ends_with(b"tail"));
+    }
+
+    /// A stand-in for the OEM code page 866 of a Russian Windows: only "Привет".
+    fn fake_866(bytes: &[u8]) -> Option<String> {
+        (bytes == [0x8F, 0xE0, 0xA8, 0xA2, 0xA5, 0xE2]).then(|| "Привет".to_owned())
+    }
+
+    #[test]
+    fn utf8_comes_first_then_the_local_code_page_then_replacement() {
+        let none = |_: &[u8]| None;
+        // UTF-8 stays, whatever the local code page.
+        assert_eq!(
+            output_text("Salam, dünya ə".as_bytes(), false, fake_866),
+            "Salam, dünya ə"
+        );
+        assert_eq!(output_text("Привет".as_bytes(), false, fake_866), "Привет");
+        // Not UTF-8: the local code page.
+        let cp866 = [0x8F, 0xE0, 0xA8, 0xA2, 0xA5, 0xE2];
+        assert_eq!(output_text(&cp866, false, fake_866), "Привет");
+        // No local code page (Linux, macOS) or it failed: U+FFFD, as before.
+        assert!(output_text(&cp866, false, none).contains('\u{fffd}'));
+        // A start cut inside a UTF-8 character is still UTF-8 (the tail of "ə", then "x").
+        assert_eq!(output_text(&[0x99, b'x'], true, fake_866), "x");
+        assert_eq!(output_text(&[0x99, b'x'], false, none), "\u{fffd}x");
+        // An end cut inside a character (stopped mid-write) is still UTF-8.
+        assert_eq!(
+            output_text(&[b'o', b'k', 0xC9], false, fake_866),
+            "ok\u{fffd}"
+        );
+        // A cut Tail says so.
+        let mut t = Tail::default();
+        t.push(b"abc");
+        assert!(!t.1);
+        t.push(&vec![b'x'; KEEP_BYTES]);
+        assert!(t.1);
+    }
+
+    /// cmd.exe writes `echo` to the pipe in the OEM code page; the result is text again.
+    #[cfg(windows)]
+    #[test]
+    fn cmd_output_in_the_oem_code_page_is_read() {
+        let action = Action {
+            name: ActionName::new("cmd-echo").unwrap(),
+            program: r"C:\Windows\System32\cmd.exe".into(),
+            args: vec!["/d".into(), "/c".into(), "echo café".into()],
+            timeout: Duration::from_secs(30),
+        };
+        let OpState::Completed { output: Some(out) } = run(&action) else {
+            panic!("cmd did not finish");
+        };
+        assert!(!out.contains('\u{fffd}'), "{out:?}");
+        // "é" is in the OEM code pages of Western and Turkish Windows, such as the CI runner's.
+        if matches!(
+            devicemesh_winsession::oem_code_page(),
+            437 | 850 | 857 | 858
+        ) {
+            assert_eq!(
+                out,
+                "exit 0\ncafé",
+                "{}",
+                devicemesh_winsession::oem_code_page()
+            );
+        }
     }
 
     /// This test program itself, run as an action: `--exact NAME` runs one test of it, and the
