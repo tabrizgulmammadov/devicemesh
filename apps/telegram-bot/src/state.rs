@@ -39,14 +39,28 @@ pub struct State {
     pub schedules: Vec<crate::schedule::Schedule>,
 }
 
+/// Where [`State::load`] found the state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// `state.json`: it holds every setting that the journal holds, and maybe newer ones.
+    File,
+    /// `state.json.bak`: the journal may be newer.
+    Backup,
+    /// No state file yet, or it was removed.
+    Missing,
+    /// Both files damaged.
+    Damaged,
+}
+
 fn is_zero(v: &i16) -> bool {
     *v == 0
 }
 
 impl State {
-    /// Load the state. Both files damaged: start empty; the second value is then true. [`Bot::open`] then replays the
-    /// device decisions from the journal into it.
-    pub fn load(paths: &Paths, owner_id: OwnerId) -> Result<(Self, bool), BotError> {
+    /// Load the state. Both files damaged: start empty; the second value is then
+    /// [`Source::Damaged`]. [`Bot::open`] then replays the device decisions from the journal into
+    /// it, and the settings too unless it came from `state.json` itself.
+    pub fn load(paths: &Paths, owner_id: OwnerId) -> Result<(Self, Source), BotError> {
         let fresh = || Self {
             schema_version: STATE_SCHEMA_VERSION,
             mail: None,
@@ -66,15 +80,14 @@ impl State {
                     s.schema_version
                 )))
             }
-            Loaded::Primary(s) | Loaded::Backup(s) if s.registry.owner_id == Some(owner_id) => {
-                Ok((s, false))
-            }
+            Loaded::Primary(s) if s.registry.owner_id == Some(owner_id) => Ok((s, Source::File)),
+            Loaded::Backup(s) if s.registry.owner_id == Some(owner_id) => Ok((s, Source::Backup)),
             Loaded::Primary(_) | Loaded::Backup(_) => Err(BotError::Usage(format!(
                 "{} belongs to another owner ID",
                 paths.state().display()
             ))),
-            Loaded::Missing => Ok((fresh(), false)),
-            Loaded::Corrupt => Ok((fresh(), true)),
+            Loaded::Missing => Ok((fresh(), Source::Missing)),
+            Loaded::Corrupt => Ok((fresh(), Source::Damaged)),
         }
     }
 

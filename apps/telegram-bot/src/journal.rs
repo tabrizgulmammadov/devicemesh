@@ -1,12 +1,14 @@
 //! The records of `journal.jsonl` and the snapshot that starts a rotated journal (ADR 0008).
 
 use crate::State;
+use crate::health::HealthAlert;
 use crate::registry::Registry;
+use crate::schedule::Schedule;
 use devicemesh_protocol::{
     CommandId, DeviceId, KeyRotation, Op, OpResult, OwnerId, PairRequest, PairingId,
 };
-use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use serde::{Deserialize, Deserializer, Serialize};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// One line of `journal.jsonl`. Security decisions are written here first (ADR 0008).
 #[derive(Serialize, Deserialize)]
@@ -107,16 +109,321 @@ pub(crate) enum Record {
         key: String,
         at: u64,
     },
+    /// The owner's own name for a device (`/rename`). None: the name the agent reports again.
+    DeviceNamed {
+        device_id: DeviceId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
+    /// The device's group label (`/group`). None: in no group.
+    DeviceGrouped {
+        device_id: DeviceId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group: Option<String>,
+    },
+    /// The offline alert (`/watch`) is on or off for the device.
+    WatchSet {
+        device_id: DeviceId,
+        on: bool,
+    },
+    /// The health alert settings of the device (`/alert`). The alerts sent are not kept here.
+    AlertLimits {
+        device_id: DeviceId,
+        #[serde(flatten)]
+        limits: Limits,
+    },
+    /// The owner's time zone for schedules (`/timezone`), in minutes from UTC.
+    TimeZoneSet {
+        minutes: i16,
+    },
+    /// A schedule as it is now: new, or moved to its next run.
+    ScheduleSet {
+        schedule: Schedule,
+    },
+    /// The schedule is gone: cancelled, or a one-time schedule that ran.
+    ScheduleRemoved {
+        id: u32,
+    },
+}
+
+/// One line of the journal as this bot reads it: a record it knows, or a record of a newer
+/// kind, kept as it is. A newer bot's records then neither stop this bot nor get lost when
+/// it rotates the journal.
+#[derive(Serialize)]
+#[serde(untagged)]
+// Like `Record`: lines are read once, at the start and at a rotation.
+#[allow(clippy::large_enum_variant)]
+pub(crate) enum Line {
+    Known(Record),
+    Other(serde_json::Value),
+}
+
+impl<'de> Deserialize<'de> for Line {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let v = serde_json::Value::deserialize(d)?;
+        match Record::deserialize(&v) {
+            Ok(r) => Ok(Self::Known(r)),
+            // Only an unknown kind is kept; a known kind that does not read is damage.
+            Err(e) if e.to_string().starts_with("unknown variant") => Ok(Self::Other(v)),
+            Err(e) => Err(serde::de::Error::custom(e)),
+        }
+    }
+}
+
+/// The records this bot knows, in their order.
+pub(crate) fn known(lines: Vec<Line>) -> Vec<Record> {
+    lines
+        .into_iter()
+        .filter_map(|l| match l {
+            Line::Known(r) => Some(r),
+            Line::Other(_) => None,
+        })
+        .collect()
+}
+
+/// The health alert settings of one device, as `/alert` sets them.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Limits {
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub off: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<u8>,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+impl Limits {
+    pub fn of(a: &HealthAlert) -> Self {
+        Self {
+            off: a.off,
+            disk: a.disk,
+            memory: a.memory,
+        }
+    }
+}
+
+/// The owner's settings as the journal holds them (names, groups, alerts, time zone,
+/// schedules). An entry is there only if the journal has a record for it, so a state file from
+/// an older bot, whose settings have no records yet, keeps them. [`Bot::sync_settings`]
+/// journals what the state holds and this does not.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct Settings {
+    pub names: HashMap<DeviceId, Option<String>>,
+    pub groups: HashMap<DeviceId, Option<String>>,
+    pub watched: HashMap<DeviceId, bool>,
+    pub limits: HashMap<DeviceId, Limits>,
+    pub tz: Option<i16>,
+    /// None: removed.
+    pub schedules: BTreeMap<u32, Option<Schedule>>,
+}
+
+impl Settings {
+    /// Take in one record, if it is a settings record or a delete.
+    pub fn apply(&mut self, r: &Record) {
+        match r {
+            Record::DeviceNamed { device_id, name } => {
+                self.names.insert(*device_id, name.clone());
+            }
+            Record::DeviceGrouped { device_id, group } => {
+                self.groups.insert(*device_id, group.clone());
+            }
+            Record::WatchSet { device_id, on } => {
+                self.watched.insert(*device_id, *on);
+            }
+            Record::AlertLimits { device_id, limits } => {
+                self.limits.insert(*device_id, *limits);
+            }
+            Record::TimeZoneSet { minutes } => self.tz = Some(*minutes),
+            Record::ScheduleSet { schedule } => {
+                self.schedules.insert(schedule.id, Some(schedule.clone()));
+            }
+            Record::ScheduleRemoved { id } => {
+                self.schedules.insert(*id, None);
+            }
+            Record::DeviceRevoked { device_id, .. } | Record::DeviceDeleted { device_id, .. } => {
+                self.forget(*device_id);
+            }
+            _ => {}
+        }
+    }
+
+    /// The device left the registry: what the journal holds for it goes too.
+    pub fn forget(&mut self, id: DeviceId) {
+        self.names.remove(&id);
+        self.groups.remove(&id);
+        self.watched.remove(&id);
+        self.limits.remove(&id);
+        self.schedules.retain(|_, s| {
+            s.as_ref()
+                .is_none_or(|s| s.group.is_some() || s.device != id)
+        });
+    }
+
+    /// Put these settings into a state that did not come from `state.json` itself (a backup,
+    /// or nothing): the journal is newer then. Settings of devices that the registry does not
+    /// hold are left out.
+    pub fn restore(&self, state: &mut State) {
+        let known = |state: &State, id: &DeviceId| state.registry.get(*id).is_some();
+        for (id, name) in &self.names {
+            let _ = state.registry.set_name(*id, name.clone());
+        }
+        for (id, group) in &self.groups {
+            let _ = state.registry.set_group(*id, group.clone());
+        }
+        for (id, on) in &self.watched {
+            if *on && known(state, id) {
+                state.watched.insert(*id);
+            } else {
+                state.watched.remove(id);
+            }
+        }
+        for (id, l) in &self.limits {
+            if !known(state, id) {
+                continue;
+            }
+            let a = state.health.entry(*id).or_default();
+            (a.off, a.disk, a.memory) = (l.off, l.disk, l.memory);
+            if *a == HealthAlert::default() {
+                state.health.remove(id);
+            }
+        }
+        if let Some(tz) = self.tz {
+            state.tz_minutes = tz;
+        }
+        for (id, s) in &self.schedules {
+            state.schedules.retain(|o| o.id != *id);
+            if let Some(s) = s
+                .as_ref()
+                .filter(|s| s.group.is_some() || known(state, &s.device))
+            {
+                state.schedules.push(s.clone());
+            }
+        }
+        state.schedules.sort_by_key(|s| s.id);
+    }
+
+    /// The records that bring these settings to what `state` holds, and the settings after
+    /// them. Only devices in the registry count.
+    pub fn changes(&mut self, state: &State) -> Vec<Record> {
+        let mut out = Vec::new();
+        for d in state.registry.devices() {
+            let id = d.device_id;
+            if self.names.get(&id).cloned().flatten() != d.name {
+                out.push(Record::DeviceNamed {
+                    device_id: id,
+                    name: d.name.clone(),
+                });
+            }
+            if self.groups.get(&id).cloned().flatten() != d.group {
+                out.push(Record::DeviceGrouped {
+                    device_id: id,
+                    group: d.group.clone(),
+                });
+            }
+            let on = state.watched.contains(&id);
+            if self.watched.get(&id).copied().unwrap_or(false) != on {
+                out.push(Record::WatchSet { device_id: id, on });
+            }
+            let limits = state.health.get(&id).map(Limits::of).unwrap_or_default();
+            if self.limits.get(&id).copied().unwrap_or_default() != limits {
+                out.push(Record::AlertLimits {
+                    device_id: id,
+                    limits,
+                });
+            }
+        }
+        if self.tz.unwrap_or(0) != state.tz_minutes {
+            out.push(Record::TimeZoneSet {
+                minutes: state.tz_minutes,
+            });
+        }
+        for (id, s) in &self.schedules {
+            if s.is_some() && !state.schedules.iter().any(|o| o.id == *id) {
+                out.push(Record::ScheduleRemoved { id: *id });
+            }
+        }
+        for s in &state.schedules {
+            if self.schedules.get(&s.id) != Some(&Some(s.clone())) {
+                out.push(Record::ScheduleSet {
+                    schedule: s.clone(),
+                });
+            }
+        }
+        for r in &out {
+            self.apply(r);
+        }
+        out
+    }
+}
+
+impl crate::Bot {
+    /// Journal the settings that the state holds and the journal does not (ADR 0008), so a
+    /// state rebuilt from the journal keeps names, groups, alerts, the time zone and the
+    /// schedules. Called after the state file is saved. Does nothing while held.
+    pub(crate) fn sync_settings(&mut self) -> Result<(), crate::BotError> {
+        if self.settings_held {
+            return Ok(());
+        }
+        for r in self.journaled.changes(&self.state) {
+            self.journal.append(&r)?;
+        }
+        Ok(())
+    }
+
+    /// Keep settings out of the journal for now. A bot before 1.10.0 cannot read these records
+    /// and stops, so the bot holds them until its first good Telegram poll: a self-update that
+    /// rolls back happens only before that poll.
+    pub fn hold_settings(&mut self) {
+        self.settings_held = true;
+    }
+
+    /// Journal settings from now on, and at once every setting the journal lacks: those of an
+    /// older bot, and those changed while held.
+    pub fn release_settings(&mut self) -> Result<(), crate::BotError> {
+        self.settings_held = false;
+        self.sync_settings()
+    }
 }
 
 /// The records that replay still needs, in their order: the identity, the owner binding or the open
 /// `/start` token, every device decision, the commands without a final answer, and the last update ID.
-pub(crate) fn snapshot(records: Vec<Record>) -> Vec<Record> {
+/// Settings records keep only the last one of each key, and none of a device deleted after it.
+/// Lines of a newer kind stay where they are.
+pub(crate) fn snapshot(lines: Vec<Line>) -> Vec<Line> {
+    let records: Vec<Option<&Record>> = lines
+        .iter()
+        .map(|l| match l {
+            Line::Known(r) => Some(r),
+            Line::Other(_) => None,
+        })
+        .collect();
+    let mut last_key = HashMap::new();
+    let mut deleted = HashMap::new();
+    for (i, r) in records.iter().enumerate() {
+        let Some(r) = r else { continue };
+        if let Some(k) = setting_key(r) {
+            last_key.insert(k, i);
+        }
+        if let Record::DeviceRevoked { device_id, .. } | Record::DeviceDeleted { device_id, .. } = r
+        {
+            deleted.insert(*device_id, i);
+        }
+    }
+    let setting_kept = |i: usize, r: &Record| {
+        let last = setting_key(r).is_some_and(|k| last_key.get(&k) == Some(&i));
+        let gone = setting_device(r).is_some_and(|d| deleted.get(&d).is_some_and(|&j| j > i));
+        last && !gone
+    };
     let mut last_update = None;
     let mut power = HashSet::new();
     let (mut answered, mut closed) = (HashSet::new(), HashSet::new());
     let (mut last_bound, mut last_token) = (None, None);
     for (i, r) in records.iter().enumerate() {
+        let Some(r) = r else { continue };
         match r {
             Record::OwnerBound { .. } => last_bound = Some(i),
             Record::StartToken { .. } => last_token = Some(i),
@@ -149,22 +456,66 @@ pub(crate) fn snapshot(records: Vec<Record>) -> Vec<Record> {
     }
     let open =
         |id: &CommandId| !answered.contains(id) || (power.contains(id) && !closed.contains(id));
-    let mut kept: Vec<Record> = records
-        .into_iter()
+    let keep: Vec<bool> = records
+        .iter()
         .enumerate()
-        .filter(|(i, r)| match r {
-            Record::OwnerBound { .. } => Some(*i) == last_bound,
-            Record::StartToken { .. } => Some(*i) == last_token && last_token > last_bound,
-            Record::Update { .. } => false,
-            Record::CommandSent { command_id, .. }
-            | Record::CommandDone { command_id, .. }
-            | Record::OpMessage { command_id, .. } => open(command_id),
-            _ => true,
+        .map(|(i, r)| match r {
+            None => true,
+            Some(Record::OwnerBound { .. }) => Some(i) == last_bound,
+            Some(Record::StartToken { .. }) => Some(i) == last_token && last_token > last_bound,
+            Some(Record::Update { .. }) => false,
+            Some(
+                Record::CommandSent { command_id, .. }
+                | Record::CommandDone { command_id, .. }
+                | Record::OpMessage { command_id, .. },
+            ) => open(command_id),
+            Some(r) if setting_key(r).is_some() => setting_kept(i, r),
+            Some(_) => true,
         })
-        .map(|(_, r)| r)
         .collect();
-    kept.extend(last_update.map(|update_id| Record::Update { update_id }));
+    let mut kept: Vec<Line> = lines
+        .into_iter()
+        .zip(keep)
+        .filter_map(|(l, k)| k.then_some(l))
+        .collect();
+    kept.extend(last_update.map(|update_id| Line::Known(Record::Update { update_id })));
     kept
+}
+
+/// What a settings record sets: a later record of the same key replaces it.
+#[derive(PartialEq, Eq, Hash)]
+enum SettingKey {
+    Name(DeviceId),
+    Group(DeviceId),
+    Watch(DeviceId),
+    Limits(DeviceId),
+    TimeZone,
+    Schedule(u32),
+}
+
+fn setting_key(r: &Record) -> Option<SettingKey> {
+    Some(match r {
+        Record::DeviceNamed { device_id, .. } => SettingKey::Name(*device_id),
+        Record::DeviceGrouped { device_id, .. } => SettingKey::Group(*device_id),
+        Record::WatchSet { device_id, .. } => SettingKey::Watch(*device_id),
+        Record::AlertLimits { device_id, .. } => SettingKey::Limits(*device_id),
+        Record::TimeZoneSet { .. } => SettingKey::TimeZone,
+        Record::ScheduleSet { schedule } => SettingKey::Schedule(schedule.id),
+        Record::ScheduleRemoved { id } => SettingKey::Schedule(*id),
+        _ => return None,
+    })
+}
+
+/// The device a settings record belongs to: a delete of it after the record makes it moot.
+fn setting_device(r: &Record) -> Option<DeviceId> {
+    match r {
+        Record::DeviceNamed { device_id, .. }
+        | Record::DeviceGrouped { device_id, .. }
+        | Record::WatchSet { device_id, .. }
+        | Record::AlertLimits { device_id, .. } => Some(*device_id),
+        Record::ScheduleSet { schedule } if schedule.group.is_none() => Some(schedule.device),
+        _ => None,
+    }
 }
 
 /// What the journal says, after a replay of all its records in order.
@@ -189,6 +540,8 @@ pub(crate) struct Replay {
     pub unfinished: Vec<(CommandId, DeviceId, Op)>,
     /// The device and viewer decisions, for [`apply_decisions`] once the state is loaded.
     pub decisions: Vec<Record>,
+    /// The owner's settings, as the journal holds them.
+    pub settings: Settings,
 }
 
 /// Replay the records of the journal, oldest first.
@@ -204,7 +557,9 @@ pub(crate) fn replay(records: Vec<Record>) -> Replay {
     let mut rotations = HashMap::new();
     let mut op_messages = HashMap::new();
     let mut unfinished = Vec::new();
+    let mut settings = Settings::default();
     for r in records {
+        settings.apply(&r);
         match r {
             Record::Init {
                 owner_id: o,
@@ -269,6 +624,7 @@ pub(crate) fn replay(records: Vec<Record>) -> Replay {
                 new_controller = None;
                 decisions.push(r);
             }
+            r if setting_key(&r).is_some() => {}
             r => decisions.push(r),
         }
     }
@@ -285,6 +641,7 @@ pub(crate) fn replay(records: Vec<Record>) -> Replay {
         op_messages,
         unfinished,
         decisions,
+        settings,
     }
 }
 
@@ -486,6 +843,78 @@ mod tests {
             "the first approve is not this pairing's"
         );
         assert_eq!(d.pairing_id, Some(second.pairing_id));
+    }
+
+    #[test]
+    fn a_rotation_keeps_the_last_setting_of_each_kind_and_lines_of_a_newer_kind() {
+        let (a, b) = (DeviceId::new(), DeviceId::new());
+        let named = |device_id, name: &str| {
+            Line::Known(Record::DeviceNamed {
+                device_id,
+                name: Some(name.into()),
+            })
+        };
+        let newer = serde_json::json!({"rec": "from_a_newer_bot", "x": 1});
+        let lines = vec![
+            named(a, "One"),
+            named(b, "Gone"),
+            Line::Other(newer.clone()),
+            Line::Known(Record::TimeZoneSet { minutes: 60 }),
+            named(a, "Two"),
+            Line::Known(Record::DeviceDeleted {
+                device_id: b,
+                at: 1,
+            }),
+            Line::Known(Record::TimeZoneSet { minutes: 240 }),
+            Line::Known(Record::ScheduleRemoved { id: 3 }),
+        ];
+        let kept: Vec<serde_json::Value> = snapshot(lines)
+            .iter()
+            .map(|l| serde_json::to_value(l).unwrap())
+            .collect();
+        assert_eq!(
+            kept,
+            vec![
+                newer,
+                serde_json::json!({"rec": "device_named", "device_id": a, "name": "Two"}),
+                serde_json::json!({"rec": "device_deleted", "device_id": b, "at": 1}),
+                serde_json::json!({"rec": "time_zone_set", "minutes": 240}),
+                serde_json::json!({"rec": "schedule_removed", "id": 3}),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_line_of_a_newer_kind_is_kept_and_a_damaged_known_one_is_not() {
+        let other: Line = serde_json::from_str(r#"{"rec":"later","y":[1]}"#).unwrap();
+        assert!(matches!(&other, Line::Other(v) if v["y"][0] == 1));
+        assert_eq!(
+            serde_json::to_string(&other).unwrap(),
+            r#"{"rec":"later","y":[1]}"#
+        );
+        let known: Line = serde_json::from_str(r#"{"rec":"update","update_id":5}"#).unwrap();
+        assert!(matches!(
+            known,
+            Line::Known(Record::Update { update_id: 5 })
+        ));
+        let limits: Line = serde_json::from_str(&format!(
+            r#"{{"rec":"alert_limits","device_id":"{}","disk":15}}"#,
+            DeviceId::new()
+        ))
+        .unwrap();
+        assert!(matches!(
+            limits,
+            Line::Known(Record::AlertLimits {
+                limits: Limits {
+                    off: false,
+                    disk: Some(15),
+                    memory: None
+                },
+                ..
+            })
+        ));
+        assert!(serde_json::from_str::<Line>(r#"{"rec":"update","update_id":"x"}"#).is_err());
+        assert!(serde_json::from_str::<Line>(r#"{"no_kind":1}"#).is_err());
     }
 
     #[test]

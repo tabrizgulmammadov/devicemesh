@@ -615,6 +615,7 @@ impl Bot {
         }
         self.state.schedules.push(s);
         self.state.save(&self.paths)?;
+        self.sync_settings()?;
         Ok(t!(
             l,
             "Added schedule #{n}. {said}\n/schedule lists the schedules; /schedule cancel {n} \
@@ -854,6 +855,7 @@ impl Bot {
         };
         let n = self.state.schedules.remove(i).id;
         self.state.save(&self.paths)?;
+        self.sync_settings()?;
         Ok(t!(
             l,
             "Removed schedule #{n}. Nothing more is sent for it.",
@@ -899,6 +901,7 @@ impl Bot {
             s.next = next_at(now_ms, s.at, tz);
         }
         self.state.save(&self.paths)?;
+        self.sync_settings()?;
         let zone = zone(tz);
         let mut text = t!(
             l,
@@ -946,6 +949,7 @@ impl Bot {
         }
         self.state.schedules.retain(|s| s.daily || s.next > now_ms);
         self.state.save(&self.paths)?;
+        self.sync_settings()?;
         let (l, zone) = (self.lang(), zone(self.time_zone()));
         let mut notes = Vec::new();
         for s in due {

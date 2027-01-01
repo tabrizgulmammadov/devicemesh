@@ -86,6 +86,7 @@ impl Bot {
                 .set_name(id, None)
                 .map_err(BotError::Usage)?;
             self.state.save(&self.paths)?;
+            self.sync_settings()?;
             return Ok(t!(
                 l,
                 "{old} shows the name the device reported again: {reported}.",
@@ -123,6 +124,7 @@ impl Bot {
             .set_name(id, Some(new.clone()))
             .map_err(BotError::Usage)?;
         self.state.save(&self.paths)?;
+        self.sync_settings()?;
         Ok(t!(
             l,
             "{old} is now called {new}. The bot shows this name; the device keeps its own. \
@@ -198,6 +200,7 @@ impl Bot {
                 .set_group(id, None)
                 .map_err(BotError::Usage)?;
             self.state.save(&self.paths)?;
+            self.sync_settings()?;
             return Ok(t!(
                 l,
                 "{name} is in no group now.",
@@ -229,6 +232,7 @@ impl Bot {
             .set_group(id, Some(label.clone()))
             .map_err(BotError::Usage)?;
         self.state.save(&self.paths)?;
+        self.sync_settings()?;
         Ok(t!(
             l,
             "{name} is in the group {label} now. Lists show it under {label}. \
