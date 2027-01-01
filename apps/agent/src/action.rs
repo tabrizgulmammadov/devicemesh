@@ -2320,7 +2320,8 @@ pub(crate) mod tests {
     /// run (a full path here).
     #[test]
     fn the_readme_examples_pass_the_rules() {
-        let readme = include_str!("../../../README.md");
+        // A Windows checkout may have CRLF line ends.
+        let readme = include_str!("../../../README.md").replace("\r\n", "\n");
         let section = readme
             .split("### Ready actions")
             .nth(1)
@@ -2344,6 +2345,7 @@ pub(crate) mod tests {
                 }
             }
         }
-        assert!(checked >= 5, "{checked}");
+        // Windows runs the three Windows entries; Linux and macOS the others.
+        assert!(checked >= if cfg!(windows) { 3 } else { 5 }, "{checked}");
     }
 }
