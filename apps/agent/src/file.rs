@@ -1,5 +1,5 @@
 //! `file_put`: the bytes come from the controller on a QUIC stream and go to the desktop helper of
-//! the signed-in user, which saves them in Downloads. The agent runs as its own account and may not
+//! the signed-in user, which saves them in Downloads or the folder the offer names. The agent runs as its own account and may not
 //! write there (on Linux its unit hides `/home`), so it only checks and relays.
 //!
 //! On the helper's file stream the agent sends `ToHelper::Consent`, `ToHelper::File`, waits for
@@ -190,7 +190,7 @@ where
 }
 
 /// Relay one file to the helper. `bytes` gives the controller's stream; it is asked for only
-/// once the helper is ready. Ok: the name the file got in Downloads.
+/// once the helper is ready. Ok: the name the file got in its folder.
 pub async fn receive<R, F>(
     helpers: &dyn Helpers,
     consent: Consent,
@@ -209,7 +209,13 @@ where
     let expect = Expect::Sha(offer.sha256.0);
     let outcome = tokio::time::timeout(
         FILE_DEADLINE,
-        relay(&mut io, consent, offer.name, offer.size, expect, bytes),
+        relay(
+            &mut io,
+            consent,
+            (offer.name, offer.size, offer.folder),
+            expect,
+            bytes,
+        ),
     )
     .await
     .unwrap_or_else(|_| Err("the file took longer than 30 minutes".into()));
@@ -221,12 +227,13 @@ where
 }
 
 /// Device to device: `src` holds exactly `size` bytes, then their SHA-256 (32 bytes). The helper
-/// saves them as for `file_put`. Ok: the name the file got in Downloads.
+/// saves them in `folder` as for `file_put`. Ok: the name the file got there.
 pub async fn receive_peer<R: AsyncRead + Unpin>(
     helpers: &dyn Helpers,
     consent: Consent,
     name: FileName,
     size: u64,
+    folder: Folder,
     src: R,
 ) -> Result<String, String> {
     let session = pick(&helpers.targets(), |s| helpers.files(s))?;
@@ -237,7 +244,13 @@ pub async fn receive_peer<R: AsyncRead + Unpin>(
     let bytes = async { Ok(src) };
     let outcome = tokio::time::timeout(
         FILE_DEADLINE,
-        relay(&mut io, consent, name, size, Expect::Trailer, bytes),
+        relay(
+            &mut io,
+            consent,
+            (name, size, folder),
+            Expect::Trailer,
+            bytes,
+        ),
     )
     .await
     .unwrap_or_else(|_| Err("the file took longer than 30 minutes".into()));
@@ -258,8 +271,7 @@ enum Expect {
 async fn relay<R, F>(
     io: &mut Box<dyn HelperIo>,
     consent: Consent,
-    name: FileName,
-    size: u64,
+    (name, size, folder): (FileName, u64, Folder),
     expect: Expect,
     bytes: F,
 ) -> Result<String, String>
@@ -268,11 +280,11 @@ where
     F: Future<Output = Result<R, String>>,
 {
     send(io, &ToHelper::Consent(consent).encode()).await?;
-    let file = ToHelper::File { name, size };
+    let file = ToHelper::File { name, size, folder };
     send(io, &file.encode()).await?;
     match answer(io, READY_WAIT).await? {
         FromHelper::Ready => {}
-        FromHelper::NotSaved { reason } => return Err(reason),
+        FromHelper::NotSaved { reason } => return Err(older_helper(reason)),
         other => return Err(format!("the desktop helper answered {other:?}")),
     }
     let mut src = tokio::time::timeout(BYTES_WAIT, bytes)
@@ -514,6 +526,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_file_for_another_folder_names_it_to_the_helper() {
+        let bytes = b"report".to_vec();
+        let o = offer(&bytes).in_folder(Folder::Documents);
+        let (r, got, data, end) = run(Helper::Saves, o, bytes.clone(), true).await;
+        assert_eq!(r, Ok("a (1).txt".into()));
+        assert_eq!(
+            got[1],
+            ToHelper::File {
+                name: FileName::new("a.txt").unwrap(),
+                size: 6,
+                folder: Folder::Documents,
+            }
+        );
+        assert_eq!((data, end), (bytes.clone(), Some(true)));
+        // Device to device too.
+        let sha: [u8; 32] = Sha256::digest(&bytes).into();
+        let mut sent = bytes.clone();
+        sent.extend(sha);
+        let (r, got, _, _) = run_peer_in(sent, 6, Folder::Pictures).await;
+        assert_eq!(r, Ok("a (1).txt".into()));
+        assert!(
+            matches!(
+                got[1],
+                ToHelper::File {
+                    folder: Folder::Pictures,
+                    ..
+                }
+            ),
+            "{got:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_helper_before_folders_says_it_knows_only_downloads() {
+        let (ours, theirs) = tokio::io::duplex(1 << 16);
+        let old = tokio::spawn(folder_helper(theirs, false));
+        let bytes = b"x".to_vec();
+        let o = offer(&bytes).in_folder(Folder::Desktop);
+        let src = async move { Ok::<_, String>(std::io::Cursor::new(bytes)) };
+        let r = receive(&fake(ours), Consent::Allow, o, src).await;
+        assert!(r.unwrap_err().contains("knows only Downloads"));
+        old.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn a_changed_file_is_not_kept() {
         let bytes = b"hello world".to_vec();
         let mut other = bytes.clone();
@@ -556,6 +613,14 @@ mod tests {
         sent: Vec<u8>,
         size: u64,
     ) -> (Result<String, String>, Vec<ToHelper>, Vec<u8>, Option<bool>) {
+        run_peer_in(sent, size, Folder::Downloads).await
+    }
+
+    async fn run_peer_in(
+        sent: Vec<u8>,
+        size: u64,
+        folder: Folder,
+    ) -> (Result<String, String>, Vec<ToHelper>, Vec<u8>, Option<bool>) {
         let (ours, theirs) = tokio::io::duplex(1 << 20);
         let helpers = FakeHelpers {
             files: true,
@@ -568,6 +633,7 @@ mod tests {
             Consent::Allow,
             name,
             size,
+            folder,
             std::io::Cursor::new(sent),
         )
         .await;

@@ -1,4 +1,5 @@
-//! A file from the owner (`file_put`), saved in this user's Downloads folder.
+//! A file from the owner (`file_put`), saved in this user's Downloads folder, or in the folder of
+//! the fixed set that the agent names.
 //!
 //! The agent opens a file stream (`ToHelper::Receive`), sends `Consent` and `File`; with `Ask` the
 //! helper asks the person first. It writes a hidden `.devicemesh-*.part` file, answers `Ready`,
@@ -276,9 +277,10 @@ impl Drop for Part {
 }
 
 /// The question for the person at the screen.
-pub fn question(name: &FileName, size: u64) -> String {
+pub fn question(name: &FileName, size: u64, folder: Folder) -> String {
     let shown = size_text(size);
-    format!("The owner wants to send you a file: {name} ({shown}).")
+    let place = folder.title();
+    format!("The owner wants to send you a file: {name} ({shown}). It goes to your {place} folder.")
 }
 
 fn size_text(size: u64) -> String {
@@ -290,8 +292,9 @@ fn size_text(size: u64) -> String {
 }
 
 /// The note after a file arrived without a question.
-pub fn notice(saved: &str) -> String {
-    format!("The owner sent you a file: {saved}. It is in your Downloads folder.")
+pub fn notice(saved: &str, folder: Folder) -> String {
+    let place = folder.title();
+    format!("The owner sent you a file: {saved}. It is in your {place} folder.")
 }
 
 /// Serve one file stream, after `FromHelper::Stream`. Errors are what the agent was told.
@@ -332,8 +335,8 @@ async fn serve<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
         Ok(ToHelper::Consent(c)) => c,
         other => return Err(format!("expected the consent setting, got {other:?}")),
     };
-    let (name, size) = match ToHelper::decode(&next(bodies).await?) {
-        Ok(ToHelper::File { name, size }) => (name, size),
+    let (name, size, folder) = match ToHelper::decode(&next(bodies).await?) {
+        Ok(ToHelper::File { name, size, folder }) => (name, size, folder),
         Ok(ToHelper::List { at }) => return list(w, &places, ui, consent, at).await,
         Ok(ToHelper::Get { name, folder }) => {
             return get(w, &places, ui, consent, folder, name).await;
@@ -341,14 +344,15 @@ async fn serve<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
         other => return Err(format!("expected a file, got {other:?}")),
     };
     if consent == Consent::Ask {
-        ask(ui, question(&name, size)).await?;
+        ask(ui, question(&name, size, folder)).await?;
     }
-    // Files from the owner always go to Downloads.
+    // Only a folder of the fixed set: [`Places`] holds no other path, and none for a folder
+    // that this helper may not use.
     let dir = places
-        .get(Folder::Downloads)
-        .ok_or_else(|| no_folder(Folder::Downloads))?
+        .get(folder)
+        .ok_or_else(|| no_folder(folder))?
         .to_path_buf();
-    // A fresh account may have no Downloads folder yet: make it, but never its parents.
+    // A fresh account may have no such folder yet: make it, but never its parents.
     if !dir.exists() {
         std::fs::create_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
@@ -374,6 +378,11 @@ async fn serve<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
                 let saved = part
                     .keep(&dir, name.as_str())
                     .map_err(|e| format!("{}: {e}", dir.display()))?;
+                // Without a question first, the person at the screen still learns of the file.
+                // The file is kept now, so the note comes before the answer to the agent.
+                if consent == Consent::Allow {
+                    ui.dialog.notify(notice(&saved, folder));
+                }
                 let msg = FromHelper::Saved {
                     name: saved.clone(),
                 };
@@ -381,10 +390,6 @@ async fn serve<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
                 write_body(w, &body, Limit::PIPE)
                     .await
                     .map_err(|e| format!("file stream: {e}"))?;
-                // Without a question first, the person at the screen still learns of the file.
-                if consent == Consent::Allow {
-                    ui.dialog.notify(notice(&saved));
-                }
                 Ok(saved)
             }
             Ok(ToHelper::FileEnd { ok: true }) => Err(format!("got {got} of {size} bytes")),
@@ -591,6 +596,18 @@ mod tests {
         data: Vec<u8>,
         end: Option<bool>,
     ) -> Vec<FromHelper> {
+        agent_to(side, consent, (name, Folder::Downloads), size, data, end).await
+    }
+
+    /// [`agent`] for a file that goes to `folder`.
+    async fn agent_to(
+        side: tokio::io::DuplexStream,
+        consent: Consent,
+        (name, folder): (&str, Folder),
+        size: u64,
+        data: Vec<u8>,
+        end: Option<bool>,
+    ) -> Vec<FromHelper> {
         let (r, mut w) = tokio::io::split(side);
         let mut bodies = Bodies::new(r, Limit::PIPE);
         let send = |b: Vec<u8>| b;
@@ -604,6 +621,7 @@ mod tests {
         let file = ToHelper::File {
             name: FileName::new(name).unwrap(),
             size,
+            folder,
         };
         write_body(&mut w, &file.encode(), Limit::PIPE)
             .await
@@ -679,7 +697,7 @@ mod tests {
         assert!(texts.is_empty(), "allow asks nothing");
         assert_eq!(
             notes,
-            vec![notice("a.txt")],
+            vec![notice("a.txt", Folder::Downloads)],
             "allow says that the file came"
         );
         assert_eq!(std::fs::read(d.join("a.txt")).unwrap(), data);
@@ -703,6 +721,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_file_goes_to_the_folder_the_agent_names_and_nowhere_else() {
+        let (downloads, docs) = (dir(), dir());
+        let places = Places::downloads_only(Some(downloads.clone()))
+            .with(Folder::Documents, Some(docs.clone()));
+        let (ui1, dialog, _) = ui(Script::Answer(Answer::Allow));
+        let (ours, theirs) = tokio::io::duplex(1 << 20);
+        let file = ("r.pdf", Folder::Documents);
+        let a = tokio::spawn(async move {
+            agent_to(theirs, Consent::Ask, file, 3, b"abc".to_vec(), Some(true)).await
+        });
+        let r = receive(ours, places.clone(), &ui1).await;
+        a.await.unwrap();
+        assert_eq!(r, Ok("r.pdf".into()));
+        assert_eq!(std::fs::read(docs.join("r.pdf")).unwrap(), b"abc");
+        assert!(names(&downloads).is_empty());
+        assert_eq!(
+            dialog.texts(),
+            vec![
+                "The owner wants to send you a file: r.pdf (1 KiB). It goes to your Documents folder."
+                    .to_owned()
+            ]
+        );
+        assert_eq!(
+            notice("r.pdf", Folder::Documents),
+            "The owner sent you a file: r.pdf. It is in your Documents folder."
+        );
+        // A folder that this user does not have: nothing is written.
+        let (ui2, _, _) = ui(Script::Answer(Answer::Allow));
+        let (ours, theirs) = tokio::io::duplex(1 << 20);
+        let file = ("r.pdf", Folder::Pictures);
+        let a = tokio::spawn(async move {
+            agent_to(theirs, Consent::Allow, file, 3, b"abc".to_vec(), Some(true)).await
+        });
+        let r = receive(ours, places, &ui2).await;
+        let got = a.await.unwrap();
+        assert!(r.unwrap_err().contains("no Pictures folder"));
+        assert!(matches!(got[0], FromHelper::NotSaved { .. }));
+        assert_eq!(names(&docs), vec!["r.pdf"]);
+    }
+
+    #[tokio::test]
     async fn ask_shows_the_question_and_no_means_no_file() {
         let d = dir();
         let (r, got, texts, notes) = run(
@@ -720,7 +779,10 @@ mod tests {
         assert!(matches!(got[0], FromHelper::NotSaved { .. }));
         assert_eq!(
             texts,
-            vec!["The owner wants to send you a file: b.pdf (1 KiB).".to_owned()]
+            vec![
+                "The owner wants to send you a file: b.pdf (1 KiB). It goes to your Downloads folder."
+                    .to_owned()
+            ]
         );
         assert!(names(&d).is_empty());
         let (r, _, texts, notes2) = run(

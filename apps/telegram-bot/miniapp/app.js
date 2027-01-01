@@ -400,6 +400,7 @@ function openSheet(d) {
   if (live && d.s === "authorized" && d.fs === 1) {
     fileOps.append(button(t("sendFile"), "op", "i-upload", () => pickFile(d)));
   }
+  renderSendTo(d);
   // `fg`: the device lists its Downloads folder; the list and the files come in the chat.
   if (live && d.s === "authorized" && d.fg === 1) {
     fileOps.append(button(t("getFile"), "op", "i-download", () => act("filelist", d)));
@@ -591,6 +592,33 @@ function renderFolders(d) {
   }
 }
 
+// Where Send from phone saves the files: `fp` (an agent from 1.10.0) shows one chip per
+// folder, Downloads pressed until the person picks another. Each card starts at Downloads.
+let sendFolder = "downloads";
+function renderSendTo(d) {
+  const box = $("sheet-send-to");
+  const chips = $("sheet-send-folders");
+  chips.replaceChildren();
+  const dev = String(d.id);
+  if (box.dataset.dev !== dev) sendFolder = "downloads";
+  box.dataset.dev = dev;
+  box.hidden = !(live && d.s === "authorized" && d.fs === 1 && d.fp === 1);
+  if (box.hidden) {
+    sendFolder = "downloads";
+    return;
+  }
+  for (const f of FOLDERS) {
+    const b = button(folderText(f), "fbtn fchip", "i-folder", () => {
+      sendFolder = f;
+      haptic("tap");
+      renderSendTo(d);
+    });
+    b.dataset.folder = f;
+    b.setAttribute("aria-pressed", String(f === sendFolder));
+    chips.append(b);
+  }
+}
+
 // Back and Next under a listing of more than one page.
 function renderPages(d, where) {
   const box = $("sheet-files-pages");
@@ -682,7 +710,25 @@ function pickDevice(li, d, n, f, others) {
   pick.append(el("p", "sub", t("filePickDev", { file: f.n })));
   const row = el("div", "file-acts");
   for (const o of others) {
-    row.append(button(String(o.a), "fbtn fbtn-primary", "i-device", () => sendToDevice(d, o, n, f)));
+    // A receiver from 1.10.0 (`fp`) asks for its folder next; an older one takes Downloads.
+    const go = o.fp === 1 ? () => pickFolder(li, d, n, f, o) : () => sendToDevice(d, o, n, f, "downloads");
+    row.append(button(String(o.a), "fbtn fbtn-primary", "i-device", go));
+  }
+  row.append(button(t("fileCancel"), "fbtn", "i-close", () => renderFiles(d)));
+  pick.append(row);
+  li.replaceChildren(li.firstChild, pick);
+}
+
+// One button per folder of the receiver, Downloads first, in place of the device buttons.
+function pickFolder(li, d, n, f, to) {
+  haptic("tap");
+  const pick = el("div", "file-pick");
+  pick.append(el("p", "sub", t("filePickFolder", { file: f.n, name: to.a })));
+  const row = el("div", "file-acts");
+  for (const folder of FOLDERS) {
+    const b = button(folderText(folder), "fbtn fbtn-primary", "i-folder", () => sendToDevice(d, to, n, f, folder));
+    b.dataset.folder = folder;
+    row.append(b);
   }
   row.append(button(t("fileCancel"), "fbtn", "i-close", () => renderFiles(d)));
   pick.append(row);
@@ -721,16 +767,21 @@ async function downloadFile(d, n, f) {
 
 // "To device": the bot gives the receiver a one-time permission, then the sender sends the
 // file straight to it. The result is the sender's `sendfile`.
-async function sendToDevice(d, to, n, f) {
+async function sendToDevice(d, to, n, f, folder) {
   if (busy) return;
   busy = true;
   document.body.classList.add("busy");
   const dev = String(d.id);
   const before = lastAt(dev);
+  // Downloads is not named, so an older bot takes the action as before.
+  const into = FOLDERS.includes(folder) && folder !== "downloads" ? folder : null;
   try {
-    const j = await post("peersend", dev, null, { n, to: String(to.id) });
+    const extra = { n, to: String(to.id) };
+    if (into) extra.into = into;
+    const j = await post("peersend", dev, null, extra);
     closeSheet();
-    toast(j.text || t("fileToDevice", { name: to.a }), "ok");
+    const sending = into ? t("fileToDeviceIn", { name: to.a, folder: folderText(into) }) : t("fileToDevice", { name: to.a });
+    toast(j.text || sending, "ok");
     haptic("success");
     // 5 minutes, plus 1 minute for each 10 MB.
     const minutes = 5 + Math.ceil(f.s / (10 * 1024 * 1024));
@@ -1028,6 +1079,7 @@ function action(op, dev, ver, extra) {
   if (extra && typeof extra.name === "string") a.name = extra.name;
   if (extra && typeof extra.label === "string") a.label = extra.label;
   if (extra && typeof extra.folder === "string") a.folder = extra.folder;
+  if (extra && typeof extra.into === "string") a.into = extra.into;
   if (extra && Number.isInteger(extra.page)) a.page = extra.page;
   if (extra && typeof extra.act === "string") a.act = extra.act;
   return JSON.stringify(a);
@@ -1133,11 +1185,13 @@ function watchResult(dev, before, maxTries, op) {
 const MAX_FILE = 500 * 1024 * 1024;
 
 // "Send file": the person picks a file, the page uploads it to the bot (POST /v1/file), the bot
-// sends it to the device, and the device's helper saves it in the user's Downloads folder.
+// sends it to the device, and the device's helper saves it in the user's Downloads folder, or in
+// the folder picked beside the button (`fp`).
 function pickFile(d) {
   const input = $("file-pick");
   input.value = "";
   input.dataset.dev = String(d.id);
+  input.dataset.folder = d.fp === 1 && FOLDERS.includes(sendFolder) ? sendFolder : "downloads";
   input.click();
 }
 
@@ -1146,7 +1200,7 @@ $("file-pick").addEventListener("change", () => {
   const files = input.files ? [...input.files] : [];
   const d = snap && snap.d.find((x) => String(x.id) === input.dataset.dev);
   if (files.length === 0 || !d) return;
-  sendFiles(d, files);
+  sendFiles(d, files, FOLDERS.includes(input.dataset.folder) ? input.dataset.folder : "downloads");
 });
 
 // The panel above the toasts: which file, how many, and the upload's progress.
@@ -1161,7 +1215,7 @@ function xfer(title, sub, p) {
 }
 
 // Files go one after the other: the device takes one at a time, and the bot one per account.
-async function sendFiles(d, files) {
+async function sendFiles(d, files, folder) {
   if (busy) return;
   busy = true;
   document.body.classList.add("busy");
@@ -1178,9 +1232,10 @@ async function sendFiles(d, files) {
     }
     const before = lastAt(dev);
     try {
-      const took = await uploadFile(dev, file, (p) => xfer(title, t("fileUploading", { p }), p));
+      const took = await uploadFile(dev, file, (p) => xfer(title, t("fileUploading", { p }), p), folder);
       // null: the bot answered 504 and goes on sending; the result still comes.
-      xfer(title, took === null ? t("fileStillWorking") : t("fileToDevice", { name: d.a }));
+      const sending = folder && folder !== "downloads" ? t("fileToDeviceIn", { name: d.a, folder: folderText(folder) }) : t("fileToDevice", { name: d.a });
+      xfer(title, took === null ? t("fileStillWorking") : sending);
       // The copy to the device takes a while: 10 minutes, plus 1 minute for each 20 MB.
       const minutes = 10 + Math.ceil(file.size / (20 * 1024 * 1024));
       const r = await fileResult(dev, before, minutes * 20);
@@ -1222,9 +1277,11 @@ function fileResult(dev, before, maxTries) {
 }
 
 // POST one file to the bot; `progress` gets whole percents. Resolves once the bot took it.
-function uploadFile(dev, file, progress) {
+function uploadFile(dev, file, progress, folder) {
   return new Promise((resolve, reject) => {
     const q = new URLSearchParams({ dev, name: file.name, lang: LANG });
+    // Downloads is not named, so an older bot takes the upload as before.
+    if (FOLDERS.includes(folder) && folder !== "downloads") q.set("folder", folder);
     const x = new XMLHttpRequest();
     x.open("POST", `${API}/v1/file?${q}`);
     x.setRequestHeader("x-dm-key", PAGE_KEY);

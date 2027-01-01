@@ -226,12 +226,18 @@ impl Bot {
                     OpState::Completed { output: Some(out) } => {
                         let saved = out.rsplit_once(": saved ").map_or("", |(_, s)| s);
                         let (file, b) = (to.name, self.name(to.to));
+                        let into = self
+                            .peer_folders
+                            .get(&dial.command_id)
+                            .copied()
+                            .unwrap_or_default();
+                        let place = crate::folders::folder_name(l, into);
                         t!(
                             l,
-                            "{name} sent {file} straight to {b}; it is in Downloads there as {saved}.",
+                            "{name} sent {file} straight to {b}; it is in the {place} folder there as {saved}.",
                             "{name} {file} faylını birbaşa {b} cihazına göndərdi; fayl orada \
-                                Downloads qovluğunda {saved} adı ilə saxlandı.",
-                            "{name} отправил {file} напрямую на {b}; там он в «Загрузках» как {saved}.",
+                                {place} qovluğunda {saved} adı ilə saxlandı.",
+                            "{name} отправил {file} напрямую на {b}; там он в папке «{place}» как {saved}.",
                         )
                     }
                     OpState::Failed { reason } => {
@@ -258,6 +264,7 @@ impl Bot {
         {
             self.open_power.remove(&dial.command_id);
             self.op_messages.remove(&dial.command_id);
+            self.peer_folders.remove(&dial.command_id);
         }
         let text = self.reply_for_op(dial, &result, text, now_ms)?;
         let started = match &result {

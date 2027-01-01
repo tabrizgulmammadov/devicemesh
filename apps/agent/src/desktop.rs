@@ -189,7 +189,7 @@ impl Desktop {
     }
 
     /// `file_put`: give the file to the helper of the signed-in user (see [`crate::file`]).
-    /// Ok: the name the file got in Downloads.
+    /// Ok: the name the file got in its folder (Downloads unless the offer names another).
     pub async fn receive_file<R, F>(
         &self,
         offer: devicemesh_protocol::FileOffer,
@@ -200,6 +200,7 @@ impl Desktop {
         F: Future<Output = Result<R, String>>,
     {
         use std::sync::atomic::Ordering;
+        self.folder_allowed(offer.folder)?;
         let helpers = match (&self.helpers, self.enabled) {
             (Some(h), true) => h.clone(),
             _ => {
@@ -285,6 +286,8 @@ impl Desktop {
         grant: devicemesh_protocol::FileGrant,
         issued_at: u64,
     ) -> Result<&'static str, String> {
+        // Refused now, so the owner learns it before the sender starts.
+        self.folder_allowed(grant.folder)?;
         self.file_helpers()?;
         let mut grants = self
             .file_grants
@@ -298,13 +301,14 @@ impl Desktop {
         Ok("file grant")
     }
 
-    /// Take the grant for this sender and hello (single use) and check it.
+    /// Take the grant for this sender and hello (single use) and check it. Ok: the folder that
+    /// the grant names for the file.
     pub fn take_file_grant(
         &self,
         sender: &devicemesh_protocol::PeerKey,
         hello: &devicemesh_protocol::PeerHello,
         now_ms: u64,
-    ) -> Result<(), String> {
+    ) -> Result<devicemesh_protocol::Folder, String> {
         let mut grants = self
             .file_grants
             .lock()
@@ -315,14 +319,17 @@ impl Desktop {
             .ok_or("this device has no permission for that file")?;
         let (g, issued_at) = grants.remove(i);
         g.check(issued_at, sender, hello, now_ms)
-            .map_err(|r| format!("the permission for that file does not fit: {r:?}"))
+            .map_err(|r| format!("the permission for that file does not fit: {r:?}"))?;
+        self.folder_allowed(g.folder)?;
+        Ok(g.folder)
     }
 
-    /// A file from another device of the owner, after [`Desktop::take_file_grant`]: save it
-    /// through the helper. Nobody is asked; the helper shows a notice. Ok: the name in Downloads.
+    /// A file from another device of the owner, after [`Desktop::take_file_grant`]: save it in
+    /// `folder` through the helper. Nobody is asked; the helper shows a notice. Ok: the name.
     pub async fn receive_peer<R: AsyncRead + Unpin>(
         &self,
         hello: devicemesh_protocol::PeerHello,
+        folder: devicemesh_protocol::Folder,
         src: R,
     ) -> Result<String, String> {
         use std::sync::atomic::Ordering;
@@ -335,6 +342,7 @@ impl Desktop {
             Consent::Allow,
             hello.name,
             hello.size,
+            folder,
             src,
         )
         .await;
@@ -363,13 +371,14 @@ impl Desktop {
         self
     }
 
-    /// Downloads always; the other folders only with `extra_folders` on.
+    /// Downloads always; the other folders only with `extra_folders` on, for a listing, a copy
+    /// and a file that comes.
     fn folder_allowed(&self, folder: devicemesh_protocol::Folder) -> Result<(), String> {
         if folder.is_downloads() || self.extra_folders {
             Ok(())
         } else {
             Err(format!(
-                "this device lists only Downloads: extra_folders = false in its config.toml turns {} off",
+                "this device uses only Downloads: extra_folders = false in its config.toml turns {} off",
                 folder.title()
             ))
         }
@@ -1320,6 +1329,22 @@ mod tests {
             let start = |_| async { Ok::<Vec<u8>, String>(Vec::new()) };
             let why = off.send_file(f, name, start).await.unwrap_err();
             assert!(why.contains("extra_folders"), "{why}");
+            // A file from the owner or from another device: Downloads only too.
+            let offer = devicemesh_protocol::FileOffer::new(name, 1, [0; 32])
+                .unwrap()
+                .in_folder(f);
+            let bytes = async { Ok::<_, String>(std::io::Cursor::new(vec![0u8])) };
+            let why = off.receive_file(offer, bytes).await.unwrap_err();
+            assert!(why.contains("extra_folders = false"), "{why}");
+            let grant = devicemesh_protocol::FileGrant {
+                sender: devicemesh_protocol::PeerKey([5; 32]),
+                transfer_id: Uuid::new_v4(),
+                name,
+                expires_at: 10_000,
+                folder: f,
+            };
+            let why = off.file_grant(grant, 1_000).unwrap_err();
+            assert!(why.contains(f.title()), "{why}");
         }
         // Downloads stays: this fails later, for want of a helper, not for the folder.
         let at = FolderPage::new(Folder::Downloads, 1).unwrap();
@@ -2107,6 +2132,7 @@ mod tests {
             transfer_id: id,
             name,
             expires_at: 10_000,
+            folder: devicemesh_protocol::Folder::Downloads,
         };
         let hello = PeerHello {
             transfer_id: id,
@@ -2121,7 +2147,22 @@ mod tests {
         );
         assert_eq!(
             desktop.take_file_grant(&PeerKey([5; 32]), &hello, 2_000),
-            Ok(())
+            Ok(devicemesh_protocol::Folder::Downloads)
+        );
+        // A grant for another folder gives that folder back.
+        let docs = FileGrant {
+            folder: devicemesh_protocol::Folder::Documents,
+            transfer_id: Uuid::new_v4(),
+            ..grant
+        };
+        let docs_hello = PeerHello {
+            transfer_id: docs.transfer_id,
+            ..hello
+        };
+        desktop.file_grant(docs, 1_000).unwrap();
+        assert_eq!(
+            desktop.take_file_grant(&PeerKey([5; 32]), &docs_hello, 2_000),
+            Ok(devicemesh_protocol::Folder::Documents)
         );
         assert!(
             desktop

@@ -176,13 +176,18 @@ pub(crate) fn describe(
             if matches!(r.op, Op::FilePut(_)) && out.starts_with("saved ") =>
         {
             let file = shown_text(&out["saved ".len()..]);
+            let folder = match r.op {
+                Op::FilePut(offer) => offer.folder,
+                _ => devicemesh_protocol::Folder::Downloads,
+            };
+            let place = crate::folders::folder_name(l, folder);
             (
                 "ok",
                 t!(
                     l,
-                    "{name}: the file is saved in the Downloads folder as {file}.",
-                    "{name}: fayl Downloads qovluğunda {file} adı ilə saxlanıldı.",
-                    "{name}: файл сохранён в папке «Загрузки» как {file}.",
+                    "{name}: the file is saved in the {place} folder as {file}.",
+                    "{name}: fayl {place} qovluğunda {file} adı ilə saxlanıldı.",
+                    "{name}: файл сохранён в папке «{place}» как {file}.",
                 ),
             )
         }

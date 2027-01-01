@@ -42,6 +42,8 @@ pub(crate) struct PeerSend {
     pub receiver: DeviceId,
     /// The sender's folder that holds the file.
     pub folder: Folder,
+    /// The receiver's folder that the file goes to.
+    pub into: Folder,
     pub name: FileName,
     pub transfer_id: Uuid,
     pub chat_id: i64,
@@ -224,15 +226,15 @@ impl Bot {
         self.sinks.remove(&id)
     }
 
-    /// The page's "To device": entry `n` of `from` goes to `to`. First the grant to `to`; when it
-    /// is there, [`Bot::peer_granted`] tells `from` to send. Ok: the note for the page.
+    /// The page's "To device": entry `n` of `from` goes to folder `into` of `to`. First the grant
+    /// to `to`; when it is there, [`Bot::peer_granted`] tells `from` to send. Ok: the note for the
+    /// page.
     pub(crate) fn peer_send(
         &mut self,
         update_id: i64,
         chat_id: i64,
-        from: DeviceId,
-        to: DeviceId,
-        n: u8,
+        (from, n): (DeviceId, u8),
+        (to, into): (DeviceId, Folder),
         now_ms: u64,
     ) -> Result<String, BotError> {
         let l = self.lang();
@@ -252,6 +254,7 @@ impl Bot {
         if let Err(why) = self
             .big_file_gate(from)
             .and_then(|()| self.big_file_gate(to))
+            .and_then(|()| self.put_folder_gate(to, into))
         {
             return Ok(why);
         }
@@ -266,29 +269,38 @@ impl Bot {
         }
         let name = FileName::new(&entry.name).map_err(|e| BotError::Usage(e.to_string()))?;
         if self
-            .queue_file_grant(update_id, chat_id, (from, folder), to, name, now_ms, false)?
+            .queue_file_grant(
+                update_id,
+                chat_id,
+                (from, folder),
+                (to, into),
+                name,
+                now_ms,
+                false,
+            )?
             .is_none()
         {
             return Ok(String::new());
         }
         let (a, b) = (self.name(from), self.name(to));
+        let place = crate::folders::folder_name(l, into);
         Ok(t!(
             l,
-            "{name}: {a} sends it straight to {b}.",
-            "{name}: {a} onu birbaşa {b} cihazına göndərir.",
-            "{name}: {a} отправляет его напрямую на {b}.",
+            "{name}: {a} sends it straight to the {place} folder of {b}.",
+            "{name}: {a} onu birbaşa {b} cihazının {place} qovluğuna göndərir.",
+            "{name}: {a} отправляет его напрямую в папку «{place}» на {b}.",
         ))
     }
 
-    /// Queue the grant for `name` from `from` to `to` and remember the copy. None: `from` has no
-    /// key in the registry.
+    /// Queue the grant for `name` from `from` to folder `into` of `to` and remember the copy.
+    /// None: `from` has no key in the registry.
     #[allow(clippy::too_many_arguments)]
     fn queue_file_grant(
         &mut self,
         update_id: i64,
         chat_id: i64,
         (from, folder): (DeviceId, Folder),
-        to: DeviceId,
+        (to, into): (DeviceId, Folder),
         name: FileName,
         now_ms: u64,
         reply: bool,
@@ -303,6 +315,7 @@ impl Bot {
             transfer_id,
             name,
             expires_at,
+            folder: into,
         };
         let command_id =
             self.queue_dial(update_id, chat_id, Op::FileGrant(grant), to, now_ms, false)?;
@@ -312,6 +325,7 @@ impl Bot {
                 sender: from,
                 receiver: to,
                 folder,
+                into,
                 name,
                 transfer_id,
                 chat_id,
@@ -418,7 +432,7 @@ impl Bot {
             Err(text) => return Ok(Some(text.unwrap_or_default())),
         };
         let update_id = self.last_update_id.unwrap_or(0);
-        self.queue_dial(
+        let command_id = self.queue_dial(
             update_id,
             p.chat_id,
             Op::FileSendTo(send),
@@ -426,6 +440,13 @@ impl Bot {
             now_ms,
             false,
         )?;
+        if !p.into.is_downloads() {
+            // A few at a time; a lost entry only makes the text say Downloads.
+            if self.peer_folders.len() >= 64 {
+                self.peer_folders.clear();
+            }
+            self.peer_folders.insert(command_id, p.into);
+        }
         Ok(Some(String::new()))
     }
 
@@ -527,6 +548,7 @@ impl Bot {
                 let update_id = self.last_update_id.unwrap_or(0);
                 // A file that a person at the device picked: not from a listed folder.
                 let from = (from, Folder::Downloads);
+                let to = (to, Folder::Downloads);
                 match self.queue_file_grant(update_id, chat_id, from, to, name, now_ms, true)? {
                     Some(id) => Ok(AgentAsk {
                         reply: None,
@@ -703,7 +725,9 @@ mod flow_tests {
         bot.state
             .registry
             .accept_hello(a, u64::MAX - 3000 + 2001, "1.3.9");
-        let note = bot.peer_send(1, 111, a, b, 1, NOW).unwrap();
+        let note = bot
+            .peer_send(1, 111, (a, 1), (b, Folder::Downloads), NOW)
+            .unwrap();
         assert!(note.contains(crate::MIN_AGENT), "{note}");
         bot.state
             .registry
@@ -713,11 +737,13 @@ mod flow_tests {
             .accept_hello(b, u64::MAX - 3000 + 2004, crate::MIN_AGENT);
         assert!(bot.take_dials().is_empty());
         assert!(
-            bot.peer_send(1, 111, a, a, 1, NOW)
+            bot.peer_send(1, 111, (a, 1), (a, Folder::Downloads), NOW)
                 .unwrap()
                 .contains("another")
         );
-        let note = bot.peer_send(1, 111, a, b, 1, NOW).unwrap();
+        let note = bot
+            .peer_send(1, 111, (a, 1), (b, Folder::Downloads), NOW)
+            .unwrap();
         assert!(
             note.contains("film.mp4") && note.contains("straight"),
             "{note}"
@@ -738,7 +764,8 @@ mod flow_tests {
         assert!(text.contains("no helper"), "{text}");
         assert!(bot.take_dials().is_empty());
         // Again, and B says yes: A gets the send with B's key and the same transfer.
-        bot.peer_send(2, 111, a, b, 1, NOW).unwrap();
+        bot.peer_send(2, 111, (a, 1), (b, Folder::Downloads), NOW)
+            .unwrap();
         let grant_dial = bot.take_dials().remove(0);
         let Op::FileGrant(grant) = grant_dial.op else {
             panic!();
@@ -762,6 +789,56 @@ mod flow_tests {
             bot.peer_granted(CommandId::new(), Ok(()), NOW).unwrap(),
             None
         );
+    }
+
+    #[test]
+    fn to_another_folder_of_the_other_device_only_from_1_10() {
+        let (mut bot, a) = bot_with("macos", true);
+        let b = add_device(&mut bot, "linux", true, 20);
+        listed(&mut bot, a);
+        bot.state
+            .registry
+            .accept_hello(a, u64::MAX - 3000 + 2003, crate::MIN_AGENT);
+        bot.state
+            .registry
+            .accept_hello(b, u64::MAX - 3000 + 2004, crate::FEATURES_1_9_AGENT);
+        // B is older than 1.10.0: no grant, and the owner is told to update it.
+        let note = bot
+            .peer_send(1, 111, (a, 1), (b, Folder::Documents), NOW)
+            .unwrap();
+        assert!(
+            note.contains("1.10.0") && note.contains("only in Downloads"),
+            "{note}"
+        );
+        assert!(bot.take_dials().is_empty());
+        // From 1.10.0 the grant names the folder, and the result text says where it went.
+        bot.state
+            .registry
+            .accept_hello(b, u64::MAX - 3000 + 2005, crate::FEATURES_1_10_AGENT);
+        let note = bot
+            .peer_send(1, 111, (a, 1), (b, Folder::Documents), NOW)
+            .unwrap();
+        assert!(note.contains("Documents folder of"), "{note}");
+        let grant_dial = bot.take_dials().remove(0);
+        let Op::FileGrant(grant) = grant_dial.op else {
+            panic!("{:?}", grant_dial.op);
+        };
+        assert_eq!(grant.folder, Folder::Documents);
+        bot.peer_granted(grant_dial.command_id, Ok(()), NOW + 1)
+            .unwrap();
+        let send = bot.take_dials().remove(0);
+        assert!(matches!(send.op, Op::FileSendTo(_)));
+        assert_eq!(
+            bot.peer_folders.get(&send.command_id),
+            Some(&Folder::Documents)
+        );
+        // Downloads: the grant has the older form.
+        bot.peer_send(2, 111, (a, 1), (b, Folder::Downloads), NOW)
+            .unwrap();
+        let Op::FileGrant(grant) = bot.take_dials().remove(0).op else {
+            panic!();
+        };
+        assert_eq!(grant.folder, Folder::Downloads);
     }
 
     #[test]
@@ -902,8 +979,21 @@ mod flow_tests {
             p(format!(
                 r#"{{"v":2,"op":"peersend","dev":"{a}","to":"{b}","n":1}}"#
             )),
-            Some(AppAction::PeerSend(a, b, 1))
+            Some(AppAction::PeerSend(a, b, 1, Folder::Downloads))
         );
+        assert_eq!(
+            p(format!(
+                r#"{{"v":2,"op":"peersend","dev":"{a}","to":"{b}","n":1,"into":"pictures"}}"#
+            )),
+            Some(AppAction::PeerSend(a, b, 1, Folder::Pictures))
+        );
+        for bad in [
+            format!(r#"{{"v":2,"op":"peersend","dev":"{a}","to":"{b}","n":1,"into":"Pictures"}}"#),
+            format!(r#"{{"v":2,"op":"peersend","dev":"{a}","to":"{b}","n":1,"into":"../x"}}"#),
+            format!(r#"{{"v":2,"op":"download","dev":"{a}","n":1,"into":"desktop"}}"#),
+        ] {
+            assert_eq!(p(bad.clone()), None, "{bad}");
+        }
         for bad in [
             format!(r#"{{"v":2,"op":"download","dev":"{a}"}}"#),
             format!(r#"{{"v":2,"op":"download","dev":"{a}","n":1,"to":"{b}"}}"#),
@@ -965,7 +1055,8 @@ mod flow_tests {
                 name
             })
         );
-        bot.peer_send(1, 111, a, b, 0, NOW).unwrap();
+        bot.peer_send(1, 111, (a, 0), (b, Folder::Downloads), NOW)
+            .unwrap();
         let grant = bot.take_dials().remove(0);
         bot.peer_granted(grant.command_id, Ok(()), NOW + 1).unwrap();
         let Op::FileSendTo(send) = bot.take_dials()[0].op else {

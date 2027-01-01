@@ -855,6 +855,77 @@ fn folder_ops_round_trip_and_older_agents_cannot_read_them() {
     assert_eq!(serde_json::from_str::<FilePage>(&out).unwrap(), page);
 }
 
+/// A file for Downloads (`file_put`, `file_grant`) has the same bytes as before the target folder
+/// came; another folder adds one field, which an agent before 1.10.0 refuses (`file_put`) or
+/// skips (`file_grant`), so the bot sends it only to an agent from 1.10.0.
+#[test]
+fn a_target_folder_is_on_the_wire_only_when_it_is_not_downloads() {
+    use devicemesh_protocol::{FileGrant, FileName, FileOffer, Folder, PeerKey};
+    let name = FileName::new("a.pdf").unwrap();
+    let offer = FileOffer::new(name, 3, [1; 32]).unwrap();
+    let sha = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE";
+    let json = serde_json::to_string(&Op::FilePut(offer)).unwrap();
+    assert_eq!(
+        json,
+        format!(r#"{{"file_put":{{"name":"a.pdf","size":3,"sha256":"{sha}"}}}}"#)
+    );
+    let docs = Op::FilePut(offer.in_folder(Folder::Documents));
+    let json2 = serde_json::to_string(&docs).unwrap();
+    assert_eq!(
+        json2,
+        format!(
+            r#"{{"file_put":{{"name":"a.pdf","size":3,"sha256":"{sha}","folder":"documents"}}}}"#
+        )
+    );
+    assert_eq!(
+        serde_json::from_str::<Op>(&json).unwrap(),
+        Op::FilePut(offer)
+    );
+    assert_eq!(serde_json::from_str::<Op>(&json2).unwrap(), docs);
+    // An older agent's offer refuses any field it does not know.
+    #[derive(Debug, serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    #[allow(dead_code)]
+    struct OlderOffer {
+        name: String,
+        size: u64,
+        sha256: String,
+    }
+    #[derive(Debug, serde::Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    #[allow(dead_code)]
+    enum OlderOp {
+        FilePut(OlderOffer),
+    }
+    assert!(serde_json::from_str::<OlderOp>(&json).is_ok());
+    assert!(serde_json::from_str::<OlderOp>(&json2).is_err());
+    let bad = json2.replace("documents", "music");
+    assert!(serde_json::from_str::<Op>(&bad).is_err(), "{bad}");
+    let grant = FileGrant {
+        sender: PeerKey([2; 32]),
+        transfer_id: devicemesh_protocol::Uuid::from_u128(5),
+        name,
+        expires_at: 9,
+        folder: Folder::Downloads,
+    };
+    let g = serde_json::to_string(&Op::FileGrant(grant)).unwrap();
+    assert!(!g.contains("folder"), "{g}");
+    let pictures = FileGrant {
+        folder: Folder::Pictures,
+        ..grant
+    };
+    let g2 = serde_json::to_string(&Op::FileGrant(pictures)).unwrap();
+    assert!(g2.contains(r#""folder":"pictures""#), "{g2}");
+    assert_eq!(
+        serde_json::from_str::<Op>(&g2).unwrap(),
+        Op::FileGrant(pictures)
+    );
+    assert_eq!(
+        serde_json::from_str::<Op>(&g).unwrap(),
+        Op::FileGrant(grant)
+    );
+}
+
 /// A signed `wake` command carries the MAC address and the broadcast address, and its result
 /// round-trips. A group MAC, a short one or an IPv6 address does not parse, and an agent before
 /// 1.9.0 cannot read the op at all.
