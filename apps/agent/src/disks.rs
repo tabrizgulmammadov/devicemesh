@@ -520,4 +520,23 @@ mod tests {
         assert!(disks.iter().all(|d| d.free <= d.total && d.total > 0));
         assert!(disks.first().is_some_and(|d| d.system), "{disks:?}");
     }
+
+    #[test]
+    fn zz_temporary_list_the_raw_disks_of_this_machine() {
+        let list = sysinfo::Disks::new_with_refreshed_list().expect("disks");
+        let raw: Vec<_> = list
+            .iter()
+            .map(|d| {
+                (
+                    d.name().to_string_lossy().into_owned(),
+                    d.mount_point().to_string_lossy().into_owned(),
+                    d.file_system().to_string_lossy().into_owned(),
+                    d.is_removable(),
+                    d.total_space(),
+                    d.available_space(),
+                )
+            })
+            .collect();
+        panic!("RAW DISKS {raw:#?}\nPICKED {:#?}", read());
+    }
 }
