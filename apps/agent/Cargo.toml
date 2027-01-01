@@ -20,6 +20,8 @@ iroh = { version = "1.7.0", default-features = false, features = ["portmapper", 
 netdev = { version = "0.48.1", default-features = false }
 # The QR code of QR pairing (`join`), as text only.
 qrcode = { version = "0.15.0", default-features = false }
+# The pattern of a ready action's `text` parameter.
+regex = "1.13.2"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider"] }
 rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std"] }
 serde = { version = "1.0.229", features = ["derive"] }
@@ -38,7 +40,8 @@ tokio = { version = "1.54.1", features = ["test-util"] }
 
 [target.'cfg(unix)'.dependencies]
 # The process group of a ready action, stopped together at its time.
-nix = { version = "0.31.4", default-features = false, features = ["signal"] }
+# `action test` refuses to run as root.
+nix = { version = "0.31.4", default-features = false, features = ["signal", "user"] }
 
 [target.'cfg(windows)'.dependencies]
 devicemesh-winsession = { version = "1.10.1", path = "../../crates/winsession" }

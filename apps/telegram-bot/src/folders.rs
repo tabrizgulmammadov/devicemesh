@@ -528,6 +528,8 @@ mod tests {
                 output: Some(serde_json::to_string(&out).unwrap()),
             },
             at: NOW,
+            run_id: None,
+            output_cut: None,
         };
         let text = bot.listing_text(&dial, &Ok(r), NOW).unwrap();
         let keys = bot.take_result_keys(dial.command_id).unwrap();

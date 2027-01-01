@@ -202,6 +202,11 @@ pub enum Op {
     /// `exit <code>`, `signal <n>` or `timeout <seconds>` the same way, or says why it did not
     /// start. Agents before 1.9.0 fail to parse it and close the connection.
     RunAction(crate::ActionName),
+    /// Send the whole output of the last run of this ready action, `run_id` as in its result
+    /// ([`OpResult::run_id`]): the text comes on a QUIC stream from the agent, UTF-8, and the
+    /// output is `sent <size> <sha256 hex>`, as [`Op::FileGet`]. The agent keeps one output per
+    /// action, at most 30 minutes. Agents before 1.11.0 fail to parse it and close the connection.
+    ActionOutput(crate::ActionName, u64),
     /// Send the Wake-on-LAN magic packet for `mac` by UDP broadcast, to `broadcast` and to
     /// 255.255.255.255, ports 7 and 9. `broadcast` must be the directed broadcast address of one
     /// of the agent's own IPv4 subnets; the agent checks this itself and sends nothing else. The
@@ -221,6 +226,11 @@ impl Op {
     /// A screenshot of any screen: the bytes come on a stream, as [`Op::Screenshot`].
     pub fn is_screenshot(self) -> bool {
         matches!(self, Op::Screenshot | Op::ScreenshotOf(_))
+    }
+
+    /// The whole output of a ready action's run: the text comes on a stream, as a file.
+    pub fn is_action_output(self) -> bool {
+        matches!(self, Op::ActionOutput(..))
     }
 
     /// The folder and name of the file that a `file_get` or `file_get_in` gets.
@@ -244,7 +254,20 @@ pub struct Command {
     pub expires_at: u64,
     /// Nonce from the agent `Hello` of this connection, base64url.
     pub session_nonce: String,
+    /// Values for the parameters of a ready action: only with [`Op::RunAction`], and only to
+    /// agents from 1.11.0 (an older agent ignores the field and would run the entry as written).
+    /// Signed with the rest; [`crate::check_command`] refuses values on any other operation and
+    /// past the limits of [`crate::values_within_limits`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub values: Vec<crate::ActionValue>,
 }
+
+// `Op` is copied everywhere in the bot and the agent: it must stay `Copy`, so it holds no
+// `Vec` or `String` (values travel in [`Command::values`]).
+const _: fn() = || {
+    fn copy<T: Copy>() {}
+    copy::<Op>();
+};
 
 /// Why an agent refused a command without running it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -296,6 +319,14 @@ pub struct OpResult {
     #[serde(flatten)]
     pub state: OpState,
     pub at: u64,
+    /// A ready action's run: its start time in unix ms, which [`Op::ActionOutput`] names. None
+    /// from agents before 1.11.0 and for other operations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<u64>,
+    /// A ready action's run: the output in the result is only its end, and the agent keeps the
+    /// whole text for [`Op::ActionOutput`]. None from agents before 1.11.0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_cut: Option<bool>,
 }
 
 impl FromDevice for OpResult {

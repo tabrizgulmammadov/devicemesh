@@ -397,6 +397,7 @@ async fn a_damaged_command_journal_is_set_aside_and_old_commands_still_never_run
             issued_at,
             expires_at: issued_at + MAX_COMMAND_TTL_MS,
             session_nonce: nonce.into(),
+            values: Vec::new(),
         };
         let env = Envelope::seal(Kind::Command, &cmd, &s.controller).unwrap();
         copied = Some(env.clone());
@@ -793,6 +794,8 @@ async fn a_full_ops_journal_rotates_and_keeps_what_the_agent_needs() {
             output: Some("x".repeat(1000)),
         },
         at: now_ms() - 8 * 24 * 60 * 60 * 1000,
+        run_id: None,
+        output_cut: None,
     };
     while !j.is_full().unwrap() {
         j.append(&serde_json::json!({ "rec": "done", "result": result }))
@@ -2178,6 +2181,17 @@ fn action_child() {
     println!("READY-ACTION-RAN");
 }
 
+/// A ready action whose output is longer than what a result shows.
+#[test]
+#[ignore = "run as a ready action by a_ready_action_runs_from_the_devices_config_and_is_journaled"]
+fn action_child_loud() {
+    println!("LOUD-FIRST-LINE");
+    for i in 0..300 {
+        println!("line {i:04} {}", "z".repeat(40));
+    }
+    println!("LOUD-LAST-LINE");
+}
+
 /// The bot sends a name only; the agent lists and runs what its own config.toml names, journals
 /// the run like any command, refuses a name that the file lacks, and keeps the table when it
 /// writes the relay line.
@@ -2188,7 +2202,10 @@ async fn a_ready_action_runs_from_the_devices_config_and_is_journaled() {
     let mut config = std::fs::read_to_string(s.paths.config()).unwrap();
     config += &format!(
         "\n[actions.say-hi]\nprogram = '{}'\nargs = [\"--exact\", \"action_child\", \"--ignored\", \
-         \"--nocapture\"]\ntimeout_secs = 120\n\n[actions.Bad]\nprogram = \"x\"\n",
+         \"--nocapture\"]\ntimeout_secs = 120\n\n[actions.Bad]\nprogram = \"x\"\n\n\
+         [actions.loud]\nprogram = '{}'\nargs = [\"--exact\", \"action_child_loud\", \"--ignored\", \
+         \"--nocapture\"]\n",
+        exe.display(),
         exe.display()
     );
     std::fs::write(s.paths.config(), config).unwrap();
@@ -2212,8 +2229,11 @@ async fn a_ready_action_runs_from_the_devices_config_and_is_journaled() {
     };
     let listing: ActionListing = serde_json::from_str(json).unwrap();
     let hi = ActionName::new("say-hi").unwrap();
-    assert_eq!(listing.names, [hi]);
+    let loud = ActionName::new("loud").unwrap();
+    assert_eq!(listing.names, [loud, hi]);
     assert_eq!(listing.bad.len(), 1, "{listing:?}");
+    // A 1.10 entry is listed as it was: no params, asks first.
+    assert_eq!(listing.actions[1], ActionInfo::plain(hi));
 
     let id = CommandId::new();
     let ran = run(Op::RunAction(hi), id).await.unwrap().result;
@@ -2232,6 +2252,56 @@ async fn a_ready_action_runs_from_the_devices_config_and_is_journaled() {
     assert_eq!(recs.len(), 2, "one accepted and one done record: {journal}");
     assert!(recs[0].contains("\"accepted\"") && recs[1].contains("\"done\""));
     assert!(recs[0].contains(r#""run_action":"say-hi""#), "{}", recs[0]);
+    assert_eq!(ran.output_cut, Some(false));
+    assert!(ran.run_id.is_some());
+
+    // A longer output: the result shows its end and says so; the whole text comes on a stream.
+    let ran = run(Op::RunAction(loud), CommandId::new())
+        .await
+        .unwrap()
+        .result;
+    let OpState::Completed { output: Some(out) } = &ran.state else {
+        panic!("{ran:?}");
+    };
+    assert!(out.contains("LOUD-LAST-LINE") && !out.contains("LOUD-FIRST-LINE"));
+    assert_eq!(ran.output_cut, Some(true));
+    let run_id = ran.run_id.unwrap();
+    let fetch = |op| {
+        dial::run_fetch(
+            &ep,
+            &s.controller,
+            s.owner_id,
+            &s.target,
+            op,
+            CommandId::new(),
+            &[],
+            now_ms,
+        )
+    };
+    let (answer, got) = fetch(Op::ActionOutput(loud, run_id)).await;
+    let got = got.unwrap();
+    let text = String::from_utf8(got.clone()).unwrap();
+    assert!(text.contains("LOUD-FIRST-LINE\n") && text.contains("LOUD-LAST-LINE"));
+    use sha2::Digest;
+    let hex: String = sha2::Sha256::digest(&got)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert_eq!(
+        answer.unwrap().result.state,
+        OpState::Completed {
+            output: Some(format!("sent {} {hex}", got.len()))
+        }
+    );
+    // Another run ID: gone, and no stream.
+    let (answer, got) = fetch(Op::ActionOutput(loud, run_id + 1)).await;
+    assert_eq!(
+        answer.unwrap().result.state,
+        OpState::Failed {
+            reason: "this output is gone; run the action again".into()
+        }
+    );
+    assert!(got.is_none());
 
     let nope = ActionName::new("rm-everything").unwrap();
     let refused = run(Op::RunAction(nope), CommandId::new())

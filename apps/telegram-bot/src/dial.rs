@@ -457,7 +457,11 @@ async fn run_inner(
     let sent = AtomicBool::new(false);
     let limit = match op {
         Op::Update(_) => UPDATE_TIMEOUT,
-        Op::FilePut(_) | Op::FileGet(_) | Op::FileGetIn(_) | Op::FileSendTo(_) => FILE_TIMEOUT,
+        Op::FilePut(_)
+        | Op::FileGet(_)
+        | Op::FileGetIn(_)
+        | Op::FileSendTo(_)
+        | Op::ActionOutput(..) => FILE_TIMEOUT,
         // The agent waits up to 75 s for the picture (a question at the device), then sends it.
         Op::Screenshot | Op::ScreenshotOf(_) => SCREENSHOT_TIMEOUT,
         Op::RunAction(_) => ACTION_TIMEOUT,
@@ -500,6 +504,7 @@ async fn run_inner(
             issued_at,
             expires_at: issued_at + MAX_COMMAND_TTL_MS,
             session_nonce: hello.session_nonce,
+            values: Vec::new(),
         };
         let env = Envelope::seal(Kind::Command, &cmd, controller).map_err(|e| err("sign")(&e))?;
         let (mut send, mut recv) = conn.open_bi().await.map_err(|e| err("send")(&e))?;

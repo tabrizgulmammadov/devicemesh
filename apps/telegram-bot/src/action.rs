@@ -465,6 +465,8 @@ mod tests {
             seq: 1,
             state,
             at: NOW,
+            run_id: None,
+            output_cut: None,
         }
     }
 

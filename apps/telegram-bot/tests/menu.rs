@@ -593,6 +593,8 @@ fn answer_with(d: &Dial, seq: u64, info: Option<DisplayInfo>) -> dial::Answer {
                 output: Some("LAPTOP: online\nUptime: 5 m".into()),
             },
             at: NOW,
+            run_id: None,
+            output_cut: None,
         },
         unacked: Vec::new(),
         seq,

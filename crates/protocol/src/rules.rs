@@ -27,6 +27,11 @@ pub fn check_command(
     if cmd.session_nonce != session_nonce {
         return Err(Reject::BadNonce);
     }
+    if !cmd.values.is_empty()
+        && (!matches!(cmd.op, crate::Op::RunAction(_)) || !crate::values_within_limits(&cmd.values))
+    {
+        return Err(Reject::Malformed);
+    }
     if cmd.expires_at <= cmd.issued_at || cmd.expires_at - cmd.issued_at > MAX_COMMAND_TTL_MS {
         return Err(Reject::Malformed);
     }

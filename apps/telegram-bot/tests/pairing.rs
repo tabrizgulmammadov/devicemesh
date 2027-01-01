@@ -915,6 +915,8 @@ fn device_command_is_journaled_then_dialed_with_the_registry_address() {
             output: Some("up 1 h\n\u{202e}evil\u{7}".into()),
         },
         at: NOW,
+        run_id: None,
+        output_cut: None,
     };
     let reply = bot
         .finish_dial(
@@ -997,6 +999,8 @@ fn restart_result(d: &Dial, state: OpState) -> OpResult {
         seq: 1,
         state,
         at: NOW,
+        run_id: None,
+        output_cut: None,
     }
 }
 
@@ -1037,6 +1041,8 @@ fn answer(d: &Dial, state: OpState, agent_version: &str) -> Result<dial::Answer,
             seq: 0,
             state,
             at: NOW,
+            run_id: None,
+            output_cut: None,
         },
         unacked: Vec::new(),
         seq: 0,
@@ -1513,6 +1519,8 @@ fn rejected_command_names_the_reason_in_plain_words() {
             seq: 1,
             state: OpState::Rejected { reason },
             at: NOW,
+            run_id: None,
+            output_cut: None,
         };
         let answer = dial::Answer {
             result,
@@ -1871,6 +1879,8 @@ fn unpair_answer(d: &Dial, state: OpState) -> dial::Answer {
             seq: 7,
             state,
             at: NOW,
+            run_id: None,
+            output_cut: None,
         },
         unacked: Vec::new(),
         seq: 7,

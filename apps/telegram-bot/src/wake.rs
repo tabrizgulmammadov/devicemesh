@@ -562,6 +562,8 @@ mod tests {
             seq: u64::MAX - 10,
             state,
             at: NOW,
+            run_id: None,
+            output_cut: None,
         }
     }
 
