@@ -22,16 +22,21 @@ use std::time::Duration;
 
 /// How often the device asks about its join while nobody typed a code.
 pub const POLL: Duration = Duration::from_secs(2);
-/// The wait after a 429 answer, and how many such waits in a row before the device gives up.
+/// The first wait after a 429 answer; each next one doubles, up to [`MAX_BUSY_WAIT`]. The bot
+/// keeps a few unscanned QR codes for each network, and one lives 2 minutes, so a device that
+/// waits 5 minutes ([`BUSY_GIVE_UP_MS`]) gets a QR once another device of the same network is
+/// scanned or its QR expires.
 pub const BUSY_WAIT: Duration = Duration::from_secs(10);
-pub const BUSY_TRIES: u32 = 6;
+pub const MAX_BUSY_WAIT: Duration = Duration::from_secs(60);
+pub const BUSY_GIVE_UP_MS: u64 = 5 * 60 * 1000;
 /// The longest wait between two tries after a network error, and how long errors may go on.
 pub const MAX_BACKOFF: Duration = Duration::from_secs(30);
 pub const NET_GIVE_UP_MS: u64 = 10 * 60 * 1000;
 /// The longest answer body that the device reads.
 const MAX_ANSWER: usize = 16 * 1024;
 
-const BUSY: &str = "The bot is busy. Try again in a minute.";
+const BUSY: &str = "The bot stayed busy for 5 minutes. Scan the QR codes that other devices \
+                    show, or try again in a few minutes.";
 /// A join answer without a relay, from a bot before 1.5.0 that ran without one: this agent
 /// reports to the bot only through a relay.
 pub const NO_RELAY: &str = "This bot has no relay, and this agent needs one to reach the bot. \
@@ -278,25 +283,31 @@ enum TryError {
 }
 
 /// Send one call until the bot answers: after a network error again in 1, 2, 4 … 30 s, for at
-/// most 10 minutes; after a 429 again in 10 s, at most 6 times.
+/// most 10 minutes; after a 429 again in 10, 20, 40, 60, 60 … s, for at most 5 minutes.
 fn call<T>(
     console: &mut dyn Console,
     mut send: impl FnMut(u64) -> Result<Reply<T>, TryError>,
 ) -> Result<Reply<T>, Failed> {
-    let mut busy = 0;
+    let mut busy_since = None;
+    let mut busy_wait = BUSY_WAIT;
     let mut failing_since = None;
     let mut backoff = Duration::from_secs(1);
     loop {
         match send(console.now_ms()) {
             Ok(Reply::Busy) => {
-                busy += 1;
-                if busy > BUSY_TRIES {
+                let now = console.now_ms();
+                let since = *busy_since.get_or_insert_with(|| {
+                    console.say(
+                        "The bot is busy: it may be pairing other devices of this network. \
+                         Trying again for up to 5 minutes.",
+                    );
+                    now
+                });
+                if now.saturating_sub(since) >= BUSY_GIVE_UP_MS {
                     return Err(fail(BUSY));
                 }
-                if busy == 1 {
-                    console.say("The bot is busy. Trying again in 10 seconds.");
-                }
-                console.sleep(BUSY_WAIT);
+                console.sleep(busy_wait);
+                busy_wait = (busy_wait * 2).min(MAX_BUSY_WAIT);
             }
             Ok(reply) => return Ok(reply),
             Err(TryError::Stop(f)) => return Err(f),
@@ -1198,21 +1209,29 @@ mod tests {
     }
 
     #[test]
-    fn busy_waits_10_seconds_up_to_6_times() {
+    fn busy_backs_off_from_10_seconds_to_a_minute_for_5_minutes() {
+        let secs = Duration::from_secs;
         let paths = Paths::new(temp_dir());
         let mut script: Vec<Step> = (0..6).map(|_| Step::Busy).collect();
         script.extend([Step::Ticket(TOKEN_A), Step::Done]);
         let (result, _, console) = join(&paths, script, vec![]);
         result.unwrap();
-        assert_eq!(console.slept, vec![BUSY_WAIT; 6]);
+        assert_eq!(
+            console.slept[..6],
+            [secs(10), secs(20), secs(40), secs(60), secs(60), secs(60)]
+        );
+        assert_eq!(console.said("Trying again for up to 5 minutes"), 1);
 
+        // 10 + 20 + 40 + 60 + 60 + 60 + 60 s: the eighth 429 comes after 5 minutes and ends it.
         let paths = Paths::new(temp_dir());
-        let script = (0..7).map(|_| Step::Busy).collect();
+        let script = (0..20).map(|_| Step::Busy).collect();
         let (result, api, console) = join(&paths, script, vec![]);
         let failed = result.err().unwrap();
         assert_eq!(failed, fail(BUSY));
-        assert_eq!(api.hellos.len(), 7);
-        assert_eq!(console.slept, vec![BUSY_WAIT; 6]);
+        assert_eq!(api.hellos.len(), 8);
+        assert_eq!(console.slept.iter().sum::<Duration>(), secs(310));
+        // A real device sends far fewer hellos than the bot takes from one network a minute.
+        assert!(api.hellos.len() < 20);
     }
 
     #[test]

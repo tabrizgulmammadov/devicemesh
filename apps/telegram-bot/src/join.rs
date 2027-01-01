@@ -30,6 +30,17 @@ pub const MAX_OPEN_JOINS: usize = 200;
 /// Unclaimed joins kept at the same time: the rest of [`MAX_OPEN_JOINS`] stays for joins that
 /// an account opened or that a known device rejoins, so hellos alone never fill the store.
 pub const MAX_UNCLAIMED_JOINS: usize = 150;
+/// Unclaimed joins of one client ([`Client`]) at the same time, so one address cannot take the
+/// room of the others. A person pairs a few computers of one office at once; a join leaves this
+/// count as soon as an account opens its link.
+pub const CLIENT_UNCLAIMED_JOINS: usize = 5;
+/// Hello calls per minute from one client, refused ones too. An agent that gets 429 tries again
+/// after 10 s or more, and an unscanned QR lives 2 minutes, so a real device sends a few.
+pub const CLIENT_HELLOS_PER_MINUTE: u32 = 20;
+/// Clients whose minute window the store keeps. Past this, a new client gets 429 until the
+/// windows of the last minute end: many addresses at once are an attack, and the global limits
+/// above hold anyway.
+pub const MAX_CLIENT_WINDOWS: usize = 4096;
 /// How long the API waits for the main loop to pair the device after the right code.
 pub const APPROVE_WAIT: Duration = Duration::from_secs(10);
 /// The API paths of join. The live endpoint serves them without `Origin` and `initData`.
@@ -88,6 +99,8 @@ enum Phase {
 struct Join {
     hello: JoinHello,
     key: VerifyingKey,
+    /// Who sent the hello; None for a caller that counts no client.
+    client: Option<Client>,
     /// The bot's clock at the hello.
     at: u64,
     claim: Option<Claim>,
@@ -114,6 +127,30 @@ impl Join {
     }
 }
 
+/// Who sent a join call, as the live endpoint tells clients apart: an IPv4 address, or the /56
+/// network of an IPv6 address (one home or office gets a /56 or a /64, so a single address would
+/// be too cheap to change). See [`crate::live`] for where the address comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Client {
+    V4([u8; 4]),
+    V6([u8; 7]),
+}
+
+impl Client {
+    pub fn of(ip: std::net::IpAddr) -> Self {
+        match ip {
+            std::net::IpAddr::V4(v4) => Self::V4(v4.octets()),
+            std::net::IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+                Some(v4) => Self::V4(v4.octets()),
+                None => {
+                    let o = v6.octets();
+                    Self::V6([o[0], o[1], o[2], o[3], o[4], o[5], o[6]])
+                }
+            },
+        }
+    }
+}
+
 /// A device key that a setup knows, for the hello check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KnownKey {
@@ -132,6 +169,8 @@ pub enum HelloRefused {
     Known,
     /// 429: too many joins.
     Busy,
+    /// 429: too many joins or hellos from this client.
+    ClientBusy,
 }
 
 /// What the API answers to a wait.
@@ -284,6 +323,8 @@ pub struct JoinStore {
     joins: HashMap<String, Join>,
     known: HashMap<String, KnownKey>,
     window: Window,
+    /// The hello window of each client that called in the last minute.
+    clients: HashMap<Client, Window>,
 }
 
 pub type Joins = Arc<Mutex<JoinStore>>;
@@ -297,6 +338,7 @@ impl JoinStore {
             joins: HashMap::new(),
             known: HashMap::new(),
             window: Window { start: 0, count: 0 },
+            clients: HashMap::new(),
         }
     }
 
@@ -345,10 +387,48 @@ impl JoinStore {
         }
     }
 
-    /// POST /v1/join. A key with a join gets that join again; a key that a setup knows gets a
-    /// rejoin only if it was paired through join with the same Device ID.
+    /// A hello without a client: only the global limits apply. The live endpoint calls
+    /// [`JoinStore::hello_from`].
     pub fn hello(&mut self, hello: JoinHello, now_ms: u64) -> Result<JoinTicket, HelloRefused> {
+        self.hello_from(None, hello, now_ms)
+    }
+
+    /// Count one hello call of `client` in its minute window: false when the client is over
+    /// [`CLIENT_HELLOS_PER_MINUTE`], or when [`MAX_CLIENT_WINDOWS`] other clients called.
+    fn count_client(&mut self, client: Client, now_ms: u64) -> bool {
+        self.clients
+            .retain(|_, w| now_ms.saturating_sub(w.start) < 60_000);
+        if !self.clients.contains_key(&client) && self.clients.len() >= MAX_CLIENT_WINDOWS {
+            return false;
+        }
+        let w = self.clients.entry(client).or_insert(Window {
+            start: now_ms,
+            count: 0,
+        });
+        if w.count >= CLIENT_HELLOS_PER_MINUTE {
+            return false;
+        }
+        w.count += 1;
+        true
+    }
+
+    /// POST /v1/join from `client`. A key with a join gets that join again; a key that a setup
+    /// knows gets a rejoin only if it was paired through join with the same Device ID. Each
+    /// client may send [`CLIENT_HELLOS_PER_MINUTE`] hellos and keep [`CLIENT_UNCLAIMED_JOINS`]
+    /// unclaimed joins; the global limits hold for all clients together.
+    pub fn hello_from(
+        &mut self,
+        client: Option<Client>,
+        hello: JoinHello,
+        now_ms: u64,
+    ) -> Result<JoinTicket, HelloRefused> {
         self.prune(now_ms);
+        // Every call counts, a bad one too: checking a signature costs more than this.
+        if let Some(c) = client
+            && !self.count_client(c, now_ms)
+        {
+            return Err(HelloRefused::ClientBusy);
+        }
         if !self.relay {
             return Err(HelloRefused::Bad(NEEDS_RELAY.into()));
         }
@@ -389,6 +469,18 @@ impl JoinStore {
                 count: 0,
             };
         }
+        // Before the global window: joins that one client may not open use none of its room.
+        if claim.is_none()
+            && let Some(c) = client
+            && self
+                .joins
+                .values()
+                .filter(|j| j.claim.is_none() && j.client == Some(c))
+                .count()
+                >= CLIENT_UNCLAIMED_JOINS
+        {
+            return Err(HelloRefused::ClientBusy);
+        }
         let unclaimed = self.joins.values().filter(|j| j.claim.is_none()).count();
         if self.window.count >= HELLOS_PER_MINUTE
             || self.joins.len() >= MAX_OPEN_JOINS
@@ -401,6 +493,7 @@ impl JoinStore {
         let j = Join {
             hello,
             key,
+            client,
             at: now_ms,
             claim,
             by: None,
@@ -623,11 +716,17 @@ pub fn lock(joins: &Joins) -> std::sync::MutexGuard<'_, JoinStore> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Answer one join call of the live API: the HTTP status and a JSON body. Nothing waits for
-/// the person; only a right code waits for the main loop, up to [`APPROVE_WAIT`].
+/// The refusal when one client has too many joins or hellos. The agent shows its own text for
+/// any 429 and tries again later.
+pub const CLIENT_BUSY: &str = "busy: too many pairings from this network";
+
+/// Answer one join call of the live API from `client`: the HTTP status and a JSON body.
+/// Nothing waits for the person; only a right code waits for the main loop, up to
+/// [`APPROVE_WAIT`].
 pub async fn answer(
     joins: &Joins,
     calls: &mpsc::Sender<JoinCall>,
+    client: Client,
     path: &str,
     body: &[u8],
     now_ms: u64,
@@ -636,11 +735,12 @@ pub async fn answer(
         let Ok(hello) = serde_json::from_slice::<JoinHello>(body) else {
             return (400, error("bad request"));
         };
-        return match lock(joins).hello(hello, now_ms) {
+        return match lock(joins).hello_from(Some(client), hello, now_ms) {
             Ok(t) => (200, serde_json::to_string(&t).unwrap_or_default()),
             Err(HelloRefused::Bad(why)) => (400, error(&why)),
             Err(HelloRefused::Known) => (400, error("known device key")),
             Err(HelloRefused::Busy) => (429, error("busy")),
+            Err(HelloRefused::ClientBusy) => (429, error(CLIENT_BUSY)),
         };
     }
     let Ok(w) = serde_json::from_slice::<JoinWait>(body) else {
@@ -1465,6 +1565,109 @@ mod tests {
         assert!(card("PC", "windows", "482913", Lang::Az).contains("482 913"));
     }
 
+    const LAN: Client = Client::V4([203, 0, 113, 7]);
+
+    #[test]
+    fn a_client_is_an_ipv4_address_or_an_ipv6_slash_56() {
+        let ip = |s: &str| Client::of(s.parse().unwrap());
+        assert_eq!(ip("203.0.113.7"), LAN);
+        assert_ne!(ip("203.0.113.8"), LAN);
+        assert_eq!(ip("::ffff:203.0.113.7"), LAN);
+        // One /56: the same client, whatever the last 72 bits.
+        assert_eq!(ip("2001:db8:1:2300::1"), ip("2001:db8:1:23ff:ffff::9"));
+        assert_ne!(ip("2001:db8:1:2300::1"), ip("2001:db8:1:2400::1"));
+    }
+
+    #[test]
+    fn one_client_keeps_a_few_unclaimed_joins_and_leaves_room_for_others() {
+        let mut s = JoinStore::new("dm_bot");
+        let other = Client::V4([198, 51, 100, 1]);
+        let mut tokens = Vec::new();
+        for _ in 0..CLIENT_UNCLAIMED_JOINS {
+            tokens.push(s.hello_from(Some(LAN), new_hello(T0).1, T0).unwrap().token);
+        }
+        assert_eq!(
+            s.hello_from(Some(LAN), new_hello(T0).1, T0),
+            Err(HelloRefused::ClientBusy)
+        );
+        // The refusal used none of the global window: another address still gets its QR.
+        assert_eq!(s.window.count, CLIENT_UNCLAIMED_JOINS as u32);
+        s.hello_from(Some(other), new_hello(T0).1, T0).unwrap();
+        // The same device asking again gets its own join back, not a new one.
+        let h = new_hello(T0).1;
+        let mut s2 = JoinStore::new("dm_bot");
+        let first = s2.hello_from(Some(LAN), h.clone(), T0).unwrap();
+        assert_eq!(s2.hello_from(Some(LAN), h, T0).unwrap().token, first.token);
+        assert_eq!(s2.len(), 1);
+        // A join that an account opens leaves the count, so the next computer gets a QR.
+        s.claim(&tokens[0], 111, Some(0), "T", T0).unwrap();
+        s.hello_from(Some(LAN), new_hello(T0).1, T0).unwrap();
+        assert_eq!(
+            s.hello_from(Some(LAN), new_hello(T0).1, T0),
+            Err(HelloRefused::ClientBusy)
+        );
+        // A rejoin of a known device is no unclaimed join.
+        let (key, h) = new_hello(T0);
+        s.set_known(HashMap::from([(
+            key_to_text(&key.verifying_key()),
+            KnownKey {
+                tenant: 0,
+                device_id: h.device_id,
+                rejoin: true,
+            },
+        )]));
+        s.hello_from(Some(LAN), h, T0).unwrap();
+        // The unclaimed joins expire after 2 minutes, and the client may open new ones.
+        let later = T0 + JOIN_UNCLAIMED_MS + 1;
+        s.hello_from(Some(LAN), new_hello(later).1, later).unwrap();
+    }
+
+    #[test]
+    fn one_client_sends_a_limited_number_of_hellos_a_minute() {
+        let mut s = JoinStore::new("dm_bot");
+        // Bad hellos count too: each costs a signature check.
+        let (_, mut bad) = new_hello(T0);
+        bad.alias = "changed".into();
+        for _ in 0..CLIENT_HELLOS_PER_MINUTE {
+            assert!(matches!(
+                s.hello_from(Some(LAN), bad.clone(), T0),
+                Err(HelloRefused::Bad(_))
+            ));
+        }
+        assert_eq!(
+            s.hello_from(Some(LAN), new_hello(T0).1, T0),
+            Err(HelloRefused::ClientBusy)
+        );
+        s.hello_from(Some(Client::V4([198, 51, 100, 1])), new_hello(T0).1, T0)
+            .unwrap();
+        // The next minute the client may call again.
+        let next = T0 + 60_000;
+        s.hello_from(Some(LAN), new_hello(next).1, next).unwrap();
+    }
+
+    #[test]
+    fn the_client_windows_are_bounded() {
+        let mut s = JoinStore::new("dm_bot");
+        for n in 0..MAX_CLIENT_WINDOWS {
+            let c = Client::V6([
+                0x20,
+                0x01,
+                0x0d,
+                0xb8,
+                (n >> 16) as u8,
+                (n >> 8) as u8,
+                n as u8,
+            ]);
+            assert!(s.count_client(c, T0));
+        }
+        assert!(!s.count_client(LAN, T0));
+        // A client that called already still counts in its own window.
+        assert!(s.count_client(Client::V6([0x20, 0x01, 0x0d, 0xb8, 0, 0, 0]), T0));
+        // A minute later the old windows are gone.
+        assert!(s.count_client(LAN, T0 + 60_000));
+        assert_eq!(s.clients.len(), 1);
+    }
+
     #[tokio::test]
     async fn the_api_sends_the_right_code_to_the_main_loop() {
         let joins = JoinStore::shared("dm_bot");
@@ -1476,7 +1679,7 @@ mod tests {
             .as_millis() as u64;
         let h = hello_of(&key, DeviceId::new(), now);
         let body = serde_json::to_vec(&h).unwrap();
-        let (status, t) = answer(&joins, &tx, HELLO_PATH, &body, now).await;
+        let (status, t) = answer(&joins, &tx, LAN, HELLO_PATH, &body, now).await;
         assert_eq!(status, 200, "{t}");
         let t: JoinTicket = serde_json::from_str(&t).unwrap();
         let code = code_of(
@@ -1493,13 +1696,13 @@ mod tests {
             }
         });
         let w = serde_json::to_vec(&wait(&key, &t.token, Some(&code), now)).unwrap();
-        let (status, body) = answer(&joins, &tx, WAIT_PATH, &w, now).await;
+        let (status, body) = answer(&joins, &tx, LAN, WAIT_PATH, &w, now).await;
         assert_eq!(status, 200);
         assert_eq!(body, r#"{"state":"refused","reason":"test"}"#);
-        let (status, body) = answer(&joins, &tx, WAIT_PATH, b"{}", now).await;
+        let (status, body) = answer(&joins, &tx, LAN, WAIT_PATH, b"{}", now).await;
         assert_eq!((status, body.contains("bad request")), (400, true));
         let unknown = serde_json::to_vec(&wait(&key, &"A".repeat(22), None, now)).unwrap();
-        let (status, body) = answer(&joins, &tx, WAIT_PATH, &unknown, now).await;
+        let (status, body) = answer(&joins, &tx, LAN, WAIT_PATH, &unknown, now).await;
         assert_eq!(status, 404);
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&body).unwrap(),
