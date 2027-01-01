@@ -33,7 +33,6 @@ impl<K: Hash + Eq + Clone> Slots<K> {
         }
         *total += 1;
         by_source.insert(key.clone(), held + 1);
-        eprintln!("DBG take total={} held={}", *total, held + 1);
         Some(Slot {
             slots: self.0.clone(),
             key,
@@ -47,18 +46,11 @@ impl<K: Hash + Eq + Clone> Default for Slots<K> {
     }
 }
 
-impl<K: Hash + Eq> Slot<K> {
-    pub fn key(&self) -> &K {
-        &self.key
-    }
-}
-
 impl<K: Hash + Eq> Drop for Slot<K> {
     fn drop(&mut self) {
         let mut guard = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
         let (total, by_source) = &mut *guard;
         *total -= 1;
-        eprintln!("DBG drop total={}", *total);
         if let Some(held) = by_source.get_mut(&self.key) {
             *held -= 1;
             if *held == 0 {

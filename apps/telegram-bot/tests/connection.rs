@@ -84,13 +84,49 @@ async fn run_agent_ep(
     power: fn(Op) -> Result<(), String>,
     window_ms: u64,
 ) -> (Target, iroh::Endpoint) {
+    let key = load(paths).unwrap().0.signing_key().unwrap();
+    let endpoint = agent_bind(&key, 0, None).await.unwrap();
+    serve_on(paths, power, window_ms, endpoint)
+}
+
+/// A paired agent that listens on 127.0.0.1 only. The agent that [`start_agent`] starts listens on
+/// all interfaces and tells the bot endpoint its other addresses (QUIC NAT traversal). iroh sends a
+/// later connection to the same agent on the path it picked, which can be the host's LAN address:
+/// on one host that connection then comes from the LAN address, not from 127.0.0.1.
+async fn start_loopback_agent() -> Setup {
+    let (controller, owner_id, paths) = paired();
+    let key = load(&paths).unwrap().0.signing_key().unwrap();
+    let endpoint = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
+        .relay_mode(iroh::RelayMode::Disabled)
+        .secret_key(iroh::SecretKey::from_bytes(&key.to_bytes()))
+        .alpns(vec![ALPN.to_vec()])
+        .clear_ip_transports()
+        .bind_addr((Ipv4Addr::LOCALHOST, 0))
+        .unwrap()
+        .bind()
+        .await
+        .unwrap();
+    let (target, agent) = serve_on(&paths, |_| Err("test: no OS call".into()), 60_000, endpoint);
+    Setup {
+        controller,
+        owner_id,
+        target,
+        paths,
+        agent: Some(agent),
+    }
+}
+
+/// Serve the agent of `paths` on `endpoint`.
+fn serve_on(
+    paths: &Paths,
+    power: fn(Op) -> Result<(), String>,
+    window_ms: u64,
+    endpoint: iroh::Endpoint,
+) -> (Target, iroh::Endpoint) {
     let (secret, config) = load(paths).unwrap();
     let mut agent = Agent::open(paths, &secret, &config).unwrap();
     agent.power = power;
     agent.power_window_ms = window_ms;
-    let endpoint = agent_bind(&secret.signing_key().unwrap(), 0, None)
-        .await
-        .unwrap();
     agent.queue_start(&endpoint, now_ms()).unwrap();
     let port = endpoint
         .bound_sockets()
@@ -542,37 +578,20 @@ async fn wrong_device_key_is_unreachable() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn connections_past_the_limit_are_refused() {
-    let mut fails = Vec::new();
-    for round in 0..30 {
-        eprintln!("DBG ===== round {round} t={}", now_ms());
-        if let Err(e) = limit_round().await {
-            fails.push(format!("round {round}: {e}"));
-        }
-    }
-    assert!(fails.is_empty(), "{fails:#?}");
-}
-
-async fn limit_round() -> Result<(), String> {
-    let s = start_agent().await;
+    // The agent has one address, so all connections come from 127.0.0.1 and the per-source limit
+    // is the one that refuses.
+    let s = start_loopback_agent().await;
     let ep = dial::bind(&s.controller, None).await.unwrap();
     let id = iroh::PublicKey::from_bytes(s.target.key.as_bytes()).unwrap();
     let addr = iroh::EndpointAddr::new(id).with_ip_addr(s.target.addrs[0]);
     let mut held = Vec::new();
     for _ in 0..devicemesh_agent::slots::MAX_PER_SOURCE {
-        let c = ep.connect(addr.clone(), ALPN).await.unwrap();
-        eprintln!(
-            "DBG test: held remote={:?} t={}",
-            c.paths()
-                .iter()
-                .map(|p| format!(
-                    "{:?}{}",
-                    p.remote_addr(),
-                    if p.is_selected() { "*" } else { "" }
-                ))
-                .collect::<Vec<_>>(),
-            now_ms()
-        );
-        held.push(c);
+        let conn = ep.connect(addr.clone(), ALPN).await.unwrap();
+        // The agent sends its hello when its side of the handshake is done. A connection closed
+        // before that, with a lost handshake packet, holds its slot until the 30 s idle timeout.
+        let mut hello = conn.accept_uni().await.unwrap();
+        hello.read_to_end(MAX_ENVELOPE_BYTES).await.unwrap();
+        held.push(conn);
     }
     let r = dial::run(
         &ep,
@@ -585,30 +604,17 @@ async fn limit_round() -> Result<(), String> {
         now_ms,
     )
     .await;
-    eprintln!(
-        "DBG test: first extra dial -> {:?} t={}",
-        r.as_ref().map(|a| a.path),
-        now_ms()
+    assert!(
+        matches!(&r, Err(dial::DialError::Unreachable(e)) if e.starts_with("connect")),
+        "{r:?}"
     );
-    for c in &held {
-        eprintln!(
-            "DBG test: held now remote={:?}",
-            c.paths()
-                .iter()
-                .map(|p| format!(
-                    "{:?}{}",
-                    p.remote_addr(),
-                    if p.is_selected() { "*" } else { "" }
-                ))
-                .collect::<Vec<_>>()
-        );
-    }
-    if !matches!(&r, Err(dial::DialError::Unreachable(e)) if e.starts_with("connect")) {
-        return Err(format!("first: {:?}", r.map(|a| a.path)));
-    }
+
+    // A closed connection frees its slot. The close is one UDP datagram. When it is lost, the
+    // agent learns of the close only from the answer to its next keep-alive, which iroh sends
+    // every 5 s; if that is lost too, from the one after it.
     held.pop().unwrap().close(0u32.into(), b"done");
-    eprintln!("DBG test: closed one t={}", now_ms());
-    for i in 0..50 {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
         let r = dial::run(
             &ep,
             &s.controller,
@@ -620,17 +626,12 @@ async fn limit_round() -> Result<(), String> {
             now_ms,
         )
         .await;
-        eprintln!(
-            "DBG test: retry {i} -> {:?} t={}",
-            r.as_ref().map(|a| a.path),
-            now_ms()
-        );
         if r.is_ok() {
-            return Ok(());
+            break;
         }
+        assert!(tokio::time::Instant::now() < deadline, "{r:?}");
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
-    Err("no dial after close".into())
 }
 
 #[test]
