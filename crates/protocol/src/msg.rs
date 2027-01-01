@@ -173,6 +173,10 @@ pub enum Op {
     /// stream from the agent, and the output is `shot <width> <height> <size> <sha256 hex>`.
     /// Agents before 1.9.0 fail to parse it and close the connection.
     Screenshot,
+    /// [`Op::Screenshot`] of the screen that the owner picked from the `Hello`'s listed screens:
+    /// one monitor, or all monitors of the session as one picture laid out as on the desktop.
+    /// The output is the same. Agents before 1.10.0 fail to parse it and close the connection.
+    ScreenshotOf(crate::ShotPick),
     /// List one page of one of the user's folders ([`crate::Folder`]): [`crate::FilePage`] as
     /// JSON in the output. Agents before 1.9.0 fail to parse it and close the connection.
     FileListIn(crate::FolderPage),
@@ -201,6 +205,11 @@ pub enum Op {
 impl Op {
     pub fn is_power(self) -> bool {
         matches!(self, Op::Restart | Op::Shutdown)
+    }
+
+    /// A screenshot of any screen: the bytes come on a stream, as [`Op::Screenshot`].
+    pub fn is_screenshot(self) -> bool {
+        matches!(self, Op::Screenshot | Op::ScreenshotOf(_))
     }
 
     /// The folder and name of the file that a `file_get` or `file_get_in` gets.

@@ -612,6 +612,8 @@ fn hello_display_round_trips_and_older_sides_still_read_each_other() {
             kind: DisplayKind::Wayland,
             monitors: 0,
             largest: None,
+            session: None,
+            screens: Vec::new(),
         }],
         Some(1),
         Some(1),
@@ -747,6 +749,101 @@ fn a_screenshot_command_and_its_result_round_trip() {
     let json = serde_json::to_value(&r).unwrap();
     assert_eq!(json["op"], "screenshot");
     assert_eq!(serde_json::from_value::<OpResult>(json).unwrap(), r);
+}
+
+/// A screenshot of a picked screen names the session and, for one monitor, the monitor; an agent
+/// before 1.10.0 cannot read it. The `Hello` lists the monitors with short keys, the primary
+/// first, at most MAX_LISTED_SCREENS in all, and an older bot still reads it.
+#[test]
+fn a_picked_screenshot_and_the_listed_screens_round_trip() {
+    use devicemesh_protocol::{ListedScreen, MAX_LISTED_SCREENS, Monitor, ShotPick};
+    let one = Op::ScreenshotOf(ShotPick {
+        session: 3,
+        monitor: Some(65537),
+    });
+    let json = serde_json::to_string(&one).unwrap();
+    assert_eq!(json, r#"{"screenshot_of":{"session":3,"monitor":65537}}"#);
+    assert_eq!(serde_json::from_str::<Op>(&json).unwrap(), one);
+    let all = Op::ScreenshotOf(ShotPick {
+        session: 3,
+        monitor: None,
+    });
+    let json2 = serde_json::to_string(&all).unwrap();
+    assert_eq!(json2, r#"{"screenshot_of":{"session":3}}"#);
+    assert_eq!(serde_json::from_str::<Op>(&json2).unwrap(), all);
+    assert!(one.is_screenshot() && all.is_screenshot() && Op::Screenshot.is_screenshot());
+    assert!(!Op::Status.is_screenshot());
+    assert!(
+        serde_json::from_str::<Op>(r#"{"screenshot_of":{"session":3,"x":1}}"#).is_err(),
+        "no other field"
+    );
+    #[derive(Debug, serde::Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    #[allow(dead_code)]
+    enum OlderOp {
+        Status,
+        Screenshot,
+    }
+    assert!(serde_json::from_str::<OlderOp>(&json).is_err());
+    assert!(serde_json::from_str::<OlderOp>(&json2).is_err());
+    // The listed screens: sized monitors only, the primary first.
+    let m = |id, width, primary| Monitor {
+        id,
+        name: "m".into(),
+        x: 0,
+        y: 0,
+        width,
+        height: 1080,
+        primary,
+    };
+    let s = DisplaySession::new(
+        DisplayKind::Windows,
+        &[m(1, 1920, false), m(2, 2560, true), m(3, 0, false)],
+    )
+    .in_session(4);
+    assert_eq!(s.session, Some(4));
+    assert_eq!(
+        s.screens,
+        vec![
+            ListedScreen {
+                id: 2,
+                width: 2560,
+                height: 1080,
+                primary: true
+            },
+            ListedScreen {
+                id: 1,
+                width: 1920,
+                height: 1080,
+                primary: false
+            },
+        ]
+    );
+    let text = serde_json::to_string(&s).unwrap();
+    assert!(
+        text.contains(
+            r#""screens":[{"id":2,"w":2560,"h":1080,"p":true},{"id":1,"w":1920,"h":1080}]"#
+        ),
+        "{text}"
+    );
+    #[derive(Debug, serde::Deserialize)]
+    #[allow(dead_code)]
+    struct OlderSession {
+        kind: DisplayKind,
+        monitors: u32,
+    }
+    assert!(serde_json::from_str::<OlderSession>(&text).is_ok());
+    // Many sessions of many monitors: MAX_LISTED_SCREENS listed in all.
+    let many: Vec<Monitor> = (0..10).map(|i| m(i, 800, i == 0)).collect();
+    let sessions = (0..5)
+        .map(|n| DisplaySession::new(DisplayKind::Windows, &many).in_session(n))
+        .collect();
+    let info = DisplayInfo::new(true, sessions, None, None);
+    let listed: usize = info.sessions.iter().map(|s| s.screens.len()).sum();
+    assert_eq!(listed, MAX_LISTED_SCREENS);
+    assert_eq!(info.sessions[0].screens.len(), 10);
+    assert!(info.sessions[2].screens.is_empty());
+    assert_eq!(info.sessions[2].monitors, 10, "the count stays");
 }
 
 /// A signed `run_action` command carries the name only, and its result round-trips. A name that

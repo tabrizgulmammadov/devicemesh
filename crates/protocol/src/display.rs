@@ -44,6 +44,34 @@ pub struct ScreenSize {
     pub height: u16,
 }
 
+/// Monitors listed one by one in a [`DisplayInfo`], at most, over all its sessions: enough for a
+/// pick, and small in a `Hello`.
+pub const MAX_LISTED_SCREENS: usize = 16;
+
+/// One monitor of a session with a known size, for a screenshot of that monitor
+/// ([`crate::ShotPick`]). Short keys: it is in every `Hello`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListedScreen {
+    /// The helper's number of the monitor, as in [`Monitor::id`].
+    pub id: u32,
+    #[serde(rename = "w")]
+    pub width: u16,
+    #[serde(rename = "h")]
+    pub height: u16,
+    #[serde(rename = "p", default, skip_serializing_if = "std::ops::Not::not")]
+    pub primary: bool,
+}
+
+/// Which screen a screenshot takes ([`crate::Op::ScreenshotOf`]): one monitor of one session
+/// as the agent listed it, or every monitor of that session as one picture (`monitor` None).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShotPick {
+    pub session: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub monitor: Option<u32>,
+}
+
 /// One graphical session that has a desktop helper connected to the agent (ADR 0027).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DisplaySession {
@@ -56,6 +84,14 @@ pub struct DisplaySession {
     /// The largest of those monitors by area. None when no monitor has a known size.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub largest: Option<ScreenSize>,
+    /// The agent's number of the session ([`crate::Target::session`]), which a
+    /// [`crate::ShotPick`] names. None from an agent before 1.10.0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<u32>,
+    /// Those monitors one by one, the primary first. Empty from an agent before 1.10.0; an
+    /// older bot ignores the field.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub screens: Vec<ListedScreen>,
 }
 
 impl DisplaySession {
@@ -68,11 +104,30 @@ impl DisplaySession {
                 width: m.width,
                 height: m.height,
             });
+        let mut screens: Vec<ListedScreen> = sized()
+            .take(MAX_LISTED_SCREENS)
+            .map(|m| ListedScreen {
+                id: m.id,
+                width: m.width,
+                height: m.height,
+                primary: m.primary,
+            })
+            .collect();
+        // The primary first; the others keep the helper's order.
+        screens.sort_by_key(|s| !s.primary);
         Self {
             kind,
             monitors: u32::try_from(sized().count()).unwrap_or(u32::MAX),
             largest,
+            session: None,
+            screens,
         }
+    }
+
+    /// The same report for the agent's session `session`.
+    pub fn in_session(mut self, session: u32) -> Self {
+        self.session = Some(session);
+        self
     }
 
     /// `X11: 1 monitor 1920x1080` or `Wayland: screens chosen at the device`.
@@ -126,6 +181,12 @@ impl DisplayInfo {
         connected_outputs: Option<u32>,
     ) -> Self {
         sessions.truncate(MAX_DISPLAY_SESSIONS);
+        // At most MAX_LISTED_SCREENS monitors listed in all: later sessions list none.
+        let mut left = MAX_LISTED_SCREENS;
+        for s in &mut sessions {
+            s.screens.truncate(left);
+            left -= s.screens.len();
+        }
         let headless = sessions.is_empty() && drm_cards == Some(0) && connected_outputs == Some(0);
         Self {
             remote_desktop,
@@ -326,7 +387,7 @@ mod tests {
         let text = serde_json::to_string(&info).unwrap();
         assert_eq!(
             text,
-            r#"{"remote_desktop":true,"sessions":[{"kind":"x11","monitors":1,"largest":{"width":800,"height":600}}],"drm_cards":1,"connected_outputs":1,"headless":false}"#
+            r#"{"remote_desktop":true,"sessions":[{"kind":"x11","monitors":1,"largest":{"width":800,"height":600},"screens":[{"id":0,"w":800,"h":600,"p":true}]}],"drm_cards":1,"connected_outputs":1,"headless":false}"#
         );
         assert_eq!(serde_json::from_str::<DisplayInfo>(&text).unwrap(), info);
         // A newer agent: a kind this side does not know, and a field it does not know.

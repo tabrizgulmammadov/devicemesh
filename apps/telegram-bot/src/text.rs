@@ -208,7 +208,7 @@ pub(crate) fn describe(
                 ),
             )
         }
-        OpState::Completed { output: Some(out) } if r.op == Op::Screenshot => {
+        OpState::Completed { output: Some(out) } if r.op.is_screenshot() => {
             let size = crate::shot::screen_size(out)
                 .map(|(w, h)| format!(", {w} × {h}"))
                 .unwrap_or_default();
@@ -372,7 +372,7 @@ pub(crate) fn op_name(op: Op) -> &'static str {
         Op::FileGet(_) | Op::FileGetIn(_) => "getfile",
         Op::FileGrant(_) => "filegrant",
         Op::FileSendTo(_) => "sendfile",
-        Op::Screenshot => "screenshot",
+        Op::Screenshot | Op::ScreenshotOf(_) => "screenshot",
         Op::ActionList => "actions",
         Op::RunAction(_) => "action",
         Op::Wake { .. } => "wake",
@@ -401,7 +401,7 @@ pub(crate) fn op_label(op: Op, l: Lang) -> &'static str {
             Op::FileGet(_) | Op::FileGetIn(_) => "faylın alınması",
             Op::FileGrant(_) => "fayl icazəsi",
             Op::FileSendTo(_) => "cihaza fayl göndərmə",
-            Op::Screenshot => "ekran şəkli",
+            Op::Screenshot | Op::ScreenshotOf(_) => "ekran şəkli",
             Op::ActionList => "hazır əməliyyatlar",
             Op::RunAction(_) => "hazır əməliyyat",
             Op::Wake { .. } => "Wake-on-LAN siqnalı",
@@ -424,7 +424,7 @@ pub(crate) fn op_label(op: Op, l: Lang) -> &'static str {
             Op::FileGet(_) | Op::FileGetIn(_) => "получить файл",
             Op::FileGrant(_) => "разрешение на файл",
             Op::FileSendTo(_) => "файл на устройство",
-            Op::Screenshot => "снимок экрана",
+            Op::Screenshot | Op::ScreenshotOf(_) => "снимок экрана",
             Op::ActionList => "готовые действия",
             Op::RunAction(_) => "готовое действие",
             Op::Wake { .. } => "сигнал Wake-on-LAN",

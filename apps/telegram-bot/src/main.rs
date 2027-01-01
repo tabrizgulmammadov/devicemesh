@@ -527,7 +527,7 @@ async fn dial_one(
         .await;
         return (switched, r, None);
     }
-    if d.op.file_to_get().is_some() || d.op == devicemesh_protocol::Op::Screenshot {
+    if d.op.file_to_get().is_some() || d.op.is_screenshot() {
         let (r, got) = dial::run_fetch(
             ep,
             sk,
@@ -2027,7 +2027,7 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
             }
             Some((i, d, switched, result, fetched)) = done_rx.recv() => {
                 if let Some(t) = tenants.get_mut(i).filter(|t| !t.gone) {
-                    let (sent, shot) = if d.op == devicemesh_protocol::Op::Screenshot {
+                    let (sent, shot) = if d.op.is_screenshot() {
                         let shot = result.as_ref().ok().and_then(|a| {
                             devicemesh_bot::shot::received(&a.result, fetched.flatten())
                         });

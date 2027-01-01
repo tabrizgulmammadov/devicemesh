@@ -149,7 +149,7 @@ impl<P: Peer> Hub<P> {
         table
             .entries
             .iter()
-            .map(|e| DisplaySession::new(e.checked.display, &e.monitors))
+            .map(|e| DisplaySession::new(e.checked.display, &e.monitors).in_session(e.session))
             .collect()
     }
 

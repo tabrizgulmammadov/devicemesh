@@ -556,6 +556,8 @@ fn x11_1080p() -> DisplaySession {
             width: 1920,
             height: 1080,
         }),
+        session: None,
+        screens: Vec::new(),
     }
 }
 

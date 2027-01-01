@@ -134,6 +134,16 @@ pub(crate) fn reason(reason: &str, l: Lang) -> String {
             "bu masaüstündə ekranı paylaşmaq üçün portal yoxdur",
             "у этого рабочего стола нет портала для показа экрана"
         )),
+        "that screen is not there now: the monitors or the sign-ins changed; ask for the screenshot again" => {
+            Some(ts!(
+                l,
+                "",
+                "həmin ekran indi yoxdur: monitorlar və ya daxil olan istifadəçilər dəyişib. \
+                 Ekran şəklini yenidən istəyin",
+                "этого экрана сейчас нет: изменились мониторы или вошедшие пользователи. \
+                 Запросите снимок ещё раз"
+            ))
+        }
         _ => None,
     };
     if let Some(text) = known {
@@ -144,6 +154,17 @@ pub(crate) fn reason(reason: &str, l: Lang) -> String {
     }
     if let Some(text) = folder_reason(reason, l) {
         return text;
+    }
+    if let Some(size) = reason
+        .strip_prefix("all screens together are too large for one picture (")
+        .and_then(|r| r.strip_suffix("); take one screen at a time"))
+    {
+        return t!(
+            l,
+            "",
+            "bütün ekranlar birlikdə bir şəkil üçün çox böyükdür ({size}). Ekranları bir-bir çəkin",
+            "все экраны вместе слишком велики для одного снимка ({size}). Снимайте экраны по одному",
+        );
     }
     if let Some((version, running)) = reason
         .strip_prefix("version ")
