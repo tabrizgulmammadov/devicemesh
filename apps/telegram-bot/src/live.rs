@@ -676,8 +676,8 @@ pub async fn serve(
     let gate = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     let window = Arc::new(Windows::default());
     loop {
-        let stream = match listener.accept().await {
-            Ok((s, _)) => s,
+        let (stream, peer) = match listener.accept().await {
+            Ok(s) => s,
             Err(e) => {
                 devicemesh_store::log_line!("Mini App endpoint: {e}");
                 tokio::time::sleep(Duration::from_millis(200)).await;
@@ -703,6 +703,7 @@ pub async fn serve(
             let service = hyper::service::service_fn(move |req| {
                 handle(
                     req,
+                    peer,
                     origin.clone(),
                     token.clone(),
                     key.clone(),
@@ -725,6 +726,32 @@ pub async fn serve(
             drop(permit);
         });
     }
+}
+
+/// The client of a join call, for the join limits of each client.
+///
+/// The endpoint listens on loopback only, so the peer address is Tailscale's own. Tailscale
+/// Serve and Funnel proxy with Go's `httputil.ReverseProxy` in its `Rewrite` mode, which drops
+/// any `X-Forwarded-For` that the client sent, and then set the header to exactly one address:
+/// the client's, which for Funnel the Funnel ingress reports. So the one address in a single
+/// `X-Forwarded-For` header is the real client. Anything else (no header, several headers, a
+/// list, a value that is no address) did not come from Tailscale: then the peer address counts,
+/// and every such caller shares it.
+///
+/// Limits: behind another proxy that passes a client's own header on, a client can name any
+/// address and so escape its own limit (the limits for all clients together still hold); a
+/// proxy that appends to the header makes a list, and all its clients share one limit. A
+/// program on the bot's computer can reach the loopback port and send any header too.
+fn join_client(headers: &hyper::HeaderMap, peer: SocketAddr) -> join::Client {
+    let mut forwarded = headers.get_all("x-forwarded-for").iter();
+    let ip = match (forwarded.next(), forwarded.next()) {
+        (Some(one), None) => one
+            .to_str()
+            .ok()
+            .and_then(|v| v.trim().parse::<std::net::IpAddr>().ok()),
+        _ => None,
+    };
+    join::Client::of(ip.unwrap_or(peer.ip()))
 }
 
 /// One file of the page, with the headers that keep it to Telegram and this origin.
@@ -763,6 +790,7 @@ fn page_file(path: &str) -> Option<Answer> {
 #[allow(clippy::too_many_arguments)]
 async fn handle(
     req: Request<Incoming>,
+    peer: SocketAddr,
     origin: HeaderValue,
     bot_token: Arc<str>,
     key: Arc<str>,
@@ -820,12 +848,20 @@ async fn handle(
     let path = req.uri().path();
     if req.method() == Method::POST && matches!(path, join::HELLO_PATH | join::WAIT_PATH) {
         let path = path.to_owned();
+        let client = join_client(req.headers(), peer);
         let body = Limited::new(req.into_body(), join::MAX_JOIN_BODY).collect();
         let Ok(Ok(body)) = tokio::time::timeout(BODY_TIMEOUT, body).await else {
             return answer(413, error("request too large or too slow"));
         };
-        let (status, body) =
-            join::answer(&join.joins, &join.calls, &path, &body.to_bytes(), now_ms()).await;
+        let (status, body) = join::answer(
+            &join.joins,
+            &join.calls,
+            client,
+            &path,
+            &body.to_bytes(),
+            now_ms(),
+        )
+        .await;
         return answer(status, body);
     }
     // A browser sends Origin on every POST. Only the bot's own page may call: the GitHub Pages
@@ -1351,6 +1387,28 @@ fn no_setup(l: Lang) -> &'static str {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_join_client_is_the_one_address_that_tailscale_forwards() {
+        let peer: SocketAddr = "127.0.0.1:50000".parse().unwrap();
+        let local = join::Client::of(peer.ip());
+        let with = |values: &[&str]| {
+            let mut h = hyper::HeaderMap::new();
+            for v in values {
+                h.append("x-forwarded-for", HeaderValue::from_str(v).unwrap());
+            }
+            join_client(&h, peer)
+        };
+        let ip = |s: &str| join::Client::of(s.parse().unwrap());
+        assert_eq!(with(&["203.0.113.7"]), ip("203.0.113.7"));
+        assert_eq!(with(&[" 2001:db8::1 "]), ip("2001:db8::1"));
+        // Not what Tailscale sets: the peer address counts.
+        assert_eq!(with(&[]), local);
+        assert_eq!(with(&["203.0.113.7, 198.51.100.1"]), local);
+        assert_eq!(with(&["203.0.113.7", "198.51.100.1"]), local);
+        assert_eq!(with(&["unknown"]), local);
+        assert_eq!(with(&["203.0.113.7:443"]), local);
+    }
 
     #[test]
     fn an_upload_below_the_minimum_rate_is_too_slow_after_the_grace() {

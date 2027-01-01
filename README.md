@@ -104,6 +104,8 @@ They pair devices by QR code, the same way you do, through your relay. `/leave` 
 4. The device shows a QR code. Scan it with your phone camera: Telegram opens the DeviceMesh Mini App of the bot ([@devicemesh_dev_bot](https://t.me/devicemesh_dev_bot) unless you pass `--bot`) and shows a 6-digit code. No setup there yet? The page asks you to tap **Set up** first, then shows the code.
 5. Type the code on the device. The page shows "Paired" within 2 seconds, and the device starts.
 
+One network shows at most 5 unscanned QR codes at a time. A sixth device there says the bot is busy and tries again for up to 5 minutes; scan the other QR codes meanwhile.
+
 Agents before 1.1.11, and bots whose Main Mini App is not their own page, open the bot chat instead: the code and "Paired" show there. If Telegram opens no page, the device also prints that chat link.
 
 A device that is paired already shows no QR code: the pair command says so and names the `--reset` command (Windows `-Reset`).

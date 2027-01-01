@@ -6,8 +6,8 @@ mod common;
 
 use common::{OWNER, msg, temp_dir};
 use devicemesh_bot::join::{
-    Claim, Claimed, HELLOS_PER_MINUTE, HelloRefused, JoinStore, KnownKey, MAX_OPEN_JOINS,
-    MAX_UNCLAIMED_JOINS, NEEDS_RELAY, UPDATE_AGENT, WaitStep,
+    CLIENT_UNCLAIMED_JOINS, Claim, Claimed, Client, HELLOS_PER_MINUTE, HelloRefused, JoinStore,
+    KnownKey, MAX_OPEN_JOINS, MAX_UNCLAIMED_JOINS, NEEDS_RELAY, UPDATE_AGENT, WaitStep,
 };
 use devicemesh_bot::registry::AuthState;
 use devicemesh_bot::*;
@@ -254,6 +254,33 @@ fn fake_hellos_at_the_full_rate_leave_room_for_real_joins() {
     // The next minute, a real device gets its QR.
     let real = store.hello(fake(at_minute(30)), at_minute(30));
     assert!(real.is_ok(), "{real:?}");
+}
+
+#[test]
+fn one_address_flooding_hellos_leaves_room_for_real_joins_from_others() {
+    let mut store = JoinStore::new("devicemesh_test_bot");
+    let flood = Client::V4([203, 0, 113, 66]);
+    let fake = |at: u64| {
+        let key = generate_signing_key().unwrap();
+        JoinHello::sign(&key, DeviceId::new(), "FAKE", "linux", "11", "1.4.0", at).unwrap()
+    };
+    // Half an hour of hellos with fresh keys from one address, a hello each second: it keeps
+    // at most its own few unclaimed joins, and a device elsewhere gets its QR each minute.
+    for minute in 0..30u64 {
+        for second in 0..60u64 {
+            let at = NOW + minute * 60_000 + second * 1000;
+            let _ = store.hello_from(Some(flood), fake(at), at);
+        }
+        // Its own joins, and the real ones of the last two minutes.
+        assert!(store.len() <= CLIENT_UNCLAIMED_JOINS + 2, "{}", store.len());
+        let at = NOW + minute * 60_000 + 59_500;
+        let real = store.hello_from(
+            Some(Client::V4([198, 51, 100, (minute % 250) as u8])),
+            fake(at),
+            at,
+        );
+        assert!(real.is_ok(), "minute {minute}: {real:?}");
+    }
 }
 
 #[test]
