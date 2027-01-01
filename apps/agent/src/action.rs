@@ -332,14 +332,38 @@ pub fn run(action: &Action) -> OpState {
 /// A running action's program and the processes it started: on Unix its process group, on
 /// Windows a job object.
 struct Tree {
+    /// The process group, listed in [`GROUPS`] while the program runs.
+    #[cfg(unix)]
+    group: Option<i32>,
     #[cfg(windows)]
     job: Option<devicemesh_winsession::ProcessTree>,
 }
 
-/// After the polite stop of a timed-out program (Unix `SIGTERM`, which `sudo` passes on to its
-/// command), how long before the group is killed.
+/// After the polite stop of a program (Unix `SIGTERM`, which `sudo` passes on to its command),
+/// how long before the group is killed: at the program's time, and when the agent stops.
 #[cfg(unix)]
 const TERM_GRACE: Duration = Duration::from_secs(2);
+
+/// The process groups of the ready actions that run now, for [`stop_running`].
+#[cfg(unix)]
+static GROUPS: Mutex<Vec<i32>> = Mutex::new(Vec::new());
+
+#[cfg(unix)]
+fn groups() -> std::sync::MutexGuard<'static, Vec<i32>> {
+    GROUPS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Send `signal` to each process group; ones that are gone are skipped.
+#[cfg(unix)]
+fn signal_groups(list: &[i32], signal: nix::sys::signal::Signal) -> bool {
+    let mut any = false;
+    for g in list {
+        any |= nix::sys::signal::killpg(nix::unistd::Pid::from_raw(*g), signal).is_ok();
+    }
+    any
+}
 
 impl Tree {
     fn of(child: &std::process::Child) -> Self {
@@ -349,33 +373,60 @@ impl Tree {
                 job: devicemesh_winsession::ProcessTree::of(child).ok(),
             }
         }
-        #[cfg(not(windows))]
+        #[cfg(unix)]
         {
-            let _ = child;
-            Self {}
+            // The program is reaped only after the tree drops, so its ID names its group till then.
+            let group = i32::try_from(child.id()).ok();
+            if let Some(g) = group {
+                groups().push(g);
+            }
+            Self { group }
         }
     }
 
     /// Stop the program and what it started, then the program itself if that missed it.
     fn end(&self, child: &mut std::process::Child) {
         #[cfg(unix)]
+        if let Some(g) = self.group
+            && signal_groups(&[g], nix::sys::signal::Signal::SIGTERM)
         {
-            use nix::sys::signal::{Signal, killpg};
-            use nix::unistd::Pid;
-            // The program is not reaped before the kill, so its ID still names its group.
-            if let Ok(id) = i32::try_from(child.id()) {
-                let group = Pid::from_raw(id);
-                if killpg(group, Signal::SIGTERM).is_ok() {
-                    std::thread::sleep(TERM_GRACE);
-                    let _ = killpg(group, Signal::SIGKILL);
-                }
-            }
+            std::thread::sleep(TERM_GRACE);
+            signal_groups(&[g], nix::sys::signal::Signal::SIGKILL);
         }
         #[cfg(windows)]
         if let Some(job) = &self.job {
             let _ = job.end();
         }
         let _ = child.kill();
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Tree {
+    fn drop(&mut self) {
+        if let Some(g) = self.group {
+            groups().retain(|x| *x != g);
+        }
+    }
+}
+
+/// The agent stops: stop the ready actions that still run, with what they started, as the
+/// service manager did before each action had a process group of its own (launchd kills only
+/// the agent's group). On Windows a running action keeps running, as before. Returns how many
+/// there were.
+pub fn stop_running() -> usize {
+    #[cfg(unix)]
+    {
+        let list = groups().clone();
+        if signal_groups(&list, nix::sys::signal::Signal::SIGTERM) {
+            std::thread::sleep(TERM_GRACE);
+            signal_groups(&list, nix::sys::signal::Signal::SIGKILL);
+        }
+        list.len()
+    }
+    #[cfg(not(unix))]
+    {
+        0
     }
 }
 
@@ -577,7 +628,37 @@ mod tests {
     }
 
     fn run_child(mode: &str, timeout: Duration) -> OpState {
+        let _one = serial();
         run(&me("action::tests::child", timeout, mode))
+    }
+
+    /// One test at a time runs programs: [`stop_running`] stops every action of this process.
+    fn serial() -> std::sync::MutexGuard<'static, ()> {
+        static ONE: Mutex<()> = Mutex::new(());
+        ONE.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_running_action_stops_when_the_agent_stops() {
+        let _one = serial();
+        let started = Instant::now();
+        let sleeper = std::thread::spawn(|| {
+            run(&me("action::tests::child", Duration::from_secs(60), "tree"))
+        });
+        while groups().is_empty() {
+            assert!(started.elapsed() < Duration::from_secs(20), "never started");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(stop_running(), 1);
+        let OpState::Failed { reason } = sleeper.join().unwrap() else {
+            panic!("not failed");
+        };
+        assert!(reason.starts_with("signal 15"), "{reason}");
+        assert!(started.elapsed() < Duration::from_secs(20));
+        assert!(groups().is_empty());
+        assert_eq!(stop_running(), 0);
     }
 
     #[test]
@@ -617,7 +698,11 @@ mod tests {
         // The child hands the mark's path, its last argument, to its own child.
         tree.args.push(mark.display().to_string());
         let started = Instant::now();
-        let OpState::Failed { reason } = run(&tree) else {
+        let state = {
+            let _one = serial();
+            run(&tree)
+        };
+        let OpState::Failed { reason } = state else {
             panic!("not failed");
         };
         assert!(reason.starts_with("timeout 1"), "{reason}");
@@ -645,6 +730,7 @@ mod tests {
 
     #[test]
     fn a_missing_program_and_a_second_run_are_refused() {
+        let _one = serial();
         let gone = Action {
             name: ActionName::new("gone").unwrap(),
             program: std::env::temp_dir().join("devicemesh-no-such-program"),
@@ -670,6 +756,7 @@ mod tests {
 
     #[test]
     fn the_name_is_looked_up_in_the_file_as_it_is_now() {
+        let _one = serial();
         let dir = std::env::temp_dir().join(format!("dm-action-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let paths = Paths::new(&dir);
