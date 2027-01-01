@@ -89,7 +89,7 @@ pub(crate) fn reason(reason: &str, l: Lang) -> String {
         "the desktop helper stopped before the picture was taken" => Some(ts!(
             l,
             "",
-            "masaüstü köməkçisi şəkil çəkilməmiş dayandı",
+            "masaüstü köməkçisi şəkli çəkmədən dayandı",
             "помощник рабочего стола остановился до снимка"
         )),
         "no picture came from the desktop helper in 75 seconds" => Some(ts!(
@@ -322,13 +322,13 @@ fn line_text(op: Op, line: &str, display: Option<&DisplayInfo>, l: Lang) -> Opti
         use crate::health::Power;
         let power = match Power::parse(power.trim())? {
             Power::Unknown => "",
-            Power::Charging => ts!(l, "", " (enerji alır)", " (заряжается)"),
+            Power::Charging => ts!(l, "", " (doldurulur)", " (заряжается)"),
             Power::OnBattery => ts!(l, "", " (batareyadan işləyir)", " (работает от батареи)"),
             Power::Full => ts!(l, "", " (doludur)", " (заряжена)"),
             Power::PluggedIn => ts!(
                 l,
                 "",
-                " (şəbəkəyə qoşulub, enerji almır)",
+                " (elektrikə qoşulub, doldurulmur)",
                 " (от сети, не заряжается)"
             ),
         };
@@ -515,7 +515,7 @@ mod tests {
         let out = "PC: online\nCPU: 35% in use\nBattery: 80% (charging)";
         assert_eq!(
             output(Op::Status, out, None, Lang::Az),
-            "PC: onlayndır\nProsessor: 35% istifadədədir\nBatareya: 80% (enerji alır)"
+            "PC: onlayndır\nProsessor: 35% istifadədədir\nBatareya: 80% (doldurulur)"
         );
         assert_eq!(
             output(Op::Status, out, None, Lang::Ru),
@@ -535,7 +535,7 @@ mod tests {
             ),
             (
                 "Battery: 80% (plugged in)",
-                "Batareya: 80% (şəbəkəyə qoşulub, enerji almır)",
+                "Batareya: 80% (elektrikə qoşulub, doldurulmur)",
                 "Батарея: 80% (от сети, не заряжается)",
             ),
             ("Battery: 55%", "Batareya: 55%", "Батарея: 55%"),
