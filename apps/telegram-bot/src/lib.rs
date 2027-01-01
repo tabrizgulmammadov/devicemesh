@@ -154,8 +154,8 @@ pub fn help(live: bool, join: bool, l: Lang) -> String {
          almost all in use, its CPU busy or its battery low; /alert NAME disk 15, /alert NAME \
          memory 85, /alert NAME cpu 85, /alert NAME battery 20, /alert NAME off\n\
          /schedule NAME daily 03:00 restart: send a command at a set time, once or every day \
-         (restart, shutdown, update, status, uptime); /schedule lists them, /schedule cancel ID \
-         removes one\n\
+         (restart, shutdown, update, status, uptime); /schedule group LABEL daily 03:00 restart \
+         does it for a group; /schedule lists them, /schedule cancel ID removes one\n\
          /timezone +04:00: your time zone for schedules, as an offset from UTC\n\
          /lang: change the language\n\
          /help: show this text",
@@ -187,7 +187,8 @@ pub fn help(live: bool, join: bool, l: Lang) -> String {
          enerjisi azalanda xəbər verir; /alert AD disk 15, /alert AD memory 85, /alert AD cpu 85, \
          /alert AD battery 20, /alert AD off\n/schedule AD daily 03:00 restart: əmri təyin olunmuş \
          vaxtda, bir dəfə və ya hər gün göndərir (restart, shutdown, update, status, uptime); \
-         /schedule planları göstərir, /schedule cancel ID planı silir\n/timezone +04:00: planlar \
+         /schedule group QRUP daily 03:00 restart bunu qrup üçün edir; /schedule planları \
+         göstərir, /schedule cancel ID planı silir\n/timezone +04:00: planlar \
          üçün saat qurşağınız, UTC-yə görə fərq kimi\n/lang: dili dəyişir\n/help: bu mətni \
          göstərir",
         "Бот DeviceMesh. Всё есть в приложении: {open}. Если страница не открывается, отправьте \
@@ -223,8 +224,9 @@ pub fn help(live: bool, join: bool, l: Lang) -> String {
          вся память занята, процессор сильно загружен или батарея разряжается; /alert ИМЯ disk \
          15, /alert ИМЯ memory 85, /alert ИМЯ cpu 85, /alert ИМЯ battery 20, /alert ИМЯ off\n\
          /schedule ИМЯ daily 03:00 restart: отправить команду в заданное время, один раз или \
-         каждый день (restart, shutdown, update, status, uptime); /schedule показывает список, \
-         /schedule cancel ID удаляет\n\
+         каждый день (restart, shutdown, update, status, uptime); /schedule group ГРУППА daily \
+         03:00 restart делает это для группы; /schedule показывает список, /schedule cancel ID \
+         удаляет\n\
          /timezone +04:00: ваш часовой пояс для расписаний, как смещение от UTC\n\
          /lang: сменить язык\n\
          /help: показать этот текст",
@@ -642,6 +644,10 @@ pub struct Bot {
     /// The controller signing keys, to sign viewer links (threat T31). In memory only: the caller
     /// sets them from the secret file with [`Bot::set_link_keys`].
     link_keys: Vec<SigningKey>,
+    /// The owner's settings as the journal holds them; [`Bot::sync_settings`] adds the rest.
+    journaled: journal::Settings,
+    /// Settings are not journaled yet: [`Bot::hold_settings`].
+    settings_held: bool,
 }
 
 impl Bot {
@@ -663,15 +669,21 @@ impl Bot {
 
     /// Replay the journal. A damaged journal stops the bot (ADR 0008).
     pub fn open(paths: &Paths) -> Result<Self, BotError> {
-        let (journal, records) = Journal::open::<Record>(&paths.journal())?;
-        let r = journal::replay(records);
+        let (journal, lines) = Journal::open::<journal::Line>(&paths.journal())?;
+        let r = journal::replay(journal::known(lines));
         let (Some(owner_id), Some(controller)) = (r.owner_id, r.controller) else {
             return Err(BotError::Usage(
                 "no bot identity; run `devicemesh-bot init` first".into(),
             ));
         };
-        let (mut state, rebuilt) = State::load(paths, owner_id)?;
+        let (mut state, source) = State::load(paths, owner_id)?;
         journal::apply_decisions(r.decisions, &mut state);
+        // `state.json` is saved before a setting is journaled, so only an older file or none
+        // takes the settings from the journal.
+        if source != state::Source::File {
+            r.settings.restore(&mut state);
+        }
+        let rebuilt = source == state::Source::Damaged;
         // Commands of a deleted device have no device to answer them any more.
         let known = |id: &DeviceId| state.registry.get(*id).is_some();
         let (mut open_power, mut rotations) = (r.open_power, r.rotations);
@@ -736,6 +748,8 @@ impl Bot {
             live_page: None,
             join_url: None,
             guest: false,
+            journaled: r.settings,
+            settings_held: false,
         };
         bot.rotate_if_full()?;
         Ok(bot)
@@ -747,8 +761,8 @@ impl Bot {
         if !self.journal.is_full()? {
             return Ok(());
         }
-        let (_, records) = Journal::open::<Record>(self.journal.path())?;
-        self.journal.rotate(&snapshot(records))?;
+        let (_, lines) = Journal::open::<journal::Line>(self.journal.path())?;
+        self.journal.rotate(&snapshot(lines))?;
         Ok(())
     }
 
@@ -782,6 +796,7 @@ impl Bot {
         self.updates.remove(&id);
         self.state.health.remove(&id);
         self.forget_schedules(id);
+        self.journaled.forget(id);
         self.dials.retain(|d| d.target.device_id != id);
         self.relay_pushed.remove(&id);
         self.action_lists.remove(&id);
