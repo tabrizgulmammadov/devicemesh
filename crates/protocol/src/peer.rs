@@ -113,6 +113,11 @@ pub struct FileGrant {
     pub transfer_id: Uuid,
     pub name: FileName,
     pub expires_at: u64,
+    /// The receiver's folder that the file goes to. Not on the wire for Downloads; an agent
+    /// before 1.10.0 would skip it and save in Downloads, so the bot sends another folder only
+    /// to an agent from 1.10.0.
+    #[serde(default, skip_serializing_if = "crate::Folder::is_downloads")]
+    pub folder: crate::Folder,
 }
 
 /// Why the receiver refused a sender.
@@ -223,6 +228,7 @@ mod tests {
             transfer_id: Uuid::from_u128(1),
             name: FileName::new("a.pdf").unwrap(),
             expires_at: 1_000 + FILE_GRANT_TTL_MS,
+            folder: crate::Folder::Downloads,
         }
     }
 

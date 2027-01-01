@@ -77,9 +77,10 @@ pub const MIN_AGENT: &str = "1.4.0";
 pub const FEATURES_1_9_AGENT: &str = "1.9.0";
 
 /// The first agent with the 1.10.0 features: a file that the owner sends goes to another folder
-/// than Downloads (`folder` on `file_put` and `file_grant`, see [`folders`]). An older agent refuses
-/// or skips what it does not know, so the bot sends those only here and tells the owner to update
-/// the device first. Versions compare as numbers: 1.10.0 is after 1.9.0.
+/// than Downloads (`folder` on `file_put` and `file_grant`, see [`folders`]), and a screenshot of
+/// a picked screen (`screenshot_of`, see [`shot`]). An older agent refuses or skips what it does
+/// not know, so the bot sends those only here and tells the owner to update the device first.
+/// Versions compare as numbers: 1.10.0 is after 1.9.0.
 pub const FEATURES_1_10_AGENT: &str = "1.10.0";
 
 /// Devices that one setup on someone else's bot may pair (the owner's own setup has no limit),
@@ -619,6 +620,9 @@ pub struct Bot {
     /// Device-to-device copies whose grant is on its way. In memory: after a restart the grant
     /// expires unused.
     peer_sends: HashMap<CommandId, bigfile::PeerSend>,
+    /// The receiver's folder of a device-to-device copy, by its `file_send_to` dial, for the
+    /// chat text of its result (not Downloads only).
+    peer_folders: HashMap<CommandId, devicemesh_protocol::Folder>,
     /// Answers for devices' send requests (`Ask::Send`), taken by the main loop.
     agent_replies: Vec<(CommandId, devicemesh_protocol::AskReply, Option<String>)>,
     /// Copies that a device started and got `Go` for, until their `Sent`.
@@ -739,6 +743,7 @@ impl Bot {
             dl_minted: None,
             sinks: HashMap::new(),
             peer_sends: HashMap::new(),
+            peer_folders: HashMap::new(),
             agent_replies: Vec::new(),
             go_sent: HashMap::new(),
             ask_times: HashMap::new(),

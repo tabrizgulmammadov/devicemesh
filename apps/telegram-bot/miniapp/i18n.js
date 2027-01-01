@@ -214,9 +214,9 @@ const S = {
   fhelpChat: ["The chat", "Söhbət", "Чат"],
   fhelpOther: ["Another device", "Başqa cihaz", "Другое устройство"],
   fhelpSend: [
-    "Pick files on this phone. They go through your bot and land in this device's Downloads folder. Up to 500 MB each.",
-    "Bu telefonda fayl seçin. Fayllar botunuz vasitəsilə bu cihazın Yükləmələr qovluğuna gedir. Hər faylın həcmi 500 MB-a qədər ola bilər.",
-    "Выберите файлы на этом телефоне. Они идут через ваш бот и попадают в папку «Загрузки» этого устройства. До 500 МБ каждый.",
+    "Pick files on this phone. They go through your bot and land in this device's Downloads folder, or in the folder picked above. Up to 500 MB each.",
+    "Bu telefonda fayl seçin. Fayllar botunuz vasitəsilə bu cihazın Yükləmələr qovluğuna və ya yuxarıda seçdiyiniz qovluğa gedir. Hər faylın həcmi 500 MB-a qədər ola bilər.",
+    "Выберите файлы на этом телефоне. Они идут через ваш бот и попадают в папку «Загрузки» этого устройства или в папку, выбранную выше. До 500 МБ каждый.",
   ],
   fhelpGet: [
     "Shows the files in this device's Downloads folder here. Nothing moves yet: each file then gets the buttons below.",
@@ -230,9 +230,9 @@ const S = {
     "Отправляет файл в этот чат сообщением, до 50 МБ. Кнопки под ним отправят его на другие ваши устройства (до 20 МБ).",
   ],
   fhelpPeer: [
-    "Copies the file straight to another of your devices, into its Downloads folder. The bot only gives permission; the file does not pass through it. Nobody is asked on either device.",
-    "Faylı birbaşa başqa cihazınızın Yükləmələr qovluğuna köçürür. Bot yalnız icazə verir, fayl botdan keçmir. Heç bir cihazda təsdiq soruşulmur.",
-    "Копирует файл напрямую на другое ваше устройство, в его «Загрузки». Бот только даёт разрешение; файл через него не идёт. Ни на одном устройстве ничего не спрашивают.",
+    "Copies the file straight to another of your devices, into its Downloads folder or the folder you pick. The bot only gives permission; the file does not pass through it. Nobody is asked on either device.",
+    "Faylı birbaşa başqa cihazınızın Yükləmələr qovluğuna və ya seçdiyiniz qovluğa köçürür. Bot yalnız icazə verir, fayl botdan keçmir. Heç bir cihazda təsdiq soruşulmur.",
+    "Копирует файл напрямую на другое ваше устройство, в его «Загрузки» или в выбранную папку. Бот только даёт разрешение; файл через него не идёт. Ни на одном устройстве ничего не спрашивают.",
   ],
   fhelpMenu: [
     "On a computer you can also right-click files and pick Send with DeviceMesh.",
@@ -255,6 +255,10 @@ const S = {
   fileToChat: ["To chat", "Söhbətə", "В чат"],
   fileToDev: ["To device", "Cihaza", "На устройство"],
   filePickDev: ["Send {file} to:", "{file} faylını hansı cihaza göndərək?", "Куда отправить {file}:"],
+  filePickFolder: ["Which folder on {name} gets {file}?", "{file} faylı {name} cihazında hansı qovluğa göndərilsin?", "В какую папку на {name} отправить {file}?"],
+  sendToHead: ["Save sent files in:", "Göndərilən faylları bu qovluqda saxla:", "Сохранять отправленные файлы в:"],
+  sendToLabel: ["Folder for sent files", "Göndərilən fayllar üçün qovluq", "Папка для отправленных файлов"],
+  fileToDeviceIn: ["Sending to the {folder} folder of {name}…", "{name} cihazının {folder} qovluğuna göndərilir…", "Отправляется в папку «{folder}» на {name}…"],
   fileNeedsUpdate: ["Over 50 MB: update this device to DeviceMesh 1.4.0 or newer.", "Fayl 50 MB-dan böyükdür: bu cihazı DeviceMesh 1.4.0 və ya daha yeni versiyaya yeniləyin.", "Больше 50 МБ: обновите это устройство до DeviceMesh 1.4.0 или новее."],
   fileCancel: ["Cancel", "Ləğv et", "Отмена"],
   fileDownloading: ["Telegram saves {file} on this phone.", "Telegram {file} faylını bu telefonda saxlayır.", "Telegram сохраняет {file} на этом телефоне."],

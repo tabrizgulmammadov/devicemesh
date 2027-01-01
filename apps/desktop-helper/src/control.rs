@@ -724,6 +724,7 @@ mod tests {
                 let file = ToHelper::File {
                     name: devicemesh_protocol::FileName::new("hesabat.pdf").unwrap(),
                     size: data.len() as u64,
+                    folder: devicemesh_protocol::Folder::Downloads,
                 };
                 for msg in [ToHelper::Consent(Consent::Allow), file] {
                     write_body(&mut sw, &msg.encode(), Limit::PIPE)
@@ -774,7 +775,10 @@ mod tests {
             assert_eq!(std::fs::read(downloads.join("hesabat.pdf")).unwrap(), data);
             assert_eq!(
                 dialog.notes(),
-                vec![crate::file::notice("hesabat.pdf")],
+                vec![crate::file::notice(
+                    "hesabat.pdf",
+                    devicemesh_protocol::Folder::Downloads
+                )],
                 "allow mode says that the file came"
             );
         }

@@ -196,7 +196,7 @@ pub const MAX_LISTING: usize = 40;
 /// A folder of the signed-in user that the bot may list and copy files from. A fixed set: the bot
 /// names one of these, never a path, and the device's desktop helper finds the real folder (the
 /// Windows known folder, `~/Documents` on macOS, the XDG user folder on Linux). Files that the
-/// owner sends always go to Downloads.
+/// owner sends go to Downloads unless the owner picked another of these (agents from 1.10.0).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Folder {
@@ -343,6 +343,11 @@ pub struct FileOffer {
     pub name: FileName,
     pub size: u64,
     pub sha256: Sha256Text,
+    /// The folder the file goes to. Not on the wire for Downloads, so an agent before 1.10.0,
+    /// which refuses an unknown field, gets the same bytes as before; the bot sends another
+    /// folder only to an agent from 1.10.0.
+    #[serde(skip_serializing_if = "Folder::is_downloads")]
+    pub folder: Folder,
 }
 
 impl FileOffer {
@@ -357,7 +362,14 @@ impl FileOffer {
             name,
             size,
             sha256: Sha256Text(sha256),
+            folder: Folder::Downloads,
         })
+    }
+
+    /// The same offer for another folder.
+    pub fn in_folder(mut self, folder: Folder) -> Self {
+        self.folder = folder;
+        self
     }
 }
 
@@ -369,9 +381,13 @@ impl<'de> Deserialize<'de> for FileOffer {
             name: FileName,
             size: u64,
             sha256: Sha256Text,
+            #[serde(default)]
+            folder: Folder,
         }
         let w = Wire::deserialize(d)?;
-        FileOffer::new(w.name, w.size, w.sha256.0).map_err(serde::de::Error::custom)
+        FileOffer::new(w.name, w.size, w.sha256.0)
+            .map(|o| o.in_folder(w.folder))
+            .map_err(serde::de::Error::custom)
     }
 }
 

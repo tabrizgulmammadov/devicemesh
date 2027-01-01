@@ -4,6 +4,10 @@
 //! desktop helper finds the real folder. Agents from [`crate::FEATURES_1_9_AGENT`] list a page
 //! of any of the four folders (`file_list_in`); an older agent lists only the newest files of
 //! Downloads (`file_list`), and the bot says that the device needs an update for the rest.
+//!
+//! A file that the owner sends goes to Downloads, or to another folder of the same set on an
+//! agent from [`crate::FEATURES_1_10_AGENT`]: the chat asks for the folder after the device, and
+//! the Mini App has a folder picker beside Send from phone and To device ([`Bot::put_folder_gate`]).
 
 use crate::{Bot, BotError, Keys};
 use devicemesh_protocol::{
@@ -172,6 +176,43 @@ impl Bot {
             .map(|f| f.value.as_str())
             .unwrap_or_default();
         crate::updates::version_at_least(version, crate::FEATURES_1_9_AGENT)
+    }
+
+    /// Does this device's agent save a file that the owner sends in another folder (1.10.0)?
+    pub(crate) fn put_folders_ok(&self, id: DeviceId) -> bool {
+        self.agent_at_least(id, crate::FEATURES_1_10_AGENT)
+    }
+
+    /// Why a file cannot go to `folder` on this device, or Ok: Downloads always, another folder
+    /// only on an agent from 1.10.0. The agent checks again (`extra_folders`).
+    pub(crate) fn put_folder_gate(&self, id: DeviceId, folder: Folder) -> Result<(), String> {
+        if folder.is_downloads() || self.put_folders_ok(id) {
+            return Ok(());
+        }
+        let l = self.lang();
+        let device = self.name(id);
+        let place = folder_name(l, folder);
+        let first = crate::FEATURES_1_10_AGENT;
+        Err(t!(
+            l,
+            "{device} saves files only in Downloads. For {place} it needs DeviceMesh {first} or newer: tap its update button, or send /update {device} X.Y.Z.",
+            "{device} cihazı faylları yalnız Downloads qovluğunda saxlayır. {place} qovluğu üçün \
+                cihazda DeviceMesh {first} və ya daha yeni versiya olmalıdır. Onun yeniləmə \
+                düyməsinə basın və ya /update {device} X.Y.Z göndərin.",
+            "{device} сохраняет файлы только в «Загрузках». Для папки «{place}» нужен DeviceMesh {first} или новее: нажмите кнопку обновления устройства или отправьте /update {device} X.Y.Z.",
+        ))
+    }
+
+    /// The folder question after the owner picked a device for a file: one button per folder,
+    /// Downloads first. `tap` makes a button's data from the folder.
+    pub(crate) fn put_folder_keys(&self, tap: impl Fn(Folder) -> crate::menu::Tap) -> Keys {
+        let l = self.lang();
+        let buttons: Vec<(String, String)> = Folder::ALL
+            .into_iter()
+            .map(|f| (folder_button(l, f).to_owned(), tap(f).data()))
+            .collect();
+        let (a, b) = buttons.split_at(2);
+        Keys::Inline(vec![a.to_vec(), b.to_vec()])
     }
 
     /// Why this listing cannot be asked of this device now, or Ok.
@@ -622,5 +663,70 @@ mod tests {
             serde_json::json!({ "f": "documents", "p": 1, "n": 3 })
         );
         assert_eq!(d["fl"].as_array().unwrap().len(), 40);
+    }
+
+    #[test]
+    fn the_page_sends_a_file_to_another_folder_only_on_an_agent_from_1_10() {
+        use crate::app::Live;
+        use std::sync::Arc;
+        let (mut bot, id) = bot_with("macos", true);
+        bot.live_page = Some("https://example.org/app".into());
+        let dir = std::env::temp_dir().join(format!(
+            "dm-folders-{}",
+            devicemesh_protocol::Uuid::new_v4().simple()
+        ));
+        let slots = Arc::new(crate::upload::Slots::default());
+        let owner = bot.owner_user.unwrap();
+        let send = |bot: &mut Bot, folder: Folder| {
+            let (upload, _) =
+                crate::upload::Upload::create(&dir, slots.take(owner).unwrap()).unwrap();
+            let offer =
+                devicemesh_protocol::FileOffer::new(FileName::new("a.pdf").unwrap(), 3, [0; 32])
+                    .unwrap()
+                    .in_folder(folder);
+            let call = crate::live::FileCall {
+                device: id,
+                offer,
+                upload,
+            };
+            bot.live_file(owner, call, NOW).unwrap()
+        };
+        let dev = |bot: &Bot| bot.app_snapshot(NOW)["d"][0].clone();
+        // An agent before 1.10.0: no folder picker, and a folder other than Downloads is refused.
+        set_version(&mut bot, id, "1.9.0");
+        assert!(dev(&bot).get("fp").is_none());
+        let Live::Denied(409, why) = send(&mut bot, Folder::Desktop) else {
+            panic!("not refused");
+        };
+        assert!(
+            why.contains("1.10.0") && why.contains("/update Mac"),
+            "{why}"
+        );
+        assert!(bot.take_dials().is_empty());
+        let Live::Done { text, .. } = send(&mut bot, Folder::Downloads) else {
+            panic!("refused");
+        };
+        assert!(text.unwrap().contains("Downloads folder of Mac"));
+        assert_eq!(
+            bot.take_dials()[0].op,
+            Op::FilePut(
+                devicemesh_protocol::FileOffer::new(FileName::new("a.pdf").unwrap(), 3, [0; 32])
+                    .unwrap()
+            )
+        );
+        // From 1.10.0: the picker, and the offer names the folder.
+        bot.state
+            .registry
+            .accept_hello(id, u64::MAX - 400, crate::FEATURES_1_10_AGENT);
+        assert_eq!(dev(&bot)["fp"], 1);
+        let Live::Done { text, .. } = send(&mut bot, Folder::Pictures) else {
+            panic!("refused");
+        };
+        assert!(text.unwrap().contains("Pictures folder of Mac"));
+        let Op::FilePut(offer) = bot.take_dials()[0].op else {
+            panic!();
+        };
+        assert_eq!(offer.folder, Folder::Pictures);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

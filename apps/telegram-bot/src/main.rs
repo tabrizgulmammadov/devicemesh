@@ -1676,8 +1676,9 @@ async fn chat_download(
     .map_err(|e| e.to_string())?
     .map_err(|e| format!("the bot could not store the file: {e}"))?;
     let name = devicemesh_protocol::FileName::sanitize(&d.name);
-    let offer =
-        devicemesh_protocol::FileOffer::new(name, d.size, sha).map_err(|e| e.to_string())?;
+    let offer = devicemesh_protocol::FileOffer::new(name, d.size, sha)
+        .map_err(|e| e.to_string())?
+        .in_folder(d.folder);
     let (answer, _) = tokio::sync::oneshot::channel();
     let call = live::Call {
         user: d.user,

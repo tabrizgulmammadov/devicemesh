@@ -440,6 +440,8 @@ body.loading #empty, body.loading #pending { display: none; }
 .fbtn.fbtn-primary .ic { color: currentColor; }
 /* The folder picker above the list, and Back and Next under it. */
 .folders { display: flex; flex-wrap: wrap; gap: var(--s2); margin-top: var(--s2); }
+.send-to { margin-top: var(--s2); }
+.send-to .folders { margin-top: var(--s1); }
 .fchip[aria-pressed="true"] { background: var(--dm-accent-strong); color: var(--dm-on-accent); }
 .fchip[aria-pressed="true"] .ic { color: currentColor; }
 .file-pages { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); margin-top: var(--s2); }
