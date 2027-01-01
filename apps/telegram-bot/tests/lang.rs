@@ -139,5 +139,32 @@ fn every_language_has_its_command_menu() {
         assert!(help(true, false, l).contains("/lang"), "{l:?}");
         assert!(help(true, true, l).contains("/pair: "), "{l:?}");
         assert!(help(true, true, l).contains("devicemesh-pair"), "{l:?}");
+        // Each command of the menu is in the help of each language.
+        for c in COMMAND_NAMES {
+            for (live, join) in [(true, true), (false, false)] {
+                let text = help(live, join, l);
+                assert!(text.contains(&format!("/{c}")), "/{c} in {l:?}");
+            }
+        }
+    }
+    // The README shows each command that the help explains with its arguments.
+    let readme =
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../README.md")).unwrap();
+    for c in [
+        "watch",
+        "alert",
+        "schedule",
+        "timezone",
+        "rename",
+        "group",
+        "action",
+        "wake",
+        "screenshot",
+        "files",
+        "update",
+        "lang",
+    ] {
+        assert!(COMMAND_NAMES.contains(&c), "{c}");
+        assert!(readme.contains(&format!("`/{c}")), "/{c} in README.md");
     }
 }
