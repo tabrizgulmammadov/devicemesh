@@ -382,9 +382,28 @@ impl crate::Bot {
         Ok(())
     }
 
+    /// The bot started and has not polled Telegram yet ([`Bot::hold_settings`]): a self-update
+    /// may still roll back to a bot before 1.10.0, which stops at a journal line that it cannot
+    /// read. So no command of 1.10.0 alone goes out then ([`Bot::just_started`]).
+    pub(crate) fn rollback_possible(&self) -> bool {
+        self.settings_held
+    }
+
+    /// The answer to a command of 1.10.0 alone while [`Bot::rollback_possible`].
+    pub(crate) fn just_started(&self) -> String {
+        crate::ts!(
+            self.lang(),
+            "The bot has just started and is not fully ready yet. Try again in a minute.",
+            "Bot indicə işə düşüb və hələ tam hazır deyil. Bir dəqiqədən sonra yenidən cəhd edin.",
+            "Бот только что запустился и ещё не совсем готов. Попробуйте снова через минуту.",
+        )
+        .into()
+    }
+
     /// Keep settings out of the journal for now. A bot before 1.10.0 cannot read these records
     /// and stops, so the bot holds them until its first good Telegram poll: a self-update that
-    /// rolls back happens only before that poll.
+    /// rolls back happens only before that poll. The commands that only 1.10.0 writes wait too
+    /// ([`Bot::rollback_possible`]).
     pub fn hold_settings(&mut self) {
         self.settings_held = true;
     }
