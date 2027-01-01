@@ -8,11 +8,29 @@ use devicemesh_protocol::{DisplayInfo, Op};
 
 /// The output of a completed operation, line by line. `display` is the device's newest display
 /// report: when the agent's `Display:` line is that report, the bot's own words replace it.
+/// An agent since 1.10.0 names each disk (`Disk C: ...`) and repeats the main one first as
+/// `Disk: ...` for older bots: that line is left out then.
 pub(crate) fn output(op: Op, out: &str, display: Option<&DisplayInfo>, l: Lang) -> String {
-    if l == Lang::En {
+    let named = |line: &str| {
+        line.trim()
+            .strip_prefix("Disk ")
+            .and_then(crate::health::named_disk)
+            .is_some()
+    };
+    let lines: Vec<&str> = if out.split('\n').any(named) {
+        out.split('\n')
+            .filter(|line| !line.trim_start().starts_with("Disk:"))
+            .collect()
+    } else if l == Lang::En {
         return out.to_owned();
+    } else {
+        out.split('\n').collect()
+    };
+    if l == Lang::En {
+        return lines.join("\n");
     }
-    out.split('\n')
+    lines
+        .into_iter()
         .map(|line| line_text(op, line, display, l).unwrap_or_else(|| line.to_owned()))
         .collect::<Vec<_>>()
         .join("\n")
@@ -304,6 +322,19 @@ fn line_text(op: Op, line: &str, display: Option<&DisplayInfo>, l: Lang) -> Opti
         ));
     }
     // Agents since 1.10.0.
+    if let Some((disk, free, total)) = line
+        .strip_prefix("Disk ")
+        .and_then(crate::health::named_disk)
+    {
+        let (free, total) = (free.trim(), total.trim());
+        let disk = crate::health::disk_head(&disk);
+        return Some(t!(
+            l,
+            "",
+            "Disk {disk} {total} GB-dan {free} GB boşdur",
+            "Диск {disk} свободно {free} из {total} ГБ",
+        ));
+    }
     if let Some(n) = line
         .strip_prefix("CPU: ")
         .and_then(|r| r.strip_suffix("% in use"))
@@ -508,6 +539,31 @@ mod tests {
         let ru = output(Op::Status, STATUS, None, Lang::Ru);
         assert!(ru.contains("Время работы: 2 д 3 ч 4 мин"), "{ru}");
         assert!(ru.contains("Память: занято 6.1 из 16.0 ГБ"), "{ru}");
+    }
+
+    #[test]
+    fn each_disk_of_an_agent_since_1_10_0_reads_in_its_own_line() {
+        let out = "PC: online\nMemory: 6.1 of 16.0 GB in use\nDisk: 39.7 GB free of 270.0 GB\n\
+                   Disk C: 39.7 GB free of 270.0 GB\nDisk D: 800.1 GB free of 1000.2 GB\n\
+                   Disk /Volumes/My Data: 1.5 GB free of 2.0 GB\nAddresses: 4";
+        // The line without a name repeats the main disk for older bots: it is left out.
+        assert_eq!(
+            output(Op::Status, out, None, Lang::En),
+            "PC: online\nMemory: 6.1 of 16.0 GB in use\nDisk C: 39.7 GB free of 270.0 GB\n\
+             Disk D: 800.1 GB free of 1000.2 GB\nDisk /Volumes/My Data: 1.5 GB free of 2.0 GB\n\
+             Addresses: 4"
+        );
+        assert_eq!(
+            output(Op::Status, out, None, Lang::Az),
+            "PC: onlayndır\nYaddaş: 16.0 GB-dan 6.1 GB istifadədədir\n\
+             Disk C: 270.0 GB-dan 39.7 GB boşdur\nDisk D: 1000.2 GB-dan 800.1 GB boşdur\n\
+             Disk /Volumes/My Data: 2.0 GB-dan 1.5 GB boşdur\nÜnvanlar: 4"
+        );
+        let ru = output(Op::Status, out, None, Lang::Ru);
+        assert!(ru.contains("\nДиск C: свободно 39.7 из 270.0 ГБ\n"), "{ru}");
+        assert!(!ru.contains("Диск: "), "{ru}");
+        // An agent before 1.10.0: its one line stays.
+        assert_eq!(output(Op::Status, STATUS, None, Lang::En), STATUS);
     }
 
     #[test]

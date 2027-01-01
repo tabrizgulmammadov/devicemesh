@@ -1,7 +1,8 @@
 //! Disk, memory, CPU and battery alerts for watched devices (`/alert`). While `/watch` is on, the
 //! 10-minute check asks for the status, and the bot reads the agent's `Memory:` and `Disk:` lines
-//! (agents [`HEALTH_AGENT_VERSION`] and newer) and its `CPU:` and `Battery:` lines (agents
-//! [`LOAD_AGENT_VERSION`] and newer). It tells the owner once when the main disk is almost full,
+//! (agents [`HEALTH_AGENT_VERSION`] and newer), its `CPU:` and `Battery:` lines and a
+//! `Disk C:` line for each fixed disk (agents [`LOAD_AGENT_VERSION`] and newer). It tells the
+//! owner once when a disk is almost full (agents before 1.10.0: the main disk),
 //! memory is almost all in use, the CPU is busy at two checks in a row or the battery runs low
 //! while the device runs on it, and once when it is back to normal. An older agent sends no such
 //! lines: then nothing is said.
@@ -28,12 +29,15 @@ pub const BATTERY_MIN: u8 = 15;
 const MARGIN: f64 = 2.0;
 
 /// The values of one status, as the agent wrote them.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Health {
     /// In use and in all, in GB.
     pub memory: Option<(f64, f64)>,
-    /// Free and in all, of the main disk, in GB.
+    /// Free and in all, of the main disk, in GB: the `Disk:` line without a name.
     pub disk: Option<(f64, f64)>,
+    /// The name (`C:`, `/home`), free and in all in GB, of each `Disk NAME:` line (agents since
+    /// 1.10.0), in the agent's order: the system disk first.
+    pub disks: Vec<(String, f64, f64)>,
     /// Percent of the CPU in use.
     pub cpu: Option<f64>,
     /// Percent of charge and where the power comes from.
@@ -73,9 +77,43 @@ pub(crate) fn percent_of(text: &str) -> Option<(f64, &str)> {
     (0.0..=100.0).contains(&n).then_some((n, rest.trim()))
 }
 
-/// Read `Memory: X of Y GB in use`, `Disk: X GB free of Y GB`, `CPU: N% in use` and
-/// `Battery: N% (charging)` from the agent's English status output (`apps/agent/src/ops.rs`). A
-/// line that is missing or does not read well gives None.
+/// At most this many named disks are read from one status.
+pub const MAX_DISKS: usize = 8;
+
+/// `C: 39.7 GB free of 270.0 GB` after `Disk ` (agents since 1.10.0): the name (`C:`, `/`,
+/// `/Volumes/My Data`), the free and the whole text of the size. A drive letter keeps its colon;
+/// any other name is followed by one (`Disk /home: ...`). See `apps/agent/src/disks.rs`.
+pub(crate) fn named_disk(rest: &str) -> Option<(String, &str, &str)> {
+    let (head, total) = rest.trim().rsplit_once(" GB free of ")?;
+    let total = total.trim().strip_suffix(" GB")?;
+    let (head, free) = head.trim_end().rsplit_once(' ')?;
+    let name = head.strip_suffix(':')?;
+    let name = if is_drive(&format!("{name}:")) {
+        format!("{name}:")
+    } else {
+        name.to_owned()
+    };
+    (!name.trim().is_empty()).then_some((name, free, total))
+}
+
+/// `C:`: one ASCII letter and a colon.
+fn is_drive(name: &str) -> bool {
+    let b = name.as_bytes();
+    b.len() == 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
+}
+
+/// The disk's name as the agent's line writes it, before the numbers: `C:` as it is, `/home:`.
+pub(crate) fn disk_head(name: &str) -> String {
+    if is_drive(name) {
+        name.to_owned()
+    } else {
+        format!("{name}:")
+    }
+}
+
+/// Read `Memory: X of Y GB in use`, `Disk: X GB free of Y GB`, `Disk C: X GB free of Y GB`,
+/// `CPU: N% in use` and `Battery: N% (charging)` from the agent's English status output
+/// (`apps/agent/src/ops.rs`). A line that is missing or does not read well gives None.
 pub fn parse_health(output: &str) -> Health {
     let num = |s: &str| {
         s.trim()
@@ -101,6 +139,13 @@ pub fn parse_health(output: &str) -> Health {
             h.disk = rest
                 .split_once("GB free of")
                 .and_then(|(free, total)| pair(free, total.trim().strip_suffix("GB")?));
+        } else if let Some((name, free, total)) = line.strip_prefix("Disk ").and_then(named_disk) {
+            if let Some((free, total)) = pair(free, total)
+                && h.disks.len() < MAX_DISKS
+                && !h.disks.iter().any(|d| d.0 == name)
+            {
+                h.disks.push((name, free, total));
+            }
         } else if let Some(rest) = line.strip_prefix("CPU:") {
             h.cpu = percent_of(rest)
                 .filter(|(_, rest)| *rest == "in use")
@@ -125,9 +170,13 @@ pub struct HealthAlert {
     /// Percent of memory in use above which the owner is told. None: [`MEMORY_USED_MAX`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory: Option<u8>,
-    /// The owner was told that the disk is almost full.
+    /// The owner was told that the disk is almost full: the main disk of an agent before 1.10.0
+    /// (its `Disk:` line without a name).
     #[serde(default, skip_serializing_if = "is_false")]
     pub disk_low: bool,
+    /// The disks (`C:`, `/home`) the owner was told are almost full (agents since 1.10.0).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disks_low: Vec<String>,
     /// The owner was told that memory is almost all in use.
     #[serde(default, skip_serializing_if = "is_false")]
     pub memory_high: bool,
@@ -172,6 +221,7 @@ impl HealthAlert {
     /// Forget the alerts sent and the busy CPU seen; the limits stay.
     fn forget_alerts(&mut self) {
         self.disk_low = false;
+        self.disks_low.clear();
         self.memory_high = false;
         self.cpu_busy = false;
         self.cpu_high = false;
@@ -240,12 +290,42 @@ impl Bot {
         let gb = |v: f64| format!("{v:.1}");
         let mut notes = Vec::new();
         let mut alerted = false;
-        if let Some((free, total)) = h.disk {
+        // An agent since 1.10.0 names each disk; its `Disk:` line without a name is the first
+        // one again, for older bots. An older agent has only that line: the disk without a name.
+        let disks: Vec<(String, f64, f64)> = if h.disks.is_empty() {
+            h.disk
+                .map(|(f, t)| (String::new(), f, t))
+                .into_iter()
+                .collect()
+        } else {
+            // The agent was updated: the alert of the main disk is the system disk's now, and a
+            // disk that is gone is forgotten.
+            if std::mem::take(&mut a.disk_low) && !a.disks_low.contains(&h.disks[0].0) {
+                a.disks_low.push(h.disks[0].0.clone());
+            }
+            a.disks_low
+                .retain(|d| h.disks.iter().any(|(n, _, _)| n == d));
+            h.disks.clone()
+        };
+        let min = f64::from(a.disk_min());
+        for (disk, free, total) in disks {
             let pct = free / total * 100.0;
-            let min = f64::from(a.disk_min());
             let (free, total) = (gb(free), gb(total));
-            match change(&mut a.disk_low, pct < min, pct >= min + MARGIN) {
-                Some(Change::Alert) => {
+            let mut low = if disk.is_empty() {
+                a.disk_low
+            } else {
+                a.disks_low.contains(&disk)
+            };
+            let changed = change(&mut low, pct < min, pct >= min + MARGIN);
+            if disk.is_empty() {
+                a.disk_low = low;
+            } else if low && !a.disks_low.contains(&disk) {
+                a.disks_low.push(disk.clone());
+            } else if !low {
+                a.disks_low.retain(|d| *d != disk);
+            }
+            match (changed, disk.is_empty()) {
+                (Some(Change::Alert), true) => {
                     alerted = true;
                     notes.push(crate::t!(
                         l,
@@ -254,13 +334,28 @@ impl Bot {
                         "{name}: на диске мало места: свободно {free} из {total} ГБ.",
                     ));
                 }
-                Some(Change::Normal) => notes.push(crate::t!(
+                (Some(Change::Alert), false) => {
+                    alerted = true;
+                    notes.push(crate::t!(
+                        l,
+                        "{name}: disk {disk} is almost full: {free} GB free of {total} GB.",
+                        "{name}: {disk} diskində yer az qalıb: {total} GB-dan {free} GB boşdur.",
+                        "{name}: на диске {disk} мало места: свободно {free} из {total} ГБ.",
+                    ));
+                }
+                (Some(Change::Normal), true) => notes.push(crate::t!(
                     l,
                     "{name}: the disk has room again: {free} GB free of {total} GB.",
                     "{name}: diskdə yenə yer var: {total} GB-dan {free} GB boşdur.",
                     "{name}: на диске снова есть место: свободно {free} из {total} ГБ.",
                 )),
-                None => {}
+                (Some(Change::Normal), false) => notes.push(crate::t!(
+                    l,
+                    "{name}: disk {disk} has room again: {free} GB free of {total} GB.",
+                    "{name}: {disk} diskində yenə yer var: {total} GB-dan {free} GB boşdur.",
+                    "{name}: на диске {disk} снова есть место: свободно {free} из {total} ГБ.",
+                )),
+                (None, _) => {}
             }
         }
         if let Some((used, total)) = h.memory {
@@ -387,19 +482,19 @@ impl Bot {
         let usage = || {
             crate::t!(
                 l,
-                "Health alerts tell you when a watched device has little room on its main disk, \
+                "Health alerts tell you when a watched device has little room on one of its disks, \
                  uses almost all of its memory, keeps its CPU busy or runs low on battery.\n/alert \
-                 NAME shows the limits.\n/alert NAME disk 15: tell me when less than 15% of the \
+                 NAME shows the limits.\n/alert NAME disk 15: tell me when less than 15% of a \
                  disk is free (the default is {DISK_FREE_MIN}%).\n/alert NAME memory 85: tell me \
                  when more than 85% of memory is in use (the default is {MEMORY_USED_MAX}%).\n\
                  /alert NAME cpu 85: tell me when more than 85% of the CPU is in use at two checks \
                  in a row (the default is {CPU_USED_MAX}%).\n/alert NAME battery 20: tell me when \
                  the battery is below 20% while the device runs on it (the default is \
                  {BATTERY_MIN}%).\n/alert NAME off stops them, /alert NAME on starts them again.",
-                "Vəziyyət xəbərdarlığı izlənən cihazın əsas diskində yer az qalanda, yaddaşı \
+                "Vəziyyət xəbərdarlığı izlənən cihazın disklərindən birində yer az qalanda, yaddaşı \
                  demək olar ki, tam istifadədə olanda, prosessoru uzun müddət çox yüklənəndə və ya \
                  batareyasının enerjisi azalanda sizə xəbər verir.\n/alert AD hədləri \
-                 göstərir.\n/alert AD disk 15: diskin 15%-dən azı boş qalanda xəbər verir \
+                 göstərir.\n/alert AD disk 15: hər hansı diskin 15%-dən azı boş qalanda xəbər verir \
                  (standart: {DISK_FREE_MIN}%).\n/alert AD memory 85: yaddaşın 85%-dən çoxu \
                  istifadədə olanda xəbər verir (standart: {MEMORY_USED_MAX}%).\n/alert AD cpu 85: \
                  ardıcıl iki yoxlamada prosessorun 85%-dən çoxu istifadədə olanda xəbər verir \
@@ -407,10 +502,10 @@ impl Bot {
                  batareyanın enerjisi 20%-dən aşağı düşəndə xəbər verir (standart: \
                  {BATTERY_MIN}%).\n/alert AD off bunları dayandırır, /alert AD on yenidən \
                  başladır.",
-                "Оповещения о состоянии сообщают, когда на основном диске отслеживаемого \
+                "Оповещения о состоянии сообщают, когда на одном из дисков отслеживаемого \
                  устройства мало места, почти вся память занята, процессор долго сильно загружен \
                  или батарея разряжается.\n/alert ИМЯ показывает пороги.\n/alert ИМЯ disk 15: \
-                 сообщить, когда свободно меньше 15% диска (по умолчанию {DISK_FREE_MIN}%).\n\
+                 сообщить, когда на диске свободно меньше 15% (по умолчанию {DISK_FREE_MIN}%).\n\
                  /alert ИМЯ memory 85: сообщить, когда занято больше 85% памяти (по умолчанию \
                  {MEMORY_USED_MAX}%).\n/alert ИМЯ cpu 85: сообщить, когда процессор загружен \
                  больше чем на 85% две проверки подряд (по умолчанию {CPU_USED_MAX}%).\n/alert ИМЯ \
@@ -510,18 +605,18 @@ impl Bot {
         let (d, m, c, b) = (a.disk_min(), a.memory_max(), a.cpu_max(), a.battery_min());
         let mut text = crate::t!(
             l,
-            "Health alerts for {name}: I tell you when less than {d}% of the main disk is free, \
+            "Health alerts for {name}: I tell you when less than {d}% of a disk is free, \
              more than {m}% of memory is in use, more than {c}% of the CPU is in use at two checks \
              in a row, or the battery is below {b}% while the device runs on it. I tell you again \
              when it is back to normal. Change: /alert {name} disk 15, /alert {name} memory 85, \
              /alert {name} cpu 85 or /alert {name} battery 20. Stop: /alert {name} off.",
-            "{name} üçün vəziyyət xəbərdarlığı: əsas diskin {d}%-dən azı boş qalanda, yaddaşın \
+            "{name} üçün vəziyyət xəbərdarlığı: hər hansı diskin {d}%-dən azı boş qalanda, yaddaşın \
              {m}%-dən çoxu istifadədə olanda, ardıcıl iki yoxlamada prosessorun {c}%-dən çoxu \
              istifadədə olanda və ya cihaz batareyadan işləyərkən batareyanın enerjisi {b}%-dən \
              aşağı düşəndə sizə xəbər verəcəyəm. Vəziyyət normala qayıdanda da xəbər verəcəyəm. \
              Dəyişmək üçün: /alert {name} disk 15, /alert {name} memory 85, /alert {name} cpu 85 \
              və ya /alert {name} battery 20. Dayandırmaq üçün: /alert {name} off.",
-            "Оповещения о состоянии {name}: я сообщу, когда на основном диске свободно меньше \
+            "Оповещения о состоянии {name}: я сообщу, когда на одном из дисков свободно меньше \
              {d}%, занято больше {m}% памяти, процессор загружен больше чем на {c}% две проверки \
              подряд или заряд батареи ниже {b}%, а устройство работает от неё. Я сообщу ещё раз, \
              когда всё вернётся в норму. Изменить: /alert {name} disk 15, /alert {name} memory \
@@ -665,6 +760,7 @@ mod tests {
                 disk: Some((120.4, 500.1)),
                 cpu: Some(35.0),
                 battery: Some((80.0, Power::Charging)),
+                disks: Vec::new(),
             }
         );
         for (line, power) in [
@@ -684,6 +780,107 @@ mod tests {
         }
         assert_eq!(parse_health("CPU: 0% in use").cpu, Some(0.0));
         assert_eq!(parse_health("CPU: 100% in use\r\n").cpu, Some(100.0));
+    }
+
+    /// The status of a 1.10.0 agent on a Windows PC with two disks.
+    const TWO_DISKS: &str = "PC: online\nAgent: 1.10.0\nMemory: 6.1 of 16.0 GB in use\n\
+        Disk: 39.7 GB free of 270.0 GB\nDisk C: 39.7 GB free of 270.0 GB\n\
+        Disk D: 800.1 GB free of 1000.2 GB\r\nCPU: 35% in use\nAddresses: 4";
+
+    #[test]
+    fn the_disk_lines_of_an_agent_since_1_10_0_name_each_disk() {
+        let h = parse_health(TWO_DISKS);
+        assert_eq!(h.disk, Some((39.7, 270.0)));
+        assert_eq!(
+            h.disks,
+            [
+                ("C:".to_owned(), 39.7, 270.0),
+                ("D:".to_owned(), 800.1, 1000.2)
+            ]
+        );
+        let mac = "Disk: 120.0 GB free of 494.4 GB\nDisk /: 120.0 GB free of 494.4 GB\n\
+                   Disk /Volumes/My Data: 1.5 GB free of 2000.0 GB\nDisk /home: 1 GB free of 2 GB";
+        assert_eq!(
+            parse_health(mac).disks,
+            [
+                ("/".to_owned(), 120.0, 494.4),
+                ("/Volumes/My Data".to_owned(), 1.5, 2000.0),
+                ("/home".to_owned(), 1.0, 2.0),
+            ]
+        );
+        // Odd or repeated lines are left out; at most eight disks.
+        for odd in [
+            "Disk C 1.0 GB free of 2.0 GB",
+            "Disk : 1.0 GB free of 2.0 GB",
+            "Disk C: 3.0 GB free of 2.0 GB",
+            "Disk C: x GB free of 2.0 GB",
+            "Disk C: 1.0 GB free of 2.0 TB",
+            "Disk C:",
+        ] {
+            assert!(parse_health(odd).disks.is_empty(), "{odd}");
+        }
+        assert_eq!(
+            parse_health("Disk C: 1.0 GB free of 2.0 GB\nDisk C: 0.5 GB free of 2.0 GB").disks,
+            [("C:".to_owned(), 1.0, 2.0)]
+        );
+        let many: String = (0..12)
+            .map(|i| format!("Disk /mnt/d{i}: 1.0 GB free of 2.0 GB\n"))
+            .collect();
+        assert_eq!(parse_health(&many).disks.len(), MAX_DISKS);
+        assert_eq!(disk_head("C:"), "C:");
+        assert_eq!(disk_head("/home"), "/home:");
+    }
+
+    /// `parse_health` of the 1.9.0 bot, as it was released.
+    fn parse_health_1_9_0(output: &str) -> Option<(f64, f64)> {
+        let num = |s: &str| {
+            s.trim()
+                .replace(',', ".")
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite() && *v >= 0.0)
+        };
+        let pair = |part: &str, total: &str| {
+            let (part, total) = (num(part)?, num(total)?);
+            (total > 0.0 && part <= total).then_some((part, total))
+        };
+        let mut disk = None;
+        for line in output.lines().map(str::trim) {
+            if let Some(rest) = line.strip_prefix("Disk:") {
+                disk = rest
+                    .split_once("GB free of")
+                    .and_then(|(free, total)| pair(free, total.trim().strip_suffix("GB")?));
+            }
+        }
+        disk
+    }
+
+    /// The disk line of `line_text` of the 1.9.0 bot (`agent_text.rs`): Some for a line it
+    /// translates.
+    fn disk_text_1_9_0(line: &str) -> Option<(&str, &str)> {
+        line.strip_prefix("Disk: ")
+            .and_then(|r| r.strip_suffix(" GB"))
+            .and_then(|r| r.split_once(" GB free of "))
+    }
+
+    #[test]
+    fn a_1_9_0_bot_reads_the_main_disk_of_a_new_agent_and_skips_the_named_lines() {
+        assert_eq!(parse_health_1_9_0(TWO_DISKS), Some((39.7, 270.0)));
+        assert_eq!(
+            disk_text_1_9_0("Disk: 39.7 GB free of 270.0 GB"),
+            Some(("39.7", "270.0"))
+        );
+        for named in [
+            "Disk C: 39.7 GB free of 270.0 GB",
+            "Disk /: 120.0 GB free of 494.4 GB",
+            "Disk /Volumes/My Data: 1.5 GB free of 2000.0 GB",
+        ] {
+            // The old bot shows such a line as the agent wrote it, and its alert keeps the
+            // main disk's numbers.
+            assert_eq!(disk_text_1_9_0(named), None, "{named}");
+            let out = format!("Disk: 39.7 GB free of 270.0 GB\n{named}");
+            assert_eq!(parse_health_1_9_0(&out), Some((39.7, 270.0)), "{named}");
+        }
     }
 
     #[test]
@@ -708,6 +905,7 @@ mod tests {
             "{}"
         );
         let a: HealthAlert = serde_json::from_str(r#"{"disk":15}"#).unwrap();
+        assert!(a.disks_low.is_empty(), "saved by a bot before 1.10.0");
         assert_eq!(
             (a.disk_min(), a.memory_max(), a.off),
             (15, MEMORY_USED_MAX, false)

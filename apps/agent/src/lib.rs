@@ -6,6 +6,7 @@ pub mod desktop_hub;
 pub mod desktop_pipe;
 pub mod desktop_win;
 pub mod direct;
+pub mod disks;
 pub mod display;
 pub mod file;
 pub mod join;
