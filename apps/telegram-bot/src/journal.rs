@@ -306,9 +306,9 @@ impl Settings {
         state.schedules.sort_by_key(|s| s.id);
     }
 
-    /// The records that bring these settings to what `state` holds, and the settings after
-    /// them. Only devices in the registry count.
-    pub fn changes(&mut self, state: &State) -> Vec<Record> {
+    /// The records that bring these settings to what `state` holds. Only devices in the
+    /// registry count.
+    pub fn changes(&self, state: &State) -> Vec<Record> {
         let mut out = Vec::new();
         for d in state.registry.devices() {
             let id = d.device_id;
@@ -353,9 +353,6 @@ impl Settings {
                 });
             }
         }
-        for r in &out {
-            self.apply(r);
-        }
         out
     }
 }
@@ -368,8 +365,11 @@ impl crate::Bot {
         if self.settings_held {
             return Ok(());
         }
+        // Each one counts as journaled only once it is written: a failed write is tried again
+        // at the next change.
         for r in self.journaled.changes(&self.state) {
             self.journal.append(&r)?;
+            self.journaled.apply(&r);
         }
         Ok(())
     }
