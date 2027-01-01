@@ -183,6 +183,31 @@ jobs:
           WLR_RENDERER_ALLOW_SOFTWARE: "1"
         run: ./wayland-headless.sh
 
+  # The Telegram Mini App's jsdom tests (apps/telegram-bot/tests/miniapp): each test loads the page
+  # files of apps/telegram-bot/miniapp with a fake Telegram bridge and a fake bot. jsdom only, from
+  # package-lock.json, with no install scripts.
+  miniapp:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Node's LTS line; no npm cache (a pull request must not put files into a later run).
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Install jsdom
+        working-directory: apps/telegram-bot/tests/miniapp
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Mini App tests
+        working-directory: apps/telegram-bot/tests/miniapp
+        run: node run-tests.js ../../miniapp
+
   deny:
     runs-on: ubuntu-latest
     timeout-minutes: 20

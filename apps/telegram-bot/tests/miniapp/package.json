@@ -1,0 +1,12 @@
+{
+  "name": "devicemesh-miniapp-tests",
+  "private": true,
+  "description": "jsdom tests of the Telegram Mini App in apps/telegram-bot/miniapp",
+  "license": "MIT OR Apache-2.0",
+  "scripts": {
+    "test": "node run-tests.js ../../miniapp"
+  },
+  "devDependencies": {
+    "jsdom": "26.1.0"
+  }
+}
