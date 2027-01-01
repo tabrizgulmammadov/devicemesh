@@ -128,7 +128,8 @@ pub struct Agent {
     rotated: Notify,
     /// An update download runs: a second one would rewrite the files the first one checked.
     updating: AtomicBool,
-    /// This agent ran a controller command: an update helper waiting for it keeps it (ADR 0024).
+    /// This agent got a command signed by the controller: an update helper waiting for it keeps
+    /// it (ADR 0024).
     confirmed: AtomicBool,
     /// The controller sent `unpair` and its result went out (or its connection broke):
     /// [`serve_keys`] stops, and the caller deletes the pairing ([`crate::forget`]).
@@ -958,6 +959,13 @@ impl Agent {
         conn: &Connection,
     ) -> Result<(OpResult, After), AgentError> {
         let cmd: Command = env.open(Kind::Command, &self.controller()?)?;
+        // The controller's signature holds: this agent version reaches the bot, so the update
+        // helper keeps it (ADR 0024). Also for a command that the checks below refuse: its
+        // result goes to the journal, and an older agent after a rollback may not read the
+        // record of an operation that it does not know, and then does not start.
+        if !self.confirmed.swap(true, Ordering::SeqCst) {
+            crate::update::confirm(&self.paths.dir);
+        }
         let now = crate::now_ms();
         let checked = check_command(&cmd, self.device_id, self.owner_id, nonce, now);
         {
@@ -989,9 +997,6 @@ impl Agent {
                 at: now,
             })?;
             inner.known.insert(cmd.command_id, None);
-            if !self.confirmed.swap(true, Ordering::SeqCst) {
-                crate::update::confirm(&self.paths.dir);
-            }
             if cmd.op.is_power() {
                 let result = self.result(&mut inner, cmd.command_id, cmd.op, OpState::Executing)?;
                 inner.ops.append(&OpRecord::Executing {

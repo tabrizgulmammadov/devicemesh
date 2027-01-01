@@ -11,8 +11,9 @@
 //! restarts the agent service, as a manual update does. The outcome goes to `WORK/result`.
 //!
 //! Rollback: the helper keeps a copy of the agent program in `WORK` before it installs. The new
-//! agent writes its version to `DATA/update/confirmed` when it runs its first controller command.
-//! Without that within [`CONFIRM_WAIT`], the helper puts the copy back and restarts the agent.
+//! agent writes its version to `DATA/update/confirmed` when it gets its first command signed by
+//! the controller, run or refused. Without that within [`CONFIRM_WAIT`], the helper puts the copy
+//! back and restarts the agent.
 
 use devicemesh_release::{Kind, Version, accept, asset_name, signature_names};
 use std::ffi::OsString;
@@ -35,10 +36,11 @@ pub const RELEASES: &str =
 pub const REQUEST: &str = "request";
 /// The outcome in the helper folder, readable by the agent.
 pub const RESULT: &str = "result";
-/// The version of the agent that ran a controller command, in the update folder.
+/// The version of the agent that got a command signed by the controller, in the update folder.
 pub const CONFIRMED: &str = "confirmed";
-/// The new agent has this long to run a controller command, or the helper rolls back. The bot
-/// checks the version about every 3 minutes after an update, so this gives it a few tries.
+/// The new agent has this long to get a command signed by the controller, or the helper rolls
+/// back. The bot checks the version about every 3 minutes after an update, so this gives it a
+/// few tries.
 pub const CONFIRM_WAIT: Duration = Duration::from_secs(10 * 60);
 /// The copy of the agent program from before the install, in the helper folder.
 const OLD: &str = "agent.old";
@@ -236,7 +238,8 @@ pub fn report(work: &Path, outcome: &Result<Version, String>, now_ms: u64) {
     }
 }
 
-/// Agent side: note that this agent version ran a controller command, so the helper keeps it.
+/// Agent side: note that this agent version got a command signed by the controller, so the
+/// helper keeps it.
 pub fn confirm(data_dir: &Path) {
     let dir = inbox(data_dir);
     let tmp = dir.join("confirmed.tmp");
@@ -417,7 +420,7 @@ pub fn run(data_dir: &Path, work: &Path) -> Result<Version, String> {
         return Ok(version);
     }
     devicemesh_store::log_line!(
-        "{version} did not run a controller command in time: rolling back."
+        "{version} got no command from the controller in time: rolling back."
     );
     let back = roll_back(&old, &agent);
     Err(match back {

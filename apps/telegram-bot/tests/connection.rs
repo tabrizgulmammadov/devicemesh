@@ -508,6 +508,14 @@ async fn agent_clock_five_minutes_off_rejects_the_command() {
         .result;
         assert_eq!(r.state, OpState::Rejected { reason });
     }
+    // A command signed by the controller reached this agent, even though the clock refused it:
+    // the update helper keeps this version. A rollback would restart an older agent on a journal
+    // that holds this version's refused commands, which an older agent may not be able to read.
+    let confirmed = s.paths.dir.join("update").join("confirmed");
+    assert_eq!(
+        std::fs::read_to_string(&confirmed).unwrap().trim(),
+        devicemesh_agent::AGENT_VERSION
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
