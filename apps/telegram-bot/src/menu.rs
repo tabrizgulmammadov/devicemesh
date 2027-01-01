@@ -54,15 +54,17 @@ pub enum Tap {
     BotUpdate(Version),
     /// The chat and page language (`/lang`).
     Lang(Lang),
-    /// A document from the chat (by its message) goes to this device.
-    FileTo(i64, DeviceId),
+    /// A document from the chat (by its message) goes to this device: None asks for the folder
+    /// next (an agent from 1.10.0), Some is the owner's folder.
+    FileTo(i64, DeviceId, Option<Folder>),
     /// Get this file (by its place in the device's last listing) from the device: the listing's
     /// folder and page, so a button of an older listing gets nothing.
     FileFrom(u8, Folder, u16, DeviceId),
     /// List this page (from 0) of this folder of the device.
     Folder(Folder, u16, DeviceId),
-    /// A file the bot sent to the chat (by its message) goes on to this device.
-    FileOn(i64, DeviceId),
+    /// A file the bot sent to the chat (by its message) goes on to this device, in the folder as
+    /// for [`Tap::FileTo`].
+    FileOn(i64, DeviceId, Option<Folder>),
     /// One picture of the device's screen to the chat ([`Op::Screenshot`]).
     Screenshot(DeviceId),
     /// Wake this device through a neighbour in its network ([`Op::Wake`], `/wake`).
@@ -118,12 +120,12 @@ impl Tap {
             Self::ViewerNo => "vn".into(),
             Self::BotUpdate(v) => format!("b:{v}"),
             Self::Lang(l) => format!("l:{}", l.code()),
-            Self::FileTo(tag, id) => format!("g:{tag}:{id}"),
+            Self::FileTo(tag, id, folder) => format!("g:{}:{id}", file_tag(tag, folder)),
             // Downloads, page 1: the form of buttons before folders.
             Self::FileFrom(n, Folder::Downloads, 0, id) => format!("h:{n}:{id}"),
             Self::FileFrom(n, f, page, id) => format!("h:{n}.{}.{page}:{id}", f.code()),
             Self::Folder(f, page, id) => format!("fo:{}.{page}:{id}", f.code()),
-            Self::FileOn(tag, id) => format!("j:{tag}:{id}"),
+            Self::FileOn(tag, id, folder) => format!("j:{}:{id}", file_tag(tag, folder)),
             Self::Screenshot(id) => format!("sc:{id}"),
             Self::Wake(id) => format!("wk:{id}"),
         }
@@ -174,14 +176,12 @@ impl Tap {
                 (tap.data() == data).then_some(tap)?
             }
             ("g", Some(tag), Some(id)) => {
-                let t: i64 = tag.parse().ok()?;
-                (t.to_string() == tag).then_some(())?;
-                Self::FileTo(t, device(id)?)
+                let (t, folder) = parse_file_tag(tag)?;
+                Self::FileTo(t, device(id)?, folder)
             }
             ("j", Some(tag), Some(id)) => {
-                let t: i64 = tag.parse().ok()?;
-                (t.to_string() == tag).then_some(())?;
-                Self::FileOn(t, device(id)?)
+                let (t, folder) = parse_file_tag(tag)?;
+                Self::FileOn(t, device(id)?, folder)
             }
             ("f", Some(id), None) => Self::Refresh(device(id)?),
             ("r", Some(code), Some(id)) => {
@@ -202,6 +202,28 @@ impl Tap {
             _ => return None,
         })
     }
+}
+
+/// The message of a file and, once picked, its folder by its place in [`Folder::ALL`]:
+/// `123` or `123.2`. Short, so a long message number and a Device ID fit in 64 bytes.
+fn file_tag(tag: i64, folder: Option<Folder>) -> String {
+    match folder.and_then(|f| Folder::ALL.iter().position(|x| *x == f)) {
+        None => tag.to_string(),
+        Some(i) => format!("{tag}.{i}"),
+    }
+}
+
+/// The exact form [`file_tag`] writes.
+fn parse_file_tag(text: &str) -> Option<(i64, Option<Folder>)> {
+    let (tag, folder) = match text.split_once('.') {
+        None => (text, None),
+        Some((tag, i)) => {
+            let i: usize = i.parse().ok()?;
+            (tag, Some(*Folder::ALL.get(i)?))
+        }
+    };
+    let t: i64 = tag.parse().ok()?;
+    (file_tag(t, folder) == text).then_some((t, folder))
 }
 
 /// A menu message edit and the short note that answers the press, for the caller to send.
@@ -746,16 +768,32 @@ impl Bot {
                 notice: Some(self.folder_tap(update_id, chat, folder, page, id, now_ms)?),
                 ..Press::default()
             },
-            // The file keeps its caption and buttons: it can go to another device too.
-            Tap::FileOn(tag, id) => Press {
-                notice: Some(self.chat_file_on(chat, tag, id, now_ms)),
-                ..Press::default()
-            },
-            Tap::FileTo(tag, id) => {
-                // The question becomes the note, without buttons, so it is not pressed twice.
-                let note = self.chat_file_to(chat, tag, id, now_ms);
+            // The file keeps its caption and buttons: it can go to another device too. The
+            // folder question, if any, comes as a new message.
+            Tap::FileOn(tag, id, folder) => {
+                match self.chat_file_on(chat, tag, id, folder, now_ms) {
+                    crate::chatfile::Picked::Note(note) => Press {
+                        notice: Some(note),
+                        ..Press::default()
+                    },
+                    crate::chatfile::Picked::Folder(text, keys) => {
+                        self.keys = keys;
+                        Press {
+                            reply: Some(text),
+                            ..Press::default()
+                        }
+                    }
+                }
+            }
+            Tap::FileTo(tag, id, folder) => {
+                // The question becomes the folder question, or the note without buttons, so it
+                // is not pressed twice.
+                let view = match self.chat_file_to(chat, tag, id, folder, now_ms) {
+                    crate::chatfile::Picked::Note(note) => (note, Keys::Inline(Vec::new())),
+                    crate::chatfile::Picked::Folder(text, keys) => (text, keys),
+                };
                 Press {
-                    view: Some((note, Keys::Inline(Vec::new()))),
+                    view: Some(view),
                     ..Press::default()
                 }
             }

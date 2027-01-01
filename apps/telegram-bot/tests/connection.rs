@@ -1576,6 +1576,7 @@ async fn a_file_goes_from_one_device_straight_to_another() {
         transfer_id,
         name,
         expires_at: now_ms() + 60_000,
+        folder: devicemesh_protocol::Folder::Downloads,
     };
     let ep_b = dial::bind(&cb, None).await.unwrap();
     let r = dial::run(
@@ -1722,6 +1723,7 @@ async fn a_file_from_a_window_on_one_device_reaches_another_through_its_agent() 
                             transfer_id,
                             name,
                             expires_at: now_ms() + 60_000,
+                            folder: devicemesh_protocol::Folder::Downloads,
                         };
                         let r = dial::run(
                             &ep_b,

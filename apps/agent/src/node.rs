@@ -694,7 +694,7 @@ impl Agent {
             .and_then(|hello| {
                 self.desktop
                     .take_file_grant(&sender, &hello, crate::now_ms())
-                    .map(|()| hello)
+                    .map(|folder| (hello, folder))
             });
         let ready = PeerAnswer {
             ok: checked.is_ok(),
@@ -714,7 +714,7 @@ impl Agent {
                 let _ = tokio::time::timeout(Duration::from_secs(5), conn.closed()).await;
                 return Ok(());
             }
-            Ok(hello) => self.desktop.receive_peer(hello, &mut recv).await,
+            Ok((hello, folder)) => self.desktop.receive_peer(hello, folder, &mut recv).await,
         };
         match &outcome {
             Ok(name) => devicemesh_store::log_line!("File from another device saved as {name}"),

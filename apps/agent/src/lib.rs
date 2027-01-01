@@ -130,8 +130,9 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "Consent::is_ask")]
     pub remote_desktop_consent: Consent,
     /// The owner may list and copy files from Desktop, Documents and Pictures too, not only from
-    /// Downloads (`file_list_in`, `file_get_in`). On by default; `extra_folders = false` keeps the
-    /// bot to Downloads. Read from this file only: no command changes it.
+    /// Downloads (`file_list_in`, `file_get_in`), and send files there (`file_put` and
+    /// `file_grant` with a folder). On by default; `extra_folders = false` keeps the bot to
+    /// Downloads. Read from this file only: no command changes it.
     #[serde(default = "yes", skip_serializing_if = "is_yes")]
     pub extra_folders: bool,
     /// The owner's ready actions ([`action`]): name to program, arguments and time. Read from

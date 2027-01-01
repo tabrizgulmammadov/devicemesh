@@ -1195,6 +1195,17 @@ async fn file_upload(
     };
     let name =
         devicemesh_protocol::FileName::sanitize(query.get("name").map_or("", String::as_str));
+    // One folder of the fixed set by its wire name, Downloads when the page names none.
+    let folder = match query.get("folder") {
+        None => devicemesh_protocol::Folder::Downloads,
+        Some(code) => match devicemesh_protocol::Folder::ALL
+            .into_iter()
+            .find(|f| f.code() == code)
+        {
+            Some(f) => f,
+            None => return (400, error("bad request")),
+        },
+    };
     let size = match header("content-length").map(str::parse::<u64>) {
         None => return (411, error("the file's size is missing")),
         Some(Ok(n)) if (1..=devicemesh_protocol::MAX_FILE_BYTES).contains(&n) => n,
@@ -1228,6 +1239,7 @@ async fn file_upload(
     let Ok(offer) = devicemesh_protocol::FileOffer::new(name, size, sha) else {
         return (400, error("bad request"));
     };
+    let offer = offer.in_folder(folder);
     let (tx, rx) = oneshot::channel();
     let call = Call {
         user,
