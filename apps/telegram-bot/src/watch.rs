@@ -32,7 +32,8 @@ impl Bot {
             self.watch.remove(&id);
             self.health_reset(id);
         }
-        self.state.save(&self.paths)
+        self.state.save(&self.paths)?;
+        self.sync_settings()
     }
 
     pub fn watched(&self, id: DeviceId) -> bool {

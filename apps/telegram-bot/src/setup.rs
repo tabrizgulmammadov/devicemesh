@@ -227,7 +227,7 @@ pub fn tenant_init(host: &Paths, input: TenantInput<'_>) -> Result<Paths, BotErr
     }
     let paths = host.tenant(input.user);
     std::fs::create_dir_all(&paths.dir).map_err(StoreError::Io)?;
-    let (mut journal, records) = Journal::open::<Record>(&paths.journal())?;
+    let (mut journal, records) = Journal::open::<crate::journal::Line>(&paths.journal())?;
     if !records.is_empty() || !matches!(load_json::<Secret>(&paths.secret())?, Loaded::Missing) {
         return Err(BotError::Usage(
             "this Telegram account already has a setup on this bot".into(),
@@ -347,7 +347,7 @@ pub fn init(paths: &Paths, input: InitInput<'_>) -> Result<InitOutput, BotError>
     let username = check_username(input.bot_username)?;
     check_bot_token(&input.bot_token)?;
     std::fs::create_dir_all(&paths.dir).map_err(StoreError::Io)?;
-    let (mut journal, records) = Journal::open::<Record>(&paths.journal())?;
+    let (mut journal, records) = Journal::open::<crate::journal::Line>(&paths.journal())?;
     if !records.is_empty() || !matches!(load_json::<Secret>(&paths.secret())?, Loaded::Missing) {
         return Err(BotError::Usage(format!(
             "{} already holds a bot installation. Use `rebind-owner` to bind another \
@@ -398,8 +398,11 @@ pub fn init(paths: &Paths, input: InitInput<'_>) -> Result<InitOutput, BotError>
 /// replaces the bound owner (ADR 0004, "Owner loses Telegram account").
 pub fn rebind_owner(paths: &Paths, now_ms: u64) -> Result<String, BotError> {
     let (_, config) = load(paths)?;
-    let (mut journal, records) = Journal::open::<Record>(&paths.journal())?;
-    if !records.iter().any(|r| matches!(r, Record::Init { .. })) {
+    let (mut journal, records) = Journal::open::<crate::journal::Line>(&paths.journal())?;
+    if !records
+        .iter()
+        .any(|r| matches!(r, crate::journal::Line::Known(Record::Init { .. })))
+    {
         return Err(BotError::Usage(
             "no bot identity; run `devicemesh-bot init` first".into(),
         ));
