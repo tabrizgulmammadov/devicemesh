@@ -1248,6 +1248,8 @@ fn a_guest_setup_adds_at_most_five_viewers() {
     }
     let refused = t.say(&format!("/viewer add {}", viewer().1));
     assert!(refused.contains("at most 5 viewers"), "{refused}");
+    // The command that it names is the one that /viewer lists.
+    assert!(refused.contains("/viewer revoke FINGERPRINT"), "{refused}");
     assert_eq!(t.bot.state.viewers.len(), GUEST_MAX_VIEWERS);
     t.bot.guest = false;
     t.add_viewer(&viewer().1);
