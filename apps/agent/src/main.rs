@@ -16,10 +16,13 @@ usage:
   devicemesh-agent [--config DIR] run
   devicemesh-agent [--config DIR] service   (Windows: started by the service manager only)
   devicemesh-agent [--config DIR] update-helper WORK   (started by the OS as root or SYSTEM only)
+  devicemesh-agent [--config DIR] action list|check|test NAME [KEY=VALUE ...]
 
 join pairs with a QR code: scan it with the phone camera, then type the code that Telegram shows.
 Without --bot, join uses DEVICEMESH_BOT_URL or the public bot; without --alias, the host name.
 Exit codes of join: 0 paired, 1 failed or refused, 2 usage.
+action checks the ready actions in the service's config.toml (--config DIR: another folder):
+list shows them, check exits 1 when an entry is not valid, test runs one for real (Linux, macOS).
 The device reports to the bot through its relay, so the relay cannot be turned off.";
 
 /// Why [`run_agent`] returned.
@@ -286,7 +289,17 @@ fn take_flag(args: &mut Vec<String>, flag: &str) -> Option<String> {
 }
 
 fn run(mut args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
-    let paths = Paths::new(take_flag(&mut args, "--config").map_or_else(default_dir, Into::into));
+    let config = take_flag(&mut args, "--config");
+    if args.first().map(String::as_str) == Some("action") {
+        // The service's folder when left out: the actions that the bot runs are there.
+        let dir = config.map_or_else(devicemesh_agent::action_cli::service_dir, Into::into);
+        let runner = devicemesh_agent::action_cli::Runner::current();
+        let code =
+            devicemesh_agent::action_cli::run(&args[1..], &dir, &runner, &mut std::io::stdout());
+        let _ = std::io::Write::flush(&mut std::io::stdout());
+        std::process::exit(i32::from(code));
+    }
+    let paths = Paths::new(config.map_or_else(default_dir, Into::into));
     match args.first().map(String::as_str) {
         Some("join") => join_cmd(&paths, args),
         Some("run") => {
