@@ -1767,7 +1767,7 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
         }
         if bot.rebuilt {
             devicemesh_store::log_line!(
-                "{} and its backup are damaged. Device decisions come from the journal.",
+                "{} and its backup are damaged. Device decisions and settings come from the journal.",
                 paths.state().display()
             );
         }
@@ -1786,6 +1786,12 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
     }
     if tenants.len() > 1 {
         devicemesh_store::log_line!("Serving {} other accounts' setups.", tenants.len() - 1);
+    }
+    // Settings go to the journal only after the first good poll: a self-update rolls back only
+    // before it, and an older bot cannot read those records.
+    let mut settings_held = true;
+    for t in &mut tenants {
+        t.bot.hold_settings();
     }
     for t in &mut tenants {
         for note in t.bot.interrupted(now_ms())? {
@@ -2045,6 +2051,12 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
                 if !upd.confirmed && work.is_some() {
                     selfupdate::confirm(&paths.dir);
                     upd.confirmed = true;
+                }
+                if settings_held {
+                    settings_held = false;
+                    for t in tenants.iter_mut().filter(|t| !t.gone) {
+                        t.bot.release_settings()?;
+                    }
                 }
                 u
             }
