@@ -245,11 +245,11 @@ impl Bot {
             return t!(
                 l,
                 "A setup on someone else's bot takes at most {max} viewers. Remove one with \
-                 /viewer remove FINGERPRINT first.",
+                 /viewer revoke FINGERPRINT first.",
                 "Başqasının botundakı quraşdırmaya ən çox {max} baxış proqramı əlavə etmək olar. \
-                 Əvvəlcə birini /viewer remove BARMAQ_İZİ ilə silin.",
+                 Əvvəlcə birini /viewer revoke BARMAQ-İZİ ilə silin.",
                 "В настройку на чужом боте можно добавить не больше {max} программ просмотра. \
-                 Сначала удалите одну командой /viewer remove ОТПЕЧАТОК.",
+                 Сначала удалите одну командой /viewer revoke ОТПЕЧАТОК.",
             );
         }
         self.viewer_ask = Some((text, now_ms + CONFIRM_TTL_MS));
