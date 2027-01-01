@@ -31,7 +31,7 @@ use windows_sys::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnv
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-    SetInformationJobObject,
+    SetInformationJobObject, TerminateJobObject,
 };
 use windows_sys::Win32::System::Pipes::{
     GetNamedPipeClientProcessId, GetNamedPipeClientSessionId, GetNamedPipeServerSessionId,
@@ -118,6 +118,51 @@ impl Job {
             return Err(io::Error::last_os_error());
         }
         Ok(job)
+    }
+}
+
+/// A job object for one program and every process it starts, so that all of them can be ended
+/// together ([`ProcessTree::end`]). Closing it ends nothing: what the program left running after
+/// it ended normally keeps running.
+#[derive(Debug)]
+pub struct ProcessTree(OwnedHandle);
+
+impl ProcessTree {
+    /// Put `child`, which has just started, in a new job. A process that it started before this
+    /// call is not in the job.
+    ///
+    /// # Errors
+    ///
+    /// Fails when Windows refuses.
+    pub fn of(child: &std::process::Child) -> io::Result<Self> {
+        // SAFETY: null attributes mean the default descriptor and no inheritance;
+        // a null name makes an unnamed job.
+        let raw = unsafe { CreateJobObjectW(null(), null()) };
+        if raw.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: on success `raw` is a new open job handle owned here.
+        let job = Self(unsafe { OwnedHandle::from_raw_handle(raw) });
+        // SAFETY: both handles are open: the job's is owned here, and `child` owns its process
+        // handle while it lives.
+        let ok = unsafe { AssignProcessToJobObject(job.0.as_raw_handle(), child.as_raw_handle()) };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(job)
+    }
+
+    /// End every process in the job.
+    ///
+    /// # Errors
+    ///
+    /// Fails when Windows refuses.
+    pub fn end(&self) -> io::Result<()> {
+        // SAFETY: the job handle is open while `self` lives.
+        if unsafe { TerminateJobObject(self.0.as_raw_handle(), 1) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
     }
 }
 
