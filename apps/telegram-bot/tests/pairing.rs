@@ -2175,7 +2175,7 @@ fn a_watched_device_with_a_full_disk_or_memory_is_reported_once_and_again_when_n
     // Own limits: memory 40% is above 30.
     let set = n.say(&mut bot, "/alert office-pc memory 30");
     assert!(
-        set.starts_with("Health alerts for OFFICE-PC: I tell you when less than 10% of the main disk is free, more than 30% of memory"),
+        set.starts_with("Health alerts for OFFICE-PC: I tell you when less than 10% of a disk is free, more than 30% of memory"),
         "{set}"
     );
     assert!(
@@ -2251,6 +2251,77 @@ fn a_watched_device_with_a_full_disk_or_memory_is_reported_once_and_again_when_n
     assert!(
         shown.contains("Send /watch OFFICE-PC on to check it"),
         "{shown}"
+    );
+}
+
+/// The status of an agent since 1.10.0: the main disk's line without a name for older bots,
+/// then one line per disk.
+fn status_disks(disks: &[(&str, f64, f64)]) -> OpState {
+    let mut out = String::from("OFFICE-PC: online\nAgent: 1.10.0\nMemory: 8.0 of 16.0 GB in use\n");
+    if let Some((_, free, total)) = disks.first() {
+        out += &format!("Disk: {free:.1} GB free of {total:.1} GB\n");
+    }
+    for (name, free, total) in disks {
+        let head = if name.len() == 2 {
+            (*name).to_owned()
+        } else {
+            format!("{name}:")
+        };
+        out += &format!("Disk {head} {free:.1} GB free of {total:.1} GB\n");
+    }
+    OpState::Completed { output: Some(out) }
+}
+
+#[test]
+fn each_disk_of_a_watched_device_has_its_own_alert() {
+    let (paths, mut bot) = setup();
+    let mut n = Next(1);
+    let a = approved(&mut bot, &mut n, "OFFICE-PC");
+    n.say(&mut bot, "/watch office-pc on");
+    let mut t = NOW;
+    let mut check = |bot: &mut Bot, state: OpState, version: &str| {
+        t += WATCH_EVERY_MS;
+        bot.watch_checks(t).unwrap();
+        let d = only_dial(bot);
+        bot.finish_dial(&d, answer(&d, state, version), t).unwrap()
+    };
+    // An agent before 1.10.0 alerts for its one disk.
+    assert!(
+        check(&mut bot, status((8.0, 16.0), (20.0, 270.0)), "1.9.0")
+            .starts_with("OFFICE-PC: the disk is almost full: 20.0 GB free of 270.0 GB.")
+    );
+    // Updated: that alert is now the system disk's, so no second alert for C:. D: is fine.
+    let two = |c: f64, d: f64| status_disks(&[("C:", c, 270.0), ("D:", d, 1000.0)]);
+    assert_eq!(check(&mut bot, two(21.0, 500.0), "1.10.0"), "");
+    assert_eq!(bot.health_alert(a).disks_low, ["C:"]);
+    assert!(!bot.health_alert(a).disk_low);
+    // D: fills up: an alert that names it; C: stays quiet.
+    assert_eq!(
+        check(&mut bot, two(21.0, 50.0), "1.10.0"),
+        "OFFICE-PC: disk D: is almost full: 50.0 GB free of 1000.0 GB.\n\
+         Send /alert OFFICE-PC off to stop these notes."
+    );
+    drop(bot);
+    let mut bot = Bot::open(&paths).unwrap();
+    assert_eq!(check(&mut bot, two(21.0, 49.0), "1.10.0"), "", "saved");
+    // C: has room again, D: still low.
+    assert_eq!(
+        check(&mut bot, two(100.0, 49.0), "1.10.0"),
+        "OFFICE-PC: disk C: has room again: 100.0 GB free of 270.0 GB."
+    );
+    // D: is gone (unplugged): its alert is forgotten, with no note.
+    assert_eq!(
+        check(&mut bot, status_disks(&[("C:", 100.0, 270.0)]), "1.10.0"),
+        ""
+    );
+    assert!(bot.health_alert(a).disks_low.is_empty());
+    // A Mac names its disk by the mount point.
+    bot.set_lang(Lang::Az, true).unwrap();
+    let mac = status_disks(&[("/", 10.0, 494.0), ("/Volumes/Archive", 1500.0, 2000.0)]);
+    let az = check(&mut bot, mac, "1.10.0");
+    assert!(
+        az.starts_with("OFFICE-PC: / diskində yer az qalıb: 494.0 GB-dan 10.0 GB boşdur."),
+        "{az}"
     );
 }
 
