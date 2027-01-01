@@ -45,6 +45,33 @@ fn output_text(text: &str) -> String {
     clean.chars().skip(n - MAX_ACTION_OUTPUT).collect()
 }
 
+/// What set-user-ID programs print when the agent's Linux service (`NoNewPrivileges=yes`) starts
+/// them: sudo from 1.9.9 and sudo-rs, older sudo, and pkexec. The kernel ignores their set-user-ID
+/// bit there, so they cannot get root rights.
+const NO_NEW_PRIVS: [&str; 3] = [
+    "\"no new privileges\" flag is set",
+    "effective uid is not 0",
+    "pkexec must be setuid root",
+];
+
+/// Why the program could not get root rights, when its output shows it. None: not that.
+fn privilege_hint(body: &str, l: Lang) -> Option<&'static str> {
+    NO_NEW_PRIVS.iter().any(|m| body.contains(m)).then_some(ts!(
+        l,
+        "The agent's service runs with NoNewPrivileges, so sudo and other set-user-ID programs \
+         cannot get root rights there. Run /usr/bin/systemctl directly and allow that one \
+         command with a polkit rule. The README's Ready actions section shows how.",
+        "Agent xidməti NoNewPrivileges ilə işləyir, ona görə sudo və digər set-user-ID \
+         proqramları orada root hüquqları ala bilmir. /usr/bin/systemctl proqramını birbaşa \
+         işə salın və yalnız bu əmrə polkit qaydası ilə icazə verin. Bunun necə edildiyi \
+         README faylının Ready actions bölməsində göstərilib.",
+        "Служба агента работает с NoNewPrivileges, поэтому sudo и другие программы с \
+         set-user-ID не могут получить там права root. Запускайте /usr/bin/systemctl \
+         напрямую и разрешите только эту команду правилом polkit. Как это сделать, показано \
+         в разделе Ready actions файла README.",
+    ))
+}
+
 /// The first line of an action's output or reason, and the rest.
 fn head_and_body(text: &str) -> (&str, &str) {
     text.split_once('\n').unwrap_or((text, ""))
@@ -145,6 +172,10 @@ pub(crate) fn describe(name: &str, r: &OpResult, l: Lang) -> Option<(&'static st
                         ),
                     ));
                 }
+            };
+            let text = match privilege_hint(body, l) {
+                Some(hint) => format!("{text}\n{hint}"),
+                None => text,
             };
             ("failed", with_output(text, body, l))
         }
@@ -593,6 +624,24 @@ mod tests {
                 && t.ends_with("no such unit x"),
             "{t}"
         );
+        // sudo under the Linux unit's NoNewPrivileges: the answer says why and what to do.
+        let sudo = "exit 1\nsudo: The \"no new privileges\" flag is set, which prevents sudo \
+                    from running as root.";
+        for l in [Lang::En, Lang::Az, Lang::Ru] {
+            let t = describe("Pi", &failed(sudo), l).unwrap().1;
+            assert!(
+                t.contains("NoNewPrivileges") && t.contains("polkit") && t.ends_with("as root."),
+                "{t}"
+            );
+        }
+        let old_sudo = "exit 1\nsudo: effective uid is not 0, is /usr/bin/sudo on a file system \
+                        with the 'nosuid' option set or an NFS file system without root privileges?";
+        let t = describe("Pi", &failed(old_sudo), Lang::En).unwrap().1;
+        assert!(t.contains("NoNewPrivileges"), "{t}");
+        let t = describe("Mac", &failed("exit 3\nno such unit"), Lang::En)
+            .unwrap()
+            .1;
+        assert!(!t.contains("NoNewPrivileges"), "{t}");
         let t = describe("Mac", &failed("timeout 60\nwaiting"), Lang::Az)
             .unwrap()
             .1;

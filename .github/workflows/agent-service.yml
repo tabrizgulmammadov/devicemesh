@@ -2,13 +2,15 @@ name: agent-service
 
 # Runs devicemesh-agent as its systemd service, in the unit's sandbox (audit O6), on Ubuntu, and
 # checks from inside that sandbox what the agent does on a device: the desktop helper socket,
-# logind through busctl and loginctl, and the start of the update helper through polkit.
+# logind through busctl and loginctl, the start of the update helper through polkit, and the
+# README's polkit rule for a ready action that restarts a service (sudo gets no root rights there).
 # The identity is written by an ignored test, with no relay; the agent logs that it cannot reach
 # a bot and keeps running. No device is restarted: the power check asks logind CanReboot only.
 on:
   pull_request:
     paths:
       - .github/workflows/agent-service.yml
+      - README.md
       - apps/agent/**
       - scripts/install/linux/devicemesh-agent.service
       - scripts/install/linux/50-devicemesh-agent.rules
@@ -95,4 +97,28 @@ jobs:
           # polkit lets the agent account start that one unit, nothing else.
           if as_agent /usr/bin/systemctl stop devicemesh-agent.service; then exit 1; fi
           systemctl is-active devicemesh-agent
+          # Ready actions (README): under NoNewPrivileges sudo gets no root rights, even with a
+          # sudoers line, and says so; the README's polkit rule lets the agent account restart the
+          # one unit it names with systemctl, and nothing else.
+          web=devicemesh-ci-web.service
+          printf '[Service]\nExecStart=/bin/sleep infinity\n' | sudo tee /etc/systemd/system/$web >/dev/null
+          sudo systemctl daemon-reload
+          sudo systemctl start $web
+          echo "$user ALL=(root) NOPASSWD: /usr/bin/systemctl restart $web" | sudo tee /etc/sudoers.d/devicemesh-ci >/dev/null
+          sudo chmod 0440 /etc/sudoers.d/devicemesh-ci
+          if out=$(as_agent /usr/bin/sudo -n /usr/bin/systemctl restart $web 2>&1); then exit 1; fi
+          echo "$out"
+          grep -q 'no new privileges' <<<"$out"
+          if as_agent /usr/bin/systemctl --no-ask-password restart $web; then exit 1; fi
+          awk '/^### Ready actions/{r=1} r&&/^```js$/{f=1;next} f&&/^```$/{exit} f' README.md |
+            sed "s/nginx\.service/$web/" | sudo tee /etc/polkit-1/rules.d/50-devicemesh.rules
+          sudo grep -q "\"$web\"" /etc/polkit-1/rules.d/50-devicemesh.rules
+          # polkitd reads a changed rules folder on its own; give it a moment.
+          sleep 3
+          before=$(systemctl show -p MainPID --value $web)
+          as_agent /usr/bin/systemctl --no-ask-password restart $web
+          after=$(systemctl show -p MainPID --value $web)
+          test "$after" != 0 && test "$after" != "$before"
+          if as_agent /usr/bin/systemctl --no-ask-password stop $web; then exit 1; fi
+          systemctl is-active $web
           systemd-analyze security devicemesh-agent.service | tail -n 1 >> "$GITHUB_STEP_SUMMARY"
