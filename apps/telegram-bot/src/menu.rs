@@ -65,6 +65,8 @@ pub enum Tap {
     FileOn(i64, DeviceId),
     /// One picture of the device's screen to the chat ([`Op::Screenshot`]).
     Screenshot(DeviceId),
+    /// The screen that the owner picked for a screenshot ([`Op::ScreenshotOf`]).
+    Shot(DeviceId, devicemesh_protocol::ShotPick),
     /// Wake this device through a neighbour in its network ([`Op::Wake`], `/wake`).
     Wake(DeviceId),
 }
@@ -125,6 +127,7 @@ impl Tap {
             Self::Folder(f, page, id) => format!("fo:{}.{page}:{id}", f.code()),
             Self::FileOn(tag, id) => format!("j:{tag}:{id}"),
             Self::Screenshot(id) => format!("sc:{id}"),
+            Self::Shot(id, pick) => format!("sc:{id}:{}", crate::shot::pick_text(pick)),
             Self::Wake(id) => format!("wk:{id}"),
         }
     }
@@ -156,6 +159,10 @@ impl Tap {
             ("l", Some(l), None) => Self::Lang(Lang::parse(l)?),
             ("d", Some(id), None) => Self::Device(device(id)?),
             ("sc", Some(id), None) => Self::Screenshot(device(id)?),
+            ("sc", Some(id), Some(at)) => {
+                let tap = Self::Shot(device(id)?, crate::shot::parse_pick(at)?);
+                (tap.data() == data).then_some(tap)?
+            }
             ("wk", Some(id), None) => Self::Wake(device(id)?),
             ("h", Some(at), Some(id)) => {
                 let mut parts = at.split('.');
@@ -815,9 +822,14 @@ impl Bot {
                 reply: Some(self.wake(update_id, chat, id, now_ms)?),
                 ..Press::default()
             },
-            Tap::Screenshot(id) => {
+            t @ (Tap::Screenshot(_) | Tap::Shot(..)) => {
+                let (id, pick) = match t {
+                    Tap::Shot(id, pick) => (id, Some(pick)),
+                    Tap::Screenshot(id) => (id, None),
+                    _ => unreachable!(),
+                };
                 let name = self.name(id);
-                match self.screenshot(update_id, chat, id, now_ms)? {
+                match self.screenshot(update_id, chat, id, pick, now_ms)? {
                     // Can be longer than a notice holds: a message.
                     Some(why) => Press {
                         reply: Some(why),

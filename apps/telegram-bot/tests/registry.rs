@@ -429,6 +429,8 @@ fn a_registry_file_of_an_older_bot_loads_and_an_unknown_display_round_trips() {
                 kind: DisplayKind::Wayland,
                 monitors: 0,
                 largest: None,
+                session: None,
+                screens: Vec::new(),
             }],
             Some(1),
             Some(2),

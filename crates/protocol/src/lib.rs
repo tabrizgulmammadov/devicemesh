@@ -39,7 +39,10 @@ pub use desktop_pipe::{
     Consent, FILE_CHUNK, FromHelper, MAX_REASON, ToHelper, decode_file_data, encode_file_data,
     short_reason,
 };
-pub use display::{DisplayInfo, DisplayKind, DisplaySession, MAX_DISPLAY_SESSIONS, ScreenSize};
+pub use display::{
+    DisplayInfo, DisplayKind, DisplaySession, ListedScreen, MAX_DISPLAY_SESSIONS,
+    MAX_LISTED_SCREENS, ScreenSize, ShotPick,
+};
 pub use ed25519_dalek::{SigningKey, VerifyingKey};
 pub use envelope::{Envelope, FromDevice, Kind, MAX_ENVELOPE_BYTES, SCHEMA_VERSION};
 pub use file::{

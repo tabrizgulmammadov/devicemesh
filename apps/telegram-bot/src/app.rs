@@ -79,8 +79,9 @@ pub enum AppAction {
     Rename(DeviceId, String),
     /// The group label of a device (`/group`); empty: no group.
     Group(DeviceId, String),
-    /// One picture of the device's screen to the chat (`/screenshot`).
-    Screenshot(DeviceId),
+    /// One picture of the device's screen to the chat (`/screenshot`), of the screen the page
+    /// picked (an agent from 1.10.0) or the default one.
+    Screenshot(DeviceId, Option<devicemesh_protocol::ShotPick>),
     /// The device's ready actions to the chat and the page (`/action NAME`).
     Actions(DeviceId),
     /// Run this ready action of the device. The page confirmed it, as a restart.
@@ -92,7 +93,8 @@ pub enum AppAction {
 impl AppAction {
     /// `{"v":2,"op":"...","dev":"<Device ID>"}`, `dev` only where the action needs it,
     /// `"name"` only with `rename`, `"label"` only with `group` (both may be empty: clear),
-    /// `"folder"` and `"page"` (both optional) only with `filelist`,
+    /// `"folder"` and `"page"` (both optional) only with `filelist`, `"scr"` (optional) only with
+    /// `screenshot`,
     /// `"ver":"X.Y.Z"` only with `update` and `updatebot`, `"mode":"view|control"` only with
     /// `desktop`, and `"fp":"<viewer fingerprint>"` only with `desktop` and `viewerrevoke`.
     /// Version 1 pages asked only; they get no action, so a cached old page cannot act without a warning.
@@ -128,6 +130,8 @@ impl AppAction {
             page: Option<u16>,
             /// Only with `runaction`: the name of the device's ready action.
             act: Option<String>,
+            /// Only with `screenshot` (optional): the screen, `SESSION.MONITOR` or `SESSION.a`.
+            scr: Option<String>,
         }
         // Telegram limits sendData to 4096 bytes; do not trust that here.
         if data.len() > 4096 {
@@ -147,6 +151,7 @@ impl AppAction {
             || (w.label.is_some() != (op == "group"))
             || ((w.folder.is_some() || w.page.is_some()) && op != "filelist")
             || (w.act.is_some() != (op == "runaction"))
+            || (w.scr.is_some() && op != "screenshot")
         {
             return None;
         }
@@ -195,7 +200,10 @@ impl AppAction {
             ("watch", Some(id)) => Self::Watch(id, w.on?),
             ("rename", Some(id)) => Self::Rename(id, w.name?),
             ("group", Some(id)) => Self::Group(id, w.label?),
-            ("screenshot", Some(id)) => Self::Screenshot(id),
+            ("screenshot", Some(id)) => match w.scr.as_deref() {
+                None => Self::Screenshot(id, None),
+                Some(at) => Self::Screenshot(id, Some(crate::shot::parse_pick(at)?)),
+            },
             ("actions", Some(id)) => Self::Actions(id),
             ("wake", Some(id)) => Self::Wake(id),
             ("runaction", Some(id)) => {
@@ -275,7 +283,7 @@ impl Bot {
             Some(AppAction::PeerSend(from, to, n)) => {
                 self.peer_send(update_id, chat_id, from, to, n, now_ms)?
             }
-            Some(AppAction::Screenshot(id)) => match self.screenshot(update_id, chat_id, id, now_ms)? {
+            Some(AppAction::Screenshot(id, pick)) => match self.screenshot(update_id, chat_id, id, pick, now_ms)? {
                 Some(why) => why,
                 None => return Ok(None),
             },
@@ -646,6 +654,26 @@ impl Bot {
                     && d.display.as_ref().is_some_and(|s| s.info.remote_desktop && !s.info.headless)
                 {
                     j["sc"] = 1.into();
+                    // The screens for the selector beside Screenshot: an agent from 1.10.0 with
+                    // more than one, as `[session, monitor or null, width, height, primary]`.
+                    if self.agent_at_least(d.device_id, crate::shot::PICK_AGENT_VERSION) {
+                        let choices = self.shot_choices(d.device_id);
+                        if choices.len() > 1 {
+                            j["sp"] = choices
+                                .iter()
+                                .map(|c| {
+                                    let (w, h) = c.size.unwrap_or((0, 0));
+                                    serde_json::json!([
+                                        c.pick.session,
+                                        c.pick.monitor,
+                                        w,
+                                        h,
+                                        u8::from(c.primary)
+                                    ])
+                                })
+                                .collect();
+                        }
+                    }
                     // The screen's Paste text and Copy from device (control mode): the agent
                     // reads them from 1.9.0; an older one would end the session on them.
                     if self.agent_at_least(d.device_id, crate::FEATURES_1_9_AGENT) {
