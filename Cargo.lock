@@ -1149,6 +1149,7 @@ dependencies = [
  "netdev",
  "nix",
  "qrcode",
+ "regex",
  "reqwest",
  "rustls",
  "serde",

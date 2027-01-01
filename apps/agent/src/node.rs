@@ -8,12 +8,12 @@ use crate::{
     power, queue, stun,
 };
 use devicemesh_protocol::{
-    Ack, Addresses, Command, CommandId, ControllerKeyChange, DeviceId, Envelope, Event, EventData,
-    EventId, Folder, Hello, JOURNAL_OPS, JOURNAL_OUTBOX, KeyRotation, Kind, MAX_ENVELOPE_BYTES, Op,
-    OpResult, OpState, OwnerId, RECOVERED_AGENT_CRASH, RECOVERED_JOURNAL_DAMAGED,
-    RECOVERED_NETWORK_OUTAGE, SECURITY_STATE_RESET, SigningKey, VerifyingKey, bytes_to_text,
-    check_command, fingerprint, generate_signing_key, key_from_text, key_to_text, next_seq,
-    random_bytes, secret_key_from_text,
+    Ack, ActionName, Addresses, Command, CommandId, ControllerKeyChange, DeviceId, Envelope, Event,
+    EventData, EventId, Folder, Hello, JOURNAL_OPS, JOURNAL_OUTBOX, KeyRotation, Kind,
+    MAX_ENVELOPE_BYTES, Op, OpResult, OpState, OwnerId, RECOVERED_AGENT_CRASH,
+    RECOVERED_JOURNAL_DAMAGED, RECOVERED_NETWORK_OUTAGE, SECURITY_STATE_RESET, SigningKey,
+    VerifyingKey, bytes_to_text, check_command, fingerprint, generate_signing_key, key_from_text,
+    key_to_text, next_seq, random_bytes, secret_key_from_text,
 };
 use devicemesh_store::{
     Journal, Loaded, StoreError, load_json, save_json, save_secret_json, set_aside_files,
@@ -1045,10 +1045,13 @@ impl Agent {
                 let state = known
                     .as_ref()
                     .map_or(OpState::Uncertain, |r| r.state.clone());
-                return Ok((
-                    self.result(&mut inner, cmd.command_id, cmd.op, state)?,
-                    After::Nothing,
-                ));
+                let (run_id, output_cut) = known
+                    .as_ref()
+                    .map_or((None, None), |r| (r.run_id, r.output_cut));
+                let mut result = self.result(&mut inner, cmd.command_id, cmd.op, state)?;
+                result.run_id = run_id;
+                result.output_cut = output_cut;
+                return Ok((result, After::Nothing));
             }
             if let Err(reason) = checked {
                 // Journaled for the audit, not marked known: the ID may still come with a valid nonce.
@@ -1098,9 +1101,12 @@ impl Agent {
                 return Ok((result, After::Unpair));
             }
         }
-        let (state, after) = self.run_op(&cmd, endpoint, conn, now).await;
+        let (state, after, (run_id, output_cut)) = self.run_op(&cmd, endpoint, conn, now).await;
         let mut inner = self.lock()?;
-        let result = self.finish(&mut inner, cmd.command_id, cmd.op, state)?;
+        let mut result = self.result(&mut inner, cmd.command_id, cmd.op, state)?;
+        result.run_id = run_id;
+        result.output_cut = output_cut;
+        let result = self.keep_result(&mut inner, result)?;
         Ok((result, after))
     }
 
@@ -1112,8 +1118,9 @@ impl Agent {
         endpoint: &Endpoint,
         conn: &Connection,
         now: u64,
-    ) -> (OpState, After) {
+    ) -> (OpState, After, (Option<u64>, Option<bool>)) {
         let mut after = After::Nothing;
+        let mut ran_meta = (None, None);
         let state = match cmd.op {
             Op::Status => {
                 // The CPU load takes two reads a moment apart.
@@ -1217,12 +1224,22 @@ impl Agent {
             Op::ActionList => crate::action::list(&self.paths),
             Op::RunAction(name) => {
                 let paths = crate::Paths::new(self.paths.dir.clone());
-                tokio::task::spawn_blocking(move || crate::action::run_named(&paths, name))
-                    .await
-                    .unwrap_or_else(|e| OpState::Failed {
+                let values = cmd.values.clone();
+                let ran = tokio::task::spawn_blocking(move || {
+                    crate::action::run_named(&paths, name, &values)
+                })
+                .await
+                .unwrap_or_else(|e| crate::action::Ran {
+                    state: OpState::Failed {
                         reason: e.to_string(),
-                    })
+                    },
+                    run_id: None,
+                    cut: None,
+                });
+                ran_meta = (ran.run_id, ran.cut);
+                ran.state
             }
+            Op::ActionOutput(name, run_id) => action_output(conn, name, run_id).await,
             Op::Wake { mac, broadcast } => {
                 crate::wake::wake(&self.wakes, mac, broadcast, crate::now_ms()).await
             }
@@ -1231,7 +1248,7 @@ impl Agent {
                 reason: "operation outside its own path".into(),
             },
         };
-        (state, after)
+        (state, after, ran_meta)
     }
 
     /// `file_get` and `file_get_in`: the bytes on a new stream, the output `sent <size> <sha256 hex>`.
@@ -1275,10 +1292,15 @@ impl Agent {
         state: OpState,
     ) -> Result<OpResult, AgentError> {
         let result = self.result(inner, command_id, op, state)?;
+        self.keep_result(inner, result)
+    }
+
+    /// Journal a final result and keep it for a repeat of its command ID.
+    fn keep_result(&self, inner: &mut Inner, result: OpResult) -> Result<OpResult, AgentError> {
         inner.ops.append(&OpRecord::Done {
             result: Box::new(result.clone()),
         })?;
-        inner.known.insert(command_id, Some(result.clone()));
+        inner.known.insert(result.command_id, Some(result.clone()));
         Ok(result)
     }
 
@@ -1314,7 +1336,46 @@ impl Agent {
             seq: self.next_seq(inner, at)?,
             state,
             at,
+            run_id: None,
+            output_cut: None,
         })
+    }
+}
+
+/// `action_output`: the kept text of a ready action's run on a new stream, the output
+/// `sent <size> <sha256 hex>` as for `file_get`. Needs no desktop helper.
+async fn action_output(conn: &Connection, name: ActionName, run_id: u64) -> OpState {
+    use sha2::Digest;
+    let Some(text) = crate::action::kept_output(name, run_id) else {
+        return OpState::Failed {
+            reason: crate::action::GONE.into(),
+        };
+    };
+    let mut out = match conn.open_uni().await {
+        Ok(out) => out,
+        Err(e) => {
+            return OpState::Failed {
+                reason: format!("the output's stream: {e}"),
+            };
+        }
+    };
+    match out.write_all(text.as_bytes()).await {
+        Ok(()) => {
+            let _ = out.finish();
+            let hex: String = sha2::Sha256::digest(text.as_bytes())
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            OpState::Completed {
+                output: Some(format!("sent {} {hex}", text.len())),
+            }
+        }
+        Err(e) => {
+            let _ = out.reset(0u32.into());
+            OpState::Failed {
+                reason: format!("the output's stream: {e}"),
+            }
+        }
     }
 }
 
