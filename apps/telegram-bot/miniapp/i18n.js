@@ -204,9 +204,9 @@ const S = {
   shotAll: ["All screens", "Bütün ekranlar", "Все экраны"],
   shotAllOf: ["All screens of session {k}", "Sessiya {k}: bütün ekranlar", "Все экраны сеанса {k}"],
   shotInChat: ["The picture of the screen comes in the chat.", "Ekranın şəkli söhbətə gələcək.", "Снимок экрана придёт в чат."],
-  filesInChat: ["The device's Downloads list comes here and in the chat.", "Cihazın Yükləmələr qovluğundakı faylların siyahısı burada və söhbətdə görünəcək.", "Список «Загрузок» устройства появится здесь и в чате."],
+  filesInChat: ["The device's Downloads list comes here and in the chat.", "Cihazın Downloads qovluğundakı faylların siyahısı burada və söhbətdə görünəcək.", "Список «Загрузок» устройства появится здесь и в чате."],
   sendFile: ["Send from phone", "Telefondan göndər", "Отправить с телефона"],
-  filesHead: ["Downloads on this device", "Bu cihazın Yükləmələr qovluğu", "«Загрузки» на этом устройстве"],
+  filesHead: ["Downloads on this device", "Bu cihazın Downloads qovluğu", "«Загрузки» на этом устройстве"],
   fhelpHead: ["How files move", "Fayllar necə ötürülür", "Как перемещаются файлы"],
   fhelpPhone: ["This phone", "Bu telefon", "Этот телефон"],
   fhelpThis: ["This device", "Bu cihaz", "Это устройство"],
@@ -215,12 +215,12 @@ const S = {
   fhelpOther: ["Another device", "Başqa cihaz", "Другое устройство"],
   fhelpSend: [
     "Pick files on this phone. They go through your bot and land in this device's Downloads folder, or in the folder picked above. Up to 500 MB each.",
-    "Bu telefonda fayl seçin. Fayllar botunuz vasitəsilə bu cihazın Yükləmələr qovluğuna və ya yuxarıda seçdiyiniz qovluğa gedir. Hər faylın həcmi 500 MB-a qədər ola bilər.",
+    "Bu telefonda fayl seçin. Fayllar botunuz vasitəsilə bu cihazın Downloads qovluğuna və ya yuxarıda seçdiyiniz qovluğa gedir. Hər faylın həcmi 500 MB-a qədər ola bilər.",
     "Выберите файлы на этом телефоне. Они идут через ваш бот и попадают в папку «Загрузки» этого устройства или в папку, выбранную выше. До 500 МБ каждый.",
   ],
   fhelpGet: [
     "Shows the files in this device's Downloads folder here. Nothing moves yet: each file then gets the buttons below.",
-    "Bu cihazın Yükləmələr qovluğundakı faylları burada göstərir. Hələ heç nə köçürülmür: sonra hər faylın altında aşağıdakı düymələr görünür.",
+    "Bu cihazın Downloads qovluğundakı faylları burada göstərir. Hələ heç nə köçürülmür: sonra hər faylın altında aşağıdakı düymələr görünür.",
     "Показывает здесь файлы из папки «Загрузки» этого устройства. Пока ничего не перемещается: у каждого файла появятся кнопки ниже.",
   ],
   fhelpDown: ["Saves the file on this phone. Up to 500 MB.", "Faylı bu telefonda saxlayır. Faylın həcmi 500 MB-a qədər ola bilər.", "Сохраняет файл на этом телефоне. До 500 МБ."],
@@ -231,7 +231,7 @@ const S = {
   ],
   fhelpPeer: [
     "Copies the file straight to another of your devices, into its Downloads folder or the folder you pick. The bot only gives permission; the file does not pass through it. Nobody is asked on either device.",
-    "Faylı birbaşa başqa cihazınızın Yükləmələr qovluğuna və ya seçdiyiniz qovluğa köçürür. Bot yalnız icazə verir, fayl botdan keçmir. Heç bir cihazda təsdiq soruşulmur.",
+    "Faylı birbaşa başqa cihazınızın Downloads qovluğuna və ya seçdiyiniz qovluğa köçürür. Bot yalnız icazə verir, fayl botdan keçmir. Heç bir cihazda təsdiq soruşulmur.",
     "Копирует файл напрямую на другое ваше устройство, в его «Загрузки» или в выбранную папку. Бот только даёт разрешение; файл через него не идёт. Ни на одном устройстве ничего не спрашивают.",
   ],
   fhelpMenu: [
@@ -239,7 +239,7 @@ const S = {
     "Kompüterdə faylların üzərinə sağ düymə ilə basıb “Send with DeviceMesh” seçə də bilərsiniz.",
     "На компьютере можно также нажать на файлы правой кнопкой и выбрать «Send with DeviceMesh».",
   ],
-  filesEmpty: ["The Downloads folder has no files.", "Yükləmələr qovluğunda fayl yoxdur.", "В папке «Загрузки» нет файлов."],
+  filesEmpty: ["The Downloads folder has no files.", "Downloads qovluğunda fayl yoxdur.", "В папке «Загрузки» нет файлов."],
   filesEmptyIn: ["The {folder} folder has no files.", "{folder} qovluğunda fayl yoxdur.", "В папке «{folder}» нет файлов."],
   filesHeadIn: ["{folder} on this device", "Bu cihazın {folder} qovluğu", "«{folder}» на этом устройстве"],
   filesInChatIn: ["The device's {folder} list comes here and in the chat.", "Cihazın {folder} qovluğundakı faylların siyahısı burada və söhbətdə görünəcək.", "Список папки «{folder}» устройства появится здесь и в чате."],
@@ -310,7 +310,7 @@ const S = {
   warnRestart: ["Restart {name} now? Open apps on it close without saving.", "{name} indi yenidən başladılsın? Açıq proqramlar yadda saxlanmadan bağlanacaq.", "Перезагрузить {name} сейчас? Открытые программы закроются без сохранения."],
   warnShutdown: [
     "Shut down {name} now? Open apps on it close without saving. It stays off until someone turns it on.",
-    "{name} indi söndürülsün? Açıq proqramlar yadda saxlanmadan bağlanacaq. Kimsə yandırana qədər cihaz sönülü qalacaq.",
+    "{name} indi söndürülsün? Açıq proqramlar yadda saxlanmadan bağlanacaq. Kimsə yandırana qədər cihaz sönük qalacaq.",
     "Выключить {name} сейчас? Открытые программы закроются без сохранения. Оно останется выключенным, пока его не включат.",
   ],
   warnRotatekey: [

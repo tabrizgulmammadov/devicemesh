@@ -365,7 +365,7 @@ impl Bot {
                 "Shut down {name}?\nDevice ID: {id}\n\nOpen apps on it close without saving. \
                  It stays off until someone turns it on.\n",
                 "{name} söndürülsün?\nDevice ID: {id}\n\nCihazdakı açıq proqramlar yadda \
-                 saxlanmadan bağlanacaq. Cihaz kimsə onu yandırana qədər sönülü qalacaq.\n",
+                 saxlanmadan bağlanacaq. Kimsə cihazı yandırana qədər o sönük qalacaq.\n",
                 "Выключить {name}?\nDevice ID: {id}\n\nОткрытые программы закроются без \
                  сохранения. Оно останется выключенным, пока его не включат.\n",
             );

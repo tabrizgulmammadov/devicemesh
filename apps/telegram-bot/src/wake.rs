@@ -179,8 +179,8 @@ impl Bot {
             self.lang(),
             "Asking {helper} to send the Wake-on-LAN signal to {name}. {helper} is in the same \
              network.",
-            "{helper} cihazından {name} cihazına Wake-on-LAN siqnalı göndərməsi istənilir. \
-             {helper} eyni şəbəkədədir.",
+            "{helper} cihazından {name} cihazına Wake-on-LAN siqnalını göndərməsini xahiş edirəm. \
+             {helper} onunla eyni şəbəkədədir.",
             "Прошу {helper} отправить сигнал Wake-on-LAN на {name}. {helper} в той же сети.",
         ))
     }
@@ -287,7 +287,7 @@ impl Bot {
             "{helper} could not send the Wake-on-LAN signal to {name}: {reason}\nAsking {other} \
              now.",
             "{helper} cihazı {name} cihazına Wake-on-LAN siqnalını göndərə bilmədi: \
-             {reason}\nİndi {other} cihazından istənilir.",
+             {reason}\nİndi bunu {other} cihazından xahiş edirəm.",
             "{helper} не смогло отправить сигнал Wake-on-LAN на {name}: {reason}\nТеперь прошу \
              {other}.",
         )))
@@ -433,7 +433,7 @@ impl Bot {
                      device there with DeviceMesh must be on.\n\n{bios}",
                     "Digər cihazlarınızın heç biri {name} ilə eyni şəbəkədə deyil, ona görə də \
                      onu heç biri oyada bilməz. Wake-on-LAN siqnalı yalnız öz yerli şəbəkəsinə \
-                     çatır: həmin şəbəkədə DeviceMesh olan bir cihaz yanılı olmalıdır.\n\n{bios}",
+                     çatır: həmin şəbəkədə DeviceMesh olan bir cihaz açıq olmalıdır.\n\n{bios}",
                     "Ни одно другое ваше устройство не находится в той же сети, что {name}, \
                      поэтому разбудить его некому. Сигнал Wake-on-LAN доходит только до своей \
                      локальной сети: там должно быть включено устройство с DeviceMesh.\n\n{bios}",
@@ -452,7 +452,7 @@ impl Bot {
                     "In the network of {name}: {list}. A device there needs DeviceMesh {first} \
                      or newer to send the Wake-on-LAN signal. Update one first: tap its update \
                      button, or send /update {one} X.Y.Z.",
-                    "{name} cihazının şəbəkəsində bunlar var: {list}. Wake-on-LAN siqnalını \
+                    "{name} cihazının şəbəkəsində bu cihazlar var: {list}. Wake-on-LAN siqnalını \
                      göndərmək üçün oradakı cihazda DeviceMesh {first} və ya daha yeni versiya \
                      olmalıdır. Əvvəlcə birini yeniləyin: onun yeniləmə düyməsinə basın və ya \
                      /update {one} X.Y.Z göndərin.",

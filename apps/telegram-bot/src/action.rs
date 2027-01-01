@@ -58,7 +58,7 @@ fn with_output(text: String, body: &str, l: Lang) -> String {
     let label = ts!(
         l,
         "Its output (the end):",
-        "Çıxışı (sonu):",
+        "Çıxışın sonu:",
         "Его вывод (конец):"
     );
     format!("{text}\n{label}\n{body}")
@@ -128,7 +128,7 @@ pub(crate) fn describe(name: &str, r: &OpResult, l: Lang) -> Option<(&'static st
                         t!(
                             l,
                             "{name}: {action} is still running from an earlier start. Wait for its result.",
-                            "{name}: {action} əvvəlki başlatmadan hələ də icra olunur. Onun nəticəsini gözləyin.",
+                            "{name}: {action} əməliyyatının əvvəlki icrası hələ bitməyib. Onun nəticəsini gözləyin.",
                             "{name}: {action} ещё выполняется с прошлого запуска. Дождитесь его результата.",
                         ),
                     ));
@@ -597,7 +597,7 @@ mod tests {
             .unwrap()
             .1;
         assert!(
-            t.contains("60 saniyədən çox çəkdi") && t.contains("Çıxışı (sonu):"),
+            t.contains("60 saniyədən çox çəkdi") && t.contains("Çıxışın sonu:"),
             "{t}"
         );
         let t = describe("Mac", &failed("signal 9"), Lang::Ru).unwrap().1;
@@ -605,7 +605,7 @@ mod tests {
         let t = describe("Mac", &failed(UNKNOWN), Lang::En).unwrap().1;
         assert!(t.contains("has no action named restart-web"), "{t}");
         let t = describe("Mac", &failed(RUNNING), Lang::Az).unwrap().1;
-        assert!(t.contains("hələ də icra olunur"), "{t}");
+        assert!(t.contains("əvvəlki icrası hələ bitməyib"), "{t}");
         let t = describe(
             "Mac",
             &failed("the program did not start: denied"),
