@@ -520,6 +520,20 @@ body.busy .fbtn { opacity: .55; pointer-events: none; }
 .ahelp-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
 .ahelp-link { min-height: var(--tap); display: inline-flex; align-items: center; padding: 0 var(--s1); text-decoration: underline; }
 .ahelp-close { min-height: var(--tap); margin-left: auto; }
+/* A ready action's values, its description under the buttons, and the line for chat-only ones. */
+.action-notes { display: grid; gap: var(--s1); }
+.action-desc, .action-chat { font-size: var(--fs-meta); }
+.action-form { margin-top: 0; }
+.action-form[hidden] { display: none; }
+.action-form-title { margin: 0; font-weight: 600; }
+.action-form select {
+  min-height: 44px; padding: 0 var(--s3); border: 1px solid var(--dm-line); border-radius: 10px;
+  background: var(--dm-surface); color: var(--dm-text);
+}
+.action-form-error { color: var(--dm-danger-strong); }
+.action-form-error[hidden] { display: none; }
+.op:disabled { opacity: 0.5; }
+.action-runs { margin-top: 0; }
 /* Rename and Group change only the bot's list: no warning colour. */
 .danger-zone .btn.neutral.calm .ic { color: inherit; }
 /* The Rename or Group field under the Power buttons. */

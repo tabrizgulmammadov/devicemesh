@@ -84,8 +84,13 @@ pub enum AppAction {
     Screenshot(DeviceId, Option<devicemesh_protocol::ShotPick>),
     /// The device's ready actions to the chat and the page (`/action NAME`).
     Actions(DeviceId),
-    /// Run this ready action of the device. The page confirmed it, as a restart.
-    RunAction(DeviceId, devicemesh_protocol::ActionName),
+    /// Run this ready action of the device with these values (an agent from 1.11.0). The page
+    /// confirmed it, as a restart, unless the action has `confirm = false`.
+    RunAction(
+        DeviceId,
+        devicemesh_protocol::ActionName,
+        Vec<devicemesh_protocol::ActionValue>,
+    ),
     /// Wake the device through a neighbour in its network (`/wake`).
     Wake(DeviceId),
 }
@@ -132,8 +137,16 @@ impl AppAction {
             into: Option<String>,
             /// Only with `runaction`: the name of the device's ready action.
             act: Option<String>,
+            /// Only with `runaction` (optional): the values, `[{"k": key, "v": value}]`.
+            vals: Option<Vec<WireValue>>,
             /// Only with `screenshot` (optional): the screen, `SESSION.MONITOR` or `SESSION.a`.
             scr: Option<String>,
+        }
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct WireValue {
+            k: String,
+            v: String,
         }
         // Telegram limits sendData to 4096 bytes; do not trust that here.
         if data.len() > 4096 {
@@ -154,6 +167,7 @@ impl AppAction {
             || ((w.folder.is_some() || w.page.is_some()) && op != "filelist")
             || (w.into.is_some() && op != "peersend")
             || (w.act.is_some() != (op == "runaction"))
+            || (w.vals.is_some() && op != "runaction")
             || (w.scr.is_some() && op != "screenshot")
         {
             return None;
@@ -211,7 +225,20 @@ impl AppAction {
             ("actions", Some(id)) => Self::Actions(id),
             ("wake", Some(id)) => Self::Wake(id),
             ("runaction", Some(id)) => {
-                Self::RunAction(id, devicemesh_protocol::ActionName::new(&w.act?).ok()?)
+                let values: Vec<devicemesh_protocol::ActionValue> = w
+                    .vals
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|x| devicemesh_protocol::ActionValue::new(x.k, x.v))
+                    .collect();
+                if !devicemesh_protocol::values_within_limits(&values) {
+                    return None;
+                }
+                Self::RunAction(
+                    id,
+                    devicemesh_protocol::ActionName::new(&w.act?).ok()?,
+                    values,
+                )
             }
             _ => return None,
         })
@@ -295,8 +322,8 @@ impl Bot {
                 Some(why) => why,
                 None => return Ok(None),
             },
-            Some(AppAction::RunAction(id, name)) => {
-                match self.run_action(update_id, chat_id, id, name, now_ms)? {
+            Some(AppAction::RunAction(id, name, values)) => {
+                match self.run_action_from_page(update_id, chat_id, id, name, values, now_ms)? {
                     Some(why) => why,
                     None => return Ok(None),
                 }
@@ -700,11 +727,28 @@ impl Bot {
                 if self.wake_offered(d.device_id, now_ms) {
                     j["wk"] = 1.into();
                 }
-                // The ready actions of the device's last listing, as the Power tab's buttons.
+                // The ready actions of the device's last listing, as the Power tab's buttons:
+                // `ac` the names (as older pages read them), `acx` in the same order whether each
+                // asks first and needs values. Live mode also gets `acd` (descriptions and
+                // parameters, for the form) and `ah` (the last runs).
                 if d.auth == AuthState::Authorized
                     && let Some(names) = self.page_actions(d.device_id)
                 {
                     j["ac"] = names;
+                    if let Some(flags) = self.page_action_flags(d.device_id) {
+                        j["acx"] = flags;
+                    }
+                    if self.live_page.is_some()
+                        && let Some(details) = self.page_action_details(d.device_id)
+                    {
+                        j["acd"] = details;
+                    }
+                }
+                if d.auth == AuthState::Authorized
+                    && self.live_page.is_some()
+                    && let Some(runs) = self.page_action_history(d.device_id)
+                {
+                    j["ah"] = runs;
                 }
                 // Over 50 MB and to other devices (live mode only: the page needs the endpoint).
                 if self.live_page.is_some() {
