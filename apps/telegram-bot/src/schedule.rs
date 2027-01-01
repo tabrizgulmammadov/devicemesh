@@ -349,9 +349,12 @@ fn group_sentence(l: Lang, label: &str, op: Planned, daily: bool, when: &str) ->
 fn group_rule(l: Lang) -> &'static str {
     ts!(
         l,
-        "The group is read at each run: a device put in the group later gets the command too,          and a device taken out does not.",
-        "Qrupun cihazları hər dəfə əmr göndəriləndə yoxlanılır: qrupa sonradan əlavə edilən cihaz          da əmri alacaq, qrupdan çıxarılan cihaz isə almayacaq.",
-        "Состав группы проверяется при каждом запуске: устройство, добавленное в группу позже,          тоже получит команду, а убранное из группы — нет.",
+        "The group is read at each run: a device put in the group later gets the command too, \
+         and a device taken out does not.",
+        "Qrupun cihazları hər dəfə əmr göndəriləndə yoxlanılır: qrupa sonradan əlavə edilən cihaz \
+         da əmri alacaq, qrupdan çıxarılan cihaz isə almayacaq.",
+        "Состав группы проверяется при каждом запуске: устройство, добавленное в группу позже, \
+         тоже получит команду, а убранное из группы — нет.",
     )
 }
 
@@ -677,8 +680,8 @@ impl Bot {
                 l,
                 "At that time open apps on it close without saving. It stays off until someone \
                  turns it on.",
-                "O vaxt cihazdakı açıq proqramlar yadda saxlanmadan bağlanacaq. Cihaz kimsə onu \
-                 yandırana qədər sönülü qalacaq.",
+                "O vaxt cihazdakı açıq proqramlar yadda saxlanmadan bağlanacaq. Kimsə cihazı \
+                 yandırana qədər o sönük qalacaq.",
                 "В это время открытые программы на нём закроются без сохранения. Оно останется \
                  выключенным, пока его не включат.",
             ),
@@ -736,8 +739,8 @@ impl Bot {
                 l,
                 "At that time open apps on these devices close without saving. They stay off \
                  until someone turns them on.",
-                "O vaxt bu cihazlardakı açıq proqramlar yadda saxlanmadan bağlanacaq. Cihazlar \
-                 kimsə onları yandırana qədər sönülü qalacaq.",
+                "O vaxt bu cihazlardakı açıq proqramlar yadda saxlanmadan bağlanacaq. Kimsə \
+                 cihazları yandırana qədər onlar sönük qalacaq.",
                 "В это время открытые программы на этих устройствах закроются без сохранения. \
                  Устройства останутся выключенными, пока их не включат.",
             ),
@@ -1132,6 +1135,14 @@ fn local_day(utc_ms: u64, tz: i16) -> i64 {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_group_rule_reads_as_one_sentence() {
+        for l in Lang::ALL {
+            let text = group_rule(l);
+            assert!(!text.contains("  ") && !text.contains('\n'), "{text}");
+        }
+    }
 
     #[test]
     fn the_azerbaijani_ending_follows_the_minutes_as_they_are_read() {
