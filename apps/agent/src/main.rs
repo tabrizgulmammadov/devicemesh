@@ -103,6 +103,11 @@ where
     let dir = paths.dir.clone();
     let rt = runtime()?;
     let ended = rt.block_on(run_agent(paths, stop));
+    // A ready action that still runs stops with the agent, as under systemd and launchd before.
+    let actions = devicemesh_agent::action::stop_running();
+    if actions > 0 {
+        devicemesh_store::log_line!("Stopped {actions} ready actions that still ran.");
+    }
     // A send to the bot still in progress must not hold the stop past the service manager's wait.
     // Every task of the old pairing ends here, and with them the files it held open.
     rt.shutdown_timeout(std::time::Duration::from_secs(5));
