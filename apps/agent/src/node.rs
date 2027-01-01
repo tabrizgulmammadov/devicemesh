@@ -1043,7 +1043,18 @@ impl Agent {
     ) -> (OpState, After) {
         let mut after = After::Nothing;
         let state = match cmd.op {
-            Op::Status => ops::status(&self.alias, endpoint, &crate::display::info(&self.desktop)),
+            Op::Status => {
+                // The CPU load takes two reads a moment apart.
+                let load = tokio::task::spawn_blocking(ops::load)
+                    .await
+                    .unwrap_or_default();
+                ops::status(
+                    &self.alias,
+                    endpoint,
+                    &crate::display::info(&self.desktop),
+                    load,
+                )
+            }
             Op::Uptime => ops::uptime(),
             Op::NetDiag => ops::net_diag(endpoint),
             Op::PublicIp => {

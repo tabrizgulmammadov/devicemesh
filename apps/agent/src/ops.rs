@@ -33,14 +33,14 @@ pub fn uptime() -> OpState {
     }
 }
 
-/// `display`: the report of [`crate::display::info`], the same as in `Hello`.
-pub fn status(alias: &str, endpoint: &Endpoint, display: &DisplayInfo) -> OpState {
+/// `display`: the report of [`crate::display::info`], the same as in `Hello`; `load`: of [`load`].
+pub fn status(alias: &str, endpoint: &Endpoint, display: &DisplayInfo, load: Load) -> OpState {
     let up = System::uptime().map_or_else(|_| "unknown".into(), duration);
     let os = System::long_os_version().unwrap_or_else(|_| std::env::consts::OS.into());
     let addrs = crate::net::addresses(endpoint, 0).1;
     done(format!(
         "{alias}: online\nOS: {os}\nAgent: {AGENT_VERSION}\nUptime: {up}\n{}Addresses: {}\n{}",
-        health_lines(memory(), main_disk()),
+        health_lines(memory(), main_disk(), load),
         addrs.len(),
         crate::display::status_lines(display)
     ))
@@ -65,8 +65,98 @@ fn main_disk() -> Option<(u64, u64)> {
         .map(|d| (d.available_space(), d.total_space()))
 }
 
-/// The status lines for memory and disk, each ending in a newline; empty for a value not known.
-fn health_lines(memory: Option<(u64, u64)>, disk: Option<(u64, u64)>) -> String {
+/// The status values that take a moment to read: see [`load`].
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct Load {
+    /// Percent of all CPUs in use over a short time. None: the system did not say.
+    pub cpu: Option<f32>,
+    /// None: no battery, or the system cannot tell.
+    pub battery: Option<Battery>,
+}
+
+/// The charge of all batteries of the device together.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Battery {
+    /// 0 to 100.
+    pub percent: f32,
+    pub power: Power,
+}
+
+/// Where the power comes from, as the battery says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Power {
+    /// The system does not say.
+    Unknown,
+    Full,
+    /// Plugged in, but not charging: for example held at a charge limit.
+    PluggedIn,
+    Charging,
+    OnBattery,
+}
+
+/// The CPU load and the battery. Blocks for about [`sysinfo::MINIMUM_CPU_UPDATE_INTERVAL`] (the
+/// CPU load is the change between two reads), so the caller runs it on a blocking thread.
+pub fn load() -> Load {
+    Load {
+        cpu: cpu_usage(),
+        battery: battery(),
+    }
+}
+
+fn cpu_usage() -> Option<f32> {
+    let mut sys = System::new().ok()?;
+    sys.refresh_cpu_usage();
+    std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
+    sys.refresh_cpu_usage();
+    let used = sys.global_cpu_usage();
+    (!sys.cpus().is_empty() && used.is_finite()).then(|| used.clamp(0.0, 100.0))
+}
+
+fn battery() -> Option<Battery> {
+    use starship_battery::State;
+    let manager = starship_battery::Manager::new().ok()?;
+    let parts: Vec<(f32, f32, Power)> = manager
+        .batteries()
+        .ok()?
+        .flatten()
+        .map(|b| {
+            let power = match b.state() {
+                State::Charging => Power::Charging,
+                State::Discharging | State::Empty => Power::OnBattery,
+                State::Full => Power::Full,
+                State::Paused => Power::PluggedIn,
+                State::Unknown => Power::Unknown,
+            };
+            (b.state_of_charge().value, b.energy_full().value, power)
+        })
+        .collect();
+    combine(&parts)
+}
+
+/// One charge for all batteries: `(charge from 0 to 1, full energy, power)` each. The charge is
+/// weighted by the full energy when every battery tells it. The power that matters most wins:
+/// one battery that runs down means the device runs on battery. None: no battery.
+fn combine(parts: &[(f32, f32, Power)]) -> Option<Battery> {
+    let parts: Vec<_> = parts
+        .iter()
+        .filter(|(charge, full, _)| charge.is_finite() && full.is_finite())
+        .collect();
+    let power = parts.iter().map(|p| p.2).max()?;
+    let sum_full: f32 = parts.iter().map(|p| p.1.max(0.0)).sum();
+    let charge = if parts.iter().all(|p| p.1 > 0.0) {
+        parts.iter().map(|p| p.0 * p.1).sum::<f32>() / sum_full
+    } else {
+        parts.iter().map(|p| p.0).sum::<f32>() / parts.len() as f32
+    };
+    Some(Battery {
+        percent: (charge * 100.0).clamp(0.0, 100.0),
+        power,
+    })
+}
+
+/// The status lines for memory, disk, CPU and battery, each ending in a newline; empty for a
+/// value not known. Bots before 1.10.0 show the CPU and battery lines as the agent wrote them.
+fn health_lines(memory: Option<(u64, u64)>, disk: Option<(u64, u64)>, load: Load) -> String {
     let gb = |b: u64| format!("{:.1}", b as f64 / 1e9);
     let mut out = String::new();
     if let Some((used, total)) = memory {
@@ -74,6 +164,19 @@ fn health_lines(memory: Option<(u64, u64)>, disk: Option<(u64, u64)>) -> String 
     }
     if let Some((free, total)) = disk {
         out += &format!("Disk: {} GB free of {} GB\n", gb(free), gb(total));
+    }
+    if let Some(cpu) = load.cpu {
+        out += &format!("CPU: {cpu:.0}% in use\n");
+    }
+    if let Some(b) = load.battery {
+        let power = match b.power {
+            Power::Charging => " (charging)",
+            Power::OnBattery => " (on battery)",
+            Power::Full => " (full)",
+            Power::PluggedIn => " (plugged in)",
+            Power::Unknown => "",
+        };
+        out += &format!("Battery: {:.0}%{power}\n", b.percent);
     }
     out
 }
@@ -141,14 +244,77 @@ mod tests {
         assert_eq!(
             health_lines(
                 Some((6_100_000_000, 16_000_000_000)),
-                Some((120_400_000_000, 500_100_000_000))
+                Some((120_400_000_000, 500_100_000_000)),
+                Load::default()
             ),
             "Memory: 6.1 of 16.0 GB in use\nDisk: 120.4 GB free of 500.1 GB\n"
         );
-        assert_eq!(health_lines(None, None), "");
+        assert_eq!(health_lines(None, None, Load::default()), "");
         // This machine reports both.
         assert!(memory().is_some_and(|(u, t)| u <= t));
         assert!(main_disk().is_some_and(|(f, t)| f <= t));
+    }
+
+    #[test]
+    fn health_lines_show_the_cpu_and_a_battery_only_when_known() {
+        let load = |cpu, battery| Load { cpu, battery };
+        let battery = |percent, power| Some(Battery { percent, power });
+        assert_eq!(
+            health_lines(None, None, load(Some(35.4), None)),
+            "CPU: 35% in use\n"
+        );
+        for (power, line) in [
+            (Power::Charging, "Battery: 81% (charging)\n"),
+            (Power::OnBattery, "Battery: 81% (on battery)\n"),
+            (Power::Full, "Battery: 81% (full)\n"),
+            (Power::PluggedIn, "Battery: 81% (plugged in)\n"),
+            (Power::Unknown, "Battery: 81%\n"),
+        ] {
+            assert_eq!(
+                health_lines(None, None, load(None, battery(80.6, power))),
+                line
+            );
+        }
+        assert_eq!(
+            health_lines(
+                Some((1_000_000_000, 2_000_000_000)),
+                None,
+                load(Some(100.0), battery(14.0, Power::OnBattery))
+            ),
+            "Memory: 1.0 of 2.0 GB in use\nCPU: 100% in use\nBattery: 14% (on battery)\n"
+        );
+        // This machine reads a CPU load; a battery may or may not be there.
+        assert!(cpu_usage().is_some_and(|c| (0.0..=100.0).contains(&c)));
+        assert!(super::battery().is_none_or(|b| (0.0..=100.0).contains(&b.percent)));
+    }
+
+    #[test]
+    fn batteries_combine_by_their_full_energy_and_the_power_that_matters() {
+        assert_eq!(combine(&[]), None);
+        assert_eq!(
+            combine(&[(0.5, 100.0, Power::Charging)]),
+            Some(Battery {
+                percent: 50.0,
+                power: Power::Charging
+            })
+        );
+        // A big battery at 80% and a small one at 20%, one of them running down.
+        assert_eq!(
+            combine(&[(0.8, 300.0, Power::Full), (0.2, 100.0, Power::OnBattery)]),
+            Some(Battery {
+                percent: 65.0,
+                power: Power::OnBattery
+            })
+        );
+        // No full energy: the plain mean.
+        assert_eq!(
+            combine(&[(0.8, 0.0, Power::Unknown), (0.4, 50.0, Power::PluggedIn)]),
+            Some(Battery {
+                percent: 60.000_004,
+                power: Power::PluggedIn
+            })
+        );
+        assert_eq!(combine(&[(f32::NAN, 1.0, Power::Full)]), None);
     }
 
     #[test]
