@@ -194,6 +194,75 @@ polkit.addRule(function (action, subject) {
 - **In the Mini App:** the device's Power tab has **Show ready actions**; after the list came, each action is a button that asks first, as Restart does. The **i** next to it explains ready actions in short and links here; a device with no actions shows that help in place of an empty list.
 - The agent reads the table at each list and run, so a change needs no restart. It needs agent 1.9.0 or newer: for an older one the bot says to update the device first.
 
+**Values for an action (agent 1.11.0):** an entry may declare up to 5 parameters under `params`. The bot then asks for a value for each one, and the agent puts the values into `args` where `{key}` stands. The agent alone checks each value against the rules in its own file, and refuses a run with a value that does not pass. The program still starts directly, without a shell; a value is always one whole argument or a part of one, never a new argument. `description` is a short line that the chat and the Mini App show, and `confirm = false` runs the action at once, without the "are you sure" step:
+
+```toml
+# Linux: one of two services (the polkit rule above must allow each unit)
+[actions.restart-service]
+program = "/usr/bin/systemctl"
+args = ["--no-ask-password", "restart", "{unit}"]
+description = "Restart one of the web services"
+[actions.restart-service.params.unit]
+kind = "choice"
+values = ["nginx.service", "php-fpm.service"]
+label = "Service"
+
+# Linux and macOS: the last lines of a log; a tap runs it with 100 lines
+[actions.tail-log]
+program = "/usr/bin/tail"
+args = ["-n", "{lines}", "/var/log/app.log"]
+confirm = false
+[actions.tail-log.params.lines]
+kind = "int"
+min = 1
+max = 2000
+default = 100
+
+# Linux and macOS: ping a host name that the owner types
+[actions.ping]
+program = "/bin/ping"
+args = ["-c", "4", "{host}"]
+confirm = false
+[actions.ping.params.host]
+kind = "text"
+pattern = "[a-z0-9.-]{1,200}"
+max_len = 200
+hint = "example.com"
+
+# Linux and macOS: free disk space, no values
+[actions.disk-space]
+program = "/bin/df"
+args = ["-h"]
+confirm = false
+description = "Free space on each disk"
+
+# Windows: free disk space, no values
+[actions.disk-space-win]
+program = 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe'
+args = ["-NoProfile", "-NonInteractive", "-Command", "Get-PSDrive -PSProvider FileSystem"]
+confirm = false
+
+# Windows: ping a host name
+[actions.ping-win]
+program = 'C:\Windows\System32\PING.EXE'
+args = ["-n", "4", "{host}"]
+[actions.ping-win.params.host]
+kind = "text"
+pattern = "[a-z0-9.-]{1,200}"
+max_len = 200
+```
+
+- **Kinds:** `choice` takes one of `values` (1 to 20 strings of at most 100 bytes). `int` takes a whole number from `min` to `max`, written as digits with an optional `-` (`007` becomes `7`; `+5` and ` 5` are refused). `text` takes text that matches `pattern` as a whole, at most `max_len` bytes (1 to 200, 100 when left out). A text value is always refused when it is empty, holds a control character (a new line too) or starts with `-`, whatever the pattern says, so that it cannot turn into an option of the program. The pattern uses the syntax of the Rust `regex` crate; prefer `+` with `max_len` over `{1,N}` on Unicode classes such as `\w`, which make a pattern too large. The bot never sees the pattern.
+- **Each parameter** may have a `label` (1 to 40 bytes; the key when left out) and a `default`; a `text` parameter may have a `hint` (1 to 80 characters), which the Mini App shows in the empty field. A parameter with a `default` is optional. An action whose parameters all have defaults runs from a plain tap, with the defaults.
+- **Keys and placeholders:** a key is 1 to 32 characters, `a`-`z`, `0`-`9` and `-`. `{key}` may stand anywhere inside an argument, with text around it, and an argument may hold several. Write `{{` and `}}` for a brace. Every placeholder must name a parameter, and every parameter must be used; `program` never takes a value. These rules apply only to an entry with a `params` table: an entry without one keeps its arguments exactly as written, braces too (for example `awk '{print $1}'`).
+- **No values into a shell or a script interpreter:** an entry with `params` is not valid when its program is `sh`, `bash`, `zsh`, `dash`, `ksh`, `fish`, `csh`, `tcsh`, `busybox`, `cmd`, `powershell`, `pwsh`, `python`, `python3`, `perl`, `ruby`, `node`, `php`, `osascript`, `wscript`, `cscript`, `env` or `xargs` (also with `.exe`, a version such as `python3.12`, or through a link). Those programs read an argument as code, so a value could run anything. If you accept that risk, write a script file with fixed content, make the script itself the `program`, and pass the values as its arguments; the agent cannot check what the script does with them.
+- **No secrets:** values are journaled with the command like every command: they stay in the device's journal up to 7 days, and in the bot's journal until its next compaction after the result (and in backups made before that). Do not make an action that takes a password or other secret as a value.
+- **Limits:** at most 5 parameters per action, 20 choices per parameter and 20 actions per device. The list that the agent sends stays under 20 KiB; an action that does not fit is left out and named as `listing too large`.
+- **Names:** from 1.11.0 a name may not start with `-`, because words that start with `--` are options in the chat.
+- **Older agents:** an agent before 1.11.0 does not know `description`, `params` and `confirm` and leaves such an entry out as not valid. Update the device first (`/update`).
+
+**Check the actions on the device:** `devicemesh-agent action list` shows the valid actions with their parameters and the reason for each entry that is left out; `devicemesh-agent action check` exits with 0 when every entry is valid, else with 1 and the reasons. Both read the service's own `config.toml` (Linux `/var/lib/devicemesh`, macOS `/Library/Application Support/DeviceMesh/agent`, Windows `C:\ProgramData\DeviceMesh\agent`; `--config DIR` reads another folder), so run them as root or as `_devicemesh` (Windows: as an administrator). On Linux and macOS, `sudo -u _devicemesh devicemesh-agent action test NAME key=value …` checks the values as a run from the bot does and then really runs the program, as `_devicemesh` but without the service's sandbox (`NoNewPrivileges` and the rest), so results can differ a little. `test` refuses to run as root, and it is not available on Windows: run the action from the chat or the Mini App there.
+
 ### Wake-on-LAN
 
 A device that is off cannot take a command, so another device of yours in the same local network wakes it: it sends the standard Wake-on-LAN magic packet to the sleeping computer's network card.
