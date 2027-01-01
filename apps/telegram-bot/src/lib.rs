@@ -84,6 +84,12 @@ pub const FEATURES_1_9_AGENT: &str = "1.9.0";
 /// the device first. Versions compare as numbers: 1.10.0 is after 1.9.0.
 pub const FEATURES_1_10_AGENT: &str = "1.10.0";
 
+/// The first agent with the 1.11.0 features: values for the parameters of a ready action
+/// (`Command::values`), its description and `confirm` setting in the listing, and the whole
+/// output of a run (`action_output`, see [`action`]). An older agent ignores values and would run
+/// the entry as written, so the bot sends them only here and tells the owner to update first.
+pub const FEATURES_1_11_AGENT: &str = "1.11.0";
+
 /// Devices that one setup on someone else's bot may pair (the owner's own setup has no limit),
 /// so a guest cannot fill the host or the relay's allow list.
 pub const GUEST_MAX_DEVICES: usize = 20;
@@ -153,7 +159,8 @@ pub fn help(live: bool, join: bool, l: Lang) -> String {
          /files NAME [FOLDER] [PAGE]: the files in Downloads, Desktop, Documents or Pictures, \
          newest first, 40 a page; tap one and it comes here\n\
          /action NAME: the ready actions in the device's own config.toml, as buttons; \
-         /action NAME ACTION runs one after you confirm\n\
+         /action NAME ACTION key=value runs one after you confirm; /action NAME --history shows \
+         the last runs\n\
          /watch NAME on: tell me when a device stops answering; /watch NAME off stops it\n\
          /alert NAME: for a watched device, tell me when its disk is almost full, its memory \
          almost all in use, its CPU busy or its battery low; /alert NAME disk 15, /alert NAME \
@@ -186,8 +193,8 @@ pub fn help(live: bool, join: bool, l: Lang) -> String {
          özünüz də yaza bilərsiniz\n/files AD [QOVLUQ] [SƏHİFƏ]: Downloads, Desktop (Masaüstü), Documents \
          (Sənədlər) və ya Pictures (Şəkillər) qovluğundakı faylları göstərir; ən yenisi yuxarıda, \
          hər səhifədə 40 fayl. Fayla toxunsanız, o bura gələcək\n/action AD: cihazın öz config.toml faylındakı hazır \
-         əməliyyatları düymələrlə göstərir; /action AD ƏMƏLİYYAT siz təsdiqlədikdən sonra \
-         birini icra edir\n/watch AD on: cihaz cavab verməyəndə \
+         əməliyyatları düymələrlə göstərir; /action AD ƏMƏLİYYAT key=dəyər siz təsdiqlədikdən \
+         sonra birini icra edir; /action AD --history son icraları göstərir\n/watch AD on: cihaz cavab verməyəndə \
          xəbər verir; /watch AD off dayandırır\n/alert AD: izlənən cihazın diskində yer az \
          qalanda, yaddaşı demək olar ki, dolanda, prosessoru çox yüklənəndə və ya batareyasının \
          enerjisi azalanda xəbər verir; /alert AD disk 15, /alert AD memory 85, /alert AD cpu 85, \
@@ -225,7 +232,8 @@ pub fn help(live: bool, join: bool, l: Lang) -> String {
          /files ИМЯ [ПАПКА] [СТРАНИЦА]: файлы в Downloads, Desktop, Documents или Pictures, \
          новые сверху, по 40 на странице; нажмите на файл, и он придёт сюда\n\
          /action ИМЯ: готовые действия из config.toml самого устройства, кнопками; \
-         /action ИМЯ ДЕЙСТВИЕ запускает одно после вашего подтверждения\n\
+         /action ИМЯ ДЕЙСТВИЕ key=значение запускает одно после вашего подтверждения; \
+         /action ИМЯ --history показывает последние запуски\n\
          /watch ИМЯ on: сообщить, когда устройство перестанет отвечать; /watch ИМЯ off отключает\n\
          /alert ИМЯ: для отслеживаемого устройства сообщить, когда диск почти заполнен, почти \
          вся память занята, процессор сильно загружен или батарея разряжается; /alert ИМЯ disk \
@@ -498,6 +506,9 @@ pub struct Dial {
     pub menu: Option<(i64, i64)>,
     /// `file_put`: the uploaded file to send after the command; deleted when the dial is dropped.
     pub file: Option<upload::Upload>,
+    /// `run_action` to an agent from 1.11.0: the values for the action's parameters, signed with
+    /// the command.
+    pub values: Vec<devicemesh_protocol::ActionValue>,
 }
 
 /// An update the device took and has not shown in `Hello` yet (ADR 0024).
@@ -586,7 +597,7 @@ pub struct Bot {
     /// Offline alerts: the checks of each watched device (`/watch`). In memory.
     watch: HashMap<DeviceId, watch::Watch>,
     /// The last restart or shutdown question and its expiry. In memory: a bot restart asks again.
-    confirm: Option<(DeviceId, Op, u64)>,
+    confirm: Option<(DeviceId, Op, Vec<devicemesh_protocol::ActionValue>, u64)>,
     /// The last question from a menu button and its expiry (ADR 0025). In memory too.
     tap_confirm: Option<(menu::Act, DeviceId, u64)>,
     /// The last `/viewer add` question: the viewer key and its expiry. In memory.
@@ -612,7 +623,20 @@ pub struct Bot {
     file_lists: HashMap<DeviceId, folders::FileListing>,
     /// The ready actions of each device's last `action_list`, and when it came (in memory, for the
     /// page's buttons; a bot restart lists them again).
-    action_lists: HashMap<DeviceId, (Vec<devicemesh_protocol::ActionName>, u64)>,
+    action_lists: HashMap<DeviceId, (Vec<devicemesh_protocol::ActionInfo>, u64)>,
+    /// An `/action` line that waits for a fresh listing of its device (an agent from 1.11.0):
+    /// the action, its values and when it came. One per device, in memory.
+    action_pending: HashMap<
+        DeviceId,
+        (
+            devicemesh_protocol::ActionName,
+            Vec<devicemesh_protocol::ActionValue>,
+            u64,
+        ),
+    >,
+    /// `run_action` dials that are out: the action, when it went and the values in short, for
+    /// the run history ([`action::ActionRun`]). In memory.
+    action_runs: HashMap<CommandId, (DeviceId, devicemesh_protocol::ActionName, u64, String)>,
     /// Wakes in progress (`/wake`), by the sleeping device. In memory.
     wakes: HashMap<DeviceId, wake::PendingWake>,
     /// Buttons for the reply of a finished dial ([`Bot::take_result_keys`]).
@@ -742,6 +766,8 @@ impl Bot {
             downloads: Vec::new(),
             file_lists: HashMap::new(),
             action_lists: HashMap::new(),
+            action_pending: HashMap::new(),
+            action_runs: HashMap::new(),
             wakes: HashMap::new(),
             result_keys: Vec::new(),
             dl_minted: None,
@@ -816,9 +842,11 @@ impl Bot {
         self.dials.retain(|d| d.target.device_id != id);
         self.relay_pushed.remove(&id);
         self.action_lists.remove(&id);
+        self.action_pending.remove(&id);
+        self.action_runs.retain(|_, (d, ..)| *d != id);
         self.forget_wake(id);
         self.switch_failed.remove(&id);
-        if self.confirm.is_some_and(|(d, ..)| d == id) {
+        if self.confirm.as_ref().is_some_and(|(d, ..)| *d == id) {
             self.confirm = None;
         }
         if self.tap_confirm.is_some_and(|(_, d, _)| d == id) {

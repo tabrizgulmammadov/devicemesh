@@ -90,7 +90,10 @@ const WARN = {
   delete: (d) => t(d.s === "pending" ? "warnReject" : "warnDelete", { name: d.a }),
   restart: (d) => t("warnRestart", { name: d.a }),
   // A ready action runs a program on the device: one question, as for a restart.
-  runaction: (d, x) => t("warnAction", { name: d.a, action: x.act }),
+  runaction: (d, x) =>
+    x.vals && x.vals.length
+      ? t("warnActionValues", { name: d.a, action: x.act, vals: x.vals.map((v) => `${v.k}=${v.v}`).join(", ") })
+      : t("warnAction", { name: d.a, action: x.act }),
   shutdown: (d) => t("warnShutdown", { name: d.a }),
   rotatekey: (d) => t("warnRotatekey", { name: d.a }),
   update: (d) => t("warnUpdate", { name: d.a, v: d.u }),
@@ -710,18 +713,26 @@ function refreshSheetFiles() {
 }
 
 // Ready actions (`/action`): `ac` holds the names of the device's last listing. Each name's
-// button asks first, as Restart does; the bot sends the name only. "Show ready actions" asks the
-// device for its list; it comes in the chat too.
+// button asks first, as Restart does. "Show ready actions" asks the device for its list; it
+// comes in the chat too. From agent 1.11.0 `acx` says, in the same order, whether each asks
+// first (`c`) and needs a value that has no default (`v`); in live mode `acd` holds each
+// description (`d`) and parameters (`p`) for a small form, and `ah` the last runs. The device
+// checks every value against its own rules; the page only helps to fill them in.
 const ACTION_NAME = /^[a-z0-9-]{1,32}$/;
+const PARAM_KEY = /^[a-z0-9-]{1,32}$/;
+function actionsKey(d) {
+  return JSON.stringify([d.ac || null, d.acx || null, d.acd || null, d.ah || null]);
+}
 function renderActions(d) {
   const box = $("sheet-actions");
   // A new list keeps the help open if the person opened it; a new card opens with it closed.
   const keep = box.dataset.dev === String(d.id) && !!box.querySelector(".ahelp:not([hidden])");
   box.replaceChildren();
-  box.dataset.key = JSON.stringify(d.ac || null);
+  box.dataset.key = actionsKey(d);
   box.dataset.dev = String(d.id);
   if (d.s !== "authorized") return;
-  const names = Array.isArray(d.ac) ? d.ac.filter((n) => typeof n === "string" && ACTION_NAME.test(n)) : null;
+  const all = Array.isArray(d.ac) ? d.ac : null;
+  const names = all ? all.filter((n) => typeof n === "string" && ACTION_NAME.test(n)) : null;
   const none = !!names && names.length === 0;
   const head = el("div", "actions-head");
   head.append(el("p", "sub", t(none ? "actionsNone" : "actionsHead")));
@@ -751,9 +762,191 @@ function renderActions(d) {
   }
   box.append(head, help);
   const list = el("div", "ops");
-  for (const n of names || []) list.append(button(n, "op", "i-pointer", () => act("runaction", d, { act: n })));
+  const notes = el("div", "action-notes");
+  let chatOnly = false;
+  for (const n of names || []) {
+    const i = all.indexOf(n);
+    const flags = actionFlags(d, i);
+    const details = live ? actionDetails(d, i) : null;
+    const b = button(n, "op", "i-pointer", () => startAction(d, n, flags, details));
+    // sendData cannot carry a form: an action that needs a value runs from the chat.
+    if (!live && flags.v) {
+      b.disabled = true;
+      b.setAttribute("aria-describedby", "sheet-actions-chat");
+      chatOnly = true;
+    }
+    list.append(b);
+    if (details && details.d) notes.append(el("p", "sub action-desc", `${n}: ${details.d}`));
+  }
   list.append(button(t(names ? "actionsAgain" : "actionsShow"), "op", "i-refresh", () => act("actions", d)));
   box.append(list);
+  if (chatOnly) {
+    const line = el("p", "sub action-chat", t("actionsNeedChat"));
+    line.id = "sheet-actions-chat";
+    box.append(line);
+  }
+  if (notes.childElementCount) box.append(notes);
+  const form = el("div", "edit action-form");
+  form.id = "sheet-action-form";
+  form.hidden = true;
+  box.append(form);
+  if (live) renderRecentRuns(box, d);
+}
+
+// `acx[i]` as {c, v}; an older bot or agent sends none: it asks first and needs no values.
+function actionFlags(d, i) {
+  const x = Array.isArray(d.acx) && d.acx.length === d.ac.length ? d.acx[i] : null;
+  return { c: !(x && x.c === 0), v: !!(x && x.v === 1) };
+}
+
+// `acd[i]` as {d, p} with the parameters that the page can show, or null.
+function actionDetails(d, i) {
+  const x = Array.isArray(d.acd) && d.acd.length === d.ac.length ? d.acd[i] : null;
+  if (!x || typeof x !== "object") return null;
+  const params = Array.isArray(x.p) ? x.p.filter((p) => p && typeof p.key === "string" && PARAM_KEY.test(p.key) && ["choice", "int", "text"].includes(p.kind)) : [];
+  return { d: typeof x.d === "string" ? x.d : "", p: params };
+}
+
+// A tap on an action: its form when it has parameters (live mode), else the question or, for
+// `confirm = false`, the run at once.
+function startAction(d, n, flags, details) {
+  if (details && details.p.length) return openActionForm(d, n, flags, details);
+  runAction(d, n, flags, []);
+}
+
+function runAction(d, n, flags, vals) {
+  const extra = { act: n };
+  if (vals.length) extra.vals = vals;
+  if (!flags.c) {
+    haptic("tap");
+    return send("runaction", String(d.id), undefined, extra);
+  }
+  act("runaction", d, extra);
+}
+
+// One field per parameter, the defaults filled in. Run checks only what the page can see (a
+// choice, a whole number in range, a text's length and its first character); the device checks
+// each value against its own rules.
+function openActionForm(d, n, flags, details) {
+  haptic("tap");
+  const form = $("sheet-action-form");
+  form.replaceChildren();
+  form.hidden = false;
+  form.dataset.act = n;
+  form.append(el("p", "action-form-title", t("actionFormHead", { action: n })));
+  if (details.d) form.append(el("p", "sub", details.d));
+  const fields = [];
+  for (const p of details.p) {
+    const id = `af-${p.key}`;
+    const label = el("label", "", typeof p.label === "string" && p.label ? p.label : p.key);
+    label.htmlFor = id;
+    let input;
+    if (p.kind === "choice") {
+      input = el("select", "");
+      for (const v of Array.isArray(p.values) ? p.values : []) {
+        if (typeof v !== "string") continue;
+        const o = el("option", "", v);
+        o.value = v;
+        input.append(o);
+      }
+      if (typeof p.default === "string") input.value = p.default;
+    } else if (p.kind === "int") {
+      input = el("input", "");
+      input.type = "number";
+      input.step = "1";
+      if (Number.isSafeInteger(p.min)) input.min = String(p.min);
+      if (Number.isSafeInteger(p.max)) input.max = String(p.max);
+      input.inputMode = "numeric";
+      if (Number.isSafeInteger(p.default)) input.value = String(p.default);
+    } else {
+      input = el("input", "");
+      input.type = "text";
+      input.autocomplete = "off";
+      input.spellcheck = false;
+      if (Number.isInteger(p.max_len)) input.maxLength = p.max_len;
+      if (typeof p.hint === "string") input.placeholder = p.hint;
+      if (typeof p.default === "string") input.value = p.default;
+    }
+    input.id = id;
+    input.dataset.key = p.key;
+    form.append(label, input);
+    fields.push({ p, input });
+  }
+  const err = el("p", "sub action-form-error");
+  err.setAttribute("role", "alert");
+  err.hidden = true;
+  form.append(el("p", "sub", t("actionFormCheck")), err);
+  const row = el("div", "edit-ops");
+  const go = el("button", "btn primary", t("actionFormRun"));
+  go.type = "button";
+  const cancel = el("button", "btn", t("editCancel"));
+  cancel.type = "button";
+  cancel.addEventListener("click", () => {
+    form.hidden = true;
+    form.replaceChildren();
+  });
+  go.addEventListener("click", () => {
+    const vals = [];
+    for (const { p, input } of fields) {
+      const v = String(input.value);
+      const why = checkValue(p, v);
+      if (why) {
+        err.textContent = why;
+        err.hidden = false;
+        input.focus();
+        haptic("error");
+        return;
+      }
+      vals.push({ k: p.key, v });
+    }
+    err.hidden = true;
+    runAction(d, n, flags, vals);
+  });
+  row.append(go, cancel);
+  form.append(row);
+  if (fields.length) fields[0].input.focus();
+}
+
+// What the page can see is wrong with a value, or "".
+function checkValue(p, v) {
+  const name = typeof p.label === "string" && p.label ? p.label : p.key;
+  if (p.kind === "choice") return Array.isArray(p.values) && p.values.includes(v) ? "" : t("actionValueChoice", { name });
+  if (p.kind === "int") {
+    const ok = /^-?[0-9]{1,19}$/.test(v) && Number(v) >= p.min && Number(v) <= p.max;
+    return ok ? "" : t("actionValueRange", { name, min: p.min, max: p.max });
+  }
+  if (v === "" || v.startsWith("-") || /[\u0000-\u001f\u007f]/.test(v)) return t("actionValueText", { name });
+  if (new TextEncoder().encode(v).length > (p.max_len || 100)) return t("actionValueLong", { name, n: p.max_len || 100 });
+  return "";
+}
+
+// `ah`: the device's last runs that the bot saw, newest first (no values, no output).
+function renderRecentRuns(box, d) {
+  const runs = Array.isArray(d.ah) ? d.ah.filter((r) => r && typeof r.a === "string" && ACTION_NAME.test(r.a) && Number.isFinite(r.t)) : [];
+  if (!runs.length) return;
+  const wrap = el("div", "plans action-runs");
+  wrap.id = "sheet-action-runs";
+  wrap.append(el("p", "group-title", t("actionsRecent")));
+  const ul = el("ul", "plan-list");
+  for (const r of runs.slice(0, 20)) {
+    const secs = Number.isFinite(r.d) ? (r.d / 1000).toFixed(1) : "?";
+    const line = `${clock(r.t)} · ${r.a} · ${t("actionSecs", { n: secs })} · ${runOutcome(String(r.o || ""))}`;
+    ul.append(el("li", "", line));
+  }
+  wrap.append(ul);
+  box.append(wrap);
+}
+
+// The bot's outcome words in the page's language.
+function runOutcome(o) {
+  let m;
+  if ((m = /^exit (-?\d+)$/.exec(o))) return t("outcomeExit", { code: m[1] });
+  if ((m = /^signal (\d+)$/.exec(o))) return t("outcomeSignal", { n: m[1] });
+  if (o === "stopped at time limit") return t("outcomeTime");
+  if (o === "result unknown") return t("outcomeUnknown");
+  if (o.startsWith("failed: ")) return t("outcomeFailed", { why: o.slice(8) });
+  if (o.startsWith("refused: ")) return t("outcomeRefused", { why: o.slice(9) });
+  return o;
 }
 
 // What a ready action is, what a run does, how to add one, and the README's section.
@@ -809,8 +1002,9 @@ function refreshSheetActions() {
   const d = sheetDevice();
   if (!d) return;
   renderUpdate(d);
-  if ($("sheet-actions").dataset.key === JSON.stringify(d.ac || null)) return;
-  renderActions(d);
+  if ($("sheet-actions").dataset.key === actionsKey(d)) return;
+  // An open form stays while the person fills it in.
+  if (!$("sheet-actions").querySelector("#sheet-action-form:not([hidden])")) renderActions(d);
 }
 
 function sizeText(bytes) {
@@ -1198,6 +1392,8 @@ function action(op, dev, ver, extra) {
   if (extra && typeof extra.into === "string") a.into = extra.into;
   if (extra && Number.isInteger(extra.page)) a.page = extra.page;
   if (extra && typeof extra.act === "string") a.act = extra.act;
+  // A ready action's values: at most 5, as the bot reads them.
+  if (extra && Array.isArray(extra.vals) && extra.vals.length) a.vals = extra.vals.slice(0, 5).map((x) => ({ k: String(x.k), v: String(x.v) }));
   if (extra && typeof extra.scr === "string" && /^\d+\.(\d+|a)$/.test(extra.scr)) a.scr = extra.scr;
   return JSON.stringify(a);
 }

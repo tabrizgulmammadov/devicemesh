@@ -154,7 +154,7 @@ impl Bot {
             let asked = self.confirm.take();
             if let Some(id) = arg.strip_suffix(" confirm").map(str::trim)
                 && let Some(id) = self.find(id, |a| a == AuthState::Authorized)
-                && asked.is_some_and(|(d, o, exp)| d == id && o == op && now_ms <= exp)
+                && asked.is_some_and(|(d, o, _, exp)| d == id && o == op && now_ms <= exp)
             {
                 self.queue_dial(update.update_id, msg.chat.id, op, id, now_ms, false)?;
                 return Ok(None);
@@ -295,7 +295,7 @@ impl Bot {
             Ok(id) => id,
             Err(text) => return text,
         };
-        self.confirm = Some((id, op, now_ms + CONFIRM_TTL_MS));
+        self.confirm = Some((id, op, Vec::new(), now_ms + CONFIRM_TTL_MS));
         let confirm = match op {
             Op::Update(version) => format!("{cmd} {id} {version} confirm"),
             _ => format!("{cmd} {id} confirm"),
@@ -408,6 +408,22 @@ impl Bot {
         now_ms: u64,
         probe: bool,
     ) -> Result<CommandId, BotError> {
+        self.queue_dial_with(update_id, chat_id, op, id, now_ms, probe, Vec::new())
+    }
+
+    /// [`Bot::queue_dial`] with values for a ready action's parameters (`run_action` only). They
+    /// are journaled with the command, as the agent journals them.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn queue_dial_with(
+        &mut self,
+        update_id: i64,
+        chat_id: i64,
+        op: Op,
+        id: DeviceId,
+        now_ms: u64,
+        probe: bool,
+        values: Vec<devicemesh_protocol::ActionValue>,
+    ) -> Result<CommandId, BotError> {
         let Some(rec) = self.state.registry.get(id) else {
             return Err(BotError::Usage(format!("device {id} not in the registry")));
         };
@@ -432,6 +448,7 @@ impl Bot {
             device_id: id,
             op,
             at: now_ms,
+            values: values.clone(),
         })?;
         if op.is_power() {
             self.open_power.insert(command_id, (id, op));
@@ -452,6 +469,7 @@ impl Bot {
             switch_to,
             menu: None,
             file: None,
+            values,
         });
         Ok(command_id)
     }

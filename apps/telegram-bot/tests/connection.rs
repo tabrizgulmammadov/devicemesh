@@ -2192,6 +2192,102 @@ fn action_child_loud() {
     println!("LOUD-LAST-LINE");
 }
 
+/// The child side of the ready action with values below: it prints the arguments it got.
+#[test]
+#[ignore = "run as a ready action by a_ready_action_gets_its_values_from_a_real_agent"]
+fn action_child_args() {
+    for a in std::env::args().skip_while(|a| a != "--nocapture").skip(1) {
+        println!("ARG:{a}");
+    }
+}
+
+/// Values go signed with the command; the real agent checks them against its own file and puts
+/// them into the arguments; it refuses a bad value without a run, and values on another
+/// operation as malformed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_ready_action_gets_its_values_from_a_real_agent() {
+    let s = start_agent().await;
+    let exe = std::env::current_exe().unwrap();
+    let mut config = std::fs::read_to_string(s.paths.config()).unwrap();
+    config += &format!(
+        "\n[actions.say]\nprogram = '{}'\nargs = [\"--exact\", \"action_child_args\", \"--ignored\", \
+         \"--nocapture\", \"unit={{unit}}\", \"text={{words}}\", \"n={{n}}\"]\n\
+         [actions.say.params.unit]\nkind = \"choice\"\nvalues = [\"nginx.service\", \"php-fpm.service\"]\n\
+         [actions.say.params.words]\nkind = \"text\"\npattern = '[a-z ;$|]+'\n\
+         [actions.say.params.n]\nkind = \"int\"\nmin = 1\nmax = 9\ndefault = 4\n",
+        exe.display()
+    );
+    std::fs::write(s.paths.config(), config).unwrap();
+    let ep = dial::bind(&s.controller, None).await.unwrap();
+    let say = ActionName::new("say").unwrap();
+    let run = |op, values: Vec<ActionValue>| {
+        let ep = &ep;
+        let s = &s;
+        async move {
+            dial::run_values(
+                ep,
+                &s.controller,
+                s.owner_id,
+                &s.target,
+                op,
+                CommandId::new(),
+                &[],
+                now_ms,
+                &values,
+            )
+            .await
+            .unwrap()
+            .result
+        }
+    };
+    let listed = run(Op::ActionList, Vec::new()).await;
+    let OpState::Completed { output: Some(json) } = &listed.state else {
+        panic!("{listed:?}");
+    };
+    let listing: ActionListing = serde_json::from_str(json).unwrap();
+    assert_eq!(listing.actions[0].params.len(), 3, "{json}");
+    assert!(!json.contains("a-z"), "the pattern stays on the device");
+
+    let ran = run(
+        Op::RunAction(say),
+        vec![
+            ActionValue::new("unit", "php-fpm.service"),
+            ActionValue::new("words", "a b; rm $x | y"),
+        ],
+    )
+    .await;
+    let OpState::Completed { output: Some(out) } = &ran.state else {
+        panic!("{ran:?}");
+    };
+    assert!(
+        out.contains("ARG:unit=php-fpm.service\nARG:text=a b; rm $x | y\nARG:n=4"),
+        "{out}"
+    );
+
+    let refused = run(
+        Op::RunAction(say),
+        vec![
+            ActionValue::new("unit", "sshd.service"),
+            ActionValue::new("words", "a"),
+        ],
+    )
+    .await;
+    assert_eq!(
+        refused.state,
+        OpState::Failed {
+            reason: "value for unit: not one of the choices".into()
+        }
+    );
+    assert_eq!(refused.run_id, None, "no run");
+    let other = run(Op::Uptime, vec![ActionValue::new("unit", "x")]).await;
+    assert_eq!(
+        other.state,
+        OpState::Rejected {
+            reason: Reject::Malformed
+        }
+    );
+}
+
 /// The bot sends a name only; the agent lists and runs what its own config.toml names, journals
 /// the run like any command, refuses a name that the file lacks, and keeps the table when it
 /// writes the relay line.

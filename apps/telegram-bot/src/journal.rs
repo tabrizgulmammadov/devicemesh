@@ -61,6 +61,10 @@ pub(crate) enum Record {
         device_id: DeviceId,
         op: Op,
         at: u64,
+        /// The values of a ready action's parameters (bots from 1.11.0), kept until the next
+        /// compaction after the result, as the command itself.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        values: Vec<devicemesh_protocol::ActionValue>,
     },
     /// The chat message that shows a restart or shutdown. Its final result edits it.
     OpMessage {
@@ -144,6 +148,13 @@ pub(crate) enum Record {
     ScheduleRemoved {
         id: u32,
     },
+    /// The last runs of ready actions on one device, oldest first, at most
+    /// [`crate::action::HISTORY_RUNS`] (bots from 1.11.0). Each record holds the whole list, so a
+    /// later one replaces it; a delete of the device removes it.
+    ActionHistory {
+        device_id: DeviceId,
+        runs: Vec<crate::action::ActionRun>,
+    },
 }
 
 /// One line of the journal as this bot reads it: a record it knows, or a record of a newer
@@ -226,6 +237,8 @@ pub(crate) struct Settings {
     pub tz: Option<i16>,
     /// None: removed.
     pub schedules: BTreeMap<u32, Option<Schedule>>,
+    /// The last runs of ready actions of each device ([`Record::ActionHistory`]).
+    pub histories: HashMap<DeviceId, Vec<crate::action::ActionRun>>,
 }
 
 impl Settings {
@@ -251,6 +264,9 @@ impl Settings {
             Record::ScheduleRemoved { id } => {
                 self.schedules.insert(*id, None);
             }
+            Record::ActionHistory { device_id, runs } => {
+                self.histories.insert(*device_id, runs.clone());
+            }
             Record::DeviceRevoked { device_id, .. } | Record::DeviceDeleted { device_id, .. } => {
                 self.forget(*device_id);
             }
@@ -264,6 +280,7 @@ impl Settings {
         self.groups.remove(&id);
         self.watched.remove(&id);
         self.limits.remove(&id);
+        self.histories.remove(&id);
         self.schedules.retain(|_, s| {
             s.as_ref()
                 .is_none_or(|s| s.group.is_some() || s.device != id)
@@ -518,6 +535,7 @@ enum SettingKey {
     Limits(DeviceId),
     TimeZone,
     Schedule(u32),
+    ActionHistory(DeviceId),
 }
 
 fn setting_key(r: &Record) -> Option<SettingKey> {
@@ -529,6 +547,7 @@ fn setting_key(r: &Record) -> Option<SettingKey> {
         Record::TimeZoneSet { .. } => SettingKey::TimeZone,
         Record::ScheduleSet { schedule } => SettingKey::Schedule(schedule.id),
         Record::ScheduleRemoved { id } => SettingKey::Schedule(*id),
+        Record::ActionHistory { device_id, .. } => SettingKey::ActionHistory(*device_id),
         _ => return None,
     })
 }
@@ -539,7 +558,8 @@ fn setting_device(r: &Record) -> Option<DeviceId> {
         Record::DeviceNamed { device_id, .. }
         | Record::DeviceGrouped { device_id, .. }
         | Record::WatchSet { device_id, .. }
-        | Record::AlertLimits { device_id, .. } => Some(*device_id),
+        | Record::AlertLimits { device_id, .. }
+        | Record::ActionHistory { device_id, .. } => Some(*device_id),
         Record::ScheduleSet { schedule } if schedule.group.is_none() => Some(schedule.device),
         _ => None,
     }
@@ -972,6 +992,7 @@ mod tests {
             device_id: device,
             op,
             at: 0,
+            values: Vec::new(),
         };
         let r = replay(vec![
             Record::StartToken {

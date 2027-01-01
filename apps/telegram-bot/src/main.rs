@@ -527,7 +527,7 @@ async fn dial_one(
         .await;
         return (switched, r, None);
     }
-    if d.op.file_to_get().is_some() || d.op.is_screenshot() {
+    if d.op.file_to_get().is_some() || d.op.is_screenshot() || d.op.is_action_output() {
         let (r, got) = dial::run_fetch(
             ep,
             sk,
@@ -557,7 +557,7 @@ async fn dial_one(
             .await
         }
         None => {
-            dial::run(
+            dial::run_values(
                 ep,
                 sk,
                 owner_id,
@@ -566,6 +566,7 @@ async fn dial_one(
                 d.command_id,
                 &d.ack,
                 now_ms,
+                &d.values,
             )
             .await
         }
@@ -718,18 +719,22 @@ async fn self_update_step(
 
 /// One dial ended: journal it, queue its reply and pass a Mini App screen grant on. When the last
 /// device has the new controller key, the change ends and the old key's endpoint closes (ADR 0019).
-/// A `file_get` whose bytes match the agent's "sent <size> <sha>": the name and the bytes.
-/// Err: the reason the file does not go to the chat.
+/// A file from the device for the chat: its name and bytes, or its name and why it did not come.
+type FetchedFile = Result<(String, Vec<u8>), (String, String)>;
+
+/// A `file_get` (or the whole output of a ready action, `name` from
+/// [`Bot::fetched_file_name`]) whose bytes match the agent's "sent <size> <sha>": the name and
+/// the bytes. Err: the name and the reason the file does not go to the chat.
 fn fetched_file(
-    d: &devicemesh_bot::Dial,
     result: &Result<dial::Answer, dial::DialError>,
     fetched: Option<Option<Vec<u8>>>,
-) -> Option<Result<(String, Vec<u8>), String>> {
+    name: Option<String>,
+) -> Option<FetchedFile> {
     // A download to the phone went to its response, not to the chat.
     let fetched = fetched?;
     use devicemesh_protocol::OpState;
     use sha2::Digest;
-    let (_, name) = d.op.file_to_get()?;
+    let name = name?;
     let Ok(a) = result else { return None };
     let OpState::Completed { output: Some(out) } = &a.result.state else {
         return None;
@@ -741,13 +746,13 @@ fn fetched_file(
         return None;
     };
     Some(match fetched {
-        None => Err("the file did not come from the device".into()),
+        None => Err((name, "the file did not come from the device".into())),
         Some(bytes) => {
             let got = hex(&sha2::Sha256::digest(&bytes));
             if size.parse::<usize>().ok() != Some(bytes.len()) || got != sha {
-                Err("the file came damaged".into())
+                Err((name, "the file came damaged".into()))
             } else {
-                Ok((name.to_string(), bytes))
+                Ok((name, bytes))
             }
         }
     })
@@ -775,7 +780,7 @@ type SentFiles = tokio::sync::mpsc::UnboundedSender<(
 /// What came on a dial's stream from the device: a file for the chat ([`fetched_file`]) or the
 /// picture of a screenshot ([`devicemesh_bot::shot::received`]).
 struct Fetched {
-    sent: Option<Result<(String, Vec<u8>), String>>,
+    sent: Option<FetchedFile>,
     shot: Option<Result<Vec<u8>, String>>,
 }
 
@@ -886,10 +891,7 @@ fn dial_finished(
                 }
             }
         });
-    } else if let Some(Err(why)) = sent {
-        let Some((_, name)) = d.op.file_to_get() else {
-            unreachable!()
-        };
+    } else if let Some(Err((name, why))) = sent {
         let text = devicemesh_bot::t!(
             l,
             "{name} did not come: {why}",
@@ -2047,7 +2049,8 @@ async fn serve(paths: &Paths) -> Result<(), Box<dyn std::error::Error>> {
                         });
                         (None, shot)
                     } else {
-                        (fetched_file(&d, &result, fetched), None)
+                        let name = t.bot.fetched_file_name(d.op, now_ms());
+                        (fetched_file(&result, fetched, name), None)
                     };
                     let got = Fetched { sent, shot };
                     dial_finished(t, i, &d, switched, result, got, &chat_files.tg, &sent_tx)?;
