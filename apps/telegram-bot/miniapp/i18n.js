@@ -345,6 +345,7 @@ const S = {
   ],
   planDaily: ["#{n} Every day at {at} ({tz}): {op}", "#{n} Hər gün, {at} ({tz}): {op}", "#{n} Каждый день в {at} ({tz}): {op}"],
   planOnce: ["#{n} Once at {at} ({tz}): {op}", "#{n} Bir dəfə, {at} ({tz}): {op}", "#{n} Один раз в {at} ({tz}): {op}"],
+  planGroup: ["{plan} (group {g})", "{plan} ({g} qrupu)", "{plan} (группа «{g}»)"],
   planRestart: ["restart", "yenidən başlatma", "перезагрузка"],
   planShutdown: ["shut down", "söndürmə", "выключение"],
   planUpdate: ["update to the newest release", "ən yeni buraxılışa yeniləmə", "обновление до новейшего выпуска"],

@@ -440,17 +440,19 @@ function openSheet(d) {
 }
 
 // Scheduled commands (`/schedule`), read-only: `pl` holds [number, every day (1) or once (0),
-// clock time, command]; `tz` is the owner's zone, such as UTC+04:00. The chat changes them.
+// clock time, command], and the group label fifth for a schedule of the device's group; `tz` is
+// the owner's zone, such as UTC+04:00. The chat changes them.
 const PLAN_OP = { restart: "planRestart", shutdown: "planShutdown", update: "planUpdate", status: "planStatus", uptime: "planUptime" };
 function renderPlans(d) {
   const box = $("sheet-plans");
   const list = $("sheet-plans-list");
   list.replaceChildren();
-  const plans = d.s === "authorized" && Array.isArray(d.pl) ? d.pl.filter((p) => Array.isArray(p) && p.length === 4) : [];
+  const plans = d.s === "authorized" && Array.isArray(d.pl) ? d.pl.filter((p) => Array.isArray(p) && (p.length === 4 || p.length === 5)) : [];
   const tz = snap && typeof snap.tz === "string" ? snap.tz : "UTC";
-  for (const [n, daily, at, op] of plans) {
+  for (const [n, daily, at, op, group] of plans) {
     const what = PLAN_OP[op] ? t(PLAN_OP[op]) : String(op);
-    list.append(el("li", "", t(daily === 1 ? "planDaily" : "planOnce", { n: Number(n), at: String(at), tz, op: what })));
+    const plan = t(daily === 1 ? "planDaily" : "planOnce", { n: Number(n), at: String(at), tz, op: what });
+    list.append(el("li", "", typeof group === "string" ? t("planGroup", { plan, g: group }) : plan));
   }
   box.hidden = plans.length === 0;
 }

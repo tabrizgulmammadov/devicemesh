@@ -319,6 +319,7 @@ impl Bot {
                 self.state.health.remove(&id);
             }
             self.state.save(&self.paths)?;
+            self.sync_settings()?;
         }
         Ok(self.alert_text(id))
     }
