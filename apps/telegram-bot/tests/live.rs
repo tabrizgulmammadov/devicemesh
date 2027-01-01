@@ -275,10 +275,14 @@ async fn endpoint_with_screen() -> (
     let screen = devicemesh_bot::screen::WebScreen::new(tokio::runtime::Handle::current()).unwrap();
     let users = std::sync::Arc::new(live::Users::default());
     users.insert(OWNER, screen.clone());
-    users.insert(
-        GUEST,
-        devicemesh_bot::screen::WebScreen::new(tokio::runtime::Handle::current()).unwrap(),
-    );
+    for guest in [GUEST, GUEST_2] {
+        users.insert(
+            guest,
+            devicemesh_bot::screen::WebScreen::new(tokio::runtime::Handle::current()).unwrap(),
+        );
+    }
+    let slots = std::sync::Arc::new(devicemesh_bot::upload::Slots::default());
+    slots.set_owner(Some(OWNER));
     // No main loop for joins here: a right code waits as pending.
     let (join_tx, _) = tokio::sync::mpsc::channel(1);
     let join = live::JoinApi {
@@ -293,6 +297,7 @@ async fn endpoint_with_screen() -> (
         tx,
         join,
         uploads_dir(addr),
+        slots,
         live::Downloads::default(),
     ));
     tokio::spawn(async move {
@@ -503,6 +508,51 @@ async fn slow_or_silent_clients_lose_their_connection_within_a_few_seconds() {
 
 /// Another account with its own setup on the bot.
 const GUEST: i64 = 333;
+/// A third account with its own setup.
+const GUEST_2: i64 = 3333;
+
+#[tokio::test]
+async fn a_slow_guest_upload_never_keeps_the_owner_waiting() {
+    let addr = endpoint().await;
+    let key = live::page_key(TOKEN);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let init_of = |id: i64| signed(TOKEN, &fields(&user(id), now));
+    let query = "dev=6f9619ff-8b86-4d01-b42d-00c04fc964ff&name=a.txt";
+    // A guest starts a large upload and sends 3 bytes: it holds the one slot that guests share.
+    let mut slow = tokio::net::TcpStream::connect(addr).await.unwrap();
+    slow.write_all(&upload(&key, &init_of(GUEST), query, Some(100_000), b"abc"))
+        .await
+        .unwrap();
+    // Let the endpoint take its slot.
+    let mut held = false;
+    for _ in 0..50 {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        if files_in(&uploads_dir(addr)) > 0 {
+            held = true;
+            break;
+        }
+    }
+    assert!(held, "the slow upload took no slot");
+    // The same guest may not start a second one, nor may another guest.
+    let again = http_bytes(addr, upload(&key, &init_of(GUEST), query, Some(3), b"abc")).await;
+    assert!(again.starts_with("HTTP/1.1 429"), "{again}");
+    assert!(again.contains("one file at a time"), "{again}");
+    let other = http_bytes(
+        addr,
+        upload(&key, &init_of(GUEST_2), query, Some(3), b"abc"),
+    )
+    .await;
+    assert!(other.starts_with("HTTP/1.1 429"), "{other}");
+    assert!(other.contains("receiving other files"), "{other}");
+    // The owner's file goes through at once.
+    let owner = http_bytes(addr, upload(&key, &init_of(OWNER), query, Some(3), b"abc")).await;
+    assert!(owner.starts_with("HTTP/1.1 200"), "{owner}");
+    assert!(owner.contains(r#""stored":3"#), "{owner}");
+    drop(slow);
+}
 
 /// A page request body with initData that Telegram signed just now.
 fn page_body(token: &str, action: &str) -> String {
@@ -966,6 +1016,7 @@ async fn join_endpoint() -> (std::net::SocketAddr, devicemesh_bot::join::Joins) 
         tx,
         api,
         std::env::temp_dir().join("dm-live-uploads-join"),
+        std::sync::Arc::default(),
         live::Downloads::default(),
     ));
     tokio::spawn(async move {
@@ -1136,6 +1187,7 @@ async fn a_download_address_streams_the_device_bytes_once() {
         tx,
         join,
         std::env::temp_dir().join("dm-live-uploads-dl"),
+        std::sync::Arc::default(),
         downloads.clone(),
     ));
     // The main loop: the first download gets its bytes, the second a broken stream.
