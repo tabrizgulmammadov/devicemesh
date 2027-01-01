@@ -1116,3 +1116,64 @@ fn hello_nics_round_trip_and_older_sides_still_read_each_other() {
         .unwrap();
     assert!(back.nics.is_empty());
 }
+
+/// `RECOVERED` as a bot before 1.10.1 reads it: the same variant, no `journals`.
+#[derive(serde::Deserialize, Debug)]
+#[serde(
+    tag = "event_type",
+    content = "data",
+    rename_all = "SCREAMING_SNAKE_CASE"
+)]
+#[allow(dead_code)]
+enum DataBeforeJournals {
+    Recovered {
+        reason: String,
+        outage_ms: u64,
+        addresses: Addresses,
+        recovered: Vec<OpResult>,
+    },
+}
+
+#[derive(serde::Deserialize, Debug)]
+#[allow(dead_code)]
+struct EventBeforeJournals {
+    seq: u64,
+    #[serde(flatten)]
+    data: DataBeforeJournals,
+}
+
+/// The damaged journals in `RECOVERED`: a newer bot reads them, an older bot skips the field, and
+/// the other reasons and older agents send none.
+#[test]
+fn recovered_journals_round_trip_and_an_older_bot_still_reads_the_event() {
+    let k = key();
+    let mut ev = event(DeviceId::new(), OwnerId::new(), 9);
+    ev.data = EventData::Recovered {
+        reason: RECOVERED_JOURNAL_DAMAGED.into(),
+        outage_ms: 0,
+        addresses: Addresses::default(),
+        recovered: Vec::new(),
+        journals: vec![JOURNAL_OPS.into(), JOURNAL_OUTBOX.into()],
+    };
+    let env = Envelope::seal(Kind::Event, &ev, &k).unwrap();
+    let env = Envelope::from_bytes(&env.to_bytes()).unwrap();
+    let back: Event = env.open(Kind::Event, &k.verifying_key()).unwrap();
+    assert_eq!(back, ev);
+    let old: EventBeforeJournals = env.open(Kind::Event, &k.verifying_key()).unwrap();
+    assert_eq!(old.seq, 9);
+    let DataBeforeJournals::Recovered { reason, .. } = old.data;
+    assert_eq!(reason, RECOVERED_JOURNAL_DAMAGED);
+
+    // Another reason: no field on the wire, and a body without it reads as empty.
+    ev.data = EventData::Recovered {
+        reason: RECOVERED_AGENT_CRASH.into(),
+        outage_ms: 0,
+        addresses: Addresses::default(),
+        recovered: Vec::new(),
+        journals: Vec::new(),
+    };
+    let json = serde_json::to_string(&ev).unwrap();
+    assert!(!json.contains("journals"), "{json}");
+    let back: Event = serde_json::from_str(&json).unwrap();
+    assert_eq!(back, ev);
+}

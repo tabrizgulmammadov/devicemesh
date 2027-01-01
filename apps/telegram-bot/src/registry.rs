@@ -4,9 +4,9 @@
 //! older event never overwrites newer state.
 
 use devicemesh_protocol::{
-    Addresses, DeviceId, DisplayInfo, Envelope, Error, Event, EventData, EventId, KeyRotation,
-    Kind, MAX_NIC_SUBNETS, MAX_NICS, Nic, OpResult, OwnerId, PairRequest, PairingId,
-    SECURITY_STATE_RESET, VerifyingKey, key_from_text,
+    Addresses, DeviceId, DisplayInfo, Envelope, Error, Event, EventData, EventId, JOURNAL_OPS,
+    JOURNAL_OUTBOX, KeyRotation, Kind, MAX_NIC_SUBNETS, MAX_NICS, Nic, OpResult, OwnerId,
+    PairRequest, PairingId, SECURITY_STATE_RESET, VerifyingKey, key_from_text,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -110,11 +110,14 @@ pub struct DeviceRecord {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Outcome {
     /// Verified and recorded. `changed` is false if newer state already existed.
-    /// `results`: operation results the event carries, all of this device.
+    /// `results`: operation results the event carries, all of this device. `journals`: the
+    /// damaged journals that the device's agent set aside ([`JOURNAL_OPS`], [`JOURNAL_OUTBOX`]),
+    /// only kinds this bot knows.
     Applied {
         device: DeviceId,
         changed: bool,
         results: Vec<OpResult>,
+        journals: Vec<String>,
     },
     /// A `KEY_ROTATED` event, signed by the current key. The bot checks it against its
     /// journal before [`Registry::rotate_key`] (ADR 0019).
@@ -642,15 +645,25 @@ fn event_outcome(device: DeviceId, ev: Event, changed: bool) -> Outcome {
             reason: format!("the device reports {what}; count {count}"),
         };
     }
-    let mut results = match ev.data {
-        EventData::Boot { recovered, .. } | EventData::Recovered { recovered, .. } => recovered,
-        EventData::OperationResult { results } => results,
-        _ => Vec::new(),
+    let (mut results, mut journals) = match ev.data {
+        EventData::Boot { recovered, .. } => (recovered, Vec::new()),
+        EventData::Recovered {
+            recovered,
+            journals,
+            ..
+        } => (recovered, journals),
+        EventData::OperationResult { results } => (results, Vec::new()),
+        _ => (Vec::new(), Vec::new()),
     };
     results.retain(|r| r.device_id == device);
+    // Device text: only a known kind is kept, so it cannot shape the note.
+    journals.retain(|j| j == JOURNAL_OPS || j == JOURNAL_OUTBOX);
+    journals.sort_unstable();
+    journals.dedup();
     Outcome::Applied {
         device,
         changed,
         results,
+        journals,
     }
 }

@@ -189,3 +189,152 @@ async fn torn_last_lines_and_a_left_temporary_file_do_not_stop_the_next_start() 
     assert_eq!(pass(&paths, send).await.unwrap().noted, all);
     assert!(pending(&paths).unwrap().is_empty());
 }
+
+/// Reason and journals of every queued `RECOVERED`, in queue order.
+fn recovered(paths: &Paths, device: &VerifyingKey) -> Vec<(String, Vec<String>)> {
+    pending(paths)
+        .unwrap()
+        .iter()
+        .filter_map(
+            |i| match i.envelope.open::<Event>(Kind::Event, device).unwrap().data {
+                EventData::Recovered {
+                    reason, journals, ..
+                } => Some((reason, journals)),
+                _ => None,
+            },
+        )
+        .collect()
+}
+
+/// Give line `n` (from 1) of a journal a wrong CRC. Returns the file before the change.
+fn damage_line(path: &std::path::Path, n: usize) -> Vec<u8> {
+    let text = std::fs::read_to_string(path).unwrap();
+    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    assert!(lines.len() > n, "a line after the damaged one: {text}");
+    lines[n - 1].replace_range(..8, "00000000");
+    std::fs::write(path, lines.join("\n") + "\n").unwrap();
+    std::fs::read(path).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_damaged_middle_line_in_the_outbox_is_set_aside_the_rest_goes_out_and_the_owner_hears_once()
+ {
+    let (paths, _) = paired("dm-rec-outbox-damaged");
+    let (secret, config) = load(&paths).unwrap();
+    let device = secret.signing_key().unwrap().verifying_key();
+    let endpoint = bind(&secret.signing_key().unwrap(), 0, None).await.unwrap();
+    // Two starts without a stop: `BOOT`, then `RECOVERED`.
+    for _ in 0..2 {
+        let agent = Agent::open(&paths, &secret, &config).unwrap();
+        agent.queue_start(&endpoint, now_ms()).unwrap();
+    }
+    let before = waiting_types(&paths);
+    assert_eq!(before[..2], ["BOOT", "RECOVERED"]);
+    let damaged = damage_line(&paths.outbox(), 1);
+
+    let agent = Agent::open(&paths, &secret, &config).unwrap();
+    let queued = agent.queue_start(&endpoint, now_ms()).unwrap();
+    let aside = devicemesh_store::set_aside_files(&paths.outbox()).unwrap();
+    assert_eq!(aside.len(), 1);
+    assert_eq!(
+        std::fs::read(&aside[0]).unwrap(),
+        damaged,
+        "moved unchanged"
+    );
+    // The first event is lost; every other queued event stays, in order.
+    let waiting = waiting_types(&paths);
+    assert_eq!(waiting[..before.len() - 1], before[1..], "{queued:?}");
+    assert_eq!(
+        recovered(&paths, &device),
+        [
+            (RECOVERED_AGENT_CRASH.into(), Vec::new()),
+            (RECOVERED_AGENT_CRASH.into(), Vec::new()),
+            (
+                RECOVERED_JOURNAL_DAMAGED.into(),
+                vec![JOURNAL_OUTBOX.into()]
+            )
+        ]
+    );
+    let (taken, send) = bot(true);
+    assert_eq!(pass(&paths, send).await.unwrap().noted, waiting.len());
+    assert_eq!(events(&taken, &device).len(), waiting.len());
+
+    // Once: the next start names no journal again.
+    drop(agent);
+    let agent = Agent::open(&paths, &secret, &config).unwrap();
+    agent.queue_start(&endpoint, now_ms()).unwrap();
+    assert_eq!(
+        recovered(&paths, &device),
+        [(RECOVERED_AGENT_CRASH.into(), Vec::new())]
+    );
+
+    // Damage while the agent runs: the next address check reads the outbox and tells the owner.
+    let (_, send) = bot(true);
+    pass(&paths, send).await.unwrap();
+    damage_line(&paths.outbox(), 1);
+    assert!(agent.queue_addr_change(&endpoint, now_ms()).unwrap());
+    assert_eq!(
+        devicemesh_store::set_aside_files(&paths.outbox())
+            .unwrap()
+            .len(),
+        2
+    );
+    let notes: Vec<_> = recovered(&paths, &device)
+        .into_iter()
+        .filter(|(r, _)| r == RECOVERED_JOURNAL_DAMAGED)
+        .collect();
+    assert_eq!(
+        notes,
+        [(
+            RECOVERED_JOURNAL_DAMAGED.into(),
+            vec![JOURNAL_OUTBOX.into()]
+        )]
+    );
+    // A later check finds nothing new: an address change may queue `IP_CHANGED`, never a second note.
+    agent.queue_addr_change(&endpoint, now_ms()).unwrap();
+    let count = recovered(&paths, &device)
+        .iter()
+        .filter(|(r, _)| r == RECOVERED_JOURNAL_DAMAGED)
+        .count();
+    assert_eq!(count, 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_damaged_middle_line_in_the_command_journal_does_not_stop_the_start() {
+    let (paths, _) = paired("dm-rec-ops-damaged");
+    let (secret, config) = load(&paths).unwrap();
+    let device = secret.signing_key().unwrap().verifying_key();
+    let endpoint = bind(&secret.signing_key().unwrap(), 0, None).await.unwrap();
+    // A command journal of three good records (what a rotation writes first) and one damaged.
+    let snapshot =
+        |n: u8| serde_json::json!({"rec": "acked", "command_ids": [CommandId::new()], "n": n});
+    {
+        let (mut j, _) =
+            devicemesh_store::Journal::open::<serde_json::Value>(&paths.ops()).unwrap();
+        for n in 0..3 {
+            j.append(&snapshot(n)).unwrap();
+        }
+    }
+    let damaged = damage_line(&paths.ops(), 2);
+
+    let agent = Agent::open(&paths, &secret, &config).unwrap();
+    let aside = devicemesh_store::set_aside_files(&paths.ops()).unwrap();
+    assert_eq!(aside.len(), 1);
+    assert_eq!(
+        std::fs::read(&aside[0]).unwrap(),
+        damaged,
+        "moved unchanged"
+    );
+    // Lines 1 and 3 stay, byte for byte.
+    let text = String::from_utf8(damaged).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(
+        std::fs::read_to_string(paths.ops()).unwrap(),
+        format!("{}\n{}\n", lines[0], lines[2])
+    );
+    agent.queue_start(&endpoint, now_ms()).unwrap();
+    assert_eq!(
+        recovered(&paths, &device),
+        [(RECOVERED_JOURNAL_DAMAGED.into(), vec![JOURNAL_OPS.into()])]
+    );
+}

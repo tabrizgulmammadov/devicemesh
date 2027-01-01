@@ -350,6 +350,117 @@ async fn a_command_cut_by_an_agent_crash_is_uncertain_and_never_runs_again() {
     assert!(records[0].contains("\"accepted\""));
 }
 
+/// Connect, read the `Hello`, send the envelope that `make` builds from its session nonce, and
+/// read the result.
+async fn raw_command(
+    ep: &iroh::Endpoint,
+    target: &Target,
+    make: impl FnOnce(&str) -> Envelope,
+) -> OpResult {
+    let id = iroh::PublicKey::from_bytes(target.key.as_bytes()).unwrap();
+    let addr = iroh::EndpointAddr::new(id).with_ip_addr(target.addrs[0]);
+    let conn = ep.connect(addr, ALPN).await.unwrap();
+    let mut uni = conn.accept_uni().await.unwrap();
+    let bytes = uni.read_to_end(MAX_ENVELOPE_BYTES).await.unwrap();
+    let hello: Hello = Envelope::from_bytes(&bytes)
+        .unwrap()
+        .open(Kind::Hello, &target.key)
+        .unwrap();
+    let env = make(&hello.session_nonce);
+    let (mut send, mut recv) = conn.open_bi().await.unwrap();
+    send.write_all(&env.to_bytes()).await.unwrap();
+    send.finish().unwrap();
+    let bytes = recv.read_to_end(MAX_ENVELOPE_BYTES).await.unwrap();
+    conn.close(0u32.into(), b"done");
+    Envelope::from_bytes(&bytes)
+        .unwrap()
+        .open(Kind::Result, &target.key)
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_damaged_command_journal_is_set_aside_and_old_commands_still_never_run_again() {
+    let s = start_agent().await;
+    let ep = dial::bind(&s.controller, None).await.unwrap();
+    // An earlier command, then one sent by hand so its signed bytes can be sent again later.
+    let earlier = CommandId::new();
+    ask(&s, &s.target, &ep, Op::Uptime, earlier, &[]).await;
+    let id = CommandId::new();
+    let mut copied = None;
+    let first = raw_command(&ep, &s.target, |nonce| {
+        let issued_at = now_ms();
+        let cmd = Command {
+            command_id: id,
+            owner_id: s.owner_id,
+            target: s.target.device_id,
+            op: Op::Uptime,
+            issued_at,
+            expires_at: issued_at + MAX_COMMAND_TTL_MS,
+            session_nonce: nonce.into(),
+        };
+        let env = Envelope::seal(Kind::Command, &cmd, &s.controller).unwrap();
+        copied = Some(env.clone());
+        env
+    })
+    .await;
+    assert!(
+        matches!(first.state, OpState::Completed { .. }),
+        "{first:?}"
+    );
+    let copied = copied.unwrap();
+
+    // A line before the command's records is damaged (a disk error, not a cut write).
+    let ops = std::fs::read_to_string(s.paths.ops()).unwrap();
+    let id_text = id.to_string();
+    let bad = ops.lines().position(|l| l.contains(&id_text)).unwrap();
+    assert!(bad > 0, "a line before the command: {ops}");
+    let mut lines: Vec<String> = ops.lines().map(str::to_owned).collect();
+    lines[bad - 1].replace_range(..8, "00000000");
+    let damaged = lines.join("\n") + "\n";
+    std::fs::write(s.paths.ops(), &damaged).unwrap();
+
+    // A new agent process on the same files starts: the file goes aside, the good lines stay.
+    let target = run_agent(&s.paths, |_| Err("test: no OS call".into()), 60_000).await;
+    let aside = devicemesh_store::set_aside_files(&s.paths.ops()).unwrap();
+    assert_eq!(aside.len(), 1);
+    assert_eq!(std::fs::read_to_string(&aside[0]).unwrap(), damaged);
+    let kept = std::fs::read_to_string(s.paths.ops()).unwrap();
+    assert!(!kept.contains(&lines[bad - 1]));
+    let device = s.target.key;
+    let notes: Vec<Vec<String>> = pending(&s.paths)
+        .unwrap()
+        .iter()
+        .filter_map(
+            |i| match i.envelope.open::<Event>(Kind::Event, &device).unwrap().data {
+                EventData::Recovered {
+                    reason, journals, ..
+                } if reason == RECOVERED_JOURNAL_DAMAGED => Some(journals),
+                _ => None,
+            },
+        )
+        .collect();
+    assert_eq!(notes, [vec![JOURNAL_OPS.to_owned()]]);
+
+    // The copied command on a new connection: its session nonce is gone, so it is refused.
+    let ep = dial::bind(&s.controller, None).await.unwrap();
+    let replayed = raw_command(&ep, &target, |_| copied.clone()).await;
+    assert_eq!(
+        replayed.state,
+        OpState::Rejected {
+            reason: Reject::BadNonce
+        }
+    );
+    // The same command ID newly signed for this connection: its kept records answer, no second run.
+    let again = ask(&s, &target, &ep, Op::Uptime, id, &[]).await.result;
+    assert_eq!(again.state, first.state);
+    let ops = std::fs::read_to_string(s.paths.ops()).unwrap();
+    let accepted = ops
+        .lines()
+        .filter(|l| l.contains(&id_text) && l.contains("\"accepted\""))
+        .count();
+    assert_eq!(accepted, 1, "never accepted again: {ops}");
+}
+
 /// A 1 MiB tmpfs at a new directory, unmounted on drop (Linux, root).
 #[cfg(target_os = "linux")]
 struct Tmpfs(std::path::PathBuf);

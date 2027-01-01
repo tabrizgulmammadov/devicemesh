@@ -23,6 +23,13 @@ pub const SECURITY_STATE_RESET: &str = "state_reset";
 pub const RECOVERED_AGENT_CRASH: &str = "agent_crash";
 /// `RECOVERED` reason: no STUN server gave a public IPv4 for at least 30 minutes.
 pub const RECOVERED_NETWORK_OUTAGE: &str = "network_outage";
+/// `RECOVERED` reason: a journal of the agent was damaged before its last line. The agent moved
+/// it aside, kept its good records and went on; `journals` names which (agents from 1.10.1).
+pub const RECOVERED_JOURNAL_DAMAGED: &str = "journal_damaged";
+/// In `RECOVERED.journals`: the command journal, `ops.jsonl`.
+pub const JOURNAL_OPS: &str = "ops";
+/// In `RECOVERED.journals`: the event queue, `outbox.jsonl`.
+pub const JOURNAL_OUTBOX: &str = "outbox";
 
 /// An event that an agent sends to the bot (`Ask::Event`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,6 +62,10 @@ pub enum EventData {
         outage_ms: u64,
         addresses: Addresses,
         recovered: Vec<OpResult>,
+        /// [`JOURNAL_OPS`] or [`JOURNAL_OUTBOX`] with [`RECOVERED_JOURNAL_DAMAGED`]. Empty from
+        /// agents before 1.10.1 and for the other reasons; an older bot ignores the field.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        journals: Vec<String>,
     },
     IpChanged {
         addresses: Addresses,

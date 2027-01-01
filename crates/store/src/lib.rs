@@ -14,7 +14,8 @@ use std::path::{Path, PathBuf};
 pub enum StoreError {
     Io(io::Error),
     /// A record that is not the last one is damaged. Data after it would be lost
-    /// by a silent repair, so the caller must decide (the bot stops, ADR 0008).
+    /// by a silent repair, so the caller must decide: the bot stops (ADR 0008), the agent uses
+    /// [`Journal::open_setting_aside`].
     Corrupt {
         path: PathBuf,
         line: usize,
@@ -149,10 +150,154 @@ pub struct Journal {
     file: File,
 }
 
+/// How many damaged journals [`Journal::open_setting_aside`] keeps next to one journal.
+pub const KEEP_SET_ASIDE: usize = 3;
+
+/// The part of a set-aside file's name between the journal's name and the Unix milliseconds.
+pub const SET_ASIDE_MARK: &str = ".damaged-";
+
+/// A journal that was damaged before its last line and that [`Journal::open_setting_aside`] moved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetAside {
+    /// The damaged file, unchanged: `<name>.damaged-<unix ms>`.
+    pub moved_to: PathBuf,
+    /// The first damaged line, counted from 1.
+    pub line: usize,
+    /// Lines left out: the damaged ones and a torn last line.
+    pub dropped: usize,
+    /// Good records in the new journal, from before and after the damage.
+    pub kept: usize,
+}
+
+/// The lines of one journal file, as [`scan`] read them.
+struct Scan<T> {
+    records: Vec<T>,
+    /// The good lines, byte for byte, in their order.
+    good: Vec<u8>,
+    /// The first bad line that is not the last line.
+    damaged: Option<usize>,
+    dropped: usize,
+}
+
+/// Read every line. A good line is complete and has a matching CRC and a record that parses. A bad
+/// last line is a cut write; a bad line before it is damage.
+fn scan<T: DeserializeOwned>(bytes: &[u8]) -> Scan<T> {
+    let mut s = Scan {
+        records: Vec::new(),
+        good: Vec::new(),
+        damaged: None,
+        dropped: 0,
+    };
+    let mut rest = bytes;
+    let mut line_no = 0usize;
+    while !rest.is_empty() {
+        line_no += 1;
+        let (line, complete) = match rest.iter().position(|&b| b == b'\n') {
+            Some(i) => (&rest[..i], true),
+            None => (rest, false),
+        };
+        let consumed = line.len() + usize::from(complete);
+        match parse_line(line).filter(|_| complete) {
+            Some(rec) => {
+                s.records.push(rec);
+                s.good.extend_from_slice(&rest[..consumed]);
+            }
+            None => {
+                s.dropped += 1;
+                if consumed < rest.len() && s.damaged.is_none() {
+                    s.damaged = Some(line_no);
+                }
+            }
+        }
+        rest = &rest[consumed..];
+    }
+    s
+}
+
+/// The files that [`Journal::open_setting_aside`] moved aside for `path`, oldest first.
+pub fn set_aside_files(path: &Path) -> io::Result<Vec<PathBuf>> {
+    let dir = path
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return Ok(Vec::new());
+    };
+    let prefix = format!("{name}{SET_ASIDE_MARK}");
+    let entries = match fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut found = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let file = entry.file_name();
+        let ms = file
+            .to_str()
+            .and_then(|f| f.strip_prefix(&prefix))
+            .and_then(|ms| ms.parse::<u64>().ok());
+        if let Some(ms) = ms {
+            found.push((ms, entry.path()));
+        }
+    }
+    found.sort();
+    Ok(found.into_iter().map(|(_, p)| p).collect())
+}
+
+/// Move the damaged journal aside and put its good lines in its place. The order is the one of a
+/// rotation, so a crash at any step leaves one journal that [`Journal::open`] finishes: `.new`
+/// counts only once the journal itself is gone.
+fn set_aside(path: &Path, good: &[u8], now_ms: u64) -> Result<PathBuf, StoreError> {
+    let new = with_suffix(path, ".new");
+    {
+        let mut f = create_private(&new)?;
+        f.write_all(good)?;
+        f.sync_all()?;
+    }
+    let mut ms = now_ms;
+    let moved = loop {
+        let p = with_suffix(path, &format!("{SET_ASIDE_MARK}{ms}"));
+        if !p.exists() {
+            break p;
+        }
+        ms += 1;
+    };
+    fs::rename(path, &moved)?;
+    fs::rename(&new, path)?;
+    sync_dir(path);
+    let old = set_aside_files(path)?;
+    for p in &old[..old.len().saturating_sub(KEEP_SET_ASIDE)] {
+        match fs::remove_file(p) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
+    }
+    Ok(moved)
+}
+
 impl Journal {
     /// Open the journal and read all records. A damaged last line (a write that
     /// a crash cut off) is removed. A damaged earlier line is an error.
     pub fn open<T: DeserializeOwned>(path: &Path) -> Result<(Self, Vec<T>), StoreError> {
+        Self::open_with(path, None).map(|(j, records, _)| (j, records))
+    }
+
+    /// [`Journal::open`] that does not stop at a damaged earlier line: the damaged file moves to
+    /// `<name>.damaged-<now_ms>` unchanged, a new journal holds its good lines from before and
+    /// after the damage, and the oldest such files beyond [`KEEP_SET_ASIDE`] are deleted. Only for
+    /// a journal whose lost lines can be lived with: not for one that holds revocations.
+    pub fn open_setting_aside<T: DeserializeOwned>(
+        path: &Path,
+        now_ms: u64,
+    ) -> Result<(Self, Vec<T>, Option<SetAside>), StoreError> {
+        Self::open_with(path, Some(now_ms))
+    }
+
+    fn open_with<T: DeserializeOwned>(
+        path: &Path,
+        set_aside_at: Option<u64>,
+    ) -> Result<(Self, Vec<T>, Option<SetAside>), StoreError> {
         // A rotation cut by a crash: `.new` is complete only if the journal was already moved to `.1`.
         let new = with_suffix(path, ".new");
         if new.exists() {
@@ -168,37 +313,31 @@ impl Journal {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
             Err(e) => return Err(e.into()),
         };
-        let mut records = Vec::new();
-        let mut good_len = 0usize;
-        let mut rest = &bytes[..];
-        let mut line_no = 0usize;
-        while !rest.is_empty() {
-            line_no += 1;
-            let (line, complete) = match rest.iter().position(|&b| b == b'\n') {
-                Some(i) => (&rest[..i], true),
-                None => (rest, false),
-            };
-            let consumed = line.len() + usize::from(complete);
-            match parse_line(line).filter(|_| complete) {
-                Some(rec) => {
-                    records.push(rec);
-                    good_len += consumed;
-                }
-                None if consumed == rest.len() => break,
-                None => {
-                    return Err(StoreError::Corrupt {
-                        path: path.to_owned(),
-                        line: line_no,
-                    });
-                }
+        let scan = scan::<T>(&bytes);
+        let mut moved = None;
+        match (scan.damaged, set_aside_at) {
+            (Some(line), None) => {
+                return Err(StoreError::Corrupt {
+                    path: path.to_owned(),
+                    line,
+                });
             }
-            rest = &rest[consumed..];
-        }
-        if good_len < bytes.len() {
-            // A separate write handle: Windows refuses set_len on an append-only handle.
-            let f = OpenOptions::new().write(true).open(path)?;
-            f.set_len(good_len as u64)?;
-            f.sync_all()?;
+            (Some(line), Some(now_ms)) => {
+                moved = Some(SetAside {
+                    moved_to: set_aside(path, &scan.good, now_ms)?,
+                    line,
+                    dropped: scan.dropped,
+                    kept: scan.records.len(),
+                });
+            }
+            // Without damage the good lines are the start of the file.
+            (None, _) if scan.good.len() < bytes.len() => {
+                // A separate write handle: Windows refuses set_len on an append-only handle.
+                let f = OpenOptions::new().write(true).open(path)?;
+                f.set_len(scan.good.len() as u64)?;
+                f.sync_all()?;
+            }
+            (None, _) => {}
         }
         let file = make_private(OpenOptions::new().create(true).append(true).open(path)?)?;
         Ok((
@@ -206,7 +345,8 @@ impl Journal {
                 path: path.to_owned(),
                 file,
             },
-            records,
+            scan.records,
+            moved,
         ))
     }
 

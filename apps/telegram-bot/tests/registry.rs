@@ -94,7 +94,8 @@ fn three_devices_each_get_only_their_own_events() {
             Outcome::Applied {
                 device: d.id,
                 changed: true,
-                results: Vec::new()
+                results: Vec::new(),
+                journals: Vec::new()
             }
         );
     }
@@ -124,7 +125,8 @@ fn older_ip_event_arriving_late_does_not_overwrite_newer_ip() {
         Outcome::Applied {
             device: d.id,
             changed: false,
-            results: Vec::new()
+            results: Vec::new(),
+            journals: Vec::new()
         }
     );
     assert_eq!(ip_of(&reg, d.id).unwrap(), "198.51.100.20");
@@ -198,7 +200,8 @@ fn deleting_one_device_leaves_the_others_working() {
         Outcome::Applied {
             device: b.id,
             changed: true,
-            results: Vec::new()
+            results: Vec::new(),
+            journals: Vec::new()
         }
     );
     assert!(reg.resolve("A").is_empty());

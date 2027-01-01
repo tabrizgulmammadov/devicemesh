@@ -272,6 +272,8 @@ fn forget_deletes_the_pairing_and_the_computer_pairs_again() {
         "outbox.jsonl",
         "ops.jsonl",
         "ops.jsonl.1",
+        "ops.jsonl.damaged-1767225600000",
+        "outbox.jsonl.damaged-1767225600001",
         "config.toml.bak",
         "join-key",
     ] {
@@ -283,6 +285,13 @@ fn forget_deletes_the_pairing_and_the_computer_pairs_again() {
 
     let deleted = forget(&paths).unwrap();
     assert_eq!(deleted[0], paths.secret(), "the identity goes first");
+    assert!(!paths.dir.join("ops.jsonl.damaged-1767225600000").exists());
+    assert!(
+        !paths
+            .dir
+            .join("outbox.jsonl.damaged-1767225600001")
+            .exists()
+    );
     for f in paths.pairing_files() {
         assert!(!f.exists(), "{} is left", f.display());
     }

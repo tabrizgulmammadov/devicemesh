@@ -287,6 +287,10 @@ impl Paths {
                 files.push(PathBuf::from(name));
             }
         }
+        // Damaged journals set aside: they hold the old owner's commands and events too.
+        for journal in [self.outbox(), self.ops()] {
+            files.extend(devicemesh_store::set_aside_files(&journal).unwrap_or_default());
+        }
         files
     }
 }
@@ -510,9 +514,33 @@ fn outbox_lock() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// Open the outbox. A damaged line does not stop the agent: the file goes aside, and every good
+/// record stays. A lost `sent` line sends that event again, with the same event ID, which the bot
+/// applies once; a lost `queued` line loses that one event. Hold [`outbox_lock`].
+fn open_outbox(paths: &Paths) -> Result<(Journal, Vec<OutboxRecord>), AgentError> {
+    let path = paths.outbox();
+    let (journal, records, aside) = Journal::open_setting_aside(&path, now_ms())?;
+    if let Some(aside) = aside {
+        log_set_aside(&path, &aside);
+    }
+    Ok((journal, records))
+}
+
+/// The log line of a journal that [`Journal::open_setting_aside`] set aside.
+pub(crate) fn log_set_aside(path: &Path, aside: &devicemesh_store::SetAside) {
+    devicemesh_store::log_line!(
+        "{} was damaged at line {}: moved it to {}, kept {} good records, left out {} lines, and went on.",
+        path.display(),
+        aside.line,
+        aside.moved_to.display(),
+        aside.kept,
+        aside.dropped
+    );
+}
+
 pub(crate) fn record(paths: &Paths, record: &OutboxRecord) -> Result<(), AgentError> {
     let _one = outbox_lock();
-    let (mut outbox, _) = Journal::open::<OutboxRecord>(&paths.outbox())?;
+    let (mut outbox, _) = open_outbox(paths)?;
     outbox.append(record)?;
     Ok(())
 }
@@ -520,7 +548,7 @@ pub(crate) fn record(paths: &Paths, record: &OutboxRecord) -> Result<(), AgentEr
 pub(crate) fn read_outbox(paths: &Paths) -> Result<Outbox, AgentError> {
     let (_, records) = {
         let _one = outbox_lock();
-        Journal::open::<OutboxRecord>(&paths.outbox())?
+        open_outbox(paths)?
     };
     let mut done = std::collections::HashSet::new();
     for r in &records {
