@@ -399,13 +399,7 @@ function openSheet(d) {
     ops.append(button(t("screenshot"), "op", "i-camera", () => act("screenshot", d, pick && pick.value ? { scr: pick.value } : undefined)));
     if (pick) ops.append(pick);
   }
-  // The bot sends `u` only when a newer release is known (ADR 0024).
-  if (d.s === "authorized" && typeof d.u === "string") {
-    const up = button(t("updateTo", { v: d.u }), "op op-update", "i-download", () => act("update", d));
-    // The badge's word (app.css content: attr(data-badge)).
-    up.dataset.badge = t("badgeNew");
-    ops.append(up);
-  }
+  renderUpdate(d);
   const fileOps = $("sheet-file-ops");
   fileOps.replaceChildren();
   // The bot sends `fs` when the device can take a file; the upload needs the live endpoint.
@@ -449,6 +443,19 @@ function openSheet(d) {
   nativeButtons(false);
   if (at("6.1")) tg.BackButton.show();
   $("sheet-close").focus();
+}
+
+// The bot sends `u` only when a newer release is known (ADR 0024): one line over the tabs, seen
+// in every tab. After Update the device's last result is "started" until it answers again.
+function renderUpdate(d) {
+  const box = $("sheet-update");
+  const v = d.s === "authorized" && typeof d.u === "string" ? d.u : null;
+  box.hidden = !v;
+  if (!v) return;
+  const started = !!(d.l && d.l.op === "update" && d.l.r === "executing");
+  box.classList.toggle("started", started);
+  $("sheet-update-text").textContent = t(started ? "updateStarted" : "updateLine", { v });
+  $("sheet-update-label").textContent = t("updateTo", { v });
 }
 
 // Scheduled commands (`/schedule`), read-only: `pl` holds [number, every day (1) or once (0),
@@ -508,8 +515,6 @@ function renderTabs(d, files) {
   const tabbed = d.s === "authorized";
   $("sheet-tabs").hidden = !tabbed;
   $("tab-files").hidden = !files;
-  // The Checks tab carries a dot while an update waits there.
-  $("tab-checks").classList.toggle("dot", tabbed && typeof d.u === "string");
   if (!tabbed) {
     for (const p of document.querySelectorAll("#sheet .tab-panel")) p.hidden = p.dataset.panel === "files";
     return;
@@ -731,11 +736,19 @@ function renderWake(d) {
   box.append(el("p", "sub", t("wakeHint")), list);
 }
 
-// An open card gets a new list of actions as soon as the bot has it.
+// The device of the open card, as the newest list has it.
+function sheetDevice() {
+  if ($("sheet").hidden || !snap) return null;
+  return snap.d.find((x) => String(x.id) === $("sheet").dataset.dev) || null;
+}
+
+// An open card gets a new list of actions, and the update line its new state, as soon as the
+// bot has them.
 function refreshSheetActions() {
-  if ($("sheet").hidden || !snap) return;
-  const d = snap.d.find((x) => String(x.id) === $("sheet").dataset.dev);
-  if (!d || $("sheet-actions").dataset.key === JSON.stringify(d.ac || null)) return;
+  const d = sheetDevice();
+  if (!d) return;
+  renderUpdate(d);
+  if ($("sheet-actions").dataset.key === JSON.stringify(d.ac || null)) return;
   renderActions(d);
 }
 
@@ -1750,6 +1763,10 @@ $("botupdate-go").addEventListener("click", () => {
 });
 $("scrim").addEventListener("click", () => closeGuide() || closeSheet());
 $("sheet-close").addEventListener("click", closeSheet);
+$("sheet-update-go").addEventListener("click", () => {
+  const d = sheetDevice();
+  if (d && typeof d.u === "string") act("update", d);
+});
 $("sheet-edit").addEventListener("submit", saveEdit);
 $("sheet-edit-cancel").addEventListener("click", () => ($("sheet-edit").hidden = true));
 for (const b of document.querySelectorAll("#sheet-tabs .tab")) {

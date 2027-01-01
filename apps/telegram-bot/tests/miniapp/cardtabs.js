@@ -106,8 +106,9 @@ const ok = (name) => console.log("ok   " + name);
   assert.deepStrictEqual([...p.w.document.querySelectorAll("#sheet-tabs .tab")].map((b) => [b.textContent, !b.hidden, b.getAttribute("aria-selected")]), [["Files", true, "true"], ["Checks", true, "false"], ["Power", true, "false"]]);
   assert.deepStrictEqual(["panel-files", "panel-checks", "panel-power"].map((id) => shown(p, id)), [true, false, false]);
   assert.strictEqual(p.$("sheet-fhelp").open, false, "file help closed");
-  assert.ok(p.$("tab-checks").classList.contains("dot"), "an update waits in Checks");
-  assert.strictEqual(p.$("sheet-ops").querySelector(".op-update").dataset.badge, "New", "the badge word comes from i18n");
+  // A newer agent: one line over the tabs, not a button inside Checks.
+  assert.deepStrictEqual([shown(p, "sheet-update"), p.$("sheet-update-badge").textContent, p.$("sheet-update-go").textContent], [true, "New", "Update to 1.8.0"]);
+  assert.strictEqual(p.$("sheet-ops").querySelector(".op-update"), null, "no update button in Checks");
   assert.strictEqual(shown(p, "sheet-desk-mac"), false, "no Mac note before a screen without picture");
   // Arrow keys move between tabs, with a roving tabindex.
   p.$("tab-files").dispatchEvent(new p.w.KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
@@ -122,7 +123,7 @@ const ok = (name) => console.log("ok   " + name);
   p.open("Nas");
   assert.ok(shown(p, "panel-power"));
   assert.strictEqual(shown(p, "tab-files"), false);
-  assert.strictEqual(p.$("tab-checks").classList.contains("dot"), false);
+  assert.strictEqual(shown(p, "sheet-update"), false, "no newer agent: no update line");
   assert.strictEqual(shown(p, "sheet-desk"), false, "no screen: no primary row");
   p.$("tab-files").click(); // hidden; nothing to do with it but the memory
   p.$("tab-checks").click();
@@ -184,7 +185,7 @@ const ok = (name) => console.log("ok   " + name);
   assert.strictEqual(az.$("pending-title").textContent, "2 cihaz təsdiqinizi gözləyir");
   assert.strictEqual(az.card("Mac").querySelector(".presence").textContent, "Şəbəkədə");
   az.open("Mac");
-  assert.strictEqual(az.$("sheet-ops").querySelector(".op-update").dataset.badge, "Yeni");
+  assert.deepStrictEqual([az.$("sheet-update-badge").textContent, az.$("sheet-update-text").textContent, az.$("sheet-update-go").textContent], ["Yeni", "Bu cihaz üçün agentin yeni versiyası çıxıb.", "1.8.0 versiyasına yenilə"]);
   const ru = page(devs.slice(0, 4), "ru");
   await ru.tick();
   assert.strictEqual(ru.$("pending-title").textContent, "1 устройство ждёт одобрения");

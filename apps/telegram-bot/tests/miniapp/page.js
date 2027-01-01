@@ -135,10 +135,9 @@ module.exports = async function run(dir, check, sleep) {
     p.w.openSheet(SNAP.d[0]);
     check("page: sheet subtitle has the presence", p.d.querySelector("#sheet-sub .presence.online").textContent, "Online");
     check("page: an approved card has tabs, no files here: Checks first", [shown(p.d, "sheet-tabs"), shown(p.d, "tab-files"), p.d.getElementById("tab-checks").getAttribute("aria-selected"), shown(p.d, "panel-checks"), shown(p.d, "panel-power")], [true, false, "true", true, false]);
-    check("page: update op is op-update", p.d.querySelector("#sheet-ops .op-update").textContent, "Update to 0.1.18");
-    check("page: the Checks tab shows a waiting update", p.d.getElementById("tab-checks").classList.contains("dot"), true);
-    const order = [...p.d.getElementById("sheet").children].map((c) => c.id).filter((x) => ["sheet-desk", "sheet-tabs", "panel-files", "panel-checks", "panel-power"].includes(x));
-    check("page: remote desktop above the tabs", order, ["sheet-desk", "sheet-tabs", "panel-files", "panel-checks", "panel-power"]);
+    check("page: the update line over the tabs", [shown(p.d, "sheet-update"), p.d.getElementById("sheet-update-go").textContent, p.d.querySelector("#sheet-ops .op-update")], [true, "Update to 0.1.18", null]);
+    const order = [...p.d.getElementById("sheet").children].map((c) => c.id).filter((x) => ["sheet-desk", "sheet-update", "sheet-tabs", "panel-files", "panel-checks", "panel-power"].includes(x));
+    check("page: remote desktop and the update line above the tabs", order, ["sheet-desk", "sheet-update", "sheet-tabs", "panel-files", "panel-checks", "panel-power"]);
     check("page: one primary row, View screen first", [...p.d.querySelectorAll("#sheet-desk-ops .op")].map((b) => b.textContent), ["View screen", "Control"]);
     check("page: the Mac note waits for a screen with no picture", shown(p.d, "sheet-desk-mac"), false);
     p.d.getElementById("tab-power").click();

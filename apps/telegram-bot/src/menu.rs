@@ -450,6 +450,19 @@ impl Bot {
             field(&d.agent_version),
         );
         let (state, seen) = (auth_word(d.auth, l), ago(now_ms, d.last_seen_at, l));
+        // A newer release shows next to the agent's version, at the top of the page.
+        let offer = (d.auth == AuthState::Authorized)
+            .then(|| self.update_offer(d))
+            .flatten();
+        let agent = match offer {
+            Some(v) => t!(
+                l,
+                "{agent} ({v} is out)",
+                "{agent} ({v} çıxıb)",
+                "{agent} (вышла {v})"
+            ),
+            None => agent,
+        };
         // The version already names the system ("Windows 11 Pro", "macOS 27.0.1").
         let os = if os_version == "?" || os_version.is_empty() {
             os
@@ -584,25 +597,27 @@ impl Bot {
                 ask(ts!(l, "Reject", "Rədd et", "Отклонить"), Act::Delete),
             ]],
         };
+        // A newer release: the first row, not under Delete.
+        if let Some(v) = offer {
+            rows.insert(
+                0,
+                vec![button(
+                    &t!(
+                        l,
+                        "Update to {v}",
+                        "{v} versiyasına yenilə",
+                        "Обновить до {v}"
+                    ),
+                    Tap::Ask(Act::Power(Op::Update(v)), id),
+                )],
+            );
+        }
         // Not heard from lately and a known network card: Wake first.
         if self.wake_offered(id, now_ms) {
             rows.insert(
                 0,
                 vec![button(ts!(l, "Wake", "Oyat", "Разбудить"), Tap::Wake(id))],
             );
-        }
-        if d.auth == AuthState::Authorized
-            && let Some(v) = self.update_offer(d)
-        {
-            rows.push(vec![button(
-                &t!(
-                    l,
-                    "Update to {v}",
-                    "{v} versiyasına yenilə",
-                    "Обновить до {v}"
-                ),
-                Tap::Ask(Act::Power(Op::Update(v)), id),
-            )]);
         }
         let mut last = vec![button(
             ts!(l, "« All devices", "« Bütün cihazlar", "« Все устройства"),

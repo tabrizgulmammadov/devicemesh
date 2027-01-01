@@ -278,6 +278,12 @@ const S = {
   control: ["Control", "İdarə et", "Управлять"],
   viewScreen: ["View screen", "Ekrana bax", "Смотреть экран"],
   updateTo: ["Update to {v}", "{v} versiyasına yenilə", "Обновить до {v}"],
+  updateLine: ["A newer agent is out for this device.", "Bu cihaz üçün agentin yeni versiyası çıxıb.", "Для этого устройства вышла новая версия агента."],
+  updateStarted: [
+    "The update to {v} has started. The device shows the new version when it answers again.",
+    "{v} versiyasına yeniləmə başladı. Cihaz yenidən cavab verəndə yeni versiyanı göstərəcək.",
+    "Обновление до {v} началось. Устройство покажет новую версию, когда снова ответит.",
+  ],
   badgeNew: ["New", "Yeni", "Новое"],
   resultOk: ["done", "uğurlu", "готово"],
   resultFailed: ["failed", "alınmadı", "ошибка"],
