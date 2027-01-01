@@ -21,3 +21,6 @@ journal/
 *.swp
 .DS_Store
 Thumbs.db
+
+# Mini App test dependencies (npm ci in apps/telegram-bot/tests/miniapp)
+node_modules/

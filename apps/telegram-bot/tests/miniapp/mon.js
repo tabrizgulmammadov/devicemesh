@@ -1,0 +1,20 @@
+// Checks monitorText in screen.js: the picker label in each language.
+const fs = require("fs"), path = require("path"), { JSDOM } = require("jsdom");
+const dir = process.argv[2];
+const dom = new JSDOM("<!doctype html><html><body></body></html>", { runScripts: "outside-only" });
+const src = fs.readFileSync(path.join(dir, "screen.js"), "utf8");
+const fn = src.slice(src.indexOf("function monitorText"), src.indexOf("// Works in view mode too"));
+dom.window.eval(fs.readFileSync(path.join(dir, "i18n.js"), "utf8") + "\n" + fn + "\nwindow.mt = monitorText; window.setL = setLang;");
+const w = dom.window; let bad = 0;
+const check = (name, got, want) => { if (got !== want) { bad++; console.log("FAIL", name, JSON.stringify(got), "want", JSON.stringify(want)); } };
+w.setL("en", true);
+check("en primary", w.mt({ l: "x", w: 1920, h: 1080, p: true }, 1), "Screen 1 · 1920×1080 · main");
+check("en plain", w.mt({ l: "x", w: 2560, h: 1440, p: false }, 2), "Screen 2 · 2560×1440");
+check("en wayland", w.mt({ l: "x", w: 0, h: 0, p: false }, 1), "Screen 1 · chosen at the device");
+check("en group", w.mt({ l: "x", w: 800, h: 600, p: false, g: "alice (x11)" }, 3), "alice (x11) · Screen 3 · 800×600");
+check("old bot", w.mt({ l: "DP-1 1920×1080 (primary)" }, 1), "1. DP-1 1920×1080 (primary)");
+w.setL("az", true);
+check("az", w.mt({ l: "x", w: 1920, h: 1080, p: true }, 1), "Ekran 1 · 1920×1080 · əsas");
+w.setL("ru", true);
+check("ru", w.mt({ l: "x", w: 1920, h: 1080, p: true }, 1), "Экран 1 · 1920×1080 · основной");
+console.log(bad ? `mon: ${bad} failed` : "mon: all passed"); process.exit(bad ? 1 : 0);

@@ -272,6 +272,16 @@ cargo test --workspace
 cargo deny check
 ```
 
+The Mini App has its own tests, run by CI too. They need Node.js (an LTS version) and load the page files of `apps/telegram-bot/miniapp` in jsdom, with a fake Telegram and a fake bot:
+
+```bash
+cd apps/telegram-bot/tests/miniapp
+npm ci --ignore-scripts
+node run-tests.js ../../miniapp
+```
+
+One test alone: `node NAME.js ../../miniapp`. A new Mini App button gets a test in that folder.
+
 Rules: one topic per commit; no secret in code, logs or tests; no `unwrap()` on data from the network, Telegram or disk; a new dependency needs a permissive license (MIT, Apache-2.0, BSD, ISC, Zlib); `unsafe` only in the FFI crates.
 
 ## Release
