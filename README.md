@@ -149,14 +149,13 @@ Tasks such as restarting a service or clearing a cache need no remote screen: th
 Add one table per action at the end of `config.toml` (Linux `/var/lib/devicemesh/config.toml`, macOS `/Library/Application Support/DeviceMesh/agent/config.toml`, Windows `C:\ProgramData\DeviceMesh\agent\config.toml`), as root or an administrator:
 
 ```toml
-# Linux: the agent's account _devicemesh may run only this one command as root
-# (sudoers line: _devicemesh ALL=(root) NOPASSWD: /usr/bin/systemctl restart nginx)
+# Linux: systemctl asks systemd over D-Bus, and the polkit rule below allows only this restart
 [actions.restart-web]
-program = "/usr/bin/sudo"
-args = ["-n", "/usr/bin/systemctl", "restart", "nginx"]
+program = "/usr/bin/systemctl"
+args = ["--no-ask-password", "restart", "nginx.service"]
 timeout_secs = 120
 
-# macOS
+# macOS: the account _devicemesh must be allowed to write in the folder
 [actions.clear-cache]
 program = "/usr/bin/find"
 args = ["/Users/Shared/app-cache", "-mindepth", "1", "-delete"]
@@ -168,9 +167,26 @@ args = ["-NoProfile", "-NonInteractive", "-Command", "Restart-Service -Name Spoo
 timeout_secs = 300
 ```
 
+**Linux and root rights:** the agent's service runs with `NoNewPrivileges=yes`, so `sudo`, `pkexec` and other set-user-ID programs cannot get root rights from it, and a sudoers line does not help. `sudo` then ends with `The "no new privileges" flag is set` (before sudo 1.9.9: `effective uid is not 0`), and the bot's answer says why. To restart or start a service, run `/usr/bin/systemctl` directly and allow that one unit and verb for `_devicemesh` with a polkit rule. Save it as root in `/etc/polkit-1/rules.d/50-devicemesh.rules`, next to the agent's own `50-devicemesh-agent.rules`, which updates replace. polkit reads the file at once:
+
+```js
+// The DeviceMesh agent's account may restart nginx.service, nothing else.
+polkit.addRule(function (action, subject) {
+    if (subject.user == "_devicemesh" &&
+        action.id == "org.freedesktop.systemd1.manage-units" &&
+        action.lookup("unit") == "nginx.service" &&
+        action.lookup("verb") == "restart") {
+        return polkit.Result.YES;
+    }
+    return polkit.Result.NOT_HANDLED;
+});
+```
+
+`verb` is `start`, `stop`, `restart`, `reload` or `try-restart`, and the unit name needs its `.service` ending, as in `args`. Allow one verb for one unit per condition, not all units. This needs polkit 0.106 or newer, which reads JavaScript `.rules` files (the agent packages need 121 or newer). The old polkit 0.105 `.pkla` files cannot check the unit's name, so they would allow every unit: do not use them for this.
+
 - **Names:** 1 to 32 characters, `a`-`z`, `0`-`9` and `-`; at most 20 actions. An entry that is not valid is left out, and the list in the chat says why.
 - **Program:** a full path. It starts directly with the fixed `args`, without a shell, and with nothing from the bot. The working folder and the environment are the agent's.
-- **Time:** `timeout_secs`, 60 when left out, at most 600. The agent stops the program after it, together with the programs it started: on Linux and macOS it sends SIGTERM to the program's own process group (`sudo` passes it on to its command), then SIGKILL 2 seconds later; on Windows it ends the program's job object. What an action leaves running after it ended in time keeps running. When the agent stops (an update or a restart of the service), an action that still runs on Linux or macOS stops with it, the same way.
+- **Time:** `timeout_secs`, 60 when left out, at most 600. The agent stops the program after it, together with the programs it started: on Linux and macOS it sends SIGTERM to the program's own process group, then SIGKILL 2 seconds later; on Windows it ends the program's job object. What an action leaves running after it ended in time keeps running. When the agent stops (an update or a restart of the service), an action that still runs on Linux or macOS stops with it, the same way.
 - **Account:** the program runs as the agent's account: `_devicemesh` on Linux and macOS, and on Windows LocalSystem when remote desktop is on, else `NT SERVICE\DeviceMeshAgent`. Give that account only the rights the action needs.
 - **In the chat:** `/action NAME` lists the device's actions, with a button for each. A button sends `/action NAME ACTION`, and the bot asks once, as for `/restart`; the confirm button runs it. The result gives the exit code and the last 3500 characters of stdout and stderr. One run of each action at a time.
 - **In the Mini App:** the device's Power tab has **Show ready actions**; after the list came, each action is a button that asks first, as Restart does.

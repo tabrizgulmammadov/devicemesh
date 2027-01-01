@@ -7,9 +7,13 @@
 //! ```toml
 //! [actions.restart-web]
 //! program = "/usr/bin/systemctl"
-//! args = ["restart", "nginx"]
+//! args = ["--no-ask-password", "restart", "nginx.service"]
 //! timeout_secs = 120
 //! ```
+//!
+//! On Linux the unit's `NoNewPrivileges=yes` keeps `sudo` and other set-user-ID programs from
+//! getting root rights; systemctl asks systemd over D-Bus instead, and a polkit rule of the owner
+//! allows that one unit and verb (README, Ready actions; checked in the agent-service workflow).
 
 use crate::{AgentError, Paths};
 use devicemesh_protocol::{
