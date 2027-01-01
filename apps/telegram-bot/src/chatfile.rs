@@ -1,7 +1,8 @@
 //! A file that the owner sends in the chat (a Telegram document) for one device.
 //!
 //! The bot asks which device takes it, with a button for each device that takes files now
-//! ([`Bot::file_gate`]). On a press the main loop downloads the file from Telegram (Bot API
+//! ([`Bot::file_gate`]), then, for an agent from [`crate::FEATURES_1_10_AGENT`], which folder
+//! (Downloads first). On a press the main loop downloads the file from Telegram (Bot API
 //! `getFile`, at most 20 MB) into `uploads/`, hashes it, and hands it to [`Bot::live_file`]
 //! like a file from the Mini App.
 
@@ -9,7 +10,7 @@ use crate::menu::Tap;
 use crate::registry::AuthState;
 use crate::text::alias;
 use crate::{Bot, Keys};
-use devicemesh_protocol::DeviceId;
+use devicemesh_protocol::{DeviceId, Folder};
 
 /// A bot downloads files of at most 20 MB (Bot API `getFile`).
 pub const CHAT_FILE_MAX: u64 = 20 * 1024 * 1024;
@@ -38,6 +39,17 @@ pub struct ChatDownload {
     pub file_id: String,
     pub name: String,
     pub size: u64,
+    /// Where the file goes on the device.
+    pub folder: Folder,
+}
+
+/// What a press on a device button for a file did.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Picked {
+    /// The file is on its way, or why not.
+    Note(String),
+    /// Which folder on the device? The text and its buttons.
+    Folder(String, Keys),
 }
 
 /// The size as people read it.
@@ -105,13 +117,24 @@ impl Bot {
             size,
             at_ms: now_ms,
         });
+        let folders = ready.iter().any(|(id, _)| self.put_folders_ok(*id));
         self.keys = Keys::Inline(
             ready
                 .into_iter()
-                .map(|(id, a)| vec![(a, Tap::FileTo(tag, id).data())])
+                .map(|(id, a)| vec![(a, Tap::FileTo(tag, id, None).data())])
                 .collect(),
         );
         let shown = size_text(size);
+        if folders {
+            return t!(
+                l,
+                "Which device gets {name} ({shown})? It is saved for the person signed in there: in Downloads, or in another folder that you pick next.",
+                "{name} ({shown}) hansı cihaza göndərilsin? Fayl orada daxil olmuş istifadəçi \
+                    üçün saxlanacaq: Downloads qovluğunda və ya növbəti addımda seçdiyiniz başqa \
+                    qovluqda.",
+                "На какое устройство отправить {name} ({shown})? Он сохранится у вошедшего там пользователя: в «Загрузках» или в другой папке, которую вы выберете дальше.",
+            );
+        }
         t!(
             l,
             "Which device gets {name} ({shown})? It is saved in the Downloads folder of the person signed in there.",
@@ -142,7 +165,7 @@ impl Bot {
             .map(|d| {
                 let name = alias(d);
                 let label = t!(l, "➜ To {name}", "➜ {name} cihazına", "➜ На {name}");
-                vec![(label, Tap::FileOn(tag, d.device_id).data())]
+                vec![(label, Tap::FileOn(tag, d.device_id, None).data())]
             })
             .collect();
         if rows.is_empty() {
@@ -168,69 +191,114 @@ impl Bot {
         self.chat_files.push(f);
     }
 
-    /// The owner picked a device for a document. Returns the note for the press.
+    /// The owner picked a device for a document, and then maybe its folder.
     pub(crate) fn chat_file_to(
         &mut self,
         user: i64,
         tag: i64,
         id: DeviceId,
+        folder: Option<Folder>,
         now_ms: u64,
-    ) -> String {
-        self.pick_chat_file(user, tag, id, now_ms, false)
+    ) -> Picked {
+        self.pick_chat_file(user, (tag, id, folder), now_ms, false)
     }
 
-    /// The owner sends a file that the bot sent on to device `id`. The file stays, so it can go
-    /// to another device too. Returns the note for the press.
+    /// The owner sends a file that the bot sent on to device `id`, and then maybe its folder. The
+    /// file stays, so it can go to another device too.
     pub(crate) fn chat_file_on(
         &mut self,
         user: i64,
         tag: i64,
         id: DeviceId,
+        folder: Option<Folder>,
         now_ms: u64,
-    ) -> String {
-        self.pick_chat_file(user, tag, id, now_ms, true)
+    ) -> Picked {
+        self.pick_chat_file(user, (tag, id, folder), now_ms, true)
     }
 
     fn pick_chat_file(
         &mut self,
         user: i64,
-        tag: i64,
-        id: DeviceId,
+        (tag, id, folder): (i64, DeviceId, Option<Folder>),
         now_ms: u64,
         keep: bool,
-    ) -> String {
+    ) -> Picked {
         let l = self.lang();
         let pos = self
             .chat_files
             .iter()
             .position(|f| f.tag == tag && now_ms.saturating_sub(f.at_ms) < ASK_TTL_MS);
         let Some(pos) = pos else {
-            return if keep {
-                ts!(
-                    l,
-                    "This file is older than 30 minutes: get it from the device again.",
-                    "Bu fayl 30 dəqiqədən köhnədir: onu cihazdan yenidən alın.",
-                    "Этому файлу больше 30 минут: получите его с устройства ещё раз.",
-                )
-            } else {
-                ts!(
-                    l,
-                    "This question is old: send the file again.",
-                    "Bu sual köhnədir: faylı yenidən göndərin.",
-                    "Этот вопрос устарел: отправьте файл ещё раз.",
-                )
-            }
-            .into();
+            return Picked::Note(
+                if keep {
+                    ts!(
+                        l,
+                        "This file is older than 30 minutes: get it from the device again.",
+                        "Bu fayl 30 dəqiqədən köhnədir: onu cihazdan yenidən alın.",
+                        "Этому файлу больше 30 минут: получите его с устройства ещё раз.",
+                    )
+                } else {
+                    ts!(
+                        l,
+                        "This question is old: send the file again.",
+                        "Bu sual köhnədir: faylı yenidən göndərin.",
+                        "Этот вопрос устарел: отправьте файл ещё раз.",
+                    )
+                }
+                .into(),
+            );
         };
         if let Err(why) = self.file_gate(id) {
-            return why;
+            return Picked::Note(why);
         }
+        let device = self.name(id);
+        let folder = match folder {
+            Some(f) => {
+                if let Err(why) = self.put_folder_gate(id, f) {
+                    return Picked::Note(why);
+                }
+                f
+            }
+            // A device that can take another folder: ask which.
+            None if self.put_folders_ok(id) => {
+                let (name, shown) = (
+                    self.chat_files[pos].name.clone(),
+                    size_text(self.chat_files[pos].size),
+                );
+                let text = t!(
+                    l,
+                    "Which folder on {device} gets {name} ({shown})? It is saved there for the person signed in.",
+                    "{name} ({shown}) {device} cihazında hansı qovluğa göndərilsin? Fayl orada \
+                        daxil olmuş istifadəçinin həmin qovluğunda saxlanacaq.",
+                    "В какую папку на {device} отправить {name} ({shown})? Файл сохранится там у вошедшего пользователя.",
+                );
+                let keys = self.put_folder_keys(|f| {
+                    if keep {
+                        Tap::FileOn(tag, id, Some(f))
+                    } else {
+                        Tap::FileTo(tag, id, Some(f))
+                    }
+                });
+                return Picked::Folder(text, keys);
+            }
+            None => Folder::Downloads,
+        };
+        // Said only in the question's place, where a long text fits; a press's note is short.
+        let older = (folder.is_downloads() && !keep && !self.put_folders_ok(id)).then(|| {
+            let first = crate::FEATURES_1_10_AGENT;
+            t!(
+                l,
+                "\nOther folders than Downloads need DeviceMesh {first} or newer on {device}: send /update {device} X.Y.Z.",
+                "\nDownloads-dan başqa qovluqlar üçün {device} cihazında DeviceMesh {first} və ya \
+                    daha yeni versiya olmalıdır: /update {device} X.Y.Z göndərin.",
+                "\nДля других папок, кроме «Загрузок», на {device} нужен DeviceMesh {first} или новее: отправьте /update {device} X.Y.Z.",
+            )
+        });
         let f = if keep {
             self.chat_files[pos].clone()
         } else {
             self.chat_files.remove(pos)
         };
-        let device = self.name(id);
         let name = f.name.clone();
         self.downloads.push(ChatDownload {
             user,
@@ -238,13 +306,17 @@ impl Bot {
             file_id: f.file_id,
             name: f.name,
             size: f.size,
+            folder,
         });
-        t!(
+        let place = crate::folders::folder_name(l, folder);
+        let mut note = t!(
             l,
-            "Getting {name} for {device}…",
-            "{name} {device} cihazı üçün yüklənir…",
-            "{name} загружается для {device}…",
-        )
+            "Getting {name} for the {place} folder of {device}…",
+            "{name} {device} cihazının {place} qovluğu üçün yüklənir…",
+            "{name} загружается для папки «{place}» на {device}…",
+        );
+        note.push_str(&older.unwrap_or_default());
+        Picked::Note(note)
     }
 
     /// The text and buttons for a device's listing (`file_list` or `file_list_in`), kept for the
@@ -551,7 +623,7 @@ pub(crate) mod tests {
         assert_eq!(rows, vec![vec![("Mac".into(), format!("g:510:{id}"))]]);
         assert_eq!(
             Tap::parse(&format!("g:510:{id}")),
-            Some(Tap::FileTo(510, id))
+            Some(Tap::FileTo(510, id, None))
         );
 
         bot.handle(&press(11, &format!("g:510:{id}")), NOW + 5)
@@ -568,6 +640,7 @@ pub(crate) mod tests {
                 file_id: "F10".into(),
                 name: "hesabat.pdf".into(),
                 size: 3000,
+                folder: Folder::Downloads,
             }]
         );
         // The same button again: the question is gone.
@@ -576,6 +649,110 @@ pub(crate) mod tests {
         let taps = bot.take_taps();
         assert!(taps[0].view.as_ref().unwrap().text.contains("old"));
         assert!(bot.take_downloads().is_empty());
+    }
+
+    #[test]
+    fn a_device_from_1_10_asks_for_the_folder_then_sends_it_there() {
+        let (mut bot, id) = bot_with_mac(true);
+        bot.state
+            .registry
+            .accept_hello(id, u64::MAX - 500, crate::FEATURES_1_10_AGENT);
+        let reply = bot
+            .handle(&document(10, "hesabat.pdf", 3000), NOW)
+            .unwrap()
+            .unwrap()
+            .1;
+        assert!(reply.contains("another folder"), "{reply}");
+        bot.take_keys();
+        // The device: the question becomes the folder question, Downloads first.
+        bot.handle(&press(11, &format!("g:510:{id}")), NOW + 5)
+            .unwrap();
+        let taps = bot.take_taps();
+        let view = taps[0].view.as_ref().unwrap();
+        assert!(view.text.contains("Which folder on Mac"), "{}", view.text);
+        let Keys::Inline(rows) = &view.keys else {
+            panic!("{:?}", view.keys);
+        };
+        let datas: Vec<&str> = rows.iter().flatten().map(|(_, d)| d.as_str()).collect();
+        assert_eq!(
+            datas,
+            vec![
+                format!("g:510.0:{id}"),
+                format!("g:510.1:{id}"),
+                format!("g:510.2:{id}"),
+                format!("g:510.3:{id}"),
+            ]
+        );
+        assert_eq!(rows[0][0].0, "Downloads");
+        assert!(bot.take_downloads().is_empty(), "not before the folder");
+        assert_eq!(
+            Tap::parse(&format!("g:510.2:{id}")),
+            Some(Tap::FileTo(510, id, Some(Folder::Documents)))
+        );
+        // The folder: the download, for Documents.
+        bot.handle(&press(12, &format!("g:510.2:{id}")), NOW + 6)
+            .unwrap();
+        let taps = bot.take_taps();
+        let view = taps[0].view.as_ref().unwrap();
+        assert!(
+            view.text.contains("Documents folder of Mac"),
+            "{}",
+            view.text
+        );
+        assert_eq!(view.keys, Keys::Inline(Vec::new()));
+        let got = bot.take_downloads();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].folder, Folder::Documents);
+        // Used once.
+        bot.handle(&press(13, &format!("g:510.1:{id}")), NOW + 7)
+            .unwrap();
+        bot.take_taps();
+        assert!(bot.take_downloads().is_empty());
+        // Odd folder data is not a button.
+        for bad in [
+            "g:510.4:",
+            "g:510.:",
+            "g:510.02:",
+            "g:510.-1:",
+            "g:510.1.1:",
+        ] {
+            assert_eq!(Tap::parse(&format!("{bad}{id}")), None, "{bad}");
+        }
+        // The longest message number still fits in 64 bytes.
+        let long = Tap::FileOn(i64::MAX, id, Some(Folder::Pictures)).data();
+        assert!(long.len() <= 64, "{long}");
+    }
+
+    #[test]
+    fn a_device_before_1_10_gets_the_file_in_downloads_and_the_update_hint() {
+        let (mut bot, id) = bot_with_mac(true);
+        bot.handle(&document(10, "hesabat.pdf", 3000), NOW).unwrap();
+        bot.take_keys();
+        bot.handle(&press(11, &format!("g:510:{id}")), NOW + 5)
+            .unwrap();
+        let taps = bot.take_taps();
+        let text = &taps[0].view.as_ref().unwrap().text;
+        assert!(
+            text.contains("Downloads folder of Mac") && text.contains("1.10.0"),
+            "{text}"
+        );
+        assert!(text.contains("/update Mac"), "{text}");
+        assert_eq!(bot.take_downloads()[0].folder, Folder::Downloads);
+        // A folder button made up for an older agent: refused with the update text.
+        bot.handle(&document(20, "b.pdf", 3000), NOW).unwrap();
+        bot.take_keys();
+        bot.handle(&press(21, &format!("g:520.3:{id}")), NOW + 5)
+            .unwrap();
+        let taps = bot.take_taps();
+        let text = &taps[0].view.as_ref().unwrap().text;
+        assert!(
+            text.contains("only in Downloads") && text.contains("1.10.0"),
+            "{text}"
+        );
+        assert!(bot.take_downloads().is_empty());
+        // Versions compare as numbers.
+        assert!(crate::updates::version_at_least("1.10.0", "1.9.0"));
+        assert!(!crate::updates::version_at_least("1.9.0", "1.10.0"));
     }
 
     #[test]
@@ -717,7 +894,7 @@ pub(crate) mod tests {
         assert_eq!(rows.len(), 1, "{rows:?}");
         assert_eq!(rows[0][0].1, format!("j:900:{lin}"));
         assert!(rows[0][0].0.contains(&bot.name(lin)), "{:?}", rows[0][0].0);
-        assert_eq!(Tap::parse(&rows[0][0].1), Some(Tap::FileOn(900, lin)));
+        assert_eq!(Tap::parse(&rows[0][0].1), Some(Tap::FileOn(900, lin, None)));
         assert!(
             !rows
                 .iter()
@@ -740,6 +917,7 @@ pub(crate) mod tests {
             file_id: "FD".into(),
             name: "photo.jpg".into(),
             size: 4000,
+            folder: Folder::Downloads,
         };
         assert_eq!(bot.take_downloads(), vec![want.clone()]);
         // The file stays: a second press sends it again.
@@ -753,6 +931,44 @@ pub(crate) mod tests {
         let taps = bot.take_taps();
         assert!(taps[0].notice.as_deref().unwrap().contains("30"));
         assert!(bot.take_downloads().is_empty());
+    }
+
+    #[test]
+    fn a_file_sent_on_to_a_device_from_1_10_asks_for_the_folder_in_a_new_message() {
+        let (mut bot, mac) = bot_with_mac(true);
+        let lin = add_device(&mut bot, "linux", true, 20);
+        bot.state
+            .registry
+            .accept_hello(lin, u64::MAX - 500, crate::FEATURES_1_10_AGENT);
+        let doc = crate::telegram::Document {
+            file_id: "FD".into(),
+            file_name: Some("photo.jpg".into()),
+            file_size: Some(4000),
+        };
+        bot.offer_sent_file(900, mac, &doc, NOW).unwrap();
+        let reply = bot
+            .handle(&press(50, &format!("j:900:{lin}")), NOW + 5)
+            .unwrap()
+            .unwrap()
+            .1;
+        assert!(reply.contains("Which folder on"), "{reply}");
+        let Keys::Inline(rows) = bot.take_keys() else {
+            panic!("no folder buttons");
+        };
+        assert_eq!(rows[1][1].1, format!("j:900.3:{lin}"));
+        let taps = bot.take_taps();
+        assert!(taps[0].view.is_none(), "the file keeps its buttons");
+        assert!(bot.take_downloads().is_empty());
+        bot.handle(&press(51, &format!("j:900.3:{lin}")), NOW + 6)
+            .unwrap();
+        let notice = bot.take_taps().remove(0).notice.unwrap();
+        assert!(notice.contains("Pictures"), "{notice}");
+        assert_eq!(bot.take_downloads()[0].folder, Folder::Pictures);
+        // It stays for another device or folder.
+        bot.handle(&press(52, &format!("j:900.0:{lin}")), NOW + 7)
+            .unwrap();
+        bot.take_taps();
+        assert_eq!(bot.take_downloads()[0].folder, Folder::Downloads);
     }
 
     #[test]

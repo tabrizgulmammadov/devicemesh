@@ -71,8 +71,8 @@ pub enum AppAction {
     FileGet(DeviceId, u8),
     /// Entry `n` to this phone: a one-time download address (up to 500 MB).
     Download(DeviceId, u8),
-    /// Entry `n` of the first device straight to the second.
-    PeerSend(DeviceId, DeviceId, u8),
+    /// Entry `n` of the first device straight to the second, into this folder there.
+    PeerSend(DeviceId, DeviceId, u8, devicemesh_protocol::Folder),
     /// Turn the offline alert of a device on or off (`/watch`).
     Watch(DeviceId, bool),
     /// The owner's own name for a device (`/rename`); empty: back to the agent's alias.
@@ -92,7 +92,8 @@ pub enum AppAction {
 impl AppAction {
     /// `{"v":2,"op":"...","dev":"<Device ID>"}`, `dev` only where the action needs it,
     /// `"name"` only with `rename`, `"label"` only with `group` (both may be empty: clear),
-    /// `"folder"` and `"page"` (both optional) only with `filelist`,
+    /// `"folder"` and `"page"` (both optional) only with `filelist`, `"into"` (optional) only with
+    /// `peersend`,
     /// `"ver":"X.Y.Z"` only with `update` and `updatebot`, `"mode":"view|control"` only with
     /// `desktop`, and `"fp":"<viewer fingerprint>"` only with `desktop` and `viewerrevoke`.
     /// Version 1 pages asked only; they get no action, so a cached old page cannot act without a warning.
@@ -126,6 +127,8 @@ impl AppAction {
             folder: Option<String>,
             /// Only with `filelist` (optional): the page, from 0.
             page: Option<u16>,
+            /// Only with `peersend` (optional): the receiver's folder, as `folder`.
+            into: Option<String>,
             /// Only with `runaction`: the name of the device's ready action.
             act: Option<String>,
         }
@@ -146,6 +149,7 @@ impl AppAction {
             || (w.name.is_some() != (op == "rename"))
             || (w.label.is_some() != (op == "group"))
             || ((w.folder.is_some() || w.page.is_some()) && op != "filelist")
+            || (w.into.is_some() && op != "peersend")
             || (w.act.is_some() != (op == "runaction"))
         {
             return None;
@@ -156,6 +160,13 @@ impl AppAction {
                 desktop::looks_like_fingerprint(&f).then_some(f)?.into()
             }
             None => None,
+        };
+        // The wire name only, as the page writes it.
+        let folder = |f: Option<&str>| match f {
+            None => Some(devicemesh_protocol::Folder::Downloads),
+            Some(f) => devicemesh_protocol::Folder::ALL
+                .into_iter()
+                .find(|x| x.code() == f),
         };
         Some(match (op, w.dev) {
             ("devices", None) => Self::Devices,
@@ -179,19 +190,13 @@ impl AppAction {
             ("viewerrevoke", None) => Self::ViewerRevoke(fp?),
             ("lang", None) => Self::Lang(Lang::parse(w.lang.as_deref()?)?),
             ("filelist", Some(id)) => {
-                let folder = match w.folder.as_deref() {
-                    None => devicemesh_protocol::Folder::Downloads,
-                    // The wire name only, as the page writes it.
-                    Some(f) => devicemesh_protocol::Folder::ALL
-                        .into_iter()
-                        .find(|x| x.code() == f)?,
-                };
+                let folder = folder(w.folder.as_deref())?;
                 let at = devicemesh_protocol::FolderPage::new(folder, w.page.unwrap_or(0)).ok()?;
                 Self::FileList(id, at)
             }
             ("fileget", Some(id)) => Self::FileGet(id, w.n?),
             ("download", Some(id)) => Self::Download(id, w.n?),
-            ("peersend", Some(id)) => Self::PeerSend(id, w.to?, w.n?),
+            ("peersend", Some(id)) => Self::PeerSend(id, w.to?, w.n?, folder(w.into.as_deref())?),
             ("watch", Some(id)) => Self::Watch(id, w.on?),
             ("rename", Some(id)) => Self::Rename(id, w.name?),
             ("group", Some(id)) => Self::Group(id, w.label?),
@@ -272,8 +277,8 @@ impl Bot {
                 Ok(()) => return Ok(None),
                 Err(why) => why,
             },
-            Some(AppAction::PeerSend(from, to, n)) => {
-                self.peer_send(update_id, chat_id, from, to, n, now_ms)?
+            Some(AppAction::PeerSend(from, to, n, into)) => {
+                self.peer_send(update_id, chat_id, (from, n), (to, into), now_ms)?
             }
             Some(AppAction::Screenshot(id)) => match self.screenshot(update_id, chat_id, id, now_ms)? {
                 Some(why) => why,
@@ -547,11 +552,15 @@ impl Bot {
             ));
         }
         let id = file.device;
-        if let Err(why) = self.file_gate(id) {
+        if let Err(why) = self
+            .file_gate(id)
+            .and_then(|()| self.put_folder_gate(id, file.offer.folder))
+        {
             return Ok(Live::Denied(409, why));
         }
         let l = self.lang();
         let (name, shown) = (self.name(id), file.offer.name.to_string());
+        let place = crate::folders::folder_name(l, file.offer.folder);
         let update_id = self.last_update_id.unwrap_or(0);
         self.queue_dial(update_id, user, Op::FilePut(file.offer), id, now_ms, false)?;
         if let Some(d) = self.dials.last_mut() {
@@ -559,9 +568,9 @@ impl Bot {
         }
         let text = t!(
             l,
-            "Sending {shown} to {name}…",
-            "{shown} {name} cihazına göndərilir…",
-            "{shown} отправляется на {name}…",
+            "Sending {shown} to the {place} folder of {name}…",
+            "{shown} {name} cihazının {place} qovluğuna göndərilir…",
+            "{shown} отправляется в папку «{place}» на {name}…",
         );
         Ok(Live::Done {
             text: Some(text.clone()),
@@ -685,6 +694,11 @@ impl Bot {
                     }
                     if self.file_get_gate(d.device_id).is_ok() && self.folders_ok(d.device_id) {
                         j["fx"] = 1.into();
+                    }
+                    // The folder picker beside Send from phone and To device: an agent that saves
+                    // a file in another folder than Downloads (1.10.0).
+                    if self.file_gate(d.device_id).is_ok() && self.put_folders_ok(d.device_id) {
+                        j["fp"] = 1.into();
                     }
                 }
                 // A newer release for the page's update button (ADR 0024). Absent otherwise,

@@ -255,6 +255,11 @@
   </div>
   <div id="panel-files" class="tab-panel" role="tabpanel" aria-labelledby="tab-files" data-panel="files">
     <div id="sheet-file-ops" class="ops"></div>
+    <!-- Where Send from phone saves the files (an agent from 1.10.0): Downloads unless picked. -->
+    <div id="sheet-send-to" class="send-to" hidden>
+      <p class="sub" data-i18n="sendToHead">Save sent files in:</p>
+      <div id="sheet-send-folders" class="folders" role="group" aria-label="Folder for sent files" data-i18n-aria="sendToLabel"></div>
+    </div>
     <!-- The folders an agent from 1.9.0 lists: one tap lists that folder here and in the chat. -->
     <div id="sheet-folders" class="folders" role="group" aria-label="Folders" data-i18n-aria="foldersLabel" hidden></div>
     <div id="sheet-files" class="files" hidden>
@@ -272,7 +277,7 @@
             <span class="track"><i></i></span>
             <span class="node"><svg class="ic"><use href="#i-device"/></svg><small data-i18n="fhelpThis">This device</small></span>
           </div>
-          <p><b data-i18n="sendFile">Send from phone</b> <span data-i18n="fhelpSend">Pick files on this phone. They go through your bot and land in this device's Downloads folder. Up to 500 MB each.</span></p>
+          <p><b data-i18n="sendFile">Send from phone</b> <span data-i18n="fhelpSend">Pick files on this phone. They go through your bot and land in this device's Downloads folder, or in the folder picked above. Up to 500 MB each.</span></p>
         </li>
         <li class="flow" data-flow="list">
           <div class="flow-path" aria-hidden="true">
@@ -304,7 +309,7 @@
             <span class="track"><i></i></span>
             <span class="node"><svg class="ic"><use href="#i-device"/></svg><small data-i18n="fhelpOther">Another device</small></span>
           </div>
-          <p><b data-i18n="fileToDev">To device</b> <span data-i18n="fhelpPeer">Copies the file straight to another of your devices, into its Downloads folder. The bot only gives permission; the file does not pass through it. Nobody is asked on either device.</span></p>
+          <p><b data-i18n="fileToDev">To device</b> <span data-i18n="fhelpPeer">Copies the file straight to another of your devices, into its Downloads folder or the folder you pick. The bot only gives permission; the file does not pass through it. Nobody is asked on either device.</span></p>
         </li>
       </ul>
       <p class="sub" data-i18n="fhelpMenu">On a computer you can also right-click files and pick Send with DeviceMesh.</p>

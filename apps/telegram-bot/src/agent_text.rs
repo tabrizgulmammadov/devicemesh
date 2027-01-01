@@ -178,6 +178,23 @@ fn folder_reason(reason: &str, l: Lang) -> Option<String> {
             .to_owned(),
         );
     }
+    // Agents from 1.10.0 say "uses": the setting covers files that come there too.
+    if let Some(folder) = reason
+        .strip_prefix(
+            "this device uses only Downloads: extra_folders = false in its config.toml turns ",
+        )
+        .and_then(|r| r.strip_suffix(" off"))
+        .and_then(named)
+    {
+        return Some(t!(
+            l,
+            "",
+            "bu cihaz yalnız Downloads qovluğundan istifadə edir: onun config.toml faylındakı \
+             extra_folders = false sətri {folder} qovluğunu bağlayır",
+            "это устройство использует только «Загрузки»: строка extra_folders = false в его \
+             config.toml закрывает папку «{folder}»",
+        ));
+    }
     if let Some(folder) = reason
         .strip_prefix(
             "this device lists only Downloads: extra_folders = false in its config.toml turns ",
@@ -597,6 +614,14 @@ mod tests {
             "{az}"
         );
         assert!(reason(off, Lang::Ru).contains("«Документы (Documents)»"));
+        // The words of an agent from 1.10.0, which also keeps files that come to Downloads.
+        let uses = "this device uses only Downloads: extra_folders = false in its config.toml turns Pictures off";
+        let az = reason(uses, Lang::Az);
+        assert!(
+            az.contains("istifadə edir") && az.contains("Şəkillər (Pictures) qovluğunu bağlayır"),
+            "{az}"
+        );
+        assert!(reason(uses, Lang::Ru).contains("использует только"));
         assert_eq!(
             reason("this user has no Pictures folder", Lang::Az),
             "bu istifadəçinin Şəkillər (Pictures) qovluğu yoxdur"

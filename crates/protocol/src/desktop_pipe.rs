@@ -105,9 +105,15 @@ pub enum ToHelper {
     /// On the control connection: open a file stream with this nonce. Sent only to a helper
     /// that sent [`FromHelper::Files`]: an older helper ends the control connection on it.
     Receive { nonce: u64 },
-    /// On a file stream, after [`ToHelper::Consent`]: the file that comes. Data bodies
-    /// ([`encode_file_data`]) follow once the helper sent [`FromHelper::Ready`].
-    File { name: crate::FileName, size: u64 },
+    /// On a file stream, after [`ToHelper::Consent`]: the file that comes, and the folder it goes
+    /// to. Data bodies ([`encode_file_data`]) follow once the helper sent [`FromHelper::Ready`].
+    /// Downloads has the older form, without the folder byte; a helper before 1.10.0 refuses
+    /// another folder.
+    File {
+        name: crate::FileName,
+        size: u64,
+        folder: crate::Folder,
+    },
     /// Last body on a file stream: `ok` keeps the file, otherwise the helper deletes it.
     FileEnd { ok: bool },
     /// On a file stream, after [`ToHelper::Consent`]: list a folder of the user. `None` is the
@@ -331,13 +337,16 @@ impl ToHelper {
                 out.push(T_RECEIVE);
                 out.extend(nonce.to_be_bytes());
             }
-            ToHelper::File { name, size } => {
+            ToHelper::File { name, size, folder } => {
                 out.push(T_FILE);
                 // A file name is at most MAX_FILE_NAME (128) bytes, under MAX_NAME.
                 let name = name.as_str();
                 out.extend((name.len() as u16).to_be_bytes());
                 out.extend(name.as_bytes());
                 out.extend(size.to_be_bytes());
+                if !folder.is_downloads() {
+                    out.push(folder.byte());
+                }
             }
             ToHelper::FileEnd { ok } => {
                 out.push(T_FILE_END);
@@ -387,10 +396,16 @@ impl ToHelper {
                 _ => return Err(malformed("consent setting")),
             }),
             T_RECEIVE => ToHelper::Receive { nonce: r.u64()? },
-            T_FILE => ToHelper::File {
-                name: crate::FileName::new(&r.name()?)?,
-                size: r.u64()?,
-            },
+            T_FILE => {
+                let name = crate::FileName::new(&r.name()?)?;
+                let size = r.u64()?;
+                let folder = if r.at_end() {
+                    crate::Folder::Downloads
+                } else {
+                    folder_from(r.u8()?)?
+                };
+                ToHelper::File { name, size, folder }
+            }
             T_FILE_END => ToHelper::FileEnd { ok: r.bool()? },
             T_LIST if r.at_end() => ToHelper::List { at: None },
             T_LIST => {
@@ -436,7 +451,16 @@ mod tests {
         let name = crate::FileName::new("Hesabat.pdf").unwrap();
         for m in [
             ToHelper::Receive { nonce: 9 },
-            ToHelper::File { name, size: 12345 },
+            ToHelper::File {
+                name,
+                size: 12345,
+                folder: crate::Folder::Downloads,
+            },
+            ToHelper::File {
+                name,
+                size: 12345,
+                folder: crate::Folder::Pictures,
+            },
             ToHelper::FileEnd { ok: true },
             ToHelper::FileEnd { ok: false },
         ] {
@@ -479,6 +503,38 @@ mod tests {
             FromHelper::decode(&FromHelper::Text.encode().unwrap()).unwrap(),
             FromHelper::Text
         );
+    }
+
+    #[test]
+    fn a_file_for_downloads_keeps_the_older_form_and_another_folder_adds_one_byte() {
+        use crate::{FileName, Folder};
+        let name = FileName::new("a.txt").unwrap();
+        // What an agent before 1.10.0 sends, byte for byte.
+        let mut old = vec![T_FILE];
+        old.extend(5u16.to_be_bytes());
+        old.extend(b"a.txt");
+        old.extend(7u64.to_be_bytes());
+        let downloads = ToHelper::File {
+            name,
+            size: 7,
+            folder: Folder::Downloads,
+        };
+        assert_eq!(downloads.encode(), old);
+        assert_eq!(ToHelper::decode(&old).unwrap(), downloads);
+        for folder in Folder::ALL {
+            let m = ToHelper::File {
+                name,
+                size: 7,
+                folder,
+            };
+            assert_eq!(ToHelper::decode(&m.encode()).unwrap(), m);
+        }
+        let mut bad = old.clone();
+        bad.push(4);
+        assert!(ToHelper::decode(&bad).is_err(), "no such folder");
+        let mut long = old;
+        long.extend([1, 1]);
+        assert!(ToHelper::decode(&long).is_err());
     }
 
     #[test]
