@@ -16,6 +16,7 @@ devicemesh-protocol = { version = "1.9.0", path = "../protocol" }
 tokio = { version = "1.54.1", features = ["net"] }
 windows-sys = { version = "0.101.0", features = [
     "Win32_Foundation",
+    "Win32_Globalization",
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_System_Com",
