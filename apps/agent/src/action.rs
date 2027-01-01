@@ -1,7 +1,8 @@
 //! The owner's ready actions (`action_list`, `run_action`): programs that the `[actions]` table of
 //! this device's `config.toml` names. The bot sends a name only; the program, its arguments and
 //! its time come from the file on this device, which only someone with the right to change it can
-//! write. The program starts directly, without a shell, as the agent's own account.
+//! write. The program starts directly, without a shell, as the agent's own account. At its time
+//! the program and what it started stop together ([`Tree`]).
 //!
 //! ```toml
 //! [actions.restart-web]
@@ -222,6 +223,13 @@ pub fn run(action: &Action) -> OpState {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
+    // A process group of its own, so that at its time the program and what it started stop
+    // together.
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
     let mut child = match command.spawn() {
         Ok(c) => c,
         Err(e) => {
@@ -230,6 +238,7 @@ pub fn run(action: &Action) -> OpState {
             };
         }
     };
+    let tree = Tree::of(&child);
     let tail = Arc::new(Mutex::new(Tail::default()));
     let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
     let mut readers = 0;
@@ -267,7 +276,7 @@ pub fn run(action: &Action) -> OpState {
             Ok(Some(status)) => break Ok(status),
             Ok(None) if started.elapsed() >= action.timeout => {
                 timed_out = true;
-                let _ = child.kill();
+                tree.end(&mut child);
                 break child.wait();
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(50)),
@@ -317,6 +326,56 @@ pub fn run(action: &Action) -> OpState {
         None => OpState::Failed {
             reason: with(signal_head(&status)),
         },
+    }
+}
+
+/// A running action's program and the processes it started: on Unix its process group, on
+/// Windows a job object.
+struct Tree {
+    #[cfg(windows)]
+    job: Option<devicemesh_winsession::ProcessTree>,
+}
+
+/// After the polite stop of a timed-out program (Unix `SIGTERM`, which `sudo` passes on to its
+/// command), how long before the group is killed.
+#[cfg(unix)]
+const TERM_GRACE: Duration = Duration::from_secs(2);
+
+impl Tree {
+    fn of(child: &std::process::Child) -> Self {
+        #[cfg(windows)]
+        {
+            Self {
+                job: devicemesh_winsession::ProcessTree::of(child).ok(),
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = child;
+            Self {}
+        }
+    }
+
+    /// Stop the program and what it started, then the program itself if that missed it.
+    fn end(&self, child: &mut std::process::Child) {
+        #[cfg(unix)]
+        {
+            use nix::sys::signal::{Signal, killpg};
+            use nix::unistd::Pid;
+            // The program is not reaped before the kill, so its ID still names its group.
+            if let Ok(id) = i32::try_from(child.id()) {
+                let group = Pid::from_raw(id);
+                if killpg(group, Signal::SIGTERM).is_ok() {
+                    std::thread::sleep(TERM_GRACE);
+                    let _ = killpg(group, Signal::SIGKILL);
+                }
+            }
+        }
+        #[cfg(windows)]
+        if let Some(job) = &self.job {
+            let _ = job.end();
+        }
+        let _ = child.kill();
     }
 }
 
@@ -483,6 +542,27 @@ mod tests {
                 std::process::exit(3);
             }
             "sleep" => std::thread::sleep(Duration::from_secs(60)),
+            // A program that starts another one and waits: both must stop at the time.
+            "tree" => {
+                let mut late = me("action::tests::child", Duration::from_secs(1), "late");
+                late.args.extend(std::env::args().next_back());
+                let mut child = Command::new(&late.program)
+                    .args(&late.args)
+                    .spawn()
+                    .unwrap();
+                std::thread::sleep(Duration::from_secs(60));
+                let _ = child.wait();
+            }
+            // Started by "tree": leaves a mark unless it is stopped first.
+            "late" => {
+                std::thread::sleep(Duration::from_secs(4));
+                if let Some(mark) = std::env::args()
+                    .next_back()
+                    .filter(|a| a.contains("dm-mark"))
+                {
+                    std::fs::write(mark, b"still ran").unwrap();
+                }
+            }
             "loud" => {
                 let line = "y".repeat(99);
                 for _ in 0..2000 {
@@ -526,6 +606,26 @@ mod tests {
         assert!(
             started.elapsed() < Duration::from_secs(20),
             "killed, not waited for"
+        );
+    }
+
+    #[test]
+    fn what_a_program_started_stops_with_it_at_its_time() {
+        let mark = std::env::temp_dir().join(format!("dm-mark-{}", std::process::id()));
+        let _ = std::fs::remove_file(&mark);
+        let mut tree = me("action::tests::child", Duration::from_secs(1), "tree");
+        // The child hands the mark's path, its last argument, to its own child.
+        tree.args.push(mark.display().to_string());
+        let started = Instant::now();
+        let OpState::Failed { reason } = run(&tree) else {
+            panic!("not failed");
+        };
+        assert!(reason.starts_with("timeout 1"), "{reason}");
+        // The grandchild would write the mark 4 s after it started.
+        std::thread::sleep(Duration::from_secs(7).saturating_sub(started.elapsed()));
+        assert!(
+            !mark.exists(),
+            "a program that the action started still ran"
         );
     }
 
