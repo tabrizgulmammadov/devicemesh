@@ -190,6 +190,11 @@ pub(crate) struct Limits {
     pub disk: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory: Option<u8>,
+    /// Bots since 1.10.0; an older bot reads the record without them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub battery: Option<u8>,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -202,6 +207,8 @@ impl Limits {
             off: a.off,
             disk: a.disk,
             memory: a.memory,
+            cpu: a.cpu,
+            battery: a.battery,
         }
     }
 }
@@ -286,7 +293,8 @@ impl Settings {
                 continue;
             }
             let a = state.health.entry(*id).or_default();
-            (a.off, a.disk, a.memory) = (l.off, l.disk, l.memory);
+            (a.off, a.disk, a.memory, a.cpu, a.battery) =
+                (l.off, l.disk, l.memory, l.cpu, l.battery);
             if *a == HealthAlert::default() {
                 state.health.remove(id);
             }
@@ -908,7 +916,26 @@ mod tests {
                 limits: Limits {
                     off: false,
                     disk: Some(15),
-                    memory: None
+                    memory: None,
+                    cpu: None,
+                    battery: None,
+                },
+                ..
+            })
+        ));
+        let limits: Line = serde_json::from_str(&format!(
+            r#"{{"rec":"alert_limits","device_id":"{}","cpu":80,"battery":20}}"#,
+            DeviceId::new()
+        ))
+        .unwrap();
+        assert!(matches!(
+            limits,
+            Line::Known(Record::AlertLimits {
+                limits: Limits {
+                    cpu: Some(80),
+                    battery: Some(20),
+                    disk: None,
+                    ..
                 },
                 ..
             })
