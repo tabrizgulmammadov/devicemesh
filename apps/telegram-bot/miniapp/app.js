@@ -418,6 +418,8 @@ function openSheet(d) {
   $("sheet-fhelp").open = false;
   renderDesk(d);
   renderWake(d);
+  // Each card opens with the ready actions help closed (renderActions keeps it only for a new list).
+  delete $("sheet-actions").dataset.dev;
   renderActions(d);
   const danger = $("sheet-danger");
   danger.replaceChildren();
@@ -713,15 +715,74 @@ function refreshSheetFiles() {
 const ACTION_NAME = /^[a-z0-9-]{1,32}$/;
 function renderActions(d) {
   const box = $("sheet-actions");
+  // A new list keeps the help open if the person opened it; a new card opens with it closed.
+  const keep = box.dataset.dev === String(d.id) && !!box.querySelector(".ahelp:not([hidden])");
   box.replaceChildren();
   box.dataset.key = JSON.stringify(d.ac || null);
+  box.dataset.dev = String(d.id);
   if (d.s !== "authorized") return;
   const names = Array.isArray(d.ac) ? d.ac.filter((n) => typeof n === "string" && ACTION_NAME.test(n)) : null;
-  box.append(el("p", "sub", t(names && names.length === 0 ? "actionsNone" : "actionsHead")));
+  const none = !!names && names.length === 0;
+  const head = el("div", "actions-head");
+  head.append(el("p", "sub", t(none ? "actionsNone" : "actionsHead")));
+  // No actions: the help shows at once, in place of an empty list. Otherwise the i opens it.
+  const help = actionsHelp(!none);
+  if (!none) {
+    const info = el("button", "icon-btn info-btn");
+    info.type = "button";
+    info.id = "sheet-actions-info";
+    info.setAttribute("aria-label", t("ahelpOpen"));
+    info.setAttribute("aria-controls", help.id);
+    info.append(icon("i-info"));
+    const show = (on) => {
+      help.hidden = !on;
+      info.setAttribute("aria-expanded", String(on));
+    };
+    info.addEventListener("click", () => {
+      haptic("tap");
+      show(help.hidden);
+    });
+    help.querySelector(".ahelp-close").addEventListener("click", () => {
+      show(false);
+      info.focus();
+    });
+    show(keep);
+    head.append(info);
+  }
+  box.append(head, help);
   const list = el("div", "ops");
   for (const n of names || []) list.append(button(n, "op", "i-pointer", () => act("runaction", d, { act: n })));
   list.append(button(t(names ? "actionsAgain" : "actionsShow"), "op", "i-refresh", () => act("actions", d)));
   box.append(list);
+}
+
+// What a ready action is, what a run does, how to add one, and the README's section.
+const ACTIONS_GUIDE = "https://github.com/tabrizgulmammadov/devicemesh#ready-actions";
+function actionsHelp(closable) {
+  const help = el("div", "ahelp");
+  help.id = "sheet-actions-help";
+  help.setAttribute("role", "region");
+  help.setAttribute("aria-label", t("ahelpHead"));
+  help.append(el("p", "", t("ahelpWhat")), el("p", "", t("ahelpRun")), el("p", "", t("ahelpAdd")));
+  const row = el("div", "ahelp-row");
+  // Telegram opens the page in the browser; outside Telegram it is a plain link.
+  const link = el("a", "btn text ahelp-link", t("ahelpGuide"));
+  link.href = ACTIONS_GUIDE;
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  link.addEventListener("click", (e) => {
+    if (!tg || !at("6.1")) return;
+    e.preventDefault();
+    tg.openLink(ACTIONS_GUIDE);
+  });
+  row.append(link);
+  if (closable) {
+    const close = el("button", "btn text ahelp-close", t("close"));
+    close.type = "button";
+    row.append(close);
+  }
+  help.append(row);
+  return help;
 }
 
 // `wk`: the bot has not heard from the device lately and knows its network card. Wake asks

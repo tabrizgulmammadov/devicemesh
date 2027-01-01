@@ -508,6 +508,18 @@ body.busy .fbtn { opacity: .55; pointer-events: none; }
 .actions-zone { display: grid; gap: var(--s2); margin-bottom: var(--s3); }
 .actions-zone:empty { display: none; }
 .actions-zone .sub { margin: 0; }
+/* The lead line and its i: what ready actions are, opened in the page. */
+.actions-head { display: flex; align-items: center; gap: var(--s2); }
+.actions-head .sub { flex: 1; min-width: 0; }
+.info-btn { background: var(--dm-accent-fill); color: var(--dm-link-strong); }
+.info-btn .ic { width: 20px; height: 20px; }
+.info-btn[aria-expanded="true"] { background: var(--dm-accent-strong); color: var(--dm-on-accent); }
+.ahelp { display: grid; gap: var(--s2); padding: var(--s3); border-radius: 12px; background: var(--dm-accent-fill); font-size: var(--fs-meta); }
+.ahelp[hidden] { display: none; }
+.ahelp p { margin: 0; }
+.ahelp-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
+.ahelp-link { min-height: var(--tap); display: inline-flex; align-items: center; padding: 0 var(--s1); text-decoration: underline; }
+.ahelp-close { min-height: var(--tap); margin-left: auto; }
 /* Rename and Group change only the bot's list: no warning colour. */
 .danger-zone .btn.neutral.calm .ic { color: inherit; }
 /* The Rename or Group field under the Power buttons. */
