@@ -61,6 +61,7 @@ fn grant_in_a_signed_command_verifies() {
         issued_at: NOW,
         expires_at: NOW + 30_000,
         session_nonce: "n".into(),
+        values: Vec::new(),
     };
     let env = Envelope::seal(Kind::Command, &cmd, &controller).unwrap();
     let back: Command = env

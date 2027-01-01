@@ -35,6 +35,7 @@ fn command(target: DeviceId, owner: OwnerId, nonce: &str) -> Command {
         issued_at: NOW,
         expires_at: NOW + 60_000,
         session_nonce: nonce.into(),
+        values: Vec::new(),
     }
 }
 
@@ -343,6 +344,8 @@ fn result_state_serializes_flat() {
             reason: Reject::Expired,
         },
         at: NOW,
+        run_id: None,
+        output_cut: None,
     };
     let json = serde_json::to_value(&r).unwrap();
     assert_eq!(json["state"], "rejected");
@@ -434,6 +437,8 @@ fn key_rotation_travels_in_a_result_and_an_event() {
             rotation: rotation.clone(),
         },
         at: 1,
+        run_id: None,
+        output_cut: None,
     };
     let json = serde_json::to_value(&result).unwrap();
     assert_eq!(json["op"], "rotate_key");
@@ -745,6 +750,8 @@ fn a_screenshot_command_and_its_result_round_trip() {
             output: Some(format!("shot 1920 1080 4096 {}", "ab".repeat(32))),
         },
         at: NOW,
+        run_id: None,
+        output_cut: None,
     };
     let json = serde_json::to_value(&r).unwrap();
     assert_eq!(json["op"], "screenshot");
@@ -880,6 +887,8 @@ fn an_action_command_and_its_result_round_trip() {
             reason: "exit 3\nnginx: not found".into(),
         },
         at: NOW,
+        run_id: None,
+        output_cut: None,
     };
     let json = serde_json::to_value(&r).unwrap();
     assert_eq!(json["op"]["run_action"], "restart-web");
@@ -887,6 +896,7 @@ fn an_action_command_and_its_result_round_trip() {
 
     let listing = ActionListing {
         names: vec![name, ActionName::new("clear-cache").unwrap()],
+        actions: Vec::new(),
         bad: vec!["Bad: not a valid name".into()],
     };
     let text = serde_json::to_string(&listing).unwrap();
@@ -1065,6 +1075,8 @@ fn a_wake_command_and_its_result_round_trip() {
             output: Some("woke 00:11:22:33:44:55 192.168.1.255".into()),
         },
         at: NOW,
+        run_id: None,
+        output_cut: None,
     };
     let json = serde_json::to_value(&r).unwrap();
     assert_eq!(serde_json::from_value::<OpResult>(json).unwrap(), r);
@@ -1176,4 +1188,291 @@ fn recovered_journals_round_trip_and_an_older_bot_still_reads_the_event() {
     assert!(!json.contains("journals"), "{json}");
     let back: Event = serde_json::from_str(&json).unwrap();
     assert_eq!(back, ev);
+}
+
+/// Values for a ready action travel in the signed command as `{"k", "v"}` pairs; only with
+/// `run_action`, and within the limits, or the agent refuses the command as malformed.
+#[test]
+fn action_values_are_signed_and_checked() {
+    let (dev, owner) = (DeviceId::new(), OwnerId::new());
+    let k = key();
+    let name = ActionName::new("restart-service").unwrap();
+    let mut cmd = command(dev, owner, "n");
+    cmd.op = Op::RunAction(name);
+    cmd.values = vec![ActionValue::new("unit", "nginx.service")];
+    let json = serde_json::to_value(&cmd).unwrap();
+    assert_eq!(
+        json["values"],
+        serde_json::json!([{"k": "unit", "v": "nginx.service"}])
+    );
+    let env = Envelope::seal(Kind::Command, &cmd, &k).unwrap();
+    let opened: Command = Envelope::from_bytes(&env.to_bytes())
+        .unwrap()
+        .open(Kind::Command, &k.verifying_key())
+        .unwrap();
+    assert_eq!(opened, cmd);
+    assert_eq!(check_command(&cmd, dev, owner, "n", NOW), Ok(()));
+    // A changed value breaks the signature.
+    let mut forged = env.clone();
+    let mut body = cmd.clone();
+    body.values[0].value = "sshd.service".into();
+    forged.body = bytes_to_text(&serde_json::to_vec(&body).unwrap());
+    assert!(
+        forged
+            .open::<Command>(Kind::Command, &k.verifying_key())
+            .is_err()
+    );
+
+    // Without values the field is left out, as a 1.10 bot writes it, and a 1.10 command reads.
+    let mut plain = cmd.clone();
+    plain.values.clear();
+    let text = serde_json::to_string(&plain).unwrap();
+    assert!(!text.contains("values"));
+    assert_eq!(serde_json::from_str::<Command>(&text).unwrap(), plain);
+
+    let refused = |c: &Command| check_command(c, dev, owner, "n", NOW);
+    let mut other = cmd.clone();
+    other.op = Op::Status;
+    assert_eq!(refused(&other), Err(Reject::Malformed));
+    let mut six = cmd.clone();
+    six.values = (0..6)
+        .map(|i| ActionValue::new(format!("k{i}"), "v"))
+        .collect();
+    assert_eq!(refused(&six), Err(Reject::Malformed));
+    let mut five = cmd.clone();
+    five.values = (0..5)
+        .map(|i| ActionValue::new(format!("k{i}"), "v"))
+        .collect();
+    assert_eq!(refused(&five), Ok(()));
+    let mut long_key = cmd.clone();
+    long_key.values = vec![ActionValue::new("k".repeat(33), "v")];
+    assert_eq!(refused(&long_key), Err(Reject::Malformed));
+    let mut long_value = cmd.clone();
+    long_value.values = vec![ActionValue::new("k", "v".repeat(201))];
+    assert_eq!(refused(&long_value), Err(Reject::Malformed));
+    long_value.values = vec![ActionValue::new("k", "v".repeat(200))];
+    assert_eq!(refused(&long_value), Ok(()));
+}
+
+/// `action_output` names the action and the run; `Op` stays `Copy`; a result carries the run's
+/// ID and whether its output was cut, which a 1.10 bot reads past.
+#[test]
+fn action_output_and_the_run_fields_round_trip_and_old_readers_skip_them() {
+    let name = ActionName::new("tail-log").unwrap();
+    let op = Op::ActionOutput(name, 1_767_225_600_000);
+    let copied = op;
+    assert_eq!(op, copied);
+    assert!(op.is_action_output() && !Op::RunAction(name).is_action_output());
+    assert_eq!(
+        serde_json::to_value(op).unwrap(),
+        serde_json::json!({"action_output": ["tail-log", 1_767_225_600_000u64]})
+    );
+    assert!(
+        serde_json::from_value::<Op>(serde_json::json!({"action_output": ["Bad", 1]})).is_err()
+    );
+    let r = OpResult {
+        command_id: CommandId::new(),
+        device_id: DeviceId::new(),
+        op: Op::RunAction(name),
+        seq: 3,
+        state: OpState::Completed {
+            output: Some("exit 0\n…end".into()),
+        },
+        at: NOW,
+        run_id: Some(NOW - 5),
+        output_cut: Some(true),
+    };
+    let json = serde_json::to_value(&r).unwrap();
+    assert_eq!(json["run_id"], NOW - 5);
+    assert_eq!(json["output_cut"], true);
+    assert_eq!(json["state"], "completed");
+    assert_eq!(serde_json::from_value::<OpResult>(json.clone()).unwrap(), r);
+
+    /// `OpResult` of 1.10.
+    #[derive(serde::Deserialize, Debug)]
+    #[allow(dead_code)]
+    struct OldResult {
+        command_id: CommandId,
+        device_id: DeviceId,
+        op: Op,
+        seq: u64,
+        #[serde(flatten)]
+        state: OpState,
+        at: u64,
+    }
+    let old: OldResult = serde_json::from_value(json).unwrap();
+    assert_eq!(old.state, r.state);
+    // And a 1.10 result reads with the new type: no run fields.
+    let mut plain = r.clone();
+    plain.run_id = None;
+    plain.output_cut = None;
+    let text = serde_json::to_string(&plain).unwrap();
+    assert!(!text.contains("run_id") && !text.contains("output_cut"));
+    assert_eq!(serde_json::from_str::<OpResult>(&text).unwrap(), plain);
+    let failed = OpResult {
+        state: OpState::Failed {
+            reason: "exit 1".into(),
+        },
+        ..r
+    };
+    let back: OpResult = serde_json::from_str(&serde_json::to_string(&failed).unwrap()).unwrap();
+    assert_eq!(back, failed);
+}
+
+/// The listing of a 1.11 agent describes each action beside the names; a 1.10 listing (names
+/// only) still reads, and its names become plain actions that ask first.
+#[test]
+fn a_listing_with_params_round_trips_and_a_1_10_listing_reads() {
+    let unit = ParamInfo {
+        key: "unit".into(),
+        label: "Service".into(),
+        kind: ParamKind::Choice {
+            values: vec!["nginx.service".into(), "php-fpm.service".into()],
+            default: None,
+        },
+    };
+    let lines = ParamInfo {
+        key: "lines".into(),
+        label: "lines".into(),
+        kind: ParamKind::Int {
+            min: 1,
+            max: 2000,
+            default: Some(100),
+        },
+    };
+    let host = ParamInfo {
+        key: "host".into(),
+        label: "host".into(),
+        kind: ParamKind::Text {
+            max_len: 200,
+            hint: Some("example.com".into()),
+            default: None,
+        },
+    };
+    assert_eq!(
+        serde_json::to_value(&unit).unwrap(),
+        serde_json::json!({"key":"unit","label":"Service","kind":"choice","values":["nginx.service","php-fpm.service"]})
+    );
+    assert_eq!(
+        serde_json::to_value(&lines).unwrap(),
+        serde_json::json!({"key":"lines","label":"lines","kind":"int","min":1,"max":2000,"default":100})
+    );
+    assert_eq!(
+        serde_json::to_value(&host).unwrap(),
+        serde_json::json!({"key":"host","label":"host","kind":"text","max_len":200,"hint":"example.com"})
+    );
+    let a = ActionName::new("restart-service").unwrap();
+    let b = ActionName::new("tail-log").unwrap();
+    let listing = ActionListing {
+        names: vec![a, b],
+        actions: vec![
+            ActionInfo {
+                name: a,
+                description: Some("Restart one of the web services".into()),
+                params: vec![unit],
+                confirm: true,
+            },
+            ActionInfo {
+                name: b,
+                description: None,
+                params: vec![lines, host],
+                confirm: false,
+            },
+        ],
+        bad: vec!["x: bad".into()],
+    };
+    let text = serde_json::to_string(&listing).unwrap();
+    assert_eq!(
+        serde_json::from_str::<ActionListing>(&text).unwrap(),
+        listing
+    );
+    assert!(listing.actions[0].needs_values());
+    assert!(listing.actions[1].needs_values(), "host has no default");
+    assert_eq!(listing.infos(), listing.actions);
+    // What a 1.10 bot reads: the names.
+    #[derive(serde::Deserialize)]
+    struct OldListing {
+        names: Vec<ActionName>,
+    }
+    let old: OldListing = serde_json::from_str(&text).unwrap();
+    assert_eq!(old.names, [a, b]);
+    // A 1.10 listing: names only.
+    let old_text = r#"{"names":["restart-web"],"bad":["Bad: the name"]}"#;
+    let read: ActionListing = serde_json::from_str(old_text).unwrap();
+    assert!(read.actions.is_empty());
+    let infos = read.infos();
+    assert_eq!(
+        infos,
+        [ActionInfo::plain(ActionName::new("restart-web").unwrap())]
+    );
+    assert!(infos[0].confirm && !infos[0].needs_values());
+    // `confirm` left out reads as true.
+    let info: ActionInfo = serde_json::from_str(r#"{"name":"a"}"#).unwrap();
+    assert!(info.confirm);
+}
+
+/// The same value checks in the bot and on the device (the pattern of a text stays there).
+#[test]
+fn shared_value_checks() {
+    let choice = ParamInfo {
+        key: "c".into(),
+        label: "c".into(),
+        kind: ParamKind::Choice {
+            values: vec!["a".into()],
+            default: Some("a".into()),
+        },
+    };
+    let int = ParamInfo {
+        key: "n".into(),
+        label: "n".into(),
+        kind: ParamKind::Int {
+            min: -3,
+            max: 3,
+            default: None,
+        },
+    };
+    let text = ParamInfo {
+        key: "t".into(),
+        label: "t".into(),
+        kind: ParamKind::Text {
+            max_len: 3,
+            hint: None,
+            default: None,
+        },
+    };
+    assert_eq!(check_value(&int, "-03"), Ok("-3".into()));
+    assert!(check_value(&int, "+1").is_err());
+    assert_eq!(
+        check_value(&choice, "b"),
+        Err("value for c: not one of the choices".into())
+    );
+    assert_eq!(
+        check_value(&text, "abcd"),
+        Err("value for t: too long".into())
+    );
+    assert_eq!(
+        check_value(&text, "-a"),
+        Err("value for t: does not match the rule for this value".into())
+    );
+    let params = [choice, int, text];
+    assert_eq!(
+        resolve_values(
+            &params,
+            &[ActionValue::new("n", "1"), ActionValue::new("t", "x")]
+        ),
+        Ok(vec![
+            ("c".into(), "a".into()),
+            ("n".into(), "1".into()),
+            ("t".into(), "x".into())
+        ])
+    );
+    assert_eq!(
+        resolve_values(&params, &[ActionValue::new("n", "1")]),
+        Err("missing value for t".into())
+    );
+    assert_eq!(resolve_values(&params, &[]), Err(NEEDS_VALUES.into()));
+    assert_eq!(
+        resolve_values(&params, &[ActionValue::new("x/../y", "1")]),
+        Err("unknown value name xy".into())
+    );
 }

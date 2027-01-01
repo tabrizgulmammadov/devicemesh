@@ -375,6 +375,7 @@ pub(crate) fn op_name(op: Op) -> &'static str {
         Op::Screenshot | Op::ScreenshotOf(_) => "screenshot",
         Op::ActionList => "actions",
         Op::RunAction(_) => "action",
+        Op::ActionOutput(..) => "action output",
         Op::Wake { .. } => "wake",
     }
 }
@@ -404,6 +405,7 @@ pub(crate) fn op_label(op: Op, l: Lang) -> &'static str {
             Op::Screenshot | Op::ScreenshotOf(_) => "ekran şəkli",
             Op::ActionList => "hazır əməliyyatlar",
             Op::RunAction(_) => "hazır əməliyyat",
+            Op::ActionOutput(..) => "hazır əməliyyatın tam çıxışı",
             Op::Wake { .. } => "Wake-on-LAN siqnalı",
         },
         Lang::Ru => match op {
@@ -427,6 +429,7 @@ pub(crate) fn op_label(op: Op, l: Lang) -> &'static str {
             Op::Screenshot | Op::ScreenshotOf(_) => "снимок экрана",
             Op::ActionList => "готовые действия",
             Op::RunAction(_) => "готовое действие",
+            Op::ActionOutput(..) => "полный вывод действия",
             Op::Wake { .. } => "сигнал Wake-on-LAN",
         },
     }

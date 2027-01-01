@@ -133,6 +133,8 @@ fn rotated(d: &Dial, old: &SigningKey, new: &SigningKey, seq: u64) -> OpResult {
         seq,
         state: OpState::KeyRotated { rotation },
         at: NOW,
+        run_id: None,
+        output_cut: None,
     }
 }
 

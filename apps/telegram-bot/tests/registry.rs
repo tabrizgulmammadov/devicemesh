@@ -700,6 +700,8 @@ fn an_applied_event_keeps_only_the_results_of_its_own_device() {
         seq: 1,
         state: OpState::Accepted,
         at: NOW,
+        run_id: None,
+        output_cut: None,
     };
     let (own, other) = (result(d.id), result(DeviceId::new()));
     let env = signed(

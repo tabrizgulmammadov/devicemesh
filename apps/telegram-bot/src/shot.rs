@@ -591,6 +591,8 @@ mod tests {
                 output: Some(output.into()),
             },
             at: NOW,
+            run_id: None,
+            output_cut: None,
         }
     }
 
