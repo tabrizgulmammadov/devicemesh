@@ -371,3 +371,39 @@ fn the_page_renames_and_groups_with_strict_fields() {
     assert!(clear.contains("DESKTOP-4FJ2"), "{clear}");
     assert_eq!(bot.name(id), "DESKTOP-4FJ2");
 }
+
+/// A device with every setting the owner can give it: a name, a group, the offline and health
+/// alerts and a schedule. Its delete leaves nothing of it in `state.json` or the journal's
+/// settings, also after a restart.
+#[test]
+fn a_delete_drops_every_setting_of_the_device() {
+    let (paths, mut bot) = setup();
+    let mut n = Next(1);
+    let id = approved(&mut bot, &mut n, "DESKTOP-4FJ2");
+    let keep = approved(&mut bot, &mut n, "LAPTOP-9");
+    n.say(&mut bot, "/rename DESKTOP-4FJ2 Office PC");
+    n.say(&mut bot, "/group Office PC Work");
+    n.say(&mut bot, "/watch Office PC on");
+    n.say(&mut bot, "/alert Office PC disk 15");
+    n.say(&mut bot, "/schedule Office PC daily 03:00 status");
+    n.say(&mut bot, "/watch LAPTOP-9 on");
+    let state = std::fs::read_to_string(paths.state()).unwrap();
+    assert!(state.contains(&id.to_string()), "{state}");
+    let first = n.say(&mut bot, &format!("/delete {id}"));
+    let mut dials = bot.take_dials();
+    assert_eq!(dials.len(), 1, "{first}");
+    let d = dials.remove(0);
+    assert_eq!(d.op, Op::Unpair);
+    let gone = Err(dial::DialError::Unreachable("connect: timed out".into()));
+    bot.finish_dial(&d, gone, NOW).unwrap();
+    let state = std::fs::read_to_string(paths.state()).unwrap();
+    assert!(!state.contains(&id.to_string()), "{state}");
+    assert!(state.contains(&keep.to_string()), "{state}");
+    assert!(bot.watched(keep));
+    drop(bot);
+    let bot = Bot::open(&paths).unwrap();
+    assert!(!bot.watched(id));
+    assert!(bot.watched(keep));
+    let state = std::fs::read_to_string(paths.state()).unwrap();
+    assert!(!state.contains(&id.to_string()), "{state}");
+}

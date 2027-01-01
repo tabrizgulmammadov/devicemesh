@@ -787,8 +787,9 @@ impl Bot {
         self.state.registry.get(id).map(|d| d.auth)
     }
 
-    /// Drop what the bot keeps in memory for a device that left the registry: its last result,
-    /// open commands, questions, update watch and queued dials.
+    /// Drop what the bot keeps for a device that left the registry: its last result, open
+    /// commands, questions, update watch, queued dials, its offline and health alerts, its
+    /// schedules and its last file listing.
     pub(crate) fn forget(&mut self, id: DeviceId) {
         self.last.remove(&id);
         let gone: Vec<CommandId> = self
@@ -806,6 +807,10 @@ impl Bot {
         self.to_ack.remove(&id);
         self.updates.remove(&id);
         self.state.health.remove(&id);
+        self.state.watched.remove(&id);
+        self.watch.remove(&id);
+        self.file_lists.remove(&id);
+        self.ask_times.retain(|(d, _), _| *d != id);
         self.forget_schedules(id);
         self.journaled.forget(id);
         self.dials.retain(|d| d.target.device_id != id);
