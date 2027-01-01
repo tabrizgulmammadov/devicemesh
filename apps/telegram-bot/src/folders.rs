@@ -184,9 +184,17 @@ impl Bot {
     }
 
     /// Why a file cannot go to `folder` on this device, or Ok: Downloads always, another folder
-    /// only on an agent from 1.10.0. The agent checks again (`extra_folders`).
+    /// only on an agent from 1.10.0 and once the bot polled Telegram. The agent checks again
+    /// (`extra_folders`).
     pub(crate) fn put_folder_gate(&self, id: DeviceId, folder: Folder) -> Result<(), String> {
-        if folder.is_downloads() || self.put_folders_ok(id) {
+        if folder.is_downloads() {
+            return Ok(());
+        }
+        // A `file_put` with a folder is a journal line that a bot before 1.10.0 cannot read.
+        if self.rollback_possible() {
+            return Err(self.just_started());
+        }
+        if self.put_folders_ok(id) {
             return Ok(());
         }
         let l = self.lang();
@@ -719,6 +727,20 @@ mod tests {
             .registry
             .accept_hello(id, u64::MAX - 400, crate::FEATURES_1_10_AGENT);
         assert_eq!(dev(&bot)["fp"], 1);
+        // Before the bot's first good poll a rollback to 1.9.0 is still possible, and it could
+        // not read a `file_put` with a folder in its journal: the folder waits, Downloads not.
+        bot.hold_settings();
+        let Live::Denied(409, why) = send(&mut bot, Folder::Pictures) else {
+            panic!("not refused");
+        };
+        assert!(why.contains("just started"), "{why}");
+        assert!(bot.take_dials().is_empty());
+        assert!(matches!(
+            send(&mut bot, Folder::Downloads),
+            Live::Done { .. }
+        ));
+        bot.take_dials();
+        bot.release_settings().unwrap();
         let Live::Done { text, .. } = send(&mut bot, Folder::Pictures) else {
             panic!("refused");
         };

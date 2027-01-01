@@ -362,6 +362,10 @@ impl Bot {
                     "{device} снимает только основной экран. Чтобы выбрать экран, нужен DeviceMesh {first} или новее: нажмите кнопку обновления устройства или отправьте /update {device} X.Y.Z.",
                 )));
             }
+            // `screenshot_of` is a journal line that a bot before 1.10.0 cannot read.
+            if self.rollback_possible() {
+                return Ok(Some(self.just_started()));
+            }
             self.queue_dial(
                 update_id,
                 chat_id,
@@ -915,6 +919,30 @@ mod tests {
         let r = reply(&mut bot, 25, "/screenshot Mac").unwrap();
         assert!(r.contains("2 ekran var"), "{r}");
         assert_eq!(datas(&bot.take_keys())[0].0, "Ekran 1 (2560x1440, əsas)");
+    }
+
+    /// Before its first good poll the bot may still be rolled back to 1.9.0, which stops at a
+    /// `screenshot_of` line in its journal: the pick waits, the primary screen does not.
+    #[test]
+    fn a_picked_screen_waits_for_the_first_poll() {
+        let (mut bot, id) = old_agent();
+        let two = vec![monitor(7, 1920, 1080, false), monitor(9, 2560, 1440, true)];
+        screens(
+            &mut bot,
+            id,
+            crate::FEATURES_1_10_AGENT,
+            &[(3, two)],
+            u64::MAX - 800,
+        );
+        bot.hold_settings();
+        let r = reply(&mut bot, 20, "/screenshot Mac 2").unwrap();
+        assert!(r.contains("just started"), "{r}");
+        assert!(bot.take_dials().is_empty());
+        let journal = std::fs::read_to_string(bot.paths.journal()).unwrap();
+        assert!(!journal.contains("screenshot_of"), "{journal}");
+        bot.release_settings().unwrap();
+        assert_eq!(reply(&mut bot, 21, "/screenshot Mac 2"), None);
+        assert!(matches!(bot.take_dials()[0].op, Op::ScreenshotOf(_)));
     }
 
     #[test]
