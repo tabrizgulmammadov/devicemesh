@@ -57,8 +57,9 @@ pub use join::{
     token_valid, valid_api_url,
 };
 pub use msg::{
-    Ack, Addresses, Command, Event, EventData, Hello, Op, OpResult, OpState, PairRequest,
-    RECOVERED_AGENT_CRASH, RECOVERED_NETWORK_OUTAGE, Reject, SECURITY_STATE_RESET,
+    Ack, Addresses, Command, Event, EventData, Hello, JOURNAL_OPS, JOURNAL_OUTBOX, Op, OpResult,
+    OpState, PairRequest, RECOVERED_AGENT_CRASH, RECOVERED_JOURNAL_DAMAGED,
+    RECOVERED_NETWORK_OUTAGE, Reject, SECURITY_STATE_RESET,
 };
 pub use pairing::{PairingCode, pair_mac};
 pub use peer::{

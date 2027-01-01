@@ -9,13 +9,15 @@ use crate::{
 };
 use devicemesh_protocol::{
     Ack, Addresses, Command, CommandId, ControllerKeyChange, DeviceId, Envelope, Event, EventData,
-    EventId, Folder, Hello, KeyRotation, Kind, MAX_ENVELOPE_BYTES, Op, OpResult, OpState, OwnerId,
-    RECOVERED_AGENT_CRASH, RECOVERED_NETWORK_OUTAGE, SECURITY_STATE_RESET, SigningKey,
-    VerifyingKey, bytes_to_text, check_command, fingerprint, generate_signing_key, key_from_text,
-    key_to_text, next_seq, random_bytes, secret_key_from_text,
+    EventId, Folder, Hello, JOURNAL_OPS, JOURNAL_OUTBOX, KeyRotation, Kind, MAX_ENVELOPE_BYTES, Op,
+    OpResult, OpState, OwnerId, RECOVERED_AGENT_CRASH, RECOVERED_JOURNAL_DAMAGED,
+    RECOVERED_NETWORK_OUTAGE, SECURITY_STATE_RESET, SigningKey, VerifyingKey, bytes_to_text,
+    check_command, fingerprint, generate_signing_key, key_from_text, key_to_text, next_seq,
+    random_bytes, secret_key_from_text,
 };
 use devicemesh_store::{
-    Journal, Loaded, StoreError, load_json, save_json, save_secret_json, write_atomic,
+    Journal, Loaded, StoreError, load_json, save_json, save_secret_json, set_aside_files,
+    write_atomic,
 };
 use iroh::endpoint::{Connection, IncomingAddr};
 use iroh::{Endpoint, RelayUrl};
@@ -56,6 +58,10 @@ pub struct State {
     /// Absent in the `state.json` of older agents.
     #[serde(default)]
     pub offline_since: Option<u64>,
+    /// Names of the damaged journals set aside ([`Journal::open_setting_aside`]) that a queued
+    /// `RECOVERED` already names. Absent in the `state.json` of older agents.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reported_damaged: Vec<String>,
 }
 
 /// One line of `ops.jsonl`. `Accepted` is on disk before the operation runs.
@@ -182,7 +188,13 @@ impl Agent {
         if booted(&state, &power::boot_id()) {
             state.offline_since = None;
         }
-        let (ops, records) = Journal::open::<OpRecord>(&paths.ops())?;
+        // A damaged line must not keep the device offline: the file goes aside, and every good
+        // record stays, from before and after the damage (ADR 0008; owner decision 2027-01-01).
+        let (ops, records, aside) =
+            Journal::open_setting_aside::<OpRecord>(&paths.ops(), crate::now_ms())?;
+        if let Some(aside) = aside {
+            crate::log_set_aside(&paths.ops(), &aside);
+        }
         let mut known = HashMap::new();
         let mut unacked = HashMap::new();
         let mut executing = HashMap::new();
@@ -473,7 +485,7 @@ impl Agent {
 
     /// Queue the start events: `BOOT` after a boot, with the power results decided at this start;
     /// else `RECOVERED` after a crash on the same boot; else `OPERATION_RESULT` for those results;
-    /// then `IP_CHANGED` if the addresses changed.
+    /// then `RECOVERED` for damaged journals set aside; then `IP_CHANGED` if the addresses changed.
     pub fn queue_start(
         &self,
         endpoint: &Endpoint,
@@ -500,6 +512,7 @@ impl Agent {
                     outage_ms: 0,
                     addresses: found.clone(),
                     recovered,
+                    journals: Vec::new(),
                 }
             };
             queued.push(self.queue_event(&mut inner, data, now_ms)?);
@@ -508,6 +521,9 @@ impl Agent {
         } else if !recovered.is_empty() {
             let data = EventData::OperationResult { results: recovered };
             queued.push(self.queue_event(&mut inner, data, now_ms)?);
+        }
+        if let Some(kind) = self.queue_journal_note(&mut inner, &found, now_ms)? {
+            queued.push(kind);
         }
         if let Some(kind) = self.queue_ip_changed(&mut inner, found, addrs, now_ms)? {
             queued.push(kind);
@@ -534,12 +550,62 @@ impl Agent {
     }
 
     /// Queue `IP_CHANGED` if the endpoint addresses or the public IPv4 differ from the last sent set.
+    /// Also queues the `RECOVERED` of an event queue that was damaged and set aside while the agent ran.
     pub fn queue_addr_change(&self, endpoint: &Endpoint, now_ms: u64) -> Result<bool, AgentError> {
-        let (found, addrs) = addresses(endpoint, now_ms);
+        let (mut found, addrs) = addresses(endpoint, now_ms);
+        // A read of the outbox sets a damaged one aside, so the note below sees it.
+        crate::pending(&self.paths)?;
         let mut inner = self.lock()?;
-        Ok(self
-            .queue_ip_changed(&mut inner, found, addrs, now_ms)?
-            .is_some())
+        found.public_ipv4 = inner.public_ipv4;
+        let note = self.queue_journal_note(&mut inner, &found, now_ms)?;
+        let changed = self.queue_ip_changed(&mut inner, found, addrs, now_ms)?;
+        Ok(note.is_some() || changed.is_some())
+    }
+
+    /// Queue one `RECOVERED` with reason `journal_damaged` for the damaged journals set aside and
+    /// not yet named in one. The damaged files on disk are the mark, so a crash before the event
+    /// went out sends it at the next start. A crash between the event and the state write sends
+    /// it twice; the bot shows each event once.
+    fn queue_journal_note(
+        &self,
+        inner: &mut Inner,
+        found: &Addresses,
+        now_ms: u64,
+    ) -> Result<Option<&'static str>, AgentError> {
+        let mut names = Vec::new();
+        let mut journals = Vec::new();
+        for (journal, path) in [
+            (JOURNAL_OPS, self.paths.ops()),
+            (JOURNAL_OUTBOX, self.paths.outbox()),
+        ] {
+            for file in set_aside_files(&path).map_err(StoreError::Io)? {
+                let name = file
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                if !inner.state.reported_damaged.contains(&name)
+                    && !journals.contains(&journal.to_owned())
+                {
+                    journals.push(journal.to_owned());
+                }
+                names.push(name);
+            }
+        }
+        if journals.is_empty() {
+            return Ok(None);
+        }
+        let data = EventData::Recovered {
+            reason: RECOVERED_JOURNAL_DAMAGED.into(),
+            outage_ms: 0,
+            addresses: found.clone(),
+            recovered: Vec::new(),
+            journals,
+        };
+        let kind = self.queue_event(inner, data, now_ms)?;
+        // Only the files still on disk: at most three of each journal.
+        inner.state.reported_damaged = names;
+        save_json(&self.paths.state(), &inner.state)?;
+        Ok(Some(kind))
     }
 
     /// Ask the STUN servers for the public IPv4 (docs/NETWORKING.md). The caller then queues the change.
@@ -619,6 +685,7 @@ impl Agent {
                 outage_ms,
                 addresses: found,
                 recovered: Vec::new(),
+                journals: Vec::new(),
             },
             None => EventData::IpChanged { addresses: found },
         };

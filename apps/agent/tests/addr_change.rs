@@ -312,6 +312,7 @@ async fn network_outage_of_30_minutes_gives_one_recovered_with_its_length() {
         outage_ms,
         addresses,
         recovered,
+        journals,
     } = event.data
     else {
         panic!("not RECOVERED: {}", event.data.type_name());
@@ -320,6 +321,7 @@ async fn network_outage_of_30_minutes_gives_one_recovered_with_its_length() {
     assert_eq!(outage_ms, 31 * 60_000, "from the first failed ask");
     assert_eq!(addresses.public_ipv4, Some(second));
     assert!(recovered.is_empty());
+    assert!(journals.is_empty());
 }
 
 /// Reason and outage length of every queued `RECOVERED` event, in queue order.

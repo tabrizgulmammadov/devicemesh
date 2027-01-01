@@ -125,6 +125,109 @@ fn damaged_line_in_the_middle_is_an_error() {
     ));
 }
 
+/// A journal of records 1 to `n` whose line `bad` has a wrong CRC.
+fn damaged_journal(n: u32, bad: u32) -> (PathBuf, Vec<u8>) {
+    let p = temp_dir().join("ops.jsonl");
+    let (mut j, _) = Journal::open::<Rec>(&p).unwrap();
+    for n in 1..=n {
+        j.append(&Rec { n }).unwrap();
+    }
+    drop(j);
+    let text = fs::read_to_string(&p)
+        .unwrap()
+        .replace(&format!("{{\"n\":{bad}}}"), "{\"n\":99}");
+    fs::write(&p, &text).unwrap();
+    (p, text.into_bytes())
+}
+
+#[test]
+fn a_damaged_middle_line_is_set_aside_and_every_good_record_stays() {
+    let (p, before) = damaged_journal(5, 2);
+    let (mut j, recs, aside) = Journal::open_setting_aside::<Rec>(&p, 1_000).unwrap();
+    assert_eq!(recs, [1, 3, 4, 5].map(|n| Rec { n }));
+    let aside = aside.unwrap();
+    assert_eq!(aside.moved_to, p.with_extension("jsonl.damaged-1000"));
+    assert_eq!((aside.line, aside.dropped, aside.kept), (2, 1, 4));
+    assert_eq!(
+        fs::read(&aside.moved_to).unwrap(),
+        before,
+        "moved unchanged"
+    );
+    assert!(!p.with_extension("jsonl.new").exists());
+    // The new journal is whole: the strict open reads it, and appends follow the good lines.
+    j.append(&Rec { n: 6 }).unwrap();
+    drop(j);
+    assert_eq!(read(&p), [1, 3, 4, 5, 6].map(|n| Rec { n }));
+    let (_, _, again) = Journal::open_setting_aside::<Rec>(&p, 2_000).unwrap();
+    assert_eq!(again, None, "nothing more to set aside");
+    assert_eq!(set_aside_files(&p).unwrap(), [aside.moved_to]);
+}
+
+#[test]
+fn only_the_three_newest_damaged_files_stay_and_a_second_in_the_same_millisecond_gets_a_new_name() {
+    let (p, _) = damaged_journal(3, 2);
+    let dir = p.parent().unwrap().to_owned();
+    // Another journal's damaged file in the same folder is not counted.
+    fs::write(dir.join("outbox.jsonl.damaged-1"), b"x").unwrap();
+    for round in 0..5u64 {
+        if round > 0 {
+            let good = fs::read_to_string(&p).unwrap();
+            fs::write(&p, format!("00000000 {{\"n\":1}}\n{good}")).unwrap();
+        }
+        let at = if round == 4 { 13 } else { 10 + round };
+        let (_, _, aside) = Journal::open_setting_aside::<Rec>(&p, at).unwrap();
+        assert!(aside.is_some(), "round {round}");
+    }
+    let names: Vec<String> = set_aside_files(&p)
+        .unwrap()
+        .iter()
+        .map(|f| f.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "ops.jsonl.damaged-12",
+            "ops.jsonl.damaged-13",
+            "ops.jsonl.damaged-14"
+        ]
+    );
+    assert!(dir.join("outbox.jsonl.damaged-1").exists());
+}
+
+#[test]
+fn a_torn_last_line_is_still_only_cut_off() {
+    let p = temp_dir().join("ops.jsonl");
+    let (mut j, _) = Journal::open::<Rec>(&p).unwrap();
+    j.append(&Rec { n: 1 }).unwrap();
+    drop(j);
+    let mut f = fs::OpenOptions::new().append(true).open(&p).unwrap();
+    f.write_all(b"0badf00d {\"n\":").unwrap();
+    drop(f);
+    let (_, recs, aside) = Journal::open_setting_aside::<Rec>(&p, 5).unwrap();
+    assert_eq!((recs, aside), (vec![Rec { n: 1 }], None));
+    assert!(set_aside_files(&p).unwrap().is_empty());
+    assert_eq!(read(&p), [Rec { n: 1 }]);
+}
+
+#[test]
+fn a_crash_while_setting_aside_leaves_one_whole_journal() {
+    // Cut after the good lines were written and before the damaged file moved: done again.
+    let (p, before) = damaged_journal(3, 2);
+    let new = p.with_extension("jsonl.new");
+    fs::write(&new, b"00000000 {\"n\":").unwrap();
+    let (_, recs, aside) = Journal::open_setting_aside::<Rec>(&p, 7).unwrap();
+    assert_eq!(recs, [Rec { n: 1 }, Rec { n: 3 }]);
+    assert_eq!(fs::read(aside.unwrap().moved_to).unwrap(), before);
+
+    // Cut after the damaged file moved: the good lines take the journal's place.
+    let (p, _) = damaged_journal(3, 2);
+    let (_, _, aside) = Journal::open_setting_aside::<Rec>(&p, 7).unwrap();
+    let new = p.with_extension("jsonl.new");
+    fs::rename(&p, &new).unwrap();
+    assert_eq!(read(&p), [Rec { n: 1 }, Rec { n: 3 }]);
+    assert!(!new.exists() && aside.unwrap().moved_to.exists());
+}
+
 fn read(p: &std::path::Path) -> Vec<Rec> {
     Journal::open::<Rec>(p).unwrap().1
 }

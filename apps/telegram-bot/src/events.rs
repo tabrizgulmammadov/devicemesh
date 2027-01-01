@@ -3,7 +3,7 @@
 
 use crate::registry::{AuthState, Outcome};
 use crate::{Bot, BotError, Keys, i18n::Lang};
-use devicemesh_protocol::{AskReply, DeviceId, Envelope, Kind, key_to_text};
+use devicemesh_protocol::{AskReply, DeviceId, Envelope, JOURNAL_OPS, Kind, key_to_text};
 
 /// The chat line for an event that breaks a rule.
 pub fn security_note(l: Lang, device: DeviceId, reason: &str) -> String {
@@ -16,6 +16,36 @@ pub fn security_note(l: Lang, device: DeviceId, reason: &str) -> String {
 }
 
 impl Bot {
+    /// The chat line for damaged journals that the device's agent set aside and went on without
+    /// (agents from 1.10.1). None for an event that names none: every older agent.
+    fn journal_note(&self, device: DeviceId, journals: &[String]) -> Option<String> {
+        if journals.is_empty() {
+            return None;
+        }
+        let (l, name) = (self.lang(), self.name(device));
+        let lines: Vec<String> = journals
+            .iter()
+            .map(|j| {
+                if j == JOURNAL_OPS {
+                    crate::t!(
+                        l,
+                        "{name}: the agent's command journal was damaged; the damaged file was set aside and the agent started again.",
+                        "{name}: agentin əmr jurnalı zədələnmişdi; zədəli fayl kənara qoyuldu və agent yenidən işə düşdü.",
+                        "{name}: журнал команд агента был повреждён; повреждённый файл отложен, и агент снова запустился.",
+                    )
+                } else {
+                    crate::t!(
+                        l,
+                        "{name}: the agent's event queue was damaged; the damaged file was set aside and the agent keeps working.",
+                        "{name}: agentin hadisə növbəsi zədələnmişdi; zədəli fayl kənara qoyuldu və agent işləməyə davam edir.",
+                        "{name}: очередь событий агента была повреждена; повреждённый файл отложен, и агент продолжает работу.",
+                    )
+                }
+            })
+            .collect();
+        Some(lines.join("\n"))
+    }
+
     /// Apply one event from the authorized device whose current key is `device_key`. The envelope
     /// must be signed by that device's current or replaced key (ADR 0019). `Noted`: the registry
     /// holds it, or held it already; the caller saves the state before it answers. `Refused`: the
@@ -67,9 +97,15 @@ impl Bot {
         let mut notes = Vec::new();
         match self.state.registry.accept_event(env) {
             Outcome::Applied {
-                device, results, ..
+                device,
+                results,
+                journals,
+                ..
             } => {
                 for note in self.late_results(device, &results, now_ms)? {
+                    notes.push((note, Keys::App));
+                }
+                if let Some(note) = self.journal_note(device, &journals) {
                     notes.push((note, Keys::App));
                 }
                 // A woken device's agent started and sent its first event.
@@ -196,6 +232,74 @@ mod tests {
             .device_event(new.verifying_key().to_bytes(), &env, NOW)
             .unwrap();
         assert_eq!(reply, AskReply::Noted);
+    }
+
+    fn recovered(
+        bot: &Bot,
+        id: DeviceId,
+        seq: u64,
+        key: &SigningKey,
+        journals: &[&str],
+    ) -> Envelope {
+        let ev = Event {
+            owner_id: bot.owner_id,
+            device_id: id,
+            event_id: EventId::new(),
+            seq,
+            boot_id: "b".into(),
+            created_at: NOW,
+            agent_version: "1.10.1".into(),
+            data: EventData::Recovered {
+                reason: devicemesh_protocol::RECOVERED_JOURNAL_DAMAGED.into(),
+                outage_ms: 0,
+                addresses: Addresses::default(),
+                recovered: Vec::new(),
+                journals: journals.iter().map(|j| (*j).to_owned()).collect(),
+            },
+        };
+        Envelope::seal(Kind::Event, &ev, key).unwrap()
+    }
+
+    #[test]
+    fn a_damaged_journal_is_told_once_in_the_owners_language() {
+        let (mut bot, id, key) = bot_and_key();
+        bot.set_lang(Lang::Az, true).unwrap();
+        let rec = bot.state.registry.get_mut(id).unwrap();
+        rec.alias = Some(crate::registry::Field {
+            value: "BIKI-DEV-10-T".into(),
+            seq: 1,
+        });
+        let raw = key.verifying_key().to_bytes();
+        let env = recovered(&bot, id, 5, &key, &["ops"]);
+        let (reply, notes) = bot.device_event(raw, &env, NOW).unwrap();
+        assert_eq!(reply, AskReply::Noted);
+        let texts: Vec<&str> = notes.iter().map(|(t, _)| t.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "BIKI-DEV-10-T: agentin əmr jurnalı zədələnmişdi; zədəli fayl kənara qoyuldu və agent yenidən işə düşdü."
+            ]
+        );
+        // The same event again (a resend after a lost answer): no second message.
+        let (_, again) = bot.device_event(raw, &env, NOW).unwrap();
+        assert!(again.is_empty(), "{again:?}");
+
+        // Both journals in one message; a kind this bot does not know is left out.
+        bot.set_lang(Lang::En, true).unwrap();
+        let env = recovered(&bot, id, 6, &key, &["outbox", "ops", "other"]);
+        let (_, notes) = bot.device_event(raw, &env, NOW).unwrap();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(
+            notes[0].0,
+            "BIKI-DEV-10-T: the agent's command journal was damaged; the damaged file was set aside and the agent started again.\n\
+             BIKI-DEV-10-T: the agent's event queue was damaged; the damaged file was set aside and the agent keeps working."
+        );
+        // Only unknown kinds, or an agent before 1.10.1 (no field): no message.
+        for (seq, journals) in [(7, &["other"][..]), (8, &[][..])] {
+            let env = recovered(&bot, id, seq, &key, journals);
+            let (_, notes) = bot.device_event(raw, &env, NOW).unwrap();
+            assert!(notes.is_empty(), "{notes:?}");
+        }
     }
 
     #[test]
